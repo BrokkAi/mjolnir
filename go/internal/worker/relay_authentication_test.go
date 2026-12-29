@@ -166,7 +166,10 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 		"uncertain steer",
 		"harness turn",
 		"question",
+		"assessment question",
 		"paused goal",
+		"budget goal",
+		"pending close",
 	} {
 		relay := authenticationOpen(t, relayTempDir(t))
 		submitRelay(relay, "user-request", prompt("finish this task"))
@@ -179,6 +182,12 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 			submitRelay(relay, "remove-new", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "new-request"})
 		}
 		authenticationFailure(t, relay, "user-request", "old-access-hash")
+		// Only cancellation and removed input intervened before failure.
+		if intervention != "cancel" && intervention != "removed input" {
+			if got := authenticationPublishedIntent(relay); got != "old-access-hash" {
+				t.Fatalf("%s: published intent before intervention = %s", intervention, got)
+			}
+		}
 		terminal := relay.snapshot.HandledCommands["user-request"].TerminalOrdinal
 		if terminal == nil {
 			t.Fatal("the failed prompt is terminal")
@@ -206,6 +215,18 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 			}
 		case "paused goal":
 			relay.snapshot.Goal.Snapshot = &core.GoalSnapshot{Objective: "finish", Status: "paused"}
+		case "budget goal":
+			relay.snapshot.Goal.Snapshot = &core.GoalSnapshot{
+				Objective: "finish", Status: "limited", Details: map[string]any{"limitReason": "budget"},
+			}
+		case "assessment question":
+			relay.snapshot.AssessmentQuestions = []string{"assessment-question"}
+		case "pending close":
+			// Isolate the dispatch from the checkpoint and execution state.
+			relay.snapshot.Dispatches["pending-close"] = core.RelayDispatchRecord{
+				Command: core.RelayCommandClose{BarrierCommandID: "close-barrier"},
+				State:   core.RelayDispatchStatePending,
+			}
 		case "question":
 			question, err := core.ElicitationRequestFromACPParams("pending-question", json.RawMessage(`{
 				"mode":"form", "sessionId":"`+session+`", "message":"Which target?",
@@ -229,6 +250,17 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 		}
 		if got := authenticationPublishedIntent(relay); got != want {
 			t.Fatalf("%s: published intent = %s, want %s", intervention, got, want)
+		}
+		switch intervention {
+		case "assessment question", "paused goal", "budget goal":
+			relay.snapshot.AssessmentQuestions = nil
+			relay.snapshot.Goal.Snapshot = nil
+			if got := authenticationPublishedIntent(relay); got != "old-access-hash" {
+				t.Fatalf("%s: restored published intent = %s", intervention, got)
+			}
+			if !authenticationRetry(t, relay, ordinal, "new-access-hash") {
+				t.Fatalf("%s: clearing lets the new login retry", intervention)
+			}
 		}
 		if intervention == "uncertain steer" {
 			// The hold delays the submit; once resolved the retry can run.

@@ -111,6 +111,68 @@
         ]
       }
     },
+    "move phase": {
+      "admitting the destination queue": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "cancelled": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "capturing the source snapshot": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "completed": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "failed": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "releasing in-place dispatch": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "restoring the destination": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "retiring the source": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "settling the move": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "starting the destination worker": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "transferring the snapshot": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "unknown phase": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      }
+    },
     "navigation": {
       "Primary": {
         "in": [
@@ -1228,6 +1290,11 @@
         "desktop/electron/main.ts"
       ]
     },
+    "Actual size": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Add entry": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -1955,6 +2022,7 @@
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
@@ -3232,6 +3300,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Fit to window": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Fix the rejected settings before saving.": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -3594,6 +3667,11 @@
       ]
     },
     "Image could not be copied: %s": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Image could not be loaded": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx"
       ]
@@ -5182,12 +5260,12 @@
         "desktop/src/app/FindBar.tsx"
       ]
     },
-    "Previous move %s.": {
+    "Previous move: %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "Previous move %s: %s": {
+    "Previous move: %s. %s": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
@@ -5862,6 +5940,7 @@
         "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
         "web/src/features/profile-picker/ProfilePicker.tsx",
@@ -7230,6 +7309,11 @@
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
       "in": [
         "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "This image is no longer available": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "This index was written by an older daemon. Run Sync to rebuild it.": {

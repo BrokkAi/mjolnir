@@ -10,14 +10,17 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// RetryKind is the retry's worker-owned barriers, evaluated at the same
-// serialized cut.
+// RetryKind carries the inputs specific to a retry attempt.
 //
 //sumtype:decl
 type RetryKind interface {
@@ -31,7 +34,6 @@ type RetryKindAuthentication struct {
 
 // RetryKindCapacity is Rust's RetryKind::Capacity.
 type RetryKindCapacity struct {
-	PendingClose  bool
 	DueDeadlineMs int64
 }
 
@@ -72,6 +74,15 @@ func QueuedTurnTarget(snapshot *RelaySnapshot, steer bool) RelayCommand {
 	return RelayCommandApplyQueuedFor{ActivePromptID: active, QueuedCommandID: queued}
 }
 
+// BlocksAutomaticRetry reports whether the work waits on a person or the
+// session is ending. This withdraws authentication intent and prevents a
+// due capacity retry from entering the queue.
+func (s *RelaySnapshot) BlocksAutomaticRetry() bool {
+	_, closing := s.PendingCloseBarrierID()
+	return closing || len(s.AssessmentQuestions) > 0 || s.Goal.BudgetLimited() ||
+		(s.Goal.Snapshot != nil && s.Goal.Snapshot.Status == "paused")
+}
+
 // mayRetryDispatchNow reports whether an automatic retry may enter the queue
 // at this instant.
 func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind RetryKind) bool {
@@ -83,13 +94,9 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 		return CanSubmit(&facts) && !DriverPresent(&facts) && !kind.PendingCheckpoint
 	case RetryKindCapacity:
 		facts.CapacityRetryArmed = false
-		retry := snapshot.CapacityRetry
-		return retry != nil && !retry.Submitted && retry.RetryAtMs == kind.DueDeadlineMs &&
-			len(snapshot.AssessmentQuestions) == 0 &&
-			!snapshot.Goal.BudgetLimited() &&
-			!(snapshot.Goal.Snapshot != nil && snapshot.Goal.Snapshot.Status == "paused") &&
-			QuietOf(&facts).IsYes() &&
-			!kind.PendingClose
+		deadline, armed := snapshot.CapacityRetry.Deadline()
+		return armed && deadline == kind.DueDeadlineMs &&
+			!snapshot.BlocksAutomaticRetry() && QuietOf(&facts).IsYes()
 	}
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
 }
@@ -117,8 +124,7 @@ func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []
 		!steeringAllows ||
 		snapshot.ConfigurationDispatchInProgress() ||
 		snapshot.CheckpointBarrier != nil ||
-		snapshot.Execution == RelayExecutionStateClosing ||
-		snapshot.Execution == RelayExecutionStateClosed ||
+		snapshot.SealedByClose() ||
 		(recovery == nil && snapshot.PendingCheckpointBarrierOtherThan(nil)) {
 		return nil
 	}
@@ -131,6 +137,44 @@ func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []
 		promotion.CommandID = &id
 	}
 	return []DispatchEffect{promotion}
+}
+
+// Keep the head selected before expiry, but read the published snapshot
+// after any hook return. Only an empty queue can request a mailbox wake.
+func (s *RelaySnapshot) resumePromotion(event DispatchEventResumePromotion) []DispatchEffect {
+	if id := event.Promotion.CommandID; id != nil {
+		ordinal := uint64(math.MaxUint64)
+		if queued, ok := s.HandledCommands[*id]; ok {
+			ordinal = queued.AcceptedOrdinal
+		}
+		for shell := range s.ActiveUserShells {
+			if running, ok := s.HandledCommands[shell]; ok && running.AcceptedOrdinal < ordinal {
+				return nil
+			}
+		}
+		return []DispatchEffect{event.Promotion}
+	}
+	if event.SteerLeased || event.HookLeased || s.MailboxHookLease != nil {
+		return nil
+	}
+	first := FirstWakingMailboxEvent(s.PendingMailboxEvents)
+	if first == nil {
+		return nil
+	}
+	check := DispatchEffectCheckMailboxWake{}
+	if event.Codex {
+		check.ParentPartition = new(first.IsParentMessage())
+	}
+	return []DispatchEffect{check}
+}
+
+// Command consumes activity facts at the same serialized cut. With no
+// reservations, the first waking event guarantees a nonempty partition.
+func (check DispatchEffectCheckMailboxWake) Command(s *RelaySnapshot, facts ActivityFacts) *RelayCommandMailboxWake {
+	if !CanSubmit(&facts) || s.TurnCancellationPending() {
+		return nil
+	}
+	return &RelayCommandMailboxWake{Events: s.PendingMailboxPartition(LocalMailboxLeases{}, check.ParentPartition)}
 }
 
 // TurnInProgress is the relay-owned turn boundary shared by command
@@ -188,6 +232,12 @@ func (snapshot *RelaySnapshot) ConfigurationDispatchInProgress() bool {
 	return false
 }
 
+// CheckpointHeldOrPending excludes new mail and local admissions as soon
+// as a checkpoint is queued, even before the barrier is held.
+func (snapshot *RelaySnapshot) CheckpointHeldOrPending() bool {
+	return snapshot.CheckpointBarrier != nil || snapshot.PendingCheckpointBarrierOtherThan(nil)
+}
+
 // PendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
 // commandID is queued, pending or in flight.
 func (snapshot *RelaySnapshot) PendingCheckpointBarrierOtherThan(commandID *string) bool {
@@ -195,16 +245,16 @@ func (snapshot *RelaySnapshot) PendingCheckpointBarrierOtherThan(commandID *stri
 		if commandID != nil && *commandID == id {
 			continue
 		}
-		if _, checkpoint := dispatch.Command.(RelayCommandBeginCheckpoint); !checkpoint {
-			continue
-		}
-		switch dispatch.State {
-		case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
+		if dispatch.liveCheckpoint() {
 			return true
-		default:
 		}
 	}
 	return false
+}
+
+func (d RelayDispatchRecord) liveCheckpoint() bool {
+	_, checkpoint := d.Command.(RelayCommandBeginCheckpoint)
+	return checkpoint && (d.State == RelayDispatchStateQueued || d.State == RelayDispatchStatePending || d.State == RelayDispatchStateInFlight)
 }
 
 // Old journal entries still hold the queue until their recorded outcome.
@@ -321,8 +371,43 @@ type DispatchEvent interface {
 }
 
 type DispatchEventSubmit struct {
-	CommandID string
-	Command   RelayCommand
+	CommandID           string
+	Command             RelayCommand
+	Codex, Quiesced     bool
+	ParkQuestionGranted string
+}
+
+// Only a new command reaches inspection. The worker supplies facts for its
+// command kind, including the result of reading any prompt attachments.
+type DispatchEventInspectSubmission struct {
+	CommandID                      string
+	Command                        RelayCommand
+	InsertAtFront, CheckpointOnly  bool
+	ClearSupported, BackgroundWork bool
+	AttachmentErr                  error
+	WakePartition                  []MailboxEvent
+	InterruptTarget                TurnInterruptTarget
+	HeldClaudeTurn                 bool
+	Controls                       TurnControls
+}
+
+type DispatchEventSubmissionFlushed struct {
+	CommandID      string
+	Command        RelayCommand
+	CheckpointOnly bool
+	WorkReserved   bool
+	CutSpoiledFor  *string
+}
+
+type DispatchEventSubmissionDigest struct {
+	Floor  RelayCommandAdvanceRecoveryFloor
+	Digest string
+	Found  bool
+}
+
+type DispatchEventSubmissionActivity struct {
+	Command RelayCommand
+	Facts   ActivityFacts
 }
 
 type DispatchEventClaimReady struct{ Claims []ClaimedRelayCommand }
@@ -334,6 +419,11 @@ type DispatchEventRetryDue struct {
 
 type DispatchEventPromoteQueued struct {
 	ParkedMove, LiveBaseline, CheckpointOnly, AcpReady bool
+}
+
+type DispatchEventResumePromotion struct {
+	Promotion                      DispatchEffectQueuePromotion
+	SteerLeased, HookLeased, Codex bool
 }
 
 type DispatchEventValidateSteer struct{ Validation SteerValidation }
@@ -365,7 +455,57 @@ type DispatchEventSelectClaims struct {
 	Maximum              int
 	MaxCheckpointOrdinal *uint64
 	SteeringUsesAcp      bool
+	Codex                bool
+	Leases               LocalMailboxLeases
 }
+
+type MailboxSteerPreflight struct {
+	CheckpointOnly  bool
+	AcpConfigured   bool
+	SteerLeased     bool
+	BlockedPromptID string
+}
+
+// DispatchEventSelectMailboxSteer describes the routes available after
+// expiry has returned any expired hook lease to the pending list.
+type DispatchEventSelectMailboxSteer struct {
+	Leases      LocalMailboxLeases
+	WholeBatch  bool
+	Codex       bool
+	CodexParent bool
+}
+
+type DispatchEventBoundaryTurnEnded struct {
+	ActivePromptID string
+	UsesACP        bool
+	Lease          *MailboxHookLease
+}
+
+type DispatchEventAckMailboxSteer struct {
+	LeaseID, ActivePromptID string
+	HeldID                  *string
+	Events                  []MailboxEvent
+}
+
+type DispatchEventAckMailboxHook struct {
+	LeaseID  string
+	Local    *MailboxHookLease
+	Quiesced bool
+}
+
+type DispatchEventLocalLifecycle struct{ CommandID string }
+
+type DispatchEventSelectShellStarts struct {
+	MaximumRuns                  int
+	LiveBaseline, CheckpointOnly bool
+}
+
+type DispatchEventControllerDisconnected struct {
+	CommandID string
+	Quiesced  bool
+}
+
+type DispatchEventCheckpointReady struct{ CommandID string }
 
 type DispatchEventInterrupt struct {
 	CommandID string
@@ -405,10 +545,15 @@ type DispatchEventCommitted struct{ Success bool }
 // nil for none.
 type DispatchEventJournalCommitted struct{ Durable *RelaySnapshot }
 
+func (DispatchEventInspectSubmission) isDispatchEvent()        {}
+func (DispatchEventSubmissionFlushed) isDispatchEvent()        {}
+func (DispatchEventSubmissionDigest) isDispatchEvent()         {}
+func (DispatchEventSubmissionActivity) isDispatchEvent()       {}
 func (DispatchEventSubmit) isDispatchEvent()                   {}
 func (DispatchEventClaimReady) isDispatchEvent()               {}
 func (DispatchEventRetryDue) isDispatchEvent()                 {}
 func (DispatchEventPromoteQueued) isDispatchEvent()            {}
+func (DispatchEventResumePromotion) isDispatchEvent()          {}
 func (DispatchEventValidateSteer) isDispatchEvent()            {}
 func (DispatchEventResolveSteer) isDispatchEvent()             {}
 func (DispatchEventAutomaticSteer) isDispatchEvent()           {}
@@ -419,7 +564,15 @@ func (DispatchEventFinalizeSteering) isDispatchEvent()         {}
 func (DispatchEventCheckControls) isDispatchEvent()            {}
 func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
+func (DispatchEventSelectMailboxSteer) isDispatchEvent()       {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
+func (DispatchEventBoundaryTurnEnded) isDispatchEvent()        {}
+func (DispatchEventAckMailboxSteer) isDispatchEvent()          {}
+func (DispatchEventAckMailboxHook) isDispatchEvent()           {}
+func (DispatchEventLocalLifecycle) isDispatchEvent()           {}
+func (DispatchEventSelectShellStarts) isDispatchEvent()        {}
+func (DispatchEventControllerDisconnected) isDispatchEvent()   {}
+func (DispatchEventCheckpointReady) isDispatchEvent()          {}
 func (DispatchEventInterrupt) isDispatchEvent()                {}
 func (DispatchEventValidateCompletion) isDispatchEvent()       {}
 func (DispatchEventComplete) isDispatchEvent()                 {}
@@ -475,11 +628,45 @@ type DispatchEffectRejections struct{ Rejections []DispatchEventReject }
 
 type DispatchEffectStartCommands struct{ CommandIDs []string }
 
-type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
+// Capture the operation before returning its lease can change the snapshot.
+type DispatchEffectBoundarySteer struct {
+	Steering    *MailboxHookSteering
+	ReturnLease bool
+	Err         error
+}
+
+// ReleaseStale clears a matching steer lease whose turn is gone. A live
+// acknowledgement releases ownership only when its delivery is published.
+type DispatchEffectMailboxAck struct {
+	ReleaseStale bool
+	CommandID    *string
+	Delivery     *RelayObservationMailboxEventsDelivered
+	Err          error
+}
+
+// A lifecycle pass may reject, wait, or claim after an optional start.
+type DispatchEffectLocalLifecycle struct {
+	Reject *DispatchEventReject
+	Start  bool
+	Claim  *ClaimedRelayCommand
+}
+
+type DispatchEffectClaimable struct {
+	Claims  []DispatchClaimable
+	Mailbox *RelayObservationMailboxEventsDelivered
+}
+
+type DispatchEffectMailboxSteer struct {
+	ActivePromptID string
+	Events         []MailboxEvent
+}
 
 // DispatchEffectQueuePromotion opens the queue. A nil ID means the queue
-// is empty and the worker may consider a mailbox wake. No effect holds it.
+// is empty. After expiry only a head ready to start emits this effect again.
 type DispatchEffectQueuePromotion struct{ CommandID *string }
+
+// Sample worker activity only when a wake is possible.
+type DispatchEffectCheckMailboxWake struct{ ParentPartition *bool }
 
 type DispatchEffectSteerValid struct{ Valid bool }
 
@@ -536,8 +723,13 @@ func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
 func (DispatchEffectRejections) isDispatchEffect()                    {}
 func (DispatchEffectStartCommands) isDispatchEffect()                 {}
+func (DispatchEffectBoundarySteer) isDispatchEffect()                 {}
+func (DispatchEffectMailboxAck) isDispatchEffect()                    {}
+func (DispatchEffectLocalLifecycle) isDispatchEffect()                {}
+func (DispatchEffectMailboxSteer) isDispatchEffect()                  {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
+func (DispatchEffectCheckMailboxWake) isDispatchEffect()              {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
 func (DispatchEffectSteerResolution) isDispatchEffect()               {}
 func (DispatchEffectAutomaticSteerAllowed) isDispatchEffect()         {}
@@ -574,11 +766,66 @@ func (snapshot *RelaySnapshot) AcceptedCommandIDs(keep func(RelayDispatchRecord)
 			ids = append(ids, id)
 		}
 	}
+	snapshot.sortByAcceptance(ids)
+	return ids
+}
+
+func (snapshot *RelaySnapshot) sortByAcceptance(ids []string) {
 	slices.SortFunc(ids, func(a, b string) int {
 		ordinals := cmp.Compare(snapshot.HandledCommands[a].AcceptedOrdinal, snapshot.HandledCommands[b].AcceptedOrdinal)
 		return cmp.Or(ordinals, cmp.Compare(a, b))
 	})
+}
+
+func (d RelayDispatchRecord) localLifecycleCandidate() bool {
+	if d.State != RelayDispatchStateQueued && d.State != RelayDispatchStatePending {
+		return false
+	}
+	switch d.Command.(type) {
+	case RelayCommandBeginCheckpoint, RelayCommandClose:
+		return true
+	default:
+		return false
+	}
+}
+
+// LocalLifecycleIDs fixes the pass before any start or rejection can promote
+// work. A missing receipt retains the local coordinator's zero ordinal.
+func (s *RelaySnapshot) LocalLifecycleIDs() []string {
+	var ids []string
+	for id, d := range s.Dispatches {
+		if d.localLifecycleCandidate() {
+			ids = append(ids, id)
+		}
+	}
+	s.sortByAcceptance(ids)
 	return ids
+}
+
+// Re-read steering and the barrier after each earlier command in this pass.
+func (s *RelaySnapshot) localLifecycle(id string) DispatchEffectLocalLifecycle {
+	d := s.Dispatches[id]
+	if !d.localLifecycleCandidate() {
+		return DispatchEffectLocalLifecycle{}
+	}
+	if checkpoint, ok := d.Command.(RelayCommandBeginCheckpoint); ok {
+		if s.Steering != nil && s.Steering.IsSettling() {
+			return DispatchEffectLocalLifecycle{}
+		}
+		if refusal := s.CheckpointSteeringRefusal(checkpoint); refusal != "" {
+			return DispatchEffectLocalLifecycle{Reject: &DispatchEventReject{
+				CommandID: id, Reason: OutcomeReasonAdmissionRejected, Message: refusal,
+			}}
+		}
+	}
+	// Close seals the cut on acceptance but waits for its release to run.
+	if s.CheckpointBarrier != nil {
+		return DispatchEffectLocalLifecycle{}
+	}
+	return DispatchEffectLocalLifecycle{
+		Start: d.State == RelayDispatchStateQueued,
+		Claim: &ClaimedRelayCommand{CommandID: id, Command: d.Command, AcceptedOrdinal: s.HandledCommands[id].AcceptedOrdinal},
+	}
 }
 
 func (snapshot *RelaySnapshot) EffectfulCommandInProgress() bool {
@@ -797,6 +1044,158 @@ func (snapshot *RelaySnapshot) RecoverRelayLocalIDs() []string {
 	})
 }
 
+// WorkerWritesHeld reports whether this ready cut still holds worker output.
+// Ending a hold early only affects the barrier it named.
+func (s *RelaySnapshot) WorkerWritesHeld(endedFor *string) bool {
+	return s.CheckpointReadyThrough != nil && s.CheckpointBarrier != nil &&
+		(endedFor == nil || *endedFor != *s.CheckpointBarrier)
+}
+
+// EndsCheckpointHold applies to a write already selected for publication.
+// Queuing a control introduces its command before a dispatch record exists.
+func (s *RelaySnapshot) EndsCheckpointHold(endedFor, commandID *string, observation RelayObservation) bool {
+	if !s.WorkerWritesHeld(endedFor) {
+		return false
+	}
+	if _, closing := s.PendingCloseBarrierID(); closing {
+		return false
+	}
+	var command RelayCommand
+	if queued, ok := observation.(RelayObservationCommandQueued); ok {
+		command = queued.Command
+	} else if commandID != nil {
+		command = s.Dispatches[*commandID].Command
+	}
+	switch command.(type) {
+	case RelayCommandBeginCheckpoint, RelayCommandCompleteCheckpoint, RelayCommandReleaseCheckpoint, RelayCommandClose:
+		return false
+	default:
+		return true
+	}
+}
+
+type HeldWriteDisposition uint8
+
+const (
+	KeepHeldWrites HeldWriteDisposition = iota
+	DropHeldWrites
+	ReplayHeldWrites
+)
+
+func (s *RelaySnapshot) SettleHeldWrites(endedFor *string) HeldWriteDisposition {
+	if s.WorkerWritesHeld(endedFor) {
+		return KeepHeldWrites
+	}
+	if _, closing := s.PendingCloseBarrierID(); closing {
+		return DropHeldWrites
+	}
+	return ReplayHeldWrites
+}
+
+// Only output known not to change agent work may wait behind a ready cut.
+func ObservationCanWait(observation RelayObservation) bool {
+	switch observed := observation.(type) {
+	case RelayObservationSessionUpdate, RelayObservationNotice, RelayObservationWarning:
+		return true
+	case RelayObservationNativeAgent:
+		_, update := observed.Event.(NativeAgentEventUpdate)
+		return update
+	default:
+		return false
+	}
+}
+
+// SessionUpdateCanWait previews a held update without advancing the goal.
+// Probe the adapter's turn evidence only for an unchanged goal. The worker
+// applies the update afresh after replaying any earlier writes.
+func (s *RelaySnapshot) SessionUpdateCanWait(update *acpschema.SessionUpdate, opensTurn func(*acpschema.SessionUpdate) bool) (bool, error) {
+	goal := s.Goal
+	if _, err := goal.Apply(update); err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(goal, s.Goal) && !opensTurn(update), nil
+}
+
+// A cancellation suppresses its queued run even if the cancellation's
+// receipt is missing. Only accepted commands can themselves start.
+func (s *RelaySnapshot) selectShellStarts(event DispatchEventSelectShellStarts) []DispatchClaimable {
+	if event.CheckpointOnly || s.CheckpointBarrier != nil {
+		return nil
+	}
+	slots := event.MaximumRuns
+	if event.LiveBaseline || s.InPlaceMoveHold != nil {
+		slots = 0
+	}
+	cutoff := uint64(math.MaxUint64)
+	if _, ordinal, ok := s.NextQueuedCheckpoint(); ok {
+		cutoff = ordinal
+	}
+	cancelled := map[string]bool{}
+	for _, d := range s.Dispatches {
+		if cancel, ok := d.Command.(RelayCommandCancelUserShell); ok && d.State == RelayDispatchStateQueued {
+			cancelled[cancel.ShellCommandID] = true
+		}
+	}
+	ids := s.AcceptedCommandIDs(func(d RelayDispatchRecord) bool {
+		return d.State == RelayDispatchStateQueued && RelayCommandIsEffectfulUserShell(d.Command)
+	})
+	// Walk acceptance order once. Only runs consume slots or wait behind
+	// a queued checkpoint. A full pool must still admit a cancellation.
+	selected := make([]DispatchClaimable, 0, len(ids))
+	for _, id := range ids {
+		accepted := s.HandledCommands[id].AcceptedOrdinal
+		if _, run := s.Dispatches[id].Command.(RelayCommandRunUserShell); run {
+			if slots <= 0 || accepted >= cutoff || cancelled[id] {
+				continue
+			}
+			slots--
+		}
+		selected = append(selected, DispatchClaimable{CommandID: id, Ordinal: accepted})
+	}
+	return selected
+}
+
+// UnstartedShellInterruption handles a cancellation that found no process.
+// A registered shell, even one whose exit awaits folding, owns its result.
+func (s *RelaySnapshot) UnstartedShellInterruption(id string, notRunning bool) *DispatchEventInterrupt {
+	if _, active := s.ActiveUserShells[id]; !notRunning || !active {
+		return nil
+	}
+	words := l10n.Msg("shell command was cancelled before it started")
+	return &DispatchEventInterrupt{CommandID: id, Reason: OutcomeReasonRequestedCancellation, Message: words.English(), Words: &words}
+}
+
+func (s *RelaySnapshot) inFlightCommand(id string) (RelayCommand, error) {
+	dispatch, ok := s.Dispatches[id]
+	if !ok {
+		return nil, fmt.Errorf("unknown relay command %s", id)
+	}
+	if dispatch.State != RelayDispatchStateInFlight {
+		return nil, fmt.Errorf("relay command %s is not in flight", id)
+	}
+	return dispatch.Command, nil
+}
+
+func (s *RelaySnapshot) checkpointReady(id string) DispatchEffectOutcome {
+	command, err := s.inFlightCommand(id)
+	if err != nil {
+		return DispatchEffectOutcome{Err: err}
+	}
+	if s.CheckpointBarrier == nil || *s.CheckpointBarrier != id {
+		return DispatchEffectOutcome{Err: fmt.Errorf("checkpoint barrier %s is not active", id)}
+	}
+	if s.CheckpointReadyThrough != nil {
+		return DispatchEffectOutcome{Err: fmt.Errorf("checkpoint barrier %s is already ready", id)}
+	}
+	if _, checkpoint := command.(RelayCommandBeginCheckpoint); !checkpoint {
+		return DispatchEffectOutcome{Err: fmt.Errorf("command %s is not a checkpoint barrier", id)}
+	}
+	if s.LatestOrdinal == math.MaxUint64 {
+		return DispatchEffectOutcome{Err: errors.New("relay event ordinal exhausted")}
+	}
+	return DispatchEffectOutcome{Observation: RelayObservationCheckpointReady{CommandID: id, Through: s.LatestOrdinal + 1}}
+}
+
 // A restarted relay has no controller to complete a checkpoint barrier,
 // whether it was merely accepted, started, or already ready.
 func (snapshot *RelaySnapshot) OwnerlessCheckpointIDs() []string {
@@ -820,22 +1219,981 @@ func DispatchRecover(durable *DispatchSnapshot) (DispatchMachine, []DispatchEffe
 	return DispatchMachine{committed: durable}, []DispatchEffect{DispatchEffectRecoveryCommands{CommandIDs: ids}}
 }
 
-// SubmitResult is the verdict on a submitted command ID.
+// SubmitResult either ends admission or asks the worker for the next
+// observation. Only New enters the journal, with the effective command.
 //
 //sumtype:decl
 type SubmitResult interface {
 	isSubmitResult()
 }
 
-type SubmitResultNew struct{}
-
+type SubmitResultNew struct{ Command RelayCommand }
 type SubmitResultDuplicate struct{ Ordinal uint64 }
+type SubmitResultConflict struct{ Refusal RelayProtocolError }
+type SubmitResultRefused struct {
+	Refusal    RelayProtocolError
+	StaleQuota *RelayCursor
+}
+type SubmitResultInspect struct {
+	Command         RelayCommand
+	ParentPartition *bool
+}
+type SubmitResultFlush struct{ Command RelayCommand }
+type SubmitResultNeedsDigest struct {
+	Floor RelayCommandAdvanceRecoveryFloor
+}
+type SubmitResultNeedsActivity struct{ Command RelayCommand }
 
-type SubmitResultConflict struct{}
+func (SubmitResultNew) isSubmitResult()           {}
+func (SubmitResultDuplicate) isSubmitResult()     {}
+func (SubmitResultConflict) isSubmitResult()      {}
+func (SubmitResultRefused) isSubmitResult()       {}
+func (SubmitResultInspect) isSubmitResult()       {}
+func (SubmitResultFlush) isSubmitResult()         {}
+func (SubmitResultNeedsDigest) isSubmitResult()   {}
+func (SubmitResultNeedsActivity) isSubmitResult() {}
 
-func (SubmitResultNew) isSubmitResult()       {}
-func (SubmitResultDuplicate) isSubmitResult() {}
-func (SubmitResultConflict) isSubmitResult()  {}
+func relayBudgetExceeded(err error) bool {
+	var budget *RelayBudgetExceeded
+	return errors.As(err, &budget)
+}
+
+// CommandAcceptanceRefusal maps a full queue only during acceptance.
+// Preparation and settlement failures still reach the caller as errors.
+func CommandAcceptanceRefusal(err error) *RelayProtocolError {
+	if !relayBudgetExceeded(err) {
+		return nil
+	}
+	return new(NewRelayProtocolError(RelayErrorCodeInvalidState, "The session queue is full. Wait for queued prompts to run or remove queued input, then try again.", false, nil))
+}
+
+func invalidRequest(message string) SubmitResult {
+	return SubmitResultRefused{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidRequest, message, false, nil)}
+}
+
+func invalidState(message string) SubmitResult {
+	return SubmitResultRefused{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidState, message, false, nil)}
+}
+
+// QuiescedRejection applies to new commands and changes to a Move hold.
+func QuiescedRejection(quiesced bool) *RelayProtocolError {
+	if !quiesced {
+		return nil
+	}
+	return new(NewRelayProtocolError(RelayErrorCodeInvalidState, "relay session is quiescing", false, nil))
+}
+
+func (s *RelaySnapshot) submit(event DispatchEventSubmit) (SubmitResult, error) {
+	commandID, command := event.CommandID, event.Command
+	// Normalize context commands for identity without rejecting a retry: its
+	// original acceptance predates today's validation rules.
+	invalidContext := false
+	if prompt, ok := command.(RelayCommandPrompt); ok {
+		if maintenance, args, isContext := ContextCommandOf(prompt.Prompt); isContext {
+			invalidContext = len(prompt.Prompt) != 1 ||
+				(maintenance == ContextCommandClear && args != "") ||
+				(maintenance == ContextCommandCompact && args != "" && event.Codex)
+		}
+	}
+	submitted := command
+	if !invalidContext {
+		submitted = NormalizeRelayCommand(command)
+	}
+
+	if handled, ok := s.HandledCommands[commandID]; ok {
+		matches, err := handled.MatchesCommand(s.Dispatches[commandID].Command, submitted)
+		if err != nil {
+			return nil, err
+		}
+		if matches {
+			return SubmitResultDuplicate{Ordinal: handled.AcceptedOrdinal}, nil
+		}
+		return SubmitResultConflict{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidRequest, "command ID was already used for a different command", false, nil)}, nil
+	}
+	return s.newSubmission(event, submitted, invalidContext), nil
+}
+
+func (s *RelaySnapshot) newSubmission(event DispatchEventSubmit, submitted RelayCommand, invalidContext bool) SubmitResult {
+	commandID, command := event.CommandID, event.Command
+	if _, retired := command.(RelayCommandCancel); retired {
+		return invalidRequest("cancel is retired. Use the worker's published turn controls")
+	}
+	if delivery, ok := command.(RelayCommandDeliverMailboxEvent); ok {
+		key := delivery.Event.Key
+		_, delivered := s.DeliveredMailboxEventKeys[key]
+		known := delivered || slices.ContainsFunc(s.PendingMailboxEvents, func(pending MailboxEvent) bool {
+			return pending.Key == key
+		})
+		if lease := s.MailboxHookLease; lease != nil {
+			known = known || slices.ContainsFunc(lease.Events, func(leased MailboxEvent) bool {
+				return leased.Key == key
+			})
+		}
+		if known {
+			// A producer may retry after losing the ACK, or independently
+			// submit the same event under a fresh command ID. Pending events
+			// are always deduplicated; delivered keys cover the retry window.
+			return SubmitResultDuplicate{Ordinal: s.LatestOrdinal}
+		}
+	}
+	if refusal := QuiescedRejection(event.Quiesced); refusal != nil {
+		return SubmitResultRefused{Refusal: *refusal}
+	}
+	if err := EnsureSerializedBudget(command, RelayCommandByteBudget, "relay command"); err != nil {
+		return invalidRequest(err.Error())
+	}
+	if !ValidCommandID(commandID) {
+		return invalidRequest("invalid command ID")
+	}
+	// A wake is known by its ID wherever its type is gone: restored from a
+	// checkpoint or replayed, it is a plain prompt under its wake ID. So a
+	// wake needs that ID, and that ID names only a wake or such a prompt.
+	wakeID := CarriesMailboxWake(commandID)
+	var misnamed bool
+	switch command.(type) {
+	case RelayCommandMailboxWake:
+		misnamed = !wakeID
+	case RelayCommandPrompt:
+		misnamed = false
+	default:
+		misnamed = wakeID
+	}
+	if misnamed {
+		return invalidRequest("a mailbox-wake command ID names only a mailbox wake or the prompt it was saved as")
+	}
+	// The park question is known by its ID as well.
+	_, parkQuestion := command.(RelayCommandParkQuestion)
+	if parkQuestion != IsParkQuestion(commandID) {
+		return invalidRequest("a park-question command ID names only the park question")
+	}
+	if parkQuestion && event.ParkQuestionGranted != commandID {
+		return invalidState("this worker did not look at its processes")
+	}
+	if invalidContext {
+		return invalidRequest("This context command does not support these arguments or attachments")
+	}
+	command = submitted
+	if s.ClearContextInProgress() {
+		return invalidState("Context is being cleared; wait for the new conversation")
+	}
+	if install, ok := command.(RelayCommandInstallPromptContext); ok &&
+		(strings.TrimSpace(install.Text) == "" ||
+			s.ActivePrompt != nil ||
+			(s.PendingPromptContext != nil && s.PendingPromptContext.AttachedCommandID != nil)) {
+		return invalidRequest("cannot install empty prompt context or replace context attached to an active prompt")
+	}
+
+	inspect := SubmitResultInspect{Command: command}
+	if wake, ok := command.(RelayCommandMailboxWake); ok && event.Codex && len(wake.Events) > 0 {
+		inspect.ParentPartition = new(wake.Events[0].IsParentMessage())
+	}
+	return inspect
+}
+
+func (s *RelaySnapshot) inspectSubmission(facts *DispatchEventInspectSubmission) SubmitResult {
+	command := facts.Command
+	if _, clear := command.(RelayCommandClearContext); clear {
+		if !facts.ClearSupported {
+			return invalidState("This harness does not support /clear")
+		}
+		if s.NativeSessionID == nil ||
+			s.Execution != RelayExecutionStateIdle ||
+			s.unfinishedDispatch() ||
+			len(s.QueuedPrompts) > 0 ||
+			s.Goal.Running() ||
+			s.Goal.Active() ||
+			s.Goal.PendingResume != nil ||
+			s.Goal.Decision != nil ||
+			s.HarnessTurn != nil ||
+			len(s.ActiveUserShells) > 0 ||
+			facts.BackgroundWork ||
+			s.CheckpointBarrier != nil ||
+			s.CapacityRetry != nil {
+			return invalidState("/clear requires an idle session with no queued or background work; finish or cancel that work first")
+		}
+	}
+	if facts.AttachmentErr != nil {
+		return invalidRequest(facts.AttachmentErr.Error())
+	}
+	pendingCloseBarrier, closePending := s.PendingCloseBarrierID()
+	completesPendingClose := false
+	if complete, ok := command.(RelayCommandCompleteCheckpoint); ok && closePending {
+		completesPendingClose = complete.BarrierCommandID == pendingCloseBarrier
+	}
+	if closePending && !completesPendingClose {
+		return invalidState("relay session is sealed for close")
+	}
+	if s.SealedByClose() && !completesPendingClose {
+		return invalidState("relay session is closing")
+	}
+	if prompt, ok := command.(RelayCommandPrompt); ok && len(prompt.Prompt) == 0 {
+		return invalidRequest("prompt is empty")
+	}
+	if shell, ok := command.(RelayCommandRunUserShell); ok && strings.TrimSpace(shell.Command) == "" {
+		return invalidRequest("shell command is empty")
+	}
+	if cancel, ok := command.(RelayCommandCancelUserShell); ok {
+		if _, active := s.ActiveUserShells[cancel.ShellCommandID]; !active {
+			return invalidState("there is no active shell command with that ID")
+		}
+	}
+	if config, ok := command.(RelayCommandSetConfig); ok &&
+		(strings.TrimSpace(config.Key) == "" || strings.TrimSpace(config.Value) == "") {
+		return invalidRequest("configuration key and value are required")
+	}
+	if notice, ok := command.(RelayCommandRecordNotice); ok && strings.TrimSpace(notice.Text) == "" {
+		return invalidRequest("notice text is required")
+	}
+	if delivery, ok := command.(RelayCommandDeliverMailboxEvent); ok {
+		// Journal the effective wake decision once, after deduplication and
+		// before budget checks. Retrying the same mailbox key after idle
+		// cannot make it wake again.
+		if s.OperatorInterruptID != "" {
+			delivery.Event.Wake = false
+			command = delivery
+		}
+		event := delivery.Event
+		if strings.TrimSpace(event.Key) == "" ||
+			len(event.Key) > RelayMailboxKeyByteBudget ||
+			strings.TrimSpace(event.Source) == "" ||
+			!event.HasRenderableContent() {
+			return invalidRequest("mailbox event key, source, and content are required")
+		}
+		pending := slices.Clone(s.PendingMailboxEvents)
+		if lease := s.MailboxHookLease; lease != nil {
+			pending = append(pending, lease.Events...)
+		}
+		pending = append(pending, event)
+		if EnsureSerializedBudget(pending, RelayMailboxByteBudget, "pending mailbox events") != nil {
+			return invalidRequest("session mailbox is full; deliver pending events before adding another")
+		}
+	}
+	if wake, ok := command.(RelayCommandMailboxWake); ok {
+		if FirstWakingMailboxEvent(wake.Events) == nil ||
+			!mailboxEventsEqual(facts.WakePartition, wake.Events) {
+			return invalidState("mailbox wake must carry all pending events of its partition, including a waking event")
+		}
+	}
+	// A late cancellation must not advance the checkpoint cursor or leave a
+	// cancellation queued for a future turn after the barrier releases.
+	switch command.(type) {
+	case RelayCommandCancelTurn, RelayCommandGoalControl:
+		if s.CheckpointBarrier != nil {
+			return invalidState("the checkpoint barrier is already admitted")
+		}
+	default:
+	}
+	// Mail changes what the agent sees, so it cannot slide into a cut that is
+	// already being captured. The daemon's durable outbox owns the event and
+	// retries this same command after the barrier ends, or after a close
+	// resumes the session: the cut stays exactly what the barrier made, and
+	// the agent still receives the message once. This is the one serialized
+	// decision point for mailbox delivery and checkpoint cuts; a checkpoint's
+	// own project-memory notice is enqueued while its barrier is admitted and
+	// must be deferred by this refusal.
+	if _, mail := command.(RelayCommandDeliverMailboxEvent); mail && s.CheckpointHeldOrPending() {
+		return SubmitResultRefused{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidState,
+			"the checkpoint barrier is already admitted; deliver mailbox events after it", true, nil)}
+	}
+	refusal := s.ValidateNotificationCommand(command)
+	if refusal == nil {
+		refusal = s.validateTurnControl(command, facts)
+	}
+	if refusal != nil {
+		return invalidState(refusal.Error())
+	}
+	if remove, ok := command.(RelayCommandRemoveQueuedPrompt); ok {
+		// Protect normal wakes from user queue removal, while still allowing
+		// explicit discard of a legacy unconfirmed steering hold.
+		if !s.RemovableQueuedPrompt(remove.QueuedCommandID) {
+			return invalidRequest("cannot remove a mailbox wake")
+		}
+		if !slices.ContainsFunc(s.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
+			return queued.CommandID == remove.QueuedCommandID
+		}) {
+			return invalidRequest("unknown queued prompt")
+		}
+	}
+	var barrierCommandID *string
+	switch barrier := command.(type) {
+	case RelayCommandCompleteCheckpoint:
+		barrierCommandID = &barrier.BarrierCommandID
+	case RelayCommandReleaseCheckpoint:
+		barrierCommandID = &barrier.BarrierCommandID
+	default:
+	}
+	if barrierCommandID != nil &&
+		(s.CheckpointBarrier == nil || *s.CheckpointBarrier != *barrierCommandID ||
+			s.CheckpointReadyThrough == nil) {
+		return invalidState("checkpoint barrier is not active")
+	}
+	switch command.(type) {
+	case RelayCommandAdvanceRecoveryFloor, RelayCommandClose, RelayCommandSetQuotaRecovery,
+		RelayCommandResumeAfterQuota, RelayCommandSeedAssessmentContext:
+		return SubmitResultFlush{Command: command}
+	default:
+	}
+
+	return s.admitSubmission(facts.CommandID, command, facts.CheckpointOnly, facts.InsertAtFront)
+}
+
+func (s *RelaySnapshot) afterSubmissionFlush(event DispatchEventSubmissionFlushed) SubmitResult {
+	switch command := event.Command.(type) {
+	case RelayCommandAdvanceRecoveryFloor:
+		through := command.Through
+		if through.Ordinal > s.LatestOrdinal {
+			return invalidState(fmt.Sprintf("recovery floor %d is ahead of the relay frontier %d", through.Ordinal, s.LatestOrdinal))
+		}
+		if through.Ordinal < s.RecoveryFloorOrdinal {
+			return invalidState(fmt.Sprintf("recovery floor %d is behind the current floor %d", through.Ordinal, s.RecoveryFloorOrdinal))
+		}
+		if ValidateRelayDigest(through.Digest, "recovery floor digest") != nil {
+			return invalidState("recovery floor digest is malformed")
+		}
+		return SubmitResultNeedsDigest{Floor: command}
+	case RelayCommandClose:
+		if message, refused := s.CloseCutRefusal(command.BarrierCommandID, &command.Expected, event.WorkReserved, event.CutSpoiledFor); refused {
+			return invalidState(message)
+		}
+	default:
+	}
+	return s.admitSubmission(event.CommandID, event.Command, event.CheckpointOnly, false)
+}
+
+// Garbage collection can only advance through an event on this journal's chain.
+func checkFloorDigest(event DispatchEventSubmissionDigest) SubmitResult {
+	through := event.Floor.Through
+	if !event.Found {
+		return invalidState(fmt.Sprintf("relay digest is unavailable at event %d", through.Ordinal))
+	}
+	if through.Digest != event.Digest {
+		return invalidState(fmt.Sprintf("recovery floor digest does not match the relay event chain at event %d", through.Ordinal))
+	}
+	return SubmitResultNew{Command: event.Floor}
+}
+
+func (s *RelaySnapshot) admitSubmission(commandID string, command RelayCommand, checkpointOnly, insertAtFront bool) SubmitResult {
+	if checkpointOnly && !RelayCommandIsRelayLocal(command) {
+		switch command.(type) {
+		case RelayCommandBeginCheckpoint, RelayCommandClose:
+		default:
+			return invalidState("session is being preserved for Move; resume it to run commands")
+		}
+	}
+
+	if _, prompt := command.(RelayCommandPrompt); s.ManagedSubagent && prompt {
+		producer := GeneratedPromptQuotaRetry
+		ordinal, ordinalRetry := producer.RetryOrdinal(commandID)
+		activeMoveRetry := insertAtFront && s.InPlaceMoveHold != nil &&
+			producer.CommandID(s.InPlaceMoveHold.OperationID) == commandID
+		continuation := &s.Continuation
+		assessment := s.Assessment
+		ordinalInvalid := ordinalRetry &&
+			!(assessment != nil && assessment.CompletedOrdinal == ordinal &&
+				!s.turnHandedBack(assessment.TurnID) &&
+				continuation.UserCommandID != nil &&
+				s.quotaRecoveryAdmissibleWithQueue(*continuation.UserCommandID, assessment.TurnID,
+					insertAtFront && s.InPlaceMoveHold != nil))
+		moveHandedBack := activeMoveRetry &&
+			((assessment != nil && s.turnHandedBack(assessment.TurnID)) ||
+				(continuation.CompletedCommandID != nil && s.turnHandedBack(*continuation.CompletedCommandID)))
+		if ordinalInvalid || moveHandedBack {
+			return invalidRequest("the child quota continuation no longer matches its completed turn")
+		}
+	}
+	if schedule, ok := command.(RelayCommandSetQuotaRecovery); ok {
+		valid := schedule.Expected.Ordinal == s.LatestOrdinal &&
+			schedule.Expected.Digest == s.LatestDigest
+		if recovery := schedule.Recovery; valid && recovery != nil {
+			deadlines := false
+			switch {
+			case recovery.ResetAtMs != nil && recovery.RetryAtMs != nil:
+				reset := *recovery.ResetAtMs
+				deadlines = reset <= math.MaxInt64-60_000 && reset+60_000 == *recovery.RetryAtMs
+			case recovery.ResetAtMs == nil && recovery.RetryAtMs == nil:
+				deadlines = true
+			}
+			valid = s.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID) &&
+				(recovery.RetryAtMs == nil || !s.turnHandedBack(recovery.CompletedCommandID)) &&
+				recovery.Armed() &&
+				len(recovery.Notice) <= 4096 &&
+				recovery.ProfileID != "" &&
+				deadlines
+		}
+		if !valid {
+			return SubmitResultRefused{
+				Refusal:    NewRelayProtocolError(RelayErrorCodeInvalidState, "quota recovery evidence is stale", false, nil),
+				StaleQuota: &schedule.Expected,
+			}
+		}
+	}
+	if _, ok := command.(RelayCommandGoalControl); ok && IsQuotaGoalResume(commandID) {
+		return SubmitResultNeedsActivity{Command: command}
+	}
+	if resume, ok := command.(RelayCommandResumeAfterQuota); ok {
+		recovery := s.quotaRecoveryForResume()
+		if resume.Expected.Ordinal != s.LatestOrdinal || resume.Expected.Digest != s.LatestDigest ||
+			recovery == nil || recovery.CompletedCommandID != resume.CompletedCommandID {
+			return invalidState("quota recovery is not scheduled or its evidence changed")
+		}
+		return SubmitResultNeedsActivity{Command: command}
+	}
+	var completedCommandID string
+	var completedOrdinal uint64
+	handback := false
+	switch reminder := command.(type) {
+	case RelayCommandHandbackReminder:
+		completedCommandID, completedOrdinal, handback = reminder.CompletedCommandID, reminder.CompletedOrdinal, true
+	case RelayCommandHoldFollowUp:
+		completedCommandID, completedOrdinal, handback = reminder.CompletedCommandID, reminder.CompletedOrdinal, true
+	default:
+	}
+	if handback {
+		turn := s.TurnCompletion
+		current := turn != nil && turn.CommandID == completedCommandID && turn.CompletedOrdinal == completedOrdinal
+		latestPrompt := s.LatestPromptAcceptedOrdinal
+		lastHarnessTurn := s.LastHarnessTurnStartedOrdinal
+		nativeOpened := s.NativeSessionOpenedOrdinal
+		if !current ||
+			(latestPrompt != nil && *latestPrompt >= completedOrdinal) ||
+			(lastHarnessTurn != nil && *lastHarnessTurn > completedOrdinal) ||
+			(nativeOpened != nil && *nativeOpened > completedOrdinal) ||
+			s.ActivePrompt != nil ||
+			len(s.QueuedPrompts) > 0 {
+			return invalidState("handback reminder or hold follow-up completion is stale or the worker has accepted newer input")
+		}
+		return SubmitResultNeedsActivity{Command: command}
+	}
+	// Legacy: automatic continuation was removed (#1532). Journals still
+	// replay the command, but a live one is never accepted.
+	if _, legacy := command.(RelayCommandContinueAuthorizedWork); legacy {
+		return invalidState("automatic continuation is no longer supported")
+	}
+	if seed, ok := command.(RelayCommandSeedAssessmentContext); ok {
+		evidence := seed.Context.Evidence()
+		if seed.Expected.Ordinal != s.LatestOrdinal ||
+			seed.Expected.Digest != s.LatestDigest ||
+			evidence.Validate() != nil {
+			return invalidState("assessment context frontier changed or evidence is invalid")
+		}
+	}
+	return SubmitResultNew{Command: command}
+}
+
+func (s *RelaySnapshot) checkSubmissionActivity(command RelayCommand, facts *ActivityFacts) DispatchEffectReply {
+	switch control := command.(type) {
+	case RelayCommandGoalControl:
+		recovery := s.quotaRecoveryForResume()
+		valid := control.Action == GoalControlActionResume &&
+			s.Goal.ResumableAfterQuota() &&
+			CanSubmit(facts) &&
+			recovery != nil &&
+			s.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID)
+		if !valid {
+			return DispatchEffectReply{Result: invalidState("quota goal resume has no scheduled recovery or its goal changed")}
+		}
+	case RelayCommandResumeAfterQuota:
+		recovery := s.Continuation.QuotaRecovery
+		if recovery == nil || !CanSubmit(facts) || !s.quotaRecoveryAdmissible(recovery.UserCommandID, control.CompletedCommandID) {
+			return DispatchEffectReply{Result: invalidState("quota recovery is not scheduled or its evidence changed")}
+		}
+	case RelayCommandHandbackReminder, RelayCommandHoldFollowUp:
+		// The completion is still current. A processes-exited wake also
+		// waits while the harness may be about to start a turn of its own:
+		// admitting it now would either be deferred behind that turn or, once
+		// the turn exists, make this completion permanently stale. Together
+		// with the ordinary availability blockers this is retryable, so the
+		// daemon keeps the hold and retries the same id.
+		followUp, isFollowUp := command.(RelayCommandHoldFollowUp)
+		imminentTurn := isFollowUp && followUp.Kind == HoldFollowUpKindProcessesExited &&
+			facts.TurnImminent
+		if _, closing := s.PendingCloseBarrierID(); imminentTurn || !CanSubmit(facts) || closing {
+			return DispatchEffectReply{Result: SubmitResultRefused{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidState, "the worker cannot take a prompt right now", true, nil)}}
+		}
+	default:
+		return DispatchEffectReply{Err: fmt.Errorf("unexpected command awaiting submission activity %T", command)}
+	}
+	return DispatchEffectReply{Result: SubmitResultNew{Command: command}}
+}
+
+// Prompt and goal resumes require a scheduled recovery for a turn that
+// has not handed back. The daemon decides when the deadline has passed.
+func (s *RelaySnapshot) quotaRecoveryForResume() *QuotaRecovery {
+	r := s.Continuation.QuotaRecovery
+	if !r.Armed() || r.RetryAtMs == nil || s.turnHandedBack(r.CompletedCommandID) {
+		return nil
+	}
+	return r
+}
+
+func (s *RelaySnapshot) turnHandedBack(completed string) bool {
+	return slices.ContainsFunc(s.RecordedHandbacks, func(handback SubagentHandback) bool {
+		return handback.Answers(completed)
+	})
+}
+
+// quotaRecoveryAdmissible is whether a quota recovery for this completion
+// may be recorded. A turn, background work, a goal or plan mode does not
+// prevent that, since none gets past the limit; resuming also needs
+// CanSubmit.
+func (s *RelaySnapshot) quotaRecoveryAdmissible(user, completed string) bool {
+	return s.quotaRecoveryAdmissibleWithQueue(user, completed, false)
+}
+
+func (s *RelaySnapshot) quotaRecoveryAdmissibleWithQueue(user, completed string, allowQueued bool) bool {
+	c := &s.Continuation
+	assessment := s.Assessment
+	_, closing := s.PendingCloseBarrierID()
+	return !c.QuotaSuppressed &&
+		(assessment == nil ||
+			(assessment.Current() && assessment.Action != nil && *assessment.Action == AssessmentActionRecoverQuota)) &&
+		len(s.AssessmentQuestions) == 0 &&
+		!s.Goal.BudgetLimited() &&
+		c.UserCommandID != nil && *c.UserCommandID == user &&
+		c.CompletedCommandID != nil && *c.CompletedCommandID == completed &&
+		(allowQueued || len(s.QueuedPrompts) == 0) &&
+		!closing
+}
+
+// CanClaimMailboxSteer runs before expiry, which may itself need a write.
+// A refused attempt must leave even an expired lease alone.
+func (s *RelaySnapshot) CanClaimMailboxSteer(check MailboxSteerPreflight) bool {
+	if check.CheckpointOnly || !check.AcpConfigured || s.InPlaceMoveHold != nil || s.CheckpointHeldOrPending() {
+		return false
+	}
+	_, closing := s.PendingCloseBarrierID()
+	return !closing && !check.SteerLeased && s.mailboxSteerTarget(check.BlockedPromptID)
+}
+
+func (s *RelaySnapshot) mailboxSteerTarget(blocked string) bool {
+	return s.ActivePrompt != nil && s.ActivePrompt.CommandID != blocked
+}
+
+// WholeMailboxSteerAllowed also guards wake reservation in the hook drain.
+// A queued prompt takes precedence over a whole-batch steer.
+func (s *RelaySnapshot) WholeMailboxSteerAllowed(blocked string) bool {
+	return s.InPlaceMoveHold == nil && len(s.QueuedPrompts) == 0 && s.mailboxSteerTarget(blocked)
+}
+
+func (s *RelaySnapshot) selectMailboxSteer(event DispatchEventSelectMailboxSteer) DispatchEffectMailboxSteer {
+	if s.ActivePrompt == nil {
+		return DispatchEffectMailboxSteer{}
+	}
+	var events []MailboxEvent
+	switch {
+	case event.WholeBatch && s.MailboxHookLease == nil && event.Leases.Hook == nil:
+		events = s.PendingMailboxPartition(event.Leases, nil)
+	case event.Codex:
+		// User input may pass queued work. Parent messages can steer only
+		// at a tool boundary with an empty queue. Peer mail never steers.
+		events = s.pendingMailboxEventsWhere(event.Leases, func(e *MailboxEvent) bool {
+			return e.IsFromUser() || (e.IsParentMessage() && event.CodexParent && len(s.QueuedPrompts) == 0)
+		})
+	}
+	if FirstWakingMailboxEvent(events) != nil {
+		return DispatchEffectMailboxSteer{ActivePromptID: s.ActivePrompt.CommandID, Events: events}
+	}
+	return DispatchEffectMailboxSteer{}
+}
+
+// MailboxSteerRelease treats an empty request ID as a wildcard. Only the
+// original turn suppresses a retry, even when a later turn is active.
+func (s *RelaySnapshot) MailboxSteerRelease(requestID, leaseID, promptID string) (release, block bool) {
+	if requestID != "" && requestID != leaseID {
+		return false, false
+	}
+	return true, s.ActivePrompt != nil && s.ActivePrompt.CommandID == promptID
+}
+
+// Only the first eligible claim within the limit can capture new mail.
+// A replay with existing context must not pass the batch to another prompt.
+func (s *RelaySnapshot) claimPromptMail(claims []DispatchClaimable, event DispatchEventSelectClaims) *RelayObservationMailboxEventsDelivered {
+	for _, candidate := range claims {
+		id := candidate.CommandID
+		dispatch, ok := s.Dispatches[id]
+		if !ok || !RelayCommandAcceptsPromptContext(dispatch.Command) || (event.Codex && CarriesMailboxWake(id)) {
+			continue
+		}
+		if _, owned := s.MailboxPromptContexts[id]; owned {
+			return nil
+		}
+		var partition *bool
+		if event.Codex {
+			partition = ptrTo(false)
+		}
+		events := s.PendingMailboxPartition(event.Leases, partition)
+		if len(events) == 0 {
+			return nil
+		}
+		return &RelayObservationMailboxEventsDelivered{
+			EventKeys: MailboxEventKeys(events), Events: events,
+			Path: MailboxDeliveryPathPrompt, PromptCommandID: &id,
+		}
+	}
+	return nil
+}
+
+// PrepareClaim reads the published snapshot after any prompt mail delivery.
+func (s *RelaySnapshot) PrepareClaim(candidate DispatchClaimable, steeringUsesAcp bool) ClaimedRelayCommand {
+	id := candidate.CommandID
+	dispatch, ok := s.Dispatches[id]
+	if !ok {
+		panic("claimable command disappeared")
+	}
+	claim := ClaimedRelayCommand{
+		CommandID: id, AcceptedOrdinal: candidate.Ordinal, Command: dispatch.Command,
+		QuotaInterruptedInput: slices.Clone(s.QuotaPromptContexts[id]),
+	}
+	if _, steer := dispatch.Command.(RelayCommandSteer); steer && steeringUsesAcp && len(s.QueuedPrompts) > 0 {
+		head := s.QueuedPrompts[0].CommandID
+		if target, ok := s.Dispatches[head]; ok && !CarriesMailboxWake(head) {
+			if prompt, ok := RelayCommandPromptBlocks(target.Command); ok {
+				claim.SteeringPrompt = &ClaimedSteeringPrompt{QueuedCommandID: head, Prompt: slices.Clone(prompt)}
+			}
+		}
+	}
+	if RelayCommandAcceptsPromptContext(dispatch.Command) {
+		var contexts []string
+		if context, ok := s.MailboxPromptContexts[id]; ok {
+			contexts = append(contexts, context)
+		}
+		if context, ok := s.FrozenPromptContexts[id]; ok {
+			contexts = append(contexts, context)
+		}
+		if len(contexts) > 0 {
+			claim.HiddenPromptContext = ptrTo(strings.Join(contexts, "\n\n"))
+		}
+	}
+	return claim
+}
+
+func (s *RelaySnapshot) boundaryTurnEnded(event DispatchEventBoundaryTurnEnded) DispatchEffectBoundarySteer {
+	op := s.Steering
+	if event.UsesACP || op == nil || op.ActivePromptID != event.ActivePromptID || !op.IsSettling() {
+		return DispatchEffectBoundarySteer{}
+	}
+	dispatch, ok := s.Dispatches[op.CommandID]
+	if !ok {
+		return DispatchEffectBoundarySteer{Err: errors.New("boundary steer command disappeared before its turn ended")}
+	}
+	target := op.hookSteering()
+	if !target.matchesCommand(dispatch.Command) {
+		return DispatchEffectBoundarySteer{Err: errors.New("boundary steer command changed before its turn ended")}
+	}
+	lease := event.Lease
+	return DispatchEffectBoundarySteer{
+		Steering:    &target,
+		ReturnLease: lease != nil && lease.Steering != nil && *lease.Steering == target,
+	}
+}
+
+// BoundarySteerCompletion reads the state after any lease return. A failed
+// completion can retry from the durable start without starting twice.
+func (s *RelaySnapshot) BoundarySteerCompletion(target MailboxHookSteering) (RelayObservationCommandCompleted, bool, error) {
+	state := s.Dispatches[target.CommandID].State
+	if state != RelayDispatchStateQueued && state != RelayDispatchStatePending {
+		return RelayObservationCommandCompleted{}, false, errors.New("boundary steer command is not pending at its turn end")
+	}
+	return RelayObservationCommandCompleted{
+		Command:   ptrTo(RelayCommandKindSteer),
+		CommandID: target.CommandID,
+		Outcome:   RelayCommandOutcomeSteeringReturned{QueuedCommandID: target.QueuedPromptID},
+	}, state == RelayDispatchStateQueued, nil
+}
+
+func (s *RelaySnapshot) ackMailboxSteer(event DispatchEventAckMailboxSteer) DispatchEffectMailboxAck {
+	if event.HeldID == nil || *event.HeldID != event.LeaseID {
+		return DispatchEffectMailboxAck{}
+	}
+	if s.ActivePrompt == nil || s.ActivePrompt.CommandID != event.ActivePromptID {
+		return DispatchEffectMailboxAck{ReleaseStale: true}
+	}
+	return DispatchEffectMailboxAck{Delivery: &RelayObservationMailboxEventsDelivered{
+		EventKeys: MailboxEventKeys(event.Events), Events: slices.Clone(event.Events),
+		Path: MailboxDeliveryPathSteering, PromptCommandID: &event.ActivePromptID,
+	}}
+}
+
+func ackMailboxHook(event DispatchEventAckMailboxHook) DispatchEffectMailboxAck {
+	if event.Quiesced {
+		return DispatchEffectMailboxAck{Err: errors.New("relay session is quiescing")}
+	}
+	lease := event.Local
+	if lease == nil || lease.LeaseID != event.LeaseID {
+		return DispatchEffectMailboxAck{}
+	}
+	// A local hook claims from pending. Supplying a LeaseID would instead
+	// require a durable lease when replaying this delivery.
+	delivery := &RelayObservationMailboxEventsDelivered{
+		EventKeys: MailboxEventKeys(lease.Events), Events: slices.Clone(lease.Events),
+		Path: MailboxDeliveryPathToolHook, HookEvent: ptrTo(lease.HookEvent),
+	}
+	ack := DispatchEffectMailboxAck{Delivery: delivery}
+	if lease.Steering != nil {
+		delivery.Steering = ptrTo(*lease.Steering)
+		ack.CommandID = ptrTo(lease.Steering.CommandID)
+	}
+	return ack
+}
+
+// JournalCommandID assigns unkeyed events to the park question even while
+// its harness turn is settling. Notices belong only to their own command.
+// Inspect the recorded observation, since clamping can replace it.
+func (s *RelaySnapshot) JournalCommandID(commandID *string, recorded RelayObservation) *string {
+	if commandID != nil {
+		return ptrTo(*commandID)
+	}
+	if _, notice := recorded.(RelayObservationNotice); !notice {
+		if question := s.ParkQuestionTurn(); question != "" {
+			return &question
+		}
+	}
+	return nil
+}
+
+// JournalCompletion uses the explicit command, before turn attribution.
+// Mark a park prompt quiet only while the question has done no work.
+func (s *RelaySnapshot) JournalCompletion(commandID *string, completed RelayObservationCommandCompleted) RelayObservationCommandCompleted {
+	if prompt, ok := completed.Outcome.(RelayCommandOutcomePrompt); ok && commandID != nil &&
+		IsParkQuestion(*commandID) && s.QuietParkQuestion() {
+		prompt.Quiet = true
+		completed.Outcome = prompt
+	}
+	return completed
+}
+
+// JournalSessionUpdate uses the same turn for the quiet decision, work
+// marker and reply. A quiet answer must never open or extend a reply.
+func (s *RelaySnapshot) JournalSessionUpdate(value RelayObservationSessionUpdate, ordinal uint64, rated bool, calls ParkToolCalls) (RelayObservationSessionUpdate, ParkToolCalls) {
+	if s.QuietParkQuestion() {
+		active := s.ActivePrompt
+		var work bool
+		calls, work = calls.observe(active.CommandID, &value.Update)
+		if work {
+			value.ParkWork = &ParkWork{
+				CommandID:       active.CommandID,
+				AcceptedOrdinal: s.HandledCommands[active.CommandID].AcceptedOrdinal,
+				StartedAtMs:     active.StartedAtMs,
+			}
+		} else {
+			value.Quiet = true
+		}
+	}
+	s.RecordReplyItem(&value, ordinal, rated)
+	return value, calls
+}
+
+// A journal acknowledgement may consume only its own reservation.
+type MailboxLeaseAck uint8
+
+const (
+	MailboxAckNone MailboxLeaseAck = iota
+	MailboxAckHook
+	MailboxAckSteer
+)
+
+// FinishedKeysToPin checks every consumed key against the live leases,
+// even when the journal event follows an earlier staged observation.
+// Only finish reports need a new pin, in delivery order.
+func (local LocalMailboxLeases) FinishedKeysToPin(observation RelayObservation, ack MailboxLeaseAck) ([]string, error) {
+	var keys []string
+	var steering bool
+	switch value := observation.(type) {
+	case RelayObservationMailboxEventsDelivered:
+		keys = value.EventKeys
+		steering = value.Steering != nil
+	case RelayObservationCommandQueued:
+		if wake, ok := value.Command.(RelayCommandMailboxWake); ok {
+			keys = MailboxEventKeys(wake.Events)
+		}
+	default:
+		return nil, nil
+	}
+	if len(local.Steer) > 0 || local.Hook != nil {
+		consumed := make(map[string]bool, len(keys))
+		for _, key := range keys {
+			consumed[key] = true
+		}
+		conflicts := func(event MailboxEvent) bool { return consumed[event.Key] }
+		if ack != MailboxAckSteer && slices.ContainsFunc(local.Steer, conflicts) {
+			return nil, errors.New("mailbox events are leased to ACP steering")
+		}
+		if hook := local.Hook; ack != MailboxAckHook && hook != nil {
+			if slices.ContainsFunc(hook.Events, conflicts) {
+				return nil, errors.New("mailbox events are leased to a tool hook")
+			}
+			if hook.Steering != nil && steering {
+				return nil, errors.New("steering is leased to a tool hook")
+			}
+		}
+	}
+	var finished []string
+	for _, key := range keys {
+		if IsSubagentFinishedKey(key) {
+			finished = append(finished, key)
+		}
+	}
+	return finished, nil
+}
+
+// Keep the cut fixed. The daemon can offer the same pins on its next sweep.
+func (s *RelaySnapshot) FinishedKeysToRetire(pins []FinishedKeyPin, endedFor, spoiledFor *string) []string {
+	if s.WorkerWritesHeld(endedFor) || s.HasLiveCheckpointCut(spoiledFor) || s.SealedByClose() {
+		return nil
+	}
+	return s.MatchingFinishedKeyPins(pins)
+}
+
+func (s *RelaySnapshot) MailboxHookLeaseReturn(reason MailboxHookLeaseReturnReason) *RelayObservationMailboxHookLeaseReturned {
+	if s.MailboxHookLease == nil {
+		return nil
+	}
+	return &RelayObservationMailboxHookLeaseReturned{LeaseID: s.MailboxHookLease.LeaseID, Reason: reason}
+}
+
+func (s *RelaySnapshot) validSteer(validation SteerValidation) bool {
+	var current RelayCommand
+	switch validation.Command.(type) {
+	case RelayCommandSteer:
+		current = QueuedTurnTarget(s, true)
+	case RelayCommandApplyQueuedFor:
+		current = QueuedTurnTarget(s, false)
+	default:
+		current = validation.Interrupt
+	}
+	return current != nil && RelayCommandsEqual(current, validation.Command) &&
+		((validation.Primary != nil && RelayCommandsEqual(validation.Primary, validation.Command)) ||
+			(validation.Interrupt != nil && RelayCommandsEqual(validation.Interrupt, validation.Command)))
+}
+
+func (s *RelaySnapshot) resolveSteerRefusal(id string) string {
+	steering := s.Steering
+	if steering == nil || steering.CommandID != id {
+		return PublicRefusalSteeringChanged
+	}
+	if _, held := steering.UncertainHeldPrompt(); !held || s.ActivePrompt != nil {
+		return PublicRefusalWaitOriginalTurn
+	}
+	return ""
+}
+
+func (s *RelaySnapshot) validateTurnControl(command RelayCommand, facts *DispatchEventInspectSubmission) error {
+	holdsQueue := s.Steering != nil && s.Steering.HoldsQueue()
+	switch command := command.(type) {
+	case RelayCommandDismissQuestion:
+		request := s.OpenRequest()
+		if request == nil || request.Question != command.Question ||
+			s.ActivePrompt != nil ||
+			s.HarnessTurn != nil ||
+			len(s.QueuedPrompts) > 0 ||
+			len(s.AssessmentQuestions) > 0 {
+			return errors.New(PublicRefusalQuestionInactive)
+		}
+	case RelayCommandBeginCheckpoint:
+		if refusal := s.CheckpointSteeringRefusal(command); refusal != "" {
+			return errors.New(refusal)
+		}
+	case RelayCommandCancelTurnTarget:
+		current := facts.InterruptTarget
+		active, currentActive := current.(TurnInterruptTargetActivePrompt)
+		promoted := false
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetQueuedRestart:
+			promoted = currentActive && target.CommandID == active.CommandID && IsRestartContinuation(target.CommandID)
+		case TurnInterruptTargetCapacityRetry:
+			promoted = currentActive && target.CommandID == active.CommandID && IsCapacityRetryCommand(target.CommandID)
+		default:
+		}
+		heldClaudeTurn := currentActive && facts.HeldClaudeTurn
+		if heldClaudeTurn || (!reflect.DeepEqual(current, command.Target) && !promoted) {
+			return errors.New(PublicRefusalTurnChanged)
+		}
+	case RelayCommandCancelTurnFor:
+		active, ok := facts.InterruptTarget.(TurnInterruptTargetActivePrompt)
+		if facts.HeldClaudeTurn || !ok || active.CommandID != command.ActivePromptID {
+			return errors.New(PublicRefusalTurnChanged)
+		}
+	case RelayCommandSteer, RelayCommandApplyQueuedFor:
+		controls := facts.Controls
+		validation := SteerValidation{Command: command, Interrupt: controls.Interrupt}
+		if controls.Primary != nil {
+			validation.Primary = controls.Primary.Command
+		}
+		if !s.validSteer(validation) {
+			return errors.New(PublicRefusalTurnChanged)
+		}
+	case RelayCommandCancelTurn:
+		if s.TurnCancellationPending() {
+			return errors.New(PublicRefusalCancelPending)
+		}
+	case RelayCommandResolveSteering:
+		if refusal := s.resolveSteerRefusal(command.SteeringID); refusal != "" {
+			return errors.New(refusal)
+		}
+	case RelayCommandRemoveQueuedPrompt:
+		if holdsQueue && s.Steering.QueuedPromptID == command.QueuedCommandID && s.ActivePrompt != nil {
+			return errors.New(PublicRefusalWaitRemovePrompt)
+		}
+	case RelayCommandClearQueuedPrompts:
+		if holdsQueue && s.ActivePrompt != nil {
+			return errors.New(PublicRefusalWaitClearQueue)
+		}
+	default:
+	}
+	return nil
+}
+
+// unfinishedDispatch is whether any dispatch is still waiting or running.
+// Terminal records stay in the ledger until the daemon acknowledges their
+// events, so they are history, not work.
+func (s *RelaySnapshot) unfinishedDispatch() bool {
+	for _, dispatch := range s.Dispatches {
+		switch dispatch.State {
+		case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+// CloseCutRefusal is why a Close at this cut must be refused, or false when
+// the cut is still the one the barrier made. The only place Close acceptance
+// reads the cut: the barrier, its ready cursor, the journal frontier, and
+// whether work started after it.
+func (s *RelaySnapshot) CloseCutRefusal(barrierCommandID string, expected *RelayCursor, reserved bool, spoiled *string) (string, bool) {
+	if !s.AtCheckpointCut(barrierCommandID, expected) {
+		return "close does not match the current checkpoint cut", true
+	}
+	if reserved {
+		return "in-flight session work started after the checkpoint cut", true
+	}
+	if spoiled != nil && *spoiled == barrierCommandID {
+		return "background work started after the checkpoint cut or checkpoint state changed", true
+	}
+	return "", false
+}
+
+func (s *RelaySnapshot) SealedByClose() bool {
+	return s.Execution == RelayExecutionStateClosing || s.Execution == RelayExecutionStateClosed
+}
+
+// HasLiveCheckpointCut checks the ready cut against the current frontier.
+func (s *RelaySnapshot) HasLiveCheckpointCut(spoiledFor *string) bool {
+	return s.CheckpointBarrier != nil &&
+		(spoiledFor == nil || *spoiledFor != *s.CheckpointBarrier) &&
+		s.AtCheckpointCut(*s.CheckpointBarrier, &RelayCursor{Ordinal: s.LatestOrdinal, Digest: s.LatestDigest})
+}
+
+// AtCheckpointCut is whether expected is still the ready cut of the barrier
+// barrierCommandID, with nothing journaled after it.
+func (s *RelaySnapshot) AtCheckpointCut(barrierCommandID string, expected *RelayCursor) bool {
+	return s.CheckpointBarrier != nil && *s.CheckpointBarrier == barrierCommandID &&
+		s.CheckpointReadyThrough != nil && s.CheckpointReadyDigest != nil &&
+		*s.CheckpointReadyThrough == expected.Ordinal && *s.CheckpointReadyDigest == expected.Digest &&
+		s.LatestOrdinal == expected.Ordinal &&
+		s.LatestDigest == expected.Digest
+}
 
 // InterruptDecision is what to do about an interrupted command.
 //
@@ -852,6 +2210,17 @@ type InterruptDecisionRecord struct{ Observation RelayObservation }
 
 func (InterruptDecisionAlreadyTerminal) isInterruptDecision() {}
 func (InterruptDecisionRecord) isInterruptDecision()          {}
+
+// SmallerInterruption uses the snapshot after a failed append. If settlement
+// failed after publication, the original dispatch is already gone. Only a
+// rejected continuation can shrink by releasing the original prompt payload.
+func (s *RelaySnapshot) SmallerInterruption(recorded RelayObservationCommandInterrupted, err error) *RelayObservationCommandInterrupted {
+	if _, dispatched := s.Dispatches[recorded.CommandID]; !dispatched || recorded.ContinuationID == nil || !relayBudgetExceeded(err) {
+		return nil
+	}
+	recorded.ContinuationID = nil
+	return &recorded
+}
 
 // debugAssert is Rust's debug_assert!: a programming error, checked where
 // Rust's debug builds check it (tests).
@@ -1053,33 +2422,12 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		}}}
 	case DispatchEventPromoteQueued:
 		return promoteQueued(machine.snapshot(), event)
+	case DispatchEventResumePromotion:
+		return machine.snapshot().resumePromotion(event)
 	case DispatchEventValidateSteer:
-		validation := event.Validation
-		var current RelayCommand
-		switch validation.Command.(type) {
-		case RelayCommandSteer:
-			current = QueuedTurnTarget(machine.snapshot(), true)
-		case RelayCommandApplyQueuedFor:
-			current = QueuedTurnTarget(machine.snapshot(), false)
-		default:
-			current = validation.Interrupt
-		}
-		valid := current != nil && RelayCommandsEqual(current, validation.Command) &&
-			((validation.Primary != nil && RelayCommandsEqual(validation.Primary, validation.Command)) ||
-				(validation.Interrupt != nil && RelayCommandsEqual(validation.Interrupt, validation.Command)))
-		return []DispatchEffect{DispatchEffectSteerValid{Valid: valid}}
+		return []DispatchEffect{DispatchEffectSteerValid{Valid: machine.snapshot().validSteer(event.Validation)}}
 	case DispatchEventResolveSteer:
-		snapshot := machine.snapshot()
-		var refusal string
-		switch steering := snapshot.Steering; {
-		case steering == nil || steering.CommandID != event.SteeringID:
-			refusal = PublicRefusalSteeringChanged
-		default:
-			if _, held := steering.UncertainHeldPrompt(); !held || snapshot.ActivePrompt != nil {
-				refusal = PublicRefusalWaitOriginalTurn
-			}
-		}
-		return []DispatchEffect{DispatchEffectSteerResolution{Refusal: refusal}}
+		return []DispatchEffect{DispatchEffectSteerResolution{Refusal: machine.snapshot().resolveSteerRefusal(event.SteeringID)}}
 	case DispatchEventAutomaticSteer:
 		snapshot := machine.snapshot()
 		context := event.Context
@@ -1119,23 +2467,37 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		snapshot := machine.snapshot()
 		return []DispatchEffect{DispatchEffectFinalizeSteering{Resolve: steeringEventNeedsFinalization(
 			snapshot.Steering, QueuedRelayPromptIDs(snapshot.QueuedPrompts))}}
+	case DispatchEventBoundaryTurnEnded:
+		return []DispatchEffect{machine.snapshot().boundaryTurnEnded(event)}
+	case DispatchEventAckMailboxSteer:
+		return []DispatchEffect{machine.snapshot().ackMailboxSteer(event)}
+	case DispatchEventAckMailboxHook:
+		return []DispatchEffect{ackMailboxHook(event)}
+	case DispatchEventLocalLifecycle:
+		return []DispatchEffect{machine.snapshot().localLifecycle(event.CommandID)}
+	case DispatchEventSelectShellStarts:
+		return []DispatchEffect{DispatchEffectClaimable{Claims: machine.snapshot().selectShellStarts(event)}}
+	case DispatchEventCheckpointReady:
+		return []DispatchEffect{machine.snapshot().checkpointReady(event.CommandID)}
+	case DispatchEventControllerDisconnected:
+		if event.Quiesced || !machine.snapshot().Dispatches[event.CommandID].liveCheckpoint() {
+			return []DispatchEffect{DispatchEffectOutcome{}}
+		}
+		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandInterrupted{
+			Reason:    ptrTo(OutcomeReasonControllerDisconnected),
+			CommandID: event.CommandID,
+			Command:   RelayCommandKindBeginCheckpoint,
+			Message:   "checkpoint barrier cancelled because its controller disconnected",
+		}}}
 	case DispatchEventValidateCompletion:
-		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
-		var err error
-		switch {
-		case !ok:
-			err = fmt.Errorf("unknown relay command %s", event.CommandID)
-		case dispatch.State != RelayDispatchStateInFlight:
-			err = fmt.Errorf("relay command %s is not in flight", event.CommandID)
-		default:
-			if _, barrier := dispatch.Command.(RelayCommandBeginCheckpoint); barrier {
-				err = errors.New("checkpoint barriers complete through record_checkpoint_ready")
-			}
+		command, err := machine.snapshot().inFlightCommand(event.CommandID)
+		if _, barrier := command.(RelayCommandBeginCheckpoint); barrier {
+			err = errors.New("checkpoint barriers complete through record_checkpoint_ready")
 		}
 		if err != nil {
 			return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
 		}
-		validation := DispatchEffectCompletionValidation{Notice: machine.snapshot().completionNotice(dispatch.Command, event.Outcome)}
+		validation := DispatchEffectCompletionValidation{Notice: machine.snapshot().completionNotice(command, event.Outcome)}
 		if prompt, ok := event.Outcome.(RelayCommandOutcomePrompt); ok {
 			prompt.WorkFacts = DeepClone(prompt.WorkFacts)
 			validation.Prompt = &prompt
@@ -1215,6 +2577,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		})
 	case DispatchEventSelectStarts:
 		return []DispatchEffect{DispatchEffectStartCommands{CommandIDs: selectStarts(machine.snapshot(), event)}}
+	case DispatchEventSelectMailboxSteer:
+		return []DispatchEffect{machine.snapshot().selectMailboxSteer(event)}
 	case DispatchEventSelectClaims:
 		snapshot := machine.snapshot()
 		barrier := snapshot.CheckpointBarrier
@@ -1246,7 +2610,9 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		if len(claimable) > event.Maximum {
 			claimable = claimable[:event.Maximum]
 		}
-		return []DispatchEffect{DispatchEffectClaimable{Claims: claimable}}
+		return []DispatchEffect{DispatchEffectClaimable{
+			Claims: claimable, Mailbox: snapshot.claimPromptMail(claimable, event),
+		}}
 	case DispatchEventInterrupt:
 		snapshot := machine.snapshot()
 		if event.Reason == OutcomeReasonWorkerRestarted {
@@ -1278,22 +2644,16 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			Words:          event.Words,
 		}}}}
 	case DispatchEventSubmit:
-		handled, ok := machine.snapshot().HandledCommands[event.CommandID]
-		if !ok {
-			return []DispatchEffect{DispatchEffectReply{Result: SubmitResultNew{}}}
-		}
-		var live RelayCommand
-		if dispatch, ok := machine.snapshot().Dispatches[event.CommandID]; ok {
-			live = dispatch.Command
-		}
-		matches, err := handled.MatchesCommand(live, event.Command)
-		switch {
-		case err != nil:
-			return []DispatchEffect{DispatchEffectReply{Err: err}}
-		case matches:
-			return []DispatchEffect{DispatchEffectReply{Result: SubmitResultDuplicate{Ordinal: handled.AcceptedOrdinal}}}
-		}
-		return []DispatchEffect{DispatchEffectReply{Result: SubmitResultConflict{}}}
+		result, err := machine.snapshot().submit(event)
+		return []DispatchEffect{DispatchEffectReply{Result: result, Err: err}}
+	case DispatchEventInspectSubmission:
+		return []DispatchEffect{DispatchEffectReply{Result: machine.snapshot().inspectSubmission(&event)}}
+	case DispatchEventSubmissionFlushed:
+		return []DispatchEffect{DispatchEffectReply{Result: machine.snapshot().afterSubmissionFlush(event)}}
+	case DispatchEventSubmissionDigest:
+		return []DispatchEffect{DispatchEffectReply{Result: checkFloorDigest(event)}}
+	case DispatchEventSubmissionActivity:
+		return []DispatchEffect{machine.snapshot().checkSubmissionActivity(event.Command, &event.Facts)}
 	case DispatchEventClaimReady:
 		if len(event.Claims) == 0 {
 			return nil

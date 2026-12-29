@@ -202,6 +202,17 @@ func (c *RelayClient) callBulk(ctx context.Context, request core.RelayRequest) (
 	})
 }
 
+func (c *RelayClient) WorkerLogReports(ctx context.Context, acknowledge []string, after string) (core.RelayResponsePayloadWorkerLogReports, error) {
+	payload, err := c.Call(ctx, core.RelayRequestWorkerLogReports{Acknowledge: acknowledge, After: after})
+	if err != nil {
+		return core.RelayResponsePayloadWorkerLogReports{}, err
+	}
+	if reports, ok := payload.(core.RelayResponsePayloadWorkerLogReports); ok {
+		return reports, nil
+	}
+	return core.RelayResponsePayloadWorkerLogReports{}, errors.New("relay returned an unexpected worker log reports response")
+}
+
 func (c *RelayClient) CrashReports(ctx context.Context, acknowledge []string, after string) (core.RelayResponsePayloadCrashReports, error) {
 	payload, err := c.Call(ctx, core.RelayRequestCrashReports{Acknowledge: acknowledge, After: after})
 	if err != nil {

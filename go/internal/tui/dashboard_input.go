@@ -826,7 +826,8 @@ func (d *DashboardState) configurationRepairIssue(session *core.SessionRecord) (
 	if d.verdict(session.ID).RecoveryHold() != core.RecoveryHoldNone {
 		return "", false
 	}
-	return d.state.Get().ConfigurationIssue(session, d.config.Get())
+	words, ok := d.state.Get().ConfigurationIssueWords(session, d.config.Get())
+	return words.In(l10n.Current()), ok
 }
 
 // openSelectedSession opens the selected session's conversation and hands

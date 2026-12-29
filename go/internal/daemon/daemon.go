@@ -726,7 +726,9 @@ type startupQueue struct {
 	// cancel ends the drain; cancelCtx is the context the drain runs under.
 	cancelCtx context.Context
 	cancel    context.CancelFunc
-	task      *core.JoinHandle[struct{}]
+	// task's result is the worker's answer that the drain had not saved
+	// when it ended (runStartupQueue).
+	task *core.JoinHandle[*store.StartupAnswer]
 }
 
 type lifecycleProgress struct {

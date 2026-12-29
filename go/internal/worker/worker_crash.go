@@ -37,14 +37,7 @@ func (o *WorkerRootOwner) prepareCrashOutput(capture, consent string) error {
 			return err
 		}
 	}
-	switch capture {
-	case telemetry.CaptureOff, telemetry.CaptureLocal, telemetry.CaptureUpload:
-	default:
-		capture = telemetry.CaptureOff
-	}
-	if !telemetry.ValidConsent(consent) {
-		consent = ""
-	}
+	capture, consent = telemetry.NormalizeCapture(capture, consent)
 	reexec := o.attempt != ""
 	if !reexec {
 		attempt, err := core.NewSessionID()

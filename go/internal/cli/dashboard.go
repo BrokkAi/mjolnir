@@ -1072,6 +1072,7 @@ func (c *dashboardContext) beginShutdown(detached bool) {
 	for _, retry := range c.readReceipts.retryFailed() {
 		c.spawnReadReceipt(retry.sessionID, retry.through)
 	}
+	c.dashboard.CancelDecisionImages()
 	if c.webRequestCancel != nil {
 		c.webRequestCancel()
 		c.webRequestCancel = nil

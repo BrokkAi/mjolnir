@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -183,6 +184,7 @@ func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("relay pipeline cancelled: %w", err)
 	}
+	defer enterActorControlWait(ctx)()
 	sessionID := c.sessionID
 	protocolVersion := c.protocolVersion
 	sentMs := core.EpochMillis()
@@ -274,6 +276,10 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 		if err != nil && !errors.As(err, &rejected) {
 			return nil, fmt.Errorf("invalid relay pipeline response: %s", err.Error())
 		}
+		if core.HasLiveSyncProgress(ctx) {
+			// A final sync can require multiple pages of projection catch-up.
+			_ = core.LiveSyncProgress(ctx)
+		}
 		replies = append(replies, RelayReply{
 			Result: async.Result[core.RelayResponsePayload]{Value: payload, Err: err},
 			sentMs: sentMs, receivedMs: got.receivedMs,
@@ -294,10 +300,8 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 
 func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core.RelayResponsePayload, error) {
 	// Memory RPCs include filesystem work and worker-side queueing. Neither
-	// has a measured deadline. Live sync preparation and release also perform
-	// filesystem work, and a range read moves its bytes at the link's speed (a
-	// 1 MiB range took 8-12 s on an EC2 target, #1920); the sync's
-	// cancellation ends their wait.
+	// has a measured deadline. The three bulk sync requests have an
+	// inactivity bound in exchange instead of a total deadline.
 	// An in-place reload is answered only after the
 	// replacement harness opens its session, which first launches take
 	// minutes on a remote target (a 15 s deadline abandoned a reload the
@@ -306,7 +310,15 @@ func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core
 	// which ends the wait. RequestQuiesce can drain an admitted mutation
 	// while its cut stays valid; CallUntil or transport EOF ends that wait.
 	var timeout *time.Duration
-	switch request.(type) {
+	switch request := request.(type) {
+	case core.RelayRequestWorkerLogReports:
+		// A page moves up to a frame at the link's speed, like a sync range
+		// read; the reporting task's cancellation ends its wait. An
+		// acknowledgement is small and keeps the request deadline.
+		if len(request.Acknowledge) > 0 {
+			own := c.requestTimeout
+			timeout = &own
+		}
 	case core.RelayRequestRestartHarnessInPlace,
 		core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestPrepareSync,
 		core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync,
@@ -410,21 +422,17 @@ func (c *RelayClient) callWithDeadline(ctx context.Context, request core.RelayRe
 			envelope.Request = complete
 		}
 	}
-	line, err := c.exchange(ctx, &envelope, operation, timeout, ExchangeKindCall)
+	if timeout != nil {
+		defer enterActorControlWait(ctx)()
+	}
+	payload, err := c.exchange(ctx, &envelope, operation, timeout, ExchangeKindCall)
 	if err != nil {
 		logRelayClientFailure(c, operation, requestID, err)
-		return nil, err
 	}
-	payload, err := DecodeRelayResponse(line, requestID, c.protocolVersion)
-	if err != nil {
-		err = fmt.Errorf("relay %s could not perform %s: %w", c.relayVersion, operation, err)
-		logRelayClientFailure(c, operation, requestID, err)
-		return nil, err
-	}
-	return payload, nil
+	return payload, err
 }
 
-func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest, timeout time.Duration) (core.RelayResponsePayload, error) {
+func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest) (core.RelayResponsePayload, error) {
 	operation := core.RelayRequestMethodName(request)
 	requestID := c.requestID()
 	envelope := core.RelayRequestEnvelope{
@@ -434,17 +442,31 @@ func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest, 
 	}
 	// Not logged here: a proxy the SSH server turned away also fails hello,
 	// and only the connect that classifies it knows which it was.
-	line, err := c.exchange(ctx, &envelope, operation, &timeout, ExchangeKindHandshake)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeRelayHelloResponse(line, requestID)
+	return c.exchange(ctx, &envelope, operation, nil, ExchangeKindHandshake)
 }
 
-// relayExchangeOutcome is what an exchange's goroutine ends with.
+// Allow the existing review capture budget between observable steps of
+// PrepareSync. Git diff, write-tree, pack delta search and OpenCode VACUUM
+// can be silent for longer than the worker observation window. Progress
+// frames renew the budget across files, repositories and pack writes.
+func syncIdleWindow(request core.RelayRequest, protocol uint32) time.Duration {
+	switch request.(type) {
+	case core.RelayRequestPrepareSync:
+		return reviewCaptureTimeout
+	case core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+		// Legacy workers send no progress frames during staging cleanup.
+		if protocol < core.RelayLiveSyncProgressProtocol {
+			return reviewCaptureTimeout
+		}
+		return relayObservationTimeout
+	default:
+		return 0
+	}
+}
+
 type relayExchangeOutcome struct {
-	line string
-	err  error
+	payload core.RelayResponsePayload
+	err     error
 }
 
 // exchange writes one request frame and reads the reply that belongs to it.
@@ -455,82 +477,169 @@ type relayExchangeOutcome struct {
 // the single call. Every later call fails immediately with the true cause, so
 // callers reconnect deliberately instead of chasing a mismatched response ID.
 // This matters most where a short bookkeeping deadline and a long compaction
-// deadline share one connection. A nil timeout is the client's own.
+// deadline share one connection.
 //
-// The exchange runs on a goroutine of its own, which a timeout or a
-// cancelled ctx leaves running, as Rust leaves the abandoned reply in
-// flight; Close closes the pipes, which ends it. That goroutine touches only
-// the pipes.
-func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind) (string, error) {
+// Close interrupts the exchange goroutine by closing its pipes. Bulk sync
+// does this immediately so the worker can reclaim its staging permit.
+func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind) (core.RelayResponsePayload, error) {
 	if c.abandoned != nil {
-		return "", errors.New(*c.abandoned)
+		return nil, errors.New(*c.abandoned)
 	}
 	frame, err := core.SerdeJSON(envelope)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(frame) > core.MaxFrameBytes {
-		return "", fmt.Errorf("relay %s request frame is too large", operation)
+		return nil, fmt.Errorf("relay %s request frame is too large", operation)
 	}
 	frame = append(frame, '\n')
 	sessionID := c.sessionID
-	warningAfter, hasWarning := slowOperationWarningAfter(envelope.Request)
-	action, hasAction := transferAction(envelope.Request)
+	version := c.relayVersion
 	started := time.Now()
 	progress := c.adoptionWaitProgress
 	input, output := c.input, c.output
 	if input == nil {
-		return "", errors.New("relay proxy stdin is closed")
+		return nil, errors.New("relay proxy stdin is closed")
 	}
 	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("relay %s cancelled: %w", operation, err)
+		return nil, fmt.Errorf("relay %s cancelled: %w", operation, err)
+	}
+	idle := syncIdleWindow(envelope.Request, envelope.ProtocolVersion)
+	var expired <-chan time.Time
+	var timer *time.Timer
+	var activity chan bool
+	var done chan struct{}
+	var moved func()
+	var flushed func()
+	if timeout != nil || idle != 0 {
+		window := idle
+		if timeout != nil {
+			window = *timeout
+		}
+		timer = time.NewTimer(window)
+		defer timer.Stop()
+		expired = timer.C
+		if timeout == nil {
+			// Keep the timer and the decision to probe on the same goroutine.
+			// The pipe goroutine can finish after cancellation.
+			activity = make(chan bool)
+			done = make(chan struct{})
+			report := func(waiting bool) {
+				select {
+				case activity <- waiting:
+				case <-done:
+				}
+			}
+			moved = func() { report(false) }
+			if envelope.ProtocolVersion < core.RelayLiveSyncProgressProtocol && c.dialObservation != nil {
+				flushed = func() { report(true) }
+			}
+		}
 	}
 	outcome := make(chan relayExchangeOutcome, 1)
 	c.inflight.Add(1)
 	go func() {
 		defer c.inflight.Done()
-		line, err := runExchange(ctx, input, output, frame, envelope, operation, timeout, kind, sessionID, warningAfter, hasWarning, action, hasAction, started, progress)
-		outcome <- relayExchangeOutcome{line: line, err: err}
+		payload, err := runExchange(ctx, input, output, frame, envelope, operation, timeout, kind, sessionID, version, started, progress, moved, flushed)
+		outcome <- relayExchangeOutcome{payload: payload, err: err}
 	}()
-	var expired <-chan time.Time
-	if timeout != nil {
-		timer := time.NewTimer(*timeout)
-		defer timer.Stop()
-		expired = timer.C
+	defer func() {
+		slog.Debug("relay exchange completed", "target", "mj_controller::latency", "session_id", sessionID, "operation", operation,
+			"request_id", envelope.RequestID, "elapsed_ms", float64(time.Since(started))/float64(time.Millisecond))
+	}()
+	var observer legacySyncObserver
+	defer observer.close()
+	waiting := false
+
+	for {
+		select {
+		case waiting = <-activity:
+			// After flush only the first response byte can end the silent phase.
+			if !waiting && observer.result != nil {
+				observer.cancel()
+			}
+			timer.Reset(idle)
+			_ = core.LiveSyncProgress(ctx)
+			continue
+		case probeErr := <-observer.result:
+			observer.result = nil
+			if !waiting {
+				continue
+			}
+			if probeErr == nil {
+				timer.Reset(idle)
+				_ = core.LiveSyncProgress(ctx)
+				continue
+			}
+			err = fmt.Errorf("relay %s worker observation failed: %w", operation, probeErr)
+		case result := <-outcome:
+			var rejected *RelayRejected
+			if result.err == nil || errors.As(result.err, &rejected) || (idle == 0 && !errors.Is(result.err, errUnexpectedSyncProgress)) {
+				return result.payload, result.err
+			}
+			err = result.err
+		case <-expired:
+			if waiting {
+				observer.start(ctx, c.dialObservation)
+				continue
+			}
+			if timeout == nil {
+				err = fmt.Errorf("relay %s made no progress for %s seconds", operation, relaySeconds(idle))
+			} else {
+				slog.Warn("relay operation timed out; abandoning its sequential connection", "session_id", sessionID, "operation", operation, "timeout_seconds", relaySeconds(*timeout))
+				err = fmt.Errorf("relay %s timed out after %s seconds", operation, relaySeconds(*timeout))
+			}
+		case <-ctx.Done():
+			err = fmt.Errorf("relay %s cancelled: %w", operation, ctx.Err())
+		}
+		break
 	}
-	var result relayExchangeOutcome
-	select {
-	case result = <-outcome:
-		slog.Debug("relay exchange completed", "target", "mj_controller::latency", "session_id", sessionID, "operation", operation,
-			"request_id", envelope.RequestID, "elapsed_ms", float64(time.Since(started))/float64(time.Millisecond))
-		return result.line, result.err
-	case <-expired:
-		slog.Debug("relay exchange completed", "target", "mj_controller::latency", "session_id", sessionID, "operation", operation,
-			"request_id", envelope.RequestID, "elapsed_ms", float64(time.Since(started))/float64(time.Millisecond))
-		slog.Warn("relay operation timed out; abandoning its sequential connection", "session_id", sessionID, "operation", operation, "timeout_seconds", relaySeconds(*timeout))
-		c.abandoned = relayAbandoned(fmt.Sprintf("relay connection abandoned after %s timed out after %s seconds", operation, relaySeconds(*timeout)))
-		return "", fmt.Errorf("relay %s timed out after %s seconds", operation, relaySeconds(*timeout))
-	case <-ctx.Done():
-		slog.Debug("relay exchange completed", "target", "mj_controller::latency", "session_id", sessionID, "operation", operation,
-			"request_id", envelope.RequestID, "elapsed_ms", float64(time.Since(started))/float64(time.Millisecond))
-		// The request may be in flight: its reply would be read as the next
-		// call's response, so the connection is abandoned as for a timeout.
-		c.abandoned = relayAbandoned(fmt.Sprintf("relay connection abandoned after %s was cancelled", operation))
-		return "", fmt.Errorf("relay %s cancelled: %w", operation, ctx.Err())
+	c.abandoned = relayAbandoned("relay connection abandoned after " + strings.TrimPrefix(err.Error(), "relay "))
+	if done != nil {
+		// Release a concurrent progress report before closePipes joins the reader.
+		close(done)
 	}
+	if idle != 0 {
+		c.closePipes()
+	}
+	return nil, err
 }
+
+var errUnexpectedSyncProgress = errors.New("unexpected live sync progress")
 
 // runExchange is the body of an exchange: write the frame, then read frames
 // until the reply that belongs to the request.
-func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *async.WatchSender[AdoptionWait]) (string, error) {
-	if _, err := input.Write(frame); err != nil {
-		return "", fmt.Errorf("write relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
+func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, version string, started time.Time, progress *async.WatchSender[AdoptionWait], moved, flushed func()) (core.RelayResponsePayload, error) {
+	warningAfter, hasWarning := slowOperationWarningAfter(envelope.Request)
+	action, hasAction := transferAction(envelope.Request)
+	// PrepareSync can send an entire inventory. Observe writes in chunks
+	// as well as reads, without changing the JSON-lines framing.
+	for len(frame) > 0 {
+		size := len(frame)
+		if moved != nil {
+			size = min(size, 32<<10) // io.Copy's buffer size
+		}
+		n, err := input.Write(frame[:size])
+		if err == nil && n != size {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			return nil, fmt.Errorf("write relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
+		}
+		frame = frame[n:]
+		if moved != nil {
+			moved()
+		}
 	}
 	if flusher, ok := input.(interface{ Flush() error }); ok {
 		if err := flusher.Flush(); err != nil {
-			return "", fmt.Errorf("flush relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
+			return nil, fmt.Errorf("flush relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
 		}
 	}
+	if flushed != nil {
+		flushed()
+	}
+	var lastProgress uint64
 	for {
 		warned := make(chan struct{})
 		var timer *time.Timer
@@ -541,7 +650,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 				slog.Info("relay operation is still waiting for its response", warning...)
 			})
 		}
-		line, ok, err := ReadBoundedFrame(ctx, output, kind)
+		line, ok, err := readRelayFrame(ctx, output, core.MaxFrameBytes, kind, moved)
 		if timer != nil && !timer.Stop() {
 			<-warned
 			// The warning above says an operation is slow; this says for how
@@ -554,16 +663,29 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 			slog.Info("slow relay operation finished", finished...)
 		}
 		if err != nil {
-			return "", fmt.Errorf("read relay %s response: %w", operation, err)
+			return nil, fmt.Errorf("read relay %s response: %w", operation, err)
 		}
 		if !ok {
-			return "", RelayTransportDeadDuringExchange(fmt.Sprintf("relay proxy disconnected during %s", operation), kind)
+			return nil, RelayTransportDeadDuringExchange(fmt.Sprintf("relay proxy disconnected during %s", operation), kind)
+		}
+		if kind == ExchangeKindHandshake {
+			return DecodeRelayHelloResponse(line, envelope.RequestID)
+		}
+		payload, err := DecodeRelayResponse(line, envelope.RequestID, envelope.ProtocolVersion)
+		if err != nil {
+			return nil, fmt.Errorf("relay %s could not perform %s: %w", version, operation, err)
+		}
+		if advance, ok := payload.(core.RelayResponsePayloadLiveSyncProgress); ok {
+			if envelope.ProtocolVersion < core.RelayLiveSyncProgressProtocol || syncIdleWindow(envelope.Request, envelope.ProtocolVersion) == 0 {
+				return nil, fmt.Errorf("%w during %s", errUnexpectedSyncProgress, operation)
+			}
+			if advance.Sequence <= lastProgress {
+				return nil, fmt.Errorf("non-advancing live sync progress during %s", operation)
+			}
+			lastProgress = advance.Sequence
+			continue
 		}
 		if _, begin := envelope.Request.(core.RelayRequestBeginLiveBaseline); begin {
-			payload, err := DecodeRelayResponse(line, envelope.RequestID, envelope.ProtocolVersion)
-			if err != nil {
-				return "", err
-			}
 			if waiting, isWaiting := payload.(core.RelayResponsePayloadLiveBaselineWaiting); isWaiting {
 				if progress != nil {
 					blockers := waiting.Words
@@ -579,7 +701,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 				continue
 			}
 		}
-		return line, nil
+		return payload, nil
 	}
 }
 

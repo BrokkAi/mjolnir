@@ -70,6 +70,15 @@ func TestAFifoOrALinkToOneAtACredentialPathIsRefusedWithoutBlocking(t *testing.T
 	}
 }
 
+func credentialsMode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Mode().Perm()
+}
+
 // Installing a login must repair its private directory before the guard
 // tries to sync it. Taking a read lock alone must leave a shared home alone.
 func TestCredentialInstallRepairsPrivateDirectoryBeforeLocking(t *testing.T) {

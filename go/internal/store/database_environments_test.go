@@ -3,7 +3,10 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -706,5 +709,187 @@ func TestBorrowerSavesAfterParentMove(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// reopenKeptFixture is a Stopped session whose Podman container Suspend kept
+// for want of a recovery copy: its environment is retiring, its stop left a
+// close kind and a consent, and a cleanup recorded the kept-checkout failure.
+func reopenKeptFixture(t *testing.T, id string) (core.SessionRecord, EnvironmentRecord) {
+	t.Helper()
+	stopped := session(id, "project")
+	stopped.SetLastFailure(core.SessionFailureDeferredCleanupKeptCheckout, "deferred target cleanup failed: kept")
+	mailboxTestMust(t, SaveSession(&stopped))
+	environment, err := SessionEnvironment(id)
+	mailboxTestMust(t, err)
+	if environment == nil {
+		t.Fatal("saving the session created no environment")
+	}
+	consent, err := json.Marshal(map[string]any{"consent": core.SuspendConsent{Interrupt: true}})
+	mailboxTestMust(t, err)
+	connection := mailboxTestOpenDefault(t)
+	if _, err := connection.Exec("UPDATE sessions SET close_kind='suspend', closing_consent=?2 WHERE session_id=?1", id, string(consent)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = BeginEnvironmentRetirement(environment.ID)
+	mailboxTestMust(t, err)
+	durable, err := ReadDurableSessionRecord(id)
+	mailboxTestMust(t, err)
+	return *durable, *environment
+}
+
+// reopenKeptRecord is the Error record Resume asks ReopenKeptEnvironment to
+// store for a stopped session.
+func reopenKeptRecord(stopped core.SessionRecord) core.SessionRecord {
+	reopened := stopped
+	reopened.State = core.SessionStateError
+	reopened.LastError = nil
+	reopened.LastFailure = nil
+	return reopened
+}
+
+// reopenKeptSnapshot is everything ReopenKeptEnvironment may change.
+func reopenKeptSnapshot(t *testing.T, id, environmentID string) string {
+	t.Helper()
+	durable, err := ReadDurableSessionRecord(id)
+	mailboxTestMust(t, err)
+	record, err := json.Marshal(durable)
+	mailboxTestMust(t, err)
+	environment, err := readEnvironment(mailboxTestOpenDefault(t), environmentID)
+	mailboxTestMust(t, err)
+	var closeKind, consent sql.NullString
+	mailboxTestMust(t, mailboxTestOpenDefault(t).QueryRow("SELECT close_kind, closing_consent FROM sessions WHERE session_id=?1", id).Scan(&closeKind, &consent))
+	return fmt.Sprintf("%s|%s|%v|%v", record, environment.Phase, closeKind, consent)
+}
+
+func TestReopenKeptEnvironmentReturnsTheStoppedSessionAndItsEnvironmentToService(t *testing.T) {
+	if !mailboxIsolatedChild(t, t.Name(), "MJ_TEST_REOPEN_KEPT_ENVIRONMENT") {
+		return
+	}
+	const id = "reopen-kept"
+	stopped, environment := reopenKeptFixture(t, id)
+	if err := AdmitEnvironmentWorker(id, stopped.Target); err == nil {
+		t.Fatal("a retiring environment admitted a worker")
+	}
+	var closeKind, consent sql.NullString
+	mailboxTestMust(t, mailboxTestOpenDefault(t).QueryRow("SELECT close_kind, closing_consent FROM sessions WHERE session_id=?1", id).Scan(&closeKind, &consent))
+	if !closeKind.Valid || !consent.Valid {
+		t.Fatalf("the fixture's stop left close_kind = %v, closing_consent = %v", closeKind, consent)
+	}
+	mailboxTestMust(t, ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil))
+	durable, err := ReadDurableSessionRecord(id)
+	mailboxTestMust(t, err)
+	if durable.State != core.SessionStateError || !reflect.DeepEqual(durable.Target, stopped.Target) || durable.LastError != nil || durable.LastFailure != nil {
+		t.Fatalf("durable record = %+v", durable)
+	}
+	after, err := SessionEnvironment(id)
+	mailboxTestMust(t, err)
+	if after.ID != environment.ID || after.Phase != EnvironmentPhaseActive {
+		t.Fatalf("environment = %+v, want %s active", after, environment.ID)
+	}
+	mailboxTestMust(t, AdmitEnvironmentWorker(id, stopped.Target))
+	mailboxTestMust(t, mailboxTestOpenDefault(t).QueryRow("SELECT close_kind, closing_consent FROM sessions WHERE session_id=?1", id).Scan(&closeKind, &consent))
+	if closeKind.Valid || consent.Valid {
+		t.Fatalf("close_kind = %v, closing_consent = %v; want both cleared", closeKind, consent)
+	}
+}
+
+func TestReopenKeptEnvironmentRefusesWithoutChangeWhenTheStoppedPlacementChanged(t *testing.T) {
+	if !mailboxIsolatedChild(t, t.Name(), "MJ_TEST_REOPEN_KEPT_REFUSED") {
+		return
+	}
+	for _, change := range []struct {
+		name  string
+		apply func(t *testing.T, stopped core.SessionRecord, reopened *core.SessionRecord, environment EnvironmentRecord)
+	}{
+		{"target cleared", func(t *testing.T, stopped core.SessionRecord, _ *core.SessionRecord, _ EnvironmentRecord) {
+			cleared := stopped
+			cleared.Target = nil
+			mailboxTestMust(t, SaveLifecycleSession(&cleared))
+		}},
+		{"no longer stopped", func(t *testing.T, stopped core.SessionRecord, _ *core.SessionRecord, _ EnvironmentRecord) {
+			if _, err := mailboxTestOpenDefault(t).Exec("UPDATE sessions SET state='lost' WHERE session_id=?1", stopped.ID); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"environment reclaimed", func(t *testing.T, _ core.SessionRecord, _ *core.SessionRecord, environment EnvironmentRecord) {
+			mailboxTestMust(t, FinishEnvironmentRetirement(environment.ID))
+		}},
+		{"different profile", func(t *testing.T, _ core.SessionRecord, reopened *core.SessionRecord, _ EnvironmentRecord) {
+			reopened.LastProfile = "other"
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			id := "reopen-" + strings.ReplaceAll(change.name, " ", "-")
+			stopped, environment := reopenKeptFixture(t, id)
+			reopened := reopenKeptRecord(stopped)
+			change.apply(t, stopped, &reopened, environment)
+			before := reopenKeptSnapshot(t, id, environment.ID)
+			if err := ReopenKeptEnvironment(&reopened, nil); err == nil {
+				t.Fatal("reopened an environment the stopped session no longer keeps")
+			}
+			if after := reopenKeptSnapshot(t, id, environment.ID); after != before {
+				t.Fatalf("a refused reopen changed the store:\nbefore %s\nafter  %s", before, after)
+			}
+		})
+	}
+	stopped, environment := reopenKeptFixture(t, "reopen-not-error")
+	before := reopenKeptSnapshot(t, stopped.ID, environment.ID)
+	if err := ReopenKeptEnvironment(&stopped, nil); err == nil {
+		t.Fatal("stored a reopened session that is not in Error")
+	}
+	if after := reopenKeptSnapshot(t, stopped.ID, environment.ID); after != before {
+		t.Fatalf("a refused reopen changed the store:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+// The environment returns to active and the record leaves Stopped in one
+// transaction, so a failed lifecycle save leaves the retiring environment.
+func TestReopenKeptEnvironmentIsAtomicWhenTheLifecycleSaveFails(t *testing.T) {
+	if !mailboxIsolatedChild(t, t.Name(), "MJ_TEST_REOPEN_KEPT_ATOMIC") {
+		return
+	}
+	const id = "reopen-atomic"
+	stopped, environment := reopenKeptFixture(t, id)
+	before := reopenKeptSnapshot(t, id, environment.ID)
+	connection := mailboxTestOpenDefault(t)
+	if _, err := connection.Exec("CREATE TRIGGER refuse_reopen BEFORE UPDATE OF state ON sessions WHEN NEW.state='error' BEGIN SELECT RAISE(ABORT, 'forced lifecycle save failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	err := ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil)
+	if err == nil || !strings.Contains(err.Error(), "forced lifecycle save failure") {
+		t.Fatalf("reopen = %v, want the forced failure", err)
+	}
+	if after := reopenKeptSnapshot(t, id, environment.ID); after != before {
+		t.Fatalf("a failed reopen changed the store:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+// The grant decides inside the transaction, after every write, so a cancel
+// that wins the race leaves the stopped record and the retiring environment
+// exactly as they were, and a grant that agrees commits them.
+func TestReopenKeptEnvironmentRollsBackWhenTheCommitGrantIsRefused(t *testing.T) {
+	if !mailboxIsolatedChild(t, t.Name(), "MJ_TEST_REOPEN_KEPT_GRANT") {
+		return
+	}
+	const id = "reopen-grant"
+	stopped, environment := reopenKeptFixture(t, id)
+	before := reopenKeptSnapshot(t, id, environment.ID)
+	asked := 0
+	err := ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), func() bool {
+		asked++
+		return false
+	})
+	if !errors.Is(err, core.ErrOperationCancelled) || asked != 1 {
+		t.Fatalf("reopen = %v after %d grant questions, want a cancellation after one", err, asked)
+	}
+	if after := reopenKeptSnapshot(t, id, environment.ID); after != before {
+		t.Fatalf("a cancelled reopen changed the store:\nbefore %s\nafter  %s", before, after)
+	}
+	mailboxTestMust(t, ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), func() bool { return true }))
+	after, err := SessionEnvironment(id)
+	mailboxTestMust(t, err)
+	if after.Phase != EnvironmentPhaseActive {
+		t.Fatalf("environment = %+v after a granted reopen, want active", after)
 	}
 }

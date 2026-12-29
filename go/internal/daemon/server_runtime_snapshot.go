@@ -622,11 +622,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			(session.Operation.Kind == server.ViewerOperationKindCreate || session.Operation.Kind == server.ViewerOperationKindResume) {
 			session.State = server.LaunchingState
 		}
-		session.StorageProblem = nil
+		session.StorageProblem, session.StorageProblemWords = nil, nil
 		if record := controllerArg.State.Sessions.GetShared(session.ID); record != nil {
 			if storage, err := controllerArg.State.SessionStorage(record, &controllerArg.Config); err == nil {
-				if problem, ok := storage.ProblemIn(*metadata.Storage.Get()); ok {
-					session.StorageProblem = &problem
+				if words, ok := storage.ProblemWordsIn(*metadata.Storage.Get()); ok {
+					session.StorageProblem, session.StorageProblemWords = new(words.English()), &words
 				}
 			}
 		}

@@ -222,9 +222,7 @@ const (
 	// neither run a macOS executable nor rely on the Mac's filesystems for
 	// shared locks.
 	HostPlatformDarwin
-	// HostPlatformWindows: a Windows controller. It has no `uname` to ask,
-	// runs no bare workers, and its container engine runs in a VM this
-	// machine's paths do not reach.
+	// HostPlatformWindows: a local or SSH Windows host, with no `uname` to ask.
 	HostPlatformWindows
 )
 

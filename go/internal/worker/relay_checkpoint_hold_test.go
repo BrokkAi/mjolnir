@@ -206,6 +206,37 @@ func TestAReleasedBarrierJournalsWhatWaitedInOrder(t *testing.T) {
 	}
 }
 
+func TestInvalidGoalUpdateLeavesCheckpointHoldIntact(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	defer relay.Shutdown()
+	cut := readyCheckpoint(relay, "goal-barrier")
+	holdRecordNotice(t, relay, "before title")
+	rtMust(relay.RecordSessionUpdate(holdNotification(t, "held title")))
+
+	var invalid acpschema.SessionUpdate
+	rtNoErr(json.Unmarshal([]byte(`{"sessionUpdate":"session_info_update","_meta":{"mjGoalCapability":false}}`), &invalid))
+	if _, err := relay.RecordSessionUpdate(invalid); err == nil || !strings.Contains(err.Error(), "decode goal capability") {
+		t.Fatalf("invalid goal capability returned %v", err)
+	}
+	holdRecordNotice(t, relay, "after title")
+	if !relay.WorkerWritesHeld() || relay.LatestOrdinal() != cut.Ordinal {
+		t.Fatalf("invalid update disturbed cut %d, latest %d", cut.Ordinal, relay.LatestOrdinal())
+	}
+
+	released := submitRelay(relay, "goal-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "goal-barrier"})
+	var updates []uint64
+	for _, event := range holdJournal(t, relay) {
+		if _, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && event.Ordinal > cut.Ordinal {
+			updates = append(updates, event.Ordinal)
+		}
+	}
+	before := holdNoticeAt(t, relay, "before title")
+	after := holdNoticeAt(t, relay, "after title")
+	if !holdTitleRecorded(t, relay, "held title") || len(updates) != 1 || !(released < before && before < updates[0] && updates[0] < after) {
+		t.Fatalf("release %d, notices %d and %d, updates %v", released, before, after, updates)
+	}
+}
+
 // A barrier whose controller disconnects ends the hold the same way.
 func TestACancelledBarrierJournalsWhatWaited(t *testing.T) {
 	relay := holdConfigured(t, t.TempDir())
@@ -666,7 +697,7 @@ func TestLocalBatchPublicationGatesInterruptionSettlement(t *testing.T) {
 			case "idle clock":
 				relay.injectCommitWriteFaultAfter(1)
 			}
-			settle, err := relay.commitCommandBatch(&machine, &batch)
+			settle, err := relay.commitRelayEventBatch(&machine, &batch)
 			if (err == nil) != (fault == "none") || (settle != nil) != (fault == "none") || relay.db.fault != nil {
 				t.Fatalf("settle returned %t, err %v, pending fault %v", settle != nil, err, relay.db.fault)
 			}
@@ -1201,6 +1232,47 @@ func TestLiveSyncMailboxLeaseRestorePolicies(t *testing.T) {
 				rtEqual(t, len(got.QuotaPromptContexts), 0)
 				rtEqual(t, len(got.SteeredPromptContexts), 0)
 				rtEqual(t, got.QuotaInterruptedInput, slices.Concat(claimed, steered, pending))
+			}
+		})
+	}
+}
+
+// Isolate each reason for the reservation. A blocked monitor start
+// declines, a finish retries, and cancellation still wins over retry.
+func TestCheckpointReservesMonitorAdmissions(t *testing.T) {
+	for _, phase := range []string{"held", "pending"} {
+		t.Run(phase, func(t *testing.T) {
+			relay := readySuspendRelay(t, t.TempDir())
+			defer relay.Shutdown()
+			if relay.workerReserved() || !rtMust(relay.registerMonitor("monitor", "watching")) {
+				t.Fatal("an idle relay refused a monitor")
+			}
+			if phase == "held" {
+				relay.snapshot.CheckpointBarrier = new("held-barrier")
+			} else {
+				submitRelay(relay, "pending-barrier", core.RelayCommandBeginCheckpoint{})
+			}
+			rtEqual(t, relay.snapshot.CheckpointBarrier != nil, phase == "held")
+			rtEqual(t, relay.pendingCheckpointBarrier(), phase == "pending")
+			if !relay.workerReserved() {
+				t.Fatal("the barrier did not reserve the worker")
+			}
+			ordinal, mailbox := relay.snapshot.LatestOrdinal, len(relay.snapshot.PendingMailboxEvents)
+			if rtMust(relay.registerMonitor("other", "other")) || len(relay.activeMonitors) != 1 {
+				t.Fatal("a monitor registered behind the barrier")
+			}
+			rtEqual(t, rtMust(relay.finishMonitorWithWake("monitor", "done")), MonitorFinishOutcomeRetry)
+			if _, registered := relay.activeMonitors["monitor"]; !registered || len(relay.activeMonitors) != 1 {
+				t.Fatal("a refused finish changed the monitors")
+			}
+			rtEqual(t, relay.snapshot.LatestOrdinal, ordinal)
+			rtEqual(t, len(relay.snapshot.PendingMailboxEvents), mailbox)
+			if !relay.cancelMonitor("monitor") {
+				t.Fatal("the monitor was not running")
+			}
+			rtEqual(t, rtMust(relay.finishMonitorWithWake("monitor", "done")), MonitorFinishOutcomeCancelled)
+			if len(relay.activeMonitors) != 0 {
+				t.Fatal("the cancelled monitor stayed registered")
 			}
 		})
 	}

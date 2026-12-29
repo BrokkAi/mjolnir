@@ -313,14 +313,27 @@ func LoadStartupDeliveries() ([]StartupDelivery, error) {
 	return deliveries, nil
 }
 
-func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
-	_, failure := submitDatabaseWrite("settle startup delivery", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase=?2,error=?3,error_words=NULL WHERE command_id=?1 AND (
+// SetStartupDeliveryPhase writes a step's next phase. Dismissing a cancelled
+// step commits with it the turn its worker may have taken
+// (recordCancelledStartupTurnWith).
+func SetStartupDeliveryPhase(commandID, phase string, reason *string) error {
+	_, err := submitDatabaseWrite("settle startup delivery", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if phase == "dismissed" {
+			if err := recordCancelledStartupTurnWith(tx, commandID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		changed, err := startupRowsAffected(tx.Exec(`UPDATE startup_steps SET phase=?2,error=?3,error_words=NULL WHERE command_id=?1 AND (
                     (?2='delivering' AND phase IN ('pending','delivering')) OR
                     (?2='done' AND phase IN ('accepted','done')) OR
                     (?2='failed' AND phase IN ('pending','delivering','rejecting','failed')) OR
                     (?2='dismissed' AND phase IN ('cancelling','dismissed'))
-                )`, commandID, phase, err))
+                )`, commandID, phase, reason))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -330,12 +343,81 @@ func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
 		// Legacy ungrouped work has no status reader. Structured user prompts
 		// retain terminal receipts for caller retries and preview
 		// reconciliation.
-		_, deleteErr := connection.Exec(`DELETE FROM startup_steps WHERE command_id=?1 AND group_id IS NULL
+		if _, err := tx.Exec(`DELETE FROM startup_steps WHERE command_id=?1 AND group_id IS NULL
                AND phase IN ('done','failed','dismissed')
-               AND `+startupStepIsNoReceipt, commandID)
-		return struct{}{}, deleteErr
+               AND `+startupStepIsNoReceipt, commandID); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
 	})
-	return failure
+	return err
+}
+
+// recordCancelledStartupTurnWith records the turn a parent waits for when the
+// worker took its child's API prompt before the prompt was cancelled. The
+// answer the cancelled drain held is in accepted_ordinal (CancelStartupGroups);
+// without one, the worker's receipt decides. A step that is not an API prompt,
+// or whose payload cannot be read, records nothing.
+func recordCancelledStartupTurnWith(conn Queryer, commandID string) error {
+	var sessionID string
+	var ordinal *uint64
+	found, err := valuesOptional(conn.QueryRow(`SELECT session_id,accepted_ordinal FROM startup_steps
+             WHERE command_id=?1 AND phase='cancelling'
+               AND CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.ApiPrompt') IS 'object' ELSE 0 END`,
+		commandID).Scan(&sessionID, &ordinal))
+	if err != nil || !found {
+		return err
+	}
+	if ordinal == nil {
+		state, err := loadPromptAcceptanceStateWith(conn, sessionID, commandID)
+		if err != nil {
+			return err
+		}
+		// Pending: the worker has not taken the prompt. A legacy record
+		// that it was delivered without an ordinal names no turn.
+		accepted, ok := state.(CommandSubmissionStateAccepted)
+		if !ok {
+			return nil
+		}
+		ordinal = &accepted.Value
+	}
+	return recordSubagentPromptWith(conn, sessionID, *ordinal)
+}
+
+// recordLateStartupTurnWith records the turn a parent waits for when the
+// worker's receipt for its child's startup API prompt is projected after the
+// prompt's cancelled step was dismissed, so the dismissal could not record it
+// (recordCancelledStartupTurnWith). A dismissed step can be pruned before
+// that: the prompt is then known by the command IDs its child's startup group
+// gives it. A step in any other phase records its own turn, or none.
+func recordLateStartupTurnWith(conn Queryer, sessionID string, accepted *core.MaterializedAcceptedCommand) error {
+	if accepted.Kind != core.RelayCommandKindPrompt {
+		return nil
+	}
+	var relation core.SubagentRecord
+	found, err := valuesOptional(conn.QueryRow(`SELECT coalesce(json_extract(record_json, '$.kind'), ''),
+             coalesce(json_extract(record_json, '$.request_key'), '')
+             FROM subagent_sessions WHERE child_session_id=?1`, sessionID).Scan(&relation.Kind, &relation.RequestKey))
+	if err != nil || !found {
+		return err
+	}
+	var phase string
+	var apiPrompt bool
+	found, err = valuesOptional(conn.QueryRow(`SELECT phase,
+             CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.ApiPrompt') IS 'object' ELSE 0 END
+             FROM startup_steps WHERE command_id=?1 AND session_id=?2`, accepted.CommandID, sessionID).Scan(&phase, &apiPrompt))
+	switch {
+	case err != nil:
+		return err
+	case found && (phase != "dismissed" || !apiPrompt):
+		return nil
+	// Daemons predating worker preload grouped the startup under the
+	// registration key itself.
+	case !found && accepted.CommandID != StartupStepID(relation.StartupGroupID(), "prompt") &&
+		accepted.CommandID != StartupStepID(relation.RequestKey, "prompt"):
+		return nil
+	}
+	return recordSubagentPromptWith(conn, sessionID, accepted.AcceptedOrdinal)
 }
 
 // FailSessionMessageStep ends a peer message queued during startup that will
@@ -778,10 +860,28 @@ func FailStartupGroup(sessionID, groupID, err string) error {
 	return failure
 }
 
-func CancelStartupGroups(sessionID string) error {
+// StartupAnswer is a worker's answer that it took a step at Ordinal.
+type StartupAnswer struct {
+	CommandID string
+	Ordinal   uint64
+}
+
+// CancelStartupGroups cancels the session's API startup groups. held is the
+// answer the cancelled drain had not saved yet, or nil. It is kept on its
+// step, which is still being delivered, for the dismissal to record
+// (recordCancelledStartupTurnWith).
+func CancelStartupGroups(sessionID string, held *StartupAnswer) error {
+	var heldID, heldOrdinal any
+	if held != nil {
+		heldID, heldOrdinal = held.CommandID, startupOptionalOrdinal(&held.Ordinal)
+	}
 	_, err := submitDatabaseWrite("cancel API startup delivery", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,error=NULL,error_words=NULL WHERE session_id=?1 AND group_id IS NOT NULL",
-			sessionID)
+		_, err := connection.Exec(`UPDATE startup_steps SET
+             accepted_ordinal=CASE WHEN command_id=?2 AND phase='delivering' THEN ?3 ELSE accepted_ordinal END,
+             phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,
+             error=NULL,error_words=NULL
+             WHERE session_id=?1 AND group_id IS NOT NULL`,
+			sessionID, heldID, heldOrdinal)
 		return struct{}{}, err
 	})
 	return err

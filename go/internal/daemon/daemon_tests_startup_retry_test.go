@@ -554,6 +554,156 @@ func TestAcceptingAStartupStepSavesItsEffectsWithIt(t *testing.T) {
 	startupTestCancelAndJoin(t, state)
 }
 
+// Cancelling a child's startup prompt after its worker took the prompt keeps
+// the turn the parent waits for: when the daemon holds the worker's answer but
+// could not save it, when it has only the worker's projected receipt, and when
+// the worker took its seeded prompt while the daemon still watched an earlier
+// step (#2351).
+func TestCancellingAChildsStartupPromptKeepsTheTurnItsWorkerTook(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1", "answered", "projected", "seeded")
+	state := durableRuntimeStateWithManager(t, manager)
+	// The drain waits in its backoff after a failed save until it is cancelled.
+	state.startupRetryBackoff = time.Hour
+	insertStartingSession(t, state, "")
+	var seededGroup string
+	for _, childID := range []string{"answered", "projected", "seeded"} {
+		child := runtimeTestSession(childID, core.DefaultWorkspaceID, core.SessionStateProvisioning)
+		relation := runtimeTestSubagent(childID, "session-1")
+		if err := store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if childID == "seeded" {
+			seededGroup = relation.StartupGroupID()
+		}
+		startupTestWaitUntil(t, 5*time.Second, "the child to be published", func() bool {
+			_, known := state.SessionState(childID)
+			return known
+		})
+		startupTestPublish(t, manager, childID, readyStartupView())
+	}
+	queue := func(childID, group string, followup store.StartFollowup) {
+		t.Helper()
+		if err := state.queueAPIFollowup(t.Context(), childID, group, followup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := func(childID, commandID string, ordinal uint64) {
+		t.Helper()
+		startupRetryExec(t, `INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES(?1)`, childID)
+		startupRetryExec(t, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest)
+			VALUES(?1,?2,?3,'digest')`, childID, commandID, ordinal)
+	}
+	dismissed := func(childID string) {
+		t.Helper()
+		startupTestWaitUntil(t, 5*time.Second, "the cancelled step to be dismissed", func() bool {
+			next, err := store.NextStartupDelivery(childID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return next == nil
+		})
+	}
+	cancel := func(childID string) {
+		t.Helper()
+		if err := state.cancelAPIFollowup(t.Context(), childID); err != nil {
+			t.Fatal(err)
+		}
+		dismissed(childID)
+	}
+	// awaited is the turn the parent waits for, 0 when none is recorded.
+	awaited := func(childID string) uint64 {
+		t.Helper()
+		report, err := store.LoadSubagentReport(childID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.AwaitedOrdinal == nil {
+			return 0
+		}
+		return *report.AwaitedOrdinal
+	}
+
+	// The worker answers, saving the answer fails, and the cancel comes before
+	// a retry. The worker's receipt has not been projected yet.
+	answered := store.StartupStepID("answered-group", "prompt")
+	startupRetryExec(t, `CREATE TRIGGER refuse_acceptance AFTER UPDATE OF phase ON startup_steps
+		WHEN NEW.phase='accepted' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+	queue("answered", "answered-group", store.StartFollowup{Prompt: ptr("go on")})
+	startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, "the answered prompt").Reply, 7)
+	startupTestWaitUntil(t, 10*time.Second, "saving the answer to fail", func() bool {
+		return startupLogLines(logs, "WARN", "command_id="+answered+" ") > 0
+	})
+	startupRetryExec(t, "DROP TRIGGER refuse_acceptance")
+	// Recording the turn fails too: the step stays cancelled, holding the
+	// answer, and the next daemon records the turn as it dismisses the step.
+	startupRetryExec(t, `CREATE TRIGGER refuse_turn BEFORE INSERT ON subagent_handbacks
+		BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+	warned := startupLogLines(logs, "WARN", "command_id="+answered+" ")
+	if err := state.cancelAPIFollowup(t.Context(), "answered"); err != nil {
+		t.Fatal(err)
+	}
+	startupTestWaitUntil(t, 10*time.Second, "the dismissal to fail or finish", func() bool {
+		step, err := store.LoadStartupDelivery(answered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return startupLogLines(logs, "WARN", "command_id="+answered+" ") > warned || step == nil || step.Phase == "dismissed"
+	})
+	if step, err := store.LoadStartupDelivery(answered); err != nil || step == nil || step.Phase != "cancelling" ||
+		step.AcceptedOrdinal == nil || *step.AcceptedOrdinal != 7 {
+		t.Errorf("the cancelled step after a failed dismissal = %+v, %v; want it cancelling with answer 7", step, err)
+	}
+	if got := awaited("answered"); got != 0 {
+		t.Errorf("awaited turn = %d before the dismissal was saved", got)
+	}
+	startupTestCancelAndJoin(t, state)
+	startupRetryExec(t, "DROP TRIGGER refuse_turn")
+	if err := state.restoreStartupDeliveries(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	dismissed("answered")
+	if got := awaited("answered"); got != 7 {
+		t.Errorf("awaited turn after cancelling a held answer = %d, want 7", got)
+	}
+
+	// The worker takes the prompt and its receipt is projected, but the cancel
+	// comes before the daemon has the worker's answer.
+	projected := store.StartupStepID("projected-group", "prompt")
+	queue("projected", "projected-group", store.StartFollowup{Prompt: ptr("go on")})
+	submit := startupTestRecvSubmit(t, manager, 10*time.Second, "the projected prompt")
+	project("projected", projected, 5)
+	cancel("projected")
+	if got := awaited("projected"); got != 5 {
+		t.Errorf("awaited turn after cancelling a projected receipt = %d, want 5", got)
+	}
+	startupTestAccept(submit.Reply, 5)
+
+	// The worker has its seeded prompt from its launch and takes it while the
+	// daemon still waits for the model setting's result, with the prompt's
+	// step not yet claimed.
+	queue("seeded", seededGroup, store.StartFollowup{Model: ptr("model"), Prompt: ptr("go on")})
+	startupTestWaitUntil(t, 5*time.Second, "the model setting to be watched", func() bool {
+		step, err := store.LoadStartupDelivery(store.StartupStepID(seededGroup, "model"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return step != nil && step.Phase == "delivering"
+	})
+	project("seeded", store.StartupStepID(seededGroup, "prompt"), 4)
+	cancel("seeded")
+	if got := awaited("seeded"); got != 4 {
+		t.Errorf("awaited turn after cancelling a seeded prompt = %d, want 4", got)
+	}
+	if !manager.noRequestWithin(10 * time.Millisecond) {
+		t.Error("the daemon submitted a seeded step")
+	}
+	startupTestCancelAndJoin(t, state)
+}
+
 // A store that the queue cannot use says nothing about the step's delivery: one
 // notice and one warning report the outage, and nothing says that the step may
 // have been accepted. A delivery that fails between outages is still reported.

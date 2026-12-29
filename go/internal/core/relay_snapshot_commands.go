@@ -303,7 +303,7 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	// The agent moved on by itself, so a pending resume is moot. The new turn
 	// gets its own check when it ends, which schedules again if the quota
 	// still blocks it.
-	if recovery := snapshot.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
+	if snapshot.Continuation.QuotaRecovery.Armed() {
 		snapshot.Continuation.QuotaRecovery = nil
 	}
 	// Codex also reports native starts inside our own prompts; only a start
