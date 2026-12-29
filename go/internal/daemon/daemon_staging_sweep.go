@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -14,10 +15,10 @@ import (
 // A cleanup can fail in a different process, and a user can remove a
 // leftover by hand. Neither changes the store or necessarily changes the
 // staging root's mtime (an existing lease can just become unlocked).
-func (r *RuntimeState) removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor) {
+func (r *RuntimeState) removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor, remove func(string, core.Leftover) bool) {
 	var sweep stagingSweep
 	for ctx.Err() == nil {
-		path, err := sweep.scan(ctx, executor)
+		path, err := sweep.scan(ctx, executor, remove)
 		if ctx.Err() != nil {
 			return
 		}
@@ -50,25 +51,28 @@ func (r *RuntimeState) publishStagingWarning(path string, err error) {
 
 type stagingSweep struct {
 	// Do not repeat a failed removal (or its ERROR log) on each poll.
-	// Retain only failures still present in the latest disk inventory.
+	// Only a complete inventory can retire a previous failure.
 	unremoved map[string]bool
 	lastErr   string
 }
 
-type stagingInspection struct {
-	unused []string
-	failed []string
+type stagingResult struct {
+	unremoved map[string]bool
+	leftover  string
+	removed   int
 }
 
-func (s *stagingSweep) scan(ctx context.Context, executor core.CommandExecutor) (string, error) {
-	started, removed := time.Now(), 0
-	// Shutdown may abandon a blocked read. Only the joined sweep can
-	// remove files or publish results while this daemon owns the store.
+func (s *stagingSweep) scan(ctx context.Context, executor core.CommandExecutor, remove func(string, core.Leftover) bool) (string, error) {
+	started := time.Now()
+	previous := maps.Clone(s.unremoved)
 	deadline := 15 * time.Second
-	inspection, err := processProbe(ctx, &deadline, func(probe *core.CancellableProcessExecutor) (stagingInspection, error) {
+	// A blocked pass may outlive shutdown. It can finish removing a dead
+	// owner's unique path, but only the joined loop updates daemon state.
+	result, err := processProbe(ctx, &deadline, func(probe *core.CancellableProcessExecutor) (stagingResult, error) {
+		var next stagingResult
 		staging, err := core.InspectSecretStaging()
 		if ctx.Err() != nil {
-			return stagingInspection{}, nil
+			return next, nil
 		}
 		if executor == nil {
 			executor = probe
@@ -76,37 +80,38 @@ func (s *stagingSweep) scan(ctx context.Context, executor core.CommandExecutor) 
 		// Only a surviving child can still use an older daemon's staging.
 		paths := append(staging.Dead, staging.Legacy...)
 		unused, _, childErr := workerlaunch.CheckStagingChildren(executor, paths)
-		return stagingInspection{unused: unused, failed: staging.Failed}, errors.Join(err, childErr)
+		for _, path := range unused {
+			if ctx.Err() != nil {
+				return next, nil
+			}
+			if !previous[path] && remove(path, core.LeftoverSecret) {
+				next.removed++
+				continue
+			}
+			if next.unremoved == nil {
+				next.unremoved = make(map[string]bool)
+			}
+			next.unremoved[path] = true
+			if next.leftover == "" {
+				next.leftover = path
+			}
+		}
+		// Report failed cleanup by a live owner without deleting its files.
+		if len(staging.Failed) > 0 {
+			next.leftover = staging.Failed[0]
+		}
+		return next, errors.Join(err, childErr)
 	})
-	var next map[string]bool
-	var leftover string
-	for _, path := range inspection.unused {
-		if ctx.Err() != nil {
-			return "", nil
-		}
-		if !s.unremoved[path] && core.RemoveAllLeftover(path, core.LeftoverSecret) {
-			removed++
-			continue
-		}
-		if next == nil {
-			next = make(map[string]bool)
-		}
-		next[path] = true
-		if leftover == "" {
-			leftover = path
-		}
-	}
 	if ctx.Err() != nil {
 		return "", nil
 	}
-	s.unremoved = next
-	if removed > 0 {
-		slog.Info("cleared private staging", "count", removed, "elapsed", time.Since(started))
+	if err != nil && s.unremoved != nil {
+		maps.Copy(s.unremoved, result.unremoved)
+	} else {
+		s.unremoved = result.unremoved
 	}
-	// A live owner released its lease but could not remove the payload.
-	// Report it without deleting it. Doctor lists every affected path.
-	if len(inspection.failed) > 0 {
-		leftover = inspection.failed[0]
+	if result.removed > 0 {
+		slog.Info("cleared private staging", "count", result.removed, "elapsed", time.Since(started))
 	}
 	// An inspection failure can change while the same leftover remains visible.
 	var errText string
@@ -117,5 +122,5 @@ func (s *stagingSweep) scan(ctx context.Context, executor core.CommandExecutor) 
 		slog.Warn("could not check all private staging; the daemon will check again", "error", err)
 	}
 	s.lastErr = errText
-	return leftover, err
+	return result.leftover, err
 }
