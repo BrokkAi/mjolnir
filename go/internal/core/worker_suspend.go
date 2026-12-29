@@ -212,7 +212,7 @@ type WorkerIdentity struct {
 }
 
 // IsAlive reports whether the process is still this worker and has not
-// exited. Linux and macOS only.
+// exited. An error means the identity could not be verified.
 func (w WorkerIdentity) IsAlive() (bool, error) { return workerIdentityIsAlive(w) }
 
 type SuspendRequest struct {

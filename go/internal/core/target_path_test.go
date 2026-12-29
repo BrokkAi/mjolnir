@@ -408,3 +408,37 @@ func TestNestedHomeForSSHFollowsSymlinkBeforeParent(t *testing.T) {
 		t.Fatalf("config parent %q resolved to %q, want %q: %v", environment["XDG_CONFIG_HOME"], resolved, want, err)
 	}
 }
+
+func TestWindowsVerbatimFilesystemVolumes(t *testing.T) {
+	for _, tc := range []struct{ path, volume, ordinary string }{
+		{`\\?\C:\cache`, `\\?\C:`, `C:`},
+		{`\\?\UNC\host\share\cache`, `\\?\UNC\host\share`, `\\host\share`},
+		{`\\?\unc\host\share`, `\\?\unc\host\share`, `\\host\share`},
+		{`\\?\UNC\host`, `\\?\UNC\host`, `\\?\UNC\host`},
+		{`\\?\PIPE\mbx`, `\\?\PIPE`, `\\?\PIPE`},
+		{`\\?\Volume{abc}\cache`, `\\?\Volume{abc}`, `\\?\Volume{abc}`},
+	} {
+		volume := tc.path[:windowsVolumeNameLen(tc.path)]
+		if got := WindowsPathWithoutVerbatimPrefix(volume); volume != tc.volume || got != tc.ordinary {
+			t.Errorf("%q has volume %q, ordinary spelling %q, want %q and %q", tc.path, volume, got, tc.volume, tc.ordinary)
+		}
+	}
+}
+
+func TestWindowsVerbatimFilesystemPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		`\\?\C:\`:                     true,
+		`\\?\UNC\server\share`:        true,
+		`\\?\unc\server\share\.cache`: true,
+		`\\?\C:`:                      false,
+		`\\?\C:\cache\..\other`:       false,
+		`\\?\C:\cache\.\other`:        false,
+		`\\?\UNC\server\share\a/b`:    false,
+		`\\?\PIPE\mbx`:                false,
+		`C:\cache`:                    false,
+	} {
+		if got := IsWindowsVerbatimFilesystemPath(path); got != want {
+			t.Errorf("IsWindowsVerbatimFilesystemPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

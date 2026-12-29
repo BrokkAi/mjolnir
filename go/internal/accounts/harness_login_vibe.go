@@ -46,11 +46,12 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	stop := context.AfterFunc(core.PreparationCancellation(ctx), cancel)
 	defer stop()
 
-	home, err := os.MkdirTemp("", "mj-vibe-login-")
+	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, core.RemoveOwnedDirAllChecked(home)) }()
+	defer func() { err = errors.Join(err, privateStage.Release()) }()
+	home := privateStage.Path
 	isolated := *profile
 	isolated.Home = home
 	located, environment, err := locatedLogin(ctx, &isolated)
@@ -71,7 +72,7 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 
 	command := loginCommand(located.Command, located.Args, loginEnvironmentList(environment))
 	command.Dir = home
-	child, err := core.SupervisedPipeChildSpawn(command)
+	child, err := core.SupervisedPipeChildSpawnUntilOwnerExits(command)
 	if err != nil {
 		return fmt.Errorf("start managed vibe-acp for sign-in: %w", err)
 	}

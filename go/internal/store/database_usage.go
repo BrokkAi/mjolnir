@@ -98,6 +98,16 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 	return err
 }
 
+// forgetTurnSelection deletes the selection a prompt's start recorded when
+// the prompt returns to the queue without running. A turn that reported usage
+// keeps it.
+func forgetTurnSelection(connection Queryer, session, command string) error {
+	_, err := connection.Exec(`DELETE FROM session_turn_selections WHERE session_id=?1 AND command_id=?2
+        AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)
+        AND NOT EXISTS (SELECT 1 FROM session_quiet_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)`, session, command)
+	return err
+}
+
 // LegacyTurnSelectionScan is where a bounded scan of turn selections stands.
 //
 //sumtype:decl

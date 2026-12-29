@@ -72,6 +72,9 @@ export interface CachedTranscript {
   historyLoaded: boolean;
   /** True when the session changed or reconnected after stored history was read. */
   historyStale: boolean;
+  /** Loaded history still carries previews for a previous display setting. */
+  displayStale: boolean;
+  displayError: string | null;
   /** Session `latest_event_ordinal` observed when stored history was read, if known. */
   historyOrdinal: number | null;
   loading: boolean;
@@ -80,6 +83,11 @@ export interface CachedTranscript {
   /** The server refused for a reason that ends on its own; a later stream change retries. */
   blocked: TranscriptBlock | null;
   pendingLocalPrompts: PendingLocalPrompt[];
+}
+
+export function combineConversationErrors(detailError: string | null | undefined, cached: CachedTranscript): string {
+  const messages = [detailError, cached.error, cached.displayError];
+  return [...new Set(messages.filter(Boolean))].join(' · ');
 }
 
 /** A row's stable identity: its durable id, else its start position. */
@@ -103,6 +111,8 @@ export function emptyTranscript(id: string): CachedTranscript {
     hasLoaded: false,
     historyLoaded: false,
     historyStale: false,
+    displayStale: false,
+    displayError: null,
     historyOrdinal: null,
     loading: false,
     loadingOlder: false,
@@ -140,6 +150,8 @@ export function applyTranscriptResponse(
     presentationKey: response.presentation_key,
     windowStartSeq: response.window_start_seq,
     olderItems: cached.historyLoaded ? [] : cached.olderItems,
+    displayStale: !cached.historyLoaded && cached.displayStale,
+    displayError: cached.historyLoaded ? null : cached.displayError,
     historyCursor: cached.historyLoaded ? null : cached.historyCursor,
     hasMoreHistory: cached.historyLoaded ? true : cached.hasMoreHistory,
     historyEpoch: newWindow ? cached.historyEpoch + 1 : cached.historyEpoch,
@@ -291,8 +303,9 @@ interface TranscriptState {
 }
 
 const inflight = new Map<string, Promise<void>>();
+const displayRequests = new Map<string, Promise<void>>();
 const queued = new Map<string, { force: boolean }>();
-/** Bumped when a session's cache is dropped, so an answer for the old cache is discarded. */
+/** Bumped when a session's cache is dropped or its display settings change. */
 const epochs = new Map<string, number>();
 const epochOf = (id: string) => epochs.get(id) ?? 0;
 /**
@@ -302,6 +315,7 @@ const epochOf = (id: string) => epochs.get(id) ?? 0;
  */
 function resetRequests(id: string) {
   epochs.set(id, epochOf(id) + 1);
+  displayRequests.delete(id);
   inflight.delete(id);
   queued.delete(id);
 }
@@ -341,6 +355,40 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       return { order, entries };
     });
 
+  // Reread the loaded range, replacing rows by identity so a page boundary
+  // shift cannot change pagination or erase a concurrent prepend.
+  async function refreshDisplay(cached: CachedTranscript, epoch: number): Promise<void> {
+    const { id, olderItems } = cached;
+    // A live reset can cover some cached rows and uncover them later.
+    const newest = olderItems[olderItems.length - 1];
+    let before: TranscriptCursor | null = { position: newest.position + 1, stable_id: '' };
+    const refreshed = new Map<string, HistoryEntry>();
+    try {
+      do {
+        const page = await getHistory(id, { beforePosition: before.position, beforeId: before.stable_id });
+        if (epochOf(id) !== epoch) return;
+        for (const item of page.items) refreshed.set(item.stable_id, item);
+        before = page.before;
+      } while (before && compareHistoryOrder(before, olderItems[0]) > 0);
+      // Keep any newer rows supplied by a concurrent stored-history read.
+      const original = new Set(olderItems);
+      patch(id, current => ({
+        ...current,
+        olderItems: current.olderItems.map(item =>
+          original.has(item) ? refreshed.get(item.stable_id) ?? item : item,
+        ),
+        displayStale: false,
+        displayError: null,
+      }));
+    } catch (error) {
+      if (epochOf(id) === epoch && get().entries[id].displayStale) {
+        patch(id, { displayError: error instanceof Error ? error.message : String(error) });
+      }
+    } finally {
+      if (epochOf(id) === epoch) displayRequests.delete(id);
+    }
+  }
+
   /** Show a stopped session's stored history as its whole transcript. */
   async function loadStoredHistory(id: string, epoch: number): Promise<boolean> {
     const startState = useSessionStore.getState();
@@ -367,22 +415,30 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       const stale =
         (selectDetailEpoch(endState, id)) !== startDetailEpoch ||
         (endOrdinal !== null && startOrdinal !== null && endOrdinal > startOrdinal);
-      patch(id, current => ({
-        ...current,
-        ...mergeRefreshedHistory(current, page),
-        entriesById: {},
-        orderedIds: [],
-        latestSeq: 0,
-        presentationKey: null,
-        windowStartSeq: 0,
-        hasLoaded: true,
-        historyLoaded: true,
-        historyStale: stale,
-        historyOrdinal: startOrdinal,
-        loading: false,
-        error: null,
-        blocked: null,
-      }));
+      patch(id, current => {
+        const merged = mergeRefreshedHistory(current, page);
+        // A replacement page only needs a display refresh if the merge
+        // actually kept older rows from the previous display.
+        const displayStale = current.displayStale && merged.olderItems.length > page.items.length;
+        return {
+          ...current,
+          ...merged,
+          displayStale,
+          displayError: displayStale ? current.displayError : null,
+          entriesById: {},
+          orderedIds: [],
+          latestSeq: 0,
+          presentationKey: null,
+          windowStartSeq: 0,
+          hasLoaded: true,
+          historyLoaded: true,
+          historyStale: stale,
+          historyOrdinal: startOrdinal,
+          loading: false,
+          error: null,
+          blocked: null,
+        };
+      });
       if (stale && !queued.has(id) && openConversationIds(get()).includes(id)) {
         queued.set(id, { force: true });
       }
@@ -491,21 +547,28 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
 
     syncConversation: (id, options = {}) => {
       const force = options.force ?? false;
+      const cached = get().entries[id];
+      if (!cached) return Promise.resolve();
+      // Display reads coalesce independently. A long history walk must never
+      // hold up a live delta or clear an unrelated transcript error.
+      let display = displayRequests.get(id);
+      if (cached.displayStale && !display) {
+        display = refreshDisplay(cached, epochOf(id));
+        displayRequests.set(id, display);
+      }
+      const joined = (request: Promise<void>) => display ? Promise.all([display, request]).then(() => {}) : request;
       const running = inflight.get(id);
       if (running) {
         const pending = queued.get(id);
         queued.set(id, { force: force || (pending?.force ?? false) });
-        return running;
+        return joined(running);
       }
-      const cached = get().entries[id];
-      if (!cached) return Promise.resolve();
       const row = selectSessionRow(useSessionStore.getState(), id);
       const historyOnly = isHistoryOnly(row);
       const staleHistory = isHistoryStale(cached, row);
       // Unchanged stored history of a stopped session needs no extra fetch.
-      if (!force && historyOnly && !staleHistory) return Promise.resolve();
-      if (!force && !(historyOnly && staleHistory) && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
-        return Promise.resolve();
+      if (!force && !(historyOnly ? staleHistory : needsSync(cached, useSessionStore.getState().conversationVersions[id]))) {
+        return display ?? Promise.resolve();
       }
       // The request owns the bookkeeping only for the cache generation it started in.
       const epoch = epochOf(id);
@@ -529,7 +592,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         }
       })();
       inflight.set(id, run);
-      return run;
+      return joined(run);
     },
 
     loadEarlierHistory: async id => {
@@ -656,7 +719,7 @@ export function startTranscriptSync(): () => void {
       const cached = transcripts.entries[id];
       if (!cached) continue;
       const row = selectSessionRow(sessions, id);
-      if (isHistoryOnly(row) ? isHistoryStale(cached, row) : needsSync(cached, sessions.conversationVersions[id])) {
+      if (cached.displayStale || (isHistoryOnly(row) ? isHistoryStale(cached, row) : needsSync(cached, sessions.conversationVersions[id]))) {
         void transcripts.syncConversation(id);
       }
     }
@@ -669,6 +732,25 @@ export function startTranscriptSync(): () => void {
     const openSet = new Set(openIds);
     for (const staleRemoved of removedLiveIds) {
       if (!openSet.has(staleRemoved)) removedLiveIds.delete(staleRemoved);
+    }
+    const displayChanged =
+      (state.meta?.tool_output === 'inline') !== (previous.meta?.tool_output === 'inline') ||
+      (state.meta?.tool_output_lines ?? 5) !== (previous.meta?.tool_output_lines ?? 5);
+    if (displayChanged) {
+      const entries = { ...transcripts.entries };
+      for (const [id, cached] of Object.entries(entries)) {
+        if (!cached.olderItems.length && !cached.loadingOlder && !cached.loading) continue;
+        // Advance request ownership without replacing the visible window.
+        resetRequests(id);
+        entries[id] = {
+          ...cached,
+          loading: false,
+          loadingOlder: false,
+          displayStale: cached.olderItems.length > 0,
+          displayError: null,
+        };
+      }
+      useTranscriptStore.setState({ entries });
     }
     const reconnected = state.catalogResetEpoch !== previous.catalogResetEpoch;
     if (state.details !== previous.details || reconnected) {
@@ -708,9 +790,16 @@ export function startTranscriptSync(): () => void {
         isHistoryOnly(row) &&
         ((!isHistoryOnly(before) && rowChanged && (isHistoryStale(cached, row) || cached.blocked !== null || removedLiveIds.has(id))) ||
           (cached.historyLoaded && isHistoryStale(cached, row) && (rowChanged || reconnected)));
+      if (displayChanged && transcripts.entries[id]?.loadingOlder) {
+        void transcripts.loadEarlierHistory(id);
+      }
       if (becameReadable || becameHistoryReadable) {
         removedLiveIds.delete(id);
         void transcripts.syncConversation(id, { force: true });
+        continue;
+      }
+      if (displayChanged && (cached.displayStale || transcripts.entries[id]?.loading)) {
+        void transcripts.syncConversation(id, { force: transcripts.entries[id].loading });
         continue;
       }
       const version = state.conversationVersions[id];
