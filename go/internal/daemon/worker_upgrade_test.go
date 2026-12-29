@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"errors"
@@ -749,8 +750,70 @@ func TestPublishSessionRetainsUnverifiedPolicy(t *testing.T) {
 	}
 }
 
-// Run the test binary as podman so multiline container commands also work on Windows.
+// The unverified relay reports a journal frontier it cannot supply. It can
+// still reserve an idle worker and answer Status on a fresh connection.
+func serveUnverifiedCacheRelay(revalidated string) error {
+	state := runtimeTestOperational(core.LatchRelaySession)
+	state.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Version: 1, Status: "idle"}}
+	state.LatestOrdinal = 1
+	state.LatestDigest = strings.Repeat("a", 64)
+	reader := bufio.NewReader(os.Stdin)
+	holding := false
+	for {
+		frame, err := core.ReadRelayFrame(reader)
+		if err != nil || frame == nil {
+			return err
+		}
+		var payload core.RelayResponsePayload
+		switch request := frame.Request.(type) {
+		case core.RelayRequestHello:
+			payload = core.RelayResponsePayloadHello{
+				Negotiated: core.RelayProtocolVersion, RelayVersion: "fixture",
+				SessionID: state.SessionID, WorkerBuild: buildOf("old-build"),
+			}
+		case core.RelayRequestStatus, core.RelayRequestSetOperatorAway:
+			if state.CheckpointReady != nil {
+				// The actor observes readiness first. The controller must
+				// then revalidate the same barrier before accepting the swap.
+				if holding {
+					if err := os.WriteFile(revalidated, []byte(*state.CheckpointBarrier), 0o600); err != nil {
+						return err
+					}
+				}
+				holding = true
+			}
+			payload = core.RelayResponsePayloadStatus{State: state}
+		case core.RelayRequestHistoryRequests:
+			payload = core.RelayResponsePayloadHistoryRequests{}
+		case core.RelayRequestAttach:
+			payload = core.RelayResponsePayloadAttached{State: state, ThroughOrdinal: state.LatestOrdinal, ThroughDigest: state.LatestDigest}
+		case core.RelayRequestReserveIdle:
+			state.CheckpointBarrier = &request.CommandID
+			state.CheckpointReady = &core.RelayCursor{Ordinal: state.LatestOrdinal, Digest: state.LatestDigest}
+			payload = core.RelayResponsePayloadIdleReservation{Ordinal: &state.LatestOrdinal}
+		case core.RelayRequestWaitForChange:
+			payload = core.RelayResponsePayloadChangeObserved{LatestOrdinal: state.LatestOrdinal, StateDigest: "reserved"}
+		default:
+			return fmt.Errorf("unexpected unverified relay request %T", request)
+		}
+		if err := core.WriteRelayFrame(os.Stdout, core.RelayResponseEnvelope{
+			RequestID: frame.RequestID, ProtocolVersion: core.RelayProtocolVersion,
+			Body: core.RelayResponseBodyOk{Payload: payload},
+		}); err != nil {
+			return err
+		}
+	}
+}
+
+// Re-execute the test binary for both fixtures so they also work on Windows.
 func init() {
+	if proof := os.Getenv("MJ_TEST_CACHE_UNVERIFIED"); proof != "" && os.Getenv(core.LatchRelayRoot) != "" {
+		if err := serveUnverifiedCacheRelay(proof); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	fail := os.Getenv("MJ_TEST_CACHE_UPGRADE")
 	if fail == "" || strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "podman" {
 		return
@@ -790,6 +853,10 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	revalidated := filepath.Join(dir, "revalidated")
+	if unverified {
+		t.Setenv("MJ_TEST_CACHE_UNVERIFIED", revalidated)
+	}
 	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateRunning, false, func(session *core.SessionRecord, _ *core.Config) {
 		session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
@@ -798,7 +865,14 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 		session.TargetRuntime = &settings
 		session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: dir}
 	})
-	controller.WaitUntilTheActorServesAgain(t.Context(), handle)
+	if unverified {
+		err := handle.SyncNow(t.Context())
+		if _, ok := sessionruntime.RelayEventVerificationFailure(err); !ok {
+			t.Fatalf("expected journal verification failure, got %v", err)
+		}
+	} else {
+		controller.WaitUntilTheActorServesAgain(t.Context(), handle)
+	}
 	if err := ctl.Config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +887,7 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 	session, _ := ctl.State.Sessions.Get(core.LatchRelaySession)
 	observation := WorkerUpgradeObservation{
 		runtime: state, Session: session, Config: core.NewSharedSnapshot(ctl.Config),
-		WorkerBuild: buildOf("old"), Quiet: true, Unverified: unverified,
+		WorkerBuild: buildOf("old-build"), Quiet: true, Unverified: unverified,
 	}
 	upgrade := func(fail string) {
 		t.Helper()
@@ -837,6 +911,11 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 
 	// The stop path checks the container after installing the reserved replacement.
 	upgrade("container ls")
+	if unverified {
+		if _, err := os.Stat(revalidated); err != nil {
+			t.Fatalf("bare relay reservation was not revalidated: %v", err)
+		}
+	}
 	phase, err := store.WorkerRestartPhaseOf(session.ID)
 	if err != nil {
 		t.Fatal(err)
