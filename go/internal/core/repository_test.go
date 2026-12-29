@@ -193,8 +193,8 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	// A remote project is addressed by the repository it shares with its
 	// sessions, so a plain folder is refused there.
 	plainRemote := failingGit(128, "fatal: not a git repository (or any of the parent directories): .git")
-	host := "example.test"
-	_, err = ResolveDirectory("/projects/plain", &host, plainRemote)
+	host := &RemoteProjectHost{Name: "example.test", OS: SshHostOsPosix}
+	_, err = ResolveDirectory("/projects/plain", host, plainRemote)
 	var notRepository RepositoryUnavailableNotRepository
 	if !errors.As(err, &notRepository) {
 		t.Fatalf("remote plain folder error = %v", err)
@@ -357,8 +357,8 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 			}
 			return CommandOutput{Status: row.status, Stderr: []byte(row.diagnostic)}, nil
 		}}
-		host := "remote"
-		_, err := ResolveDirectory("/projects/checkout", &host, failed)
+		host := &RemoteProjectHost{Name: "remote", OS: SshHostOsPosix}
+		_, err := ResolveDirectory("/projects/checkout", host, failed)
 		if err == nil {
 			t.Fatalf("%d: %s resolved", row.status, row.diagnostic)
 		}
@@ -391,26 +391,39 @@ func gitRootsExecutor(checkout, common string) fakeGitExecutor {
 }
 
 func TestRemoteDirectoryResolutionSupportsSubdirectoriesAndLinkedCheckouts(t *testing.T) {
-	for _, row := range [][5]string{
+	for _, row := range []struct {
+		os                                          SshHostOs
+		directory, toplevel, common, checkout, root string
+	}{
 		// A repository at a drive root keeps the root.
-		{"D:/", "D:/\n", "D:/.git\n", "D:/", "D:/"},
-		{`D:\`, "D:/\n", "D:\\.git\n", "D:/", `D:\`},
-		{"D:/sub", "D:/\n", "D:/.git\n", "D:/", "D:/"},
+		{SshHostOsWindows, "D:/", "D:/\n", "D:/.git\n", "D:/", "D:/"},
+		{SshHostOsWindows, `D:\`, "D:/\n", "D:\\.git\n", "D:/", `D:\`},
+		{SshHostOsWindows, "D:/sub", "D:/\n", "D:/.git\n", "D:/", "D:/"},
 		// A Windows host's Git prints drive paths with `/`.
-		{`C:\work\repo\sub`, "C:/work/repo\n", "C:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
-		{"/projects/app/subdir", "/projects/app\n", "/projects/app/.git\n", "/projects/app", "/projects/app"},
-		{"/worktrees/app-side", "/worktrees/app-side\n", "/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
+		{SshHostOsWindows, `C:\work\repo\sub`, "C:/work/repo\n", "C:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
+		// And a network path as `//server/share/...` (#2046), kept as printed.
+		{SshHostOsWindows, `\\server\share\repo\sub`, "//server/share/repo\n", "//server/share/repo/.git\n", "//server/share/repo", "//server/share/repo"},
+		{SshHostOsWindows, `\\server\share\wt`, "//server/share/wt\n", "//server/share/repo/.git\n", "//server/share/wt", "//server/share/repo"},
+		{SshHostOsPosix, "/projects/app/subdir", "/projects/app\n", "/projects/app/.git\n", "/projects/app", "/projects/app"},
+		{SshHostOsPosix, "/worktrees/app-side", "/worktrees/app-side\n", "/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
 	} {
-		host := "remote-host"
-		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1], row[2]))
+		host := &RemoteProjectHost{Name: "remote-host", OS: row.os}
+		resolved, err := ResolveDirectory(row.directory, host, gitRootsExecutor(row.toplevel, row.common))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", row.directory, err)
 		}
-		if comparePaths(resolved.CheckoutRoot, row[3]) != 0 || comparePaths(resolved.RepositoryRoot, row[4]) != 0 {
-			t.Fatalf("%s resolved to %#v", row[0], resolved)
+		if resolved.CheckoutRoot != row.checkout || resolved.RepositoryRoot != row.root {
+			t.Fatalf("%s resolved to %#v", row.directory, resolved)
 		}
-		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[4]}) {
+		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row.root}) {
 			t.Fatalf("identity = %#v", resolved.Identity)
+		}
+	}
+	// On a POSIX host `\\server\share\repo` is a relative name, as a drive path is.
+	for _, directory := range []string{`\\server\share\repo`, `C:\work`} {
+		posix := &RemoteProjectHost{Name: "remote-host", OS: SshHostOsPosix}
+		if _, err := ResolveDirectory(directory, posix, gitRootsExecutor("/projects/app\n", "/projects/app/.git\n")); err == nil {
+			t.Fatalf("a POSIX host accepted %q as absolute", directory)
 		}
 	}
 }
@@ -423,8 +436,8 @@ func TestSuccessfulGitExitDoesNotAcceptInvalidProjectRoots(t *testing.T) {
 		{"/projects/app\n", ""},
 		{"\n", ".git\n"},
 	} {
-		host := "host"
-		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots[0], roots[1])); err == nil {
+		host := &RemoteProjectHost{Name: "host", OS: SshHostOsPosix}
+		if _, err := ResolveDirectory("/projects/app", host, gitRootsExecutor(roots[0], roots[1])); err == nil {
 			t.Fatalf("accepted %q", roots)
 		}
 	}

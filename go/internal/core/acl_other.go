@@ -61,3 +61,13 @@ func OpenOwnerOnlyAppend(path string) (*os.File, bool, error) {
 func createOwnerOnlyDirectoryExclusive(path string) error {
 	return os.Mkdir(path, 0o700)
 }
+
+// SecretsPermissionProblem says why a secrets file is not private to its
+// owner, if it is not.
+func SecretsPermissionProblem(path string) (string, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", false, fmt.Errorf("inspect %s: %w", path, err)
+	}
+	return secretsModeProblem(path, info)
+}

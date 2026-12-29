@@ -565,6 +565,11 @@ func (k *ExportKind) UnmarshalJSON(data []byte) error {
 // valid header text.
 const FetchedPathHeader = "x-mj-fetched-path"
 
+// FetchedOSHeader is the response header naming the operating system of the
+// target that FetchedPathHeader's path is on, `posix` or `windows`. A daemon
+// that predates it sends none, which a client reads as `posix`.
+const FetchedOSHeader = "x-mj-fetched-os"
+
 // DecodeFetchedPath is the target path a FetchedPathHeader value names, or
 // false when it names none.
 //
@@ -644,6 +649,8 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	response.Header.Set("Content-Type", contentType)
 	response.Header.Set("Content-Length", strconv.FormatUint(fetched.Len(), 10))
 	response.Header.Set(FetchedPathHeader, core.FormURLEncode(fetched.Path))
+	fetchedOS, _ := fetched.SourceOS.MarshalText() //nolint:errcheck // SshHostOs.MarshalText never fails
+	response.Header.Set(FetchedOSHeader, string(fetchedOS))
 	response.Body = &fetchedBody{fetched: &fetched, reader: fetched.Reader(), shutdown: state.shutdown}
 	response.AbortOnReadError = true
 	return response, nil

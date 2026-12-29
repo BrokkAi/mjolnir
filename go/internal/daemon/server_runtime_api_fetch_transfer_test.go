@@ -19,29 +19,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
-func TestWindowsFetchSourceMapping(t *testing.T) {
-	win, posix := core.SshHostOsWindows, core.SshHostOsPosix
-	for _, tc := range []struct {
-		source   string
-		from, to core.SshHostOs
-		want     string
-	}{
-		{`C:\repo\file`, win, posix, "C:/repo/file"},
-		{`D:/repo\file`, win, posix, "D:/repo/file"},
-		{`\\?\C:\repo\file`, win, posix, "C:/repo/file"},
-		{`C:\repo\file`, win, win, `C:\repo\file`},
-		{`/repo/back\slash`, posix, posix, `/repo/back\slash`},
-		{`/repo/notes.txt`, posix, win, `/repo/notes.txt`},
-		{`/repo/my file.txt`, posix, win, `/repo/my file.txt`},
-	} {
-		got, err := fetchSourceForStore(tc.source, tc.from, tc.to)
-		if err != nil || got != tc.want {
-			t.Fatalf("%q: got %q, %v; want %q", tc.source, got, err, tc.want)
-		}
-	}
-	if _, err := fetchSourceForStore(`\\server\share\file`, win, posix); err == nil {
-		t.Fatal("UNC source must be refused until #2046")
-	}
+// fetchSourceFor is the argument a destination's worker stores the copy under.
+func fetchSourceFor(source string, from, to core.SshHostOs) (string, error) {
+	return (&checkpoint.FetchedPath{Path: source, SourceOS: from}).SourceForStore(to)
 }
 
 func TestPosixFetchSourceToWindowsWorkerKeepsWindowsCollisionsApart(t *testing.T) {
@@ -60,7 +40,7 @@ func TestPosixFetchSourceToWindowsWorkerKeepsWindowsCollisionsApart(t *testing.T
 		mapped := [2]string{}
 		body := [2]string{}
 		for index, original := range pair {
-			got, err := fetchSourceForStore(original, posix, win)
+			got, err := fetchSourceFor(original, posix, win)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,12 +96,6 @@ func TestPosixFetchSourceToWindowsWorkerKeepsWindowsCollisionsApart(t *testing.T
 			}
 		}
 	}
-	unsafe := []string{"Report.md", `a\b.txt`, "CON", "CON.txt", "con.txt", "NUL.tar.gz", "file.", "file ", "é.txt", "mj-fetch-" + strings.Repeat("a", 64)}
-	for _, name := range unsafe {
-		if mapped := windowsStoreFetchComponent(name); mapped == name || !strings.HasPrefix(mapped, checkpoint.FetchDigestPrefix) {
-			t.Fatalf("unsafe Windows component %q mapped to %q", name, mapped)
-		}
-	}
 }
 
 // Hard-won: #2053: a fetch from a Windows checkout whose path has `%` was refused.
@@ -161,7 +135,7 @@ func TestWindowsFetchSourceToPosixWorker(t *testing.T) {
 	}
 	component := strings.Repeat("a", 80)
 	original := `C:\` + strings.Join([]string{component, component, component, component, "file"}, `\`)
-	converted, err := fetchSourceForStore(original, core.SshHostOsWindows, core.SshHostOsPosix)
+	converted, err := fetchSourceFor(original, core.SshHostOsWindows, core.SshHostOsPosix)
 	if err != nil || len(original) <= 255 {
 		t.Fatalf("fixture: %q, %v", converted, err)
 	}

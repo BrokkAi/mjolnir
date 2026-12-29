@@ -639,10 +639,26 @@ func PathAbsent(err error) bool {
 		errors.Is(err, syscall.ENAMETOOLONG) || pathNameUnusable(err)
 }
 
+// RemoteProjectHost is a machine other than this one that holds a project
+// directory: the name it is recorded under and the operating system whose path
+// rules read the directory and Git's answers there. A nil *RemoteProjectHost
+// is this machine, which reads paths by ThisMachineOS.
+type RemoteProjectHost struct {
+	Name string
+	OS   SshHostOs
+}
+
+func (h *RemoteProjectHost) hostOS() SshHostOs {
+	if h == nil {
+		return ThisMachineOS()
+	}
+	return h.OS
+}
+
 // ResolveDirectory: the executor can run on the controller or translate Git
 // commands to SSH. Preserve the selected checkout while collapsing its
 // identity to the owner of the common Git directory.
-func ResolveDirectory(path string, host *string, executor CommandExecutor) (ResolvedDirectory, error) {
+func ResolveDirectory(path string, host *RemoteProjectHost, executor CommandExecutor) (ResolvedDirectory, error) {
 	roots, err := resolveDirectoryRoots(path, host, executor)
 	if err != nil {
 		return ResolvedDirectory{}, err
@@ -663,7 +679,7 @@ type directoryRoots struct {
 	repositoryRoot string
 }
 
-func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) (directoryRoots, error) {
+func resolveDirectoryRoots(path string, host *RemoteProjectHost, executor CommandExecutor) (directoryRoots, error) {
 	probe, err := probeCheckout(path, host, executor)
 	if err != nil {
 		return directoryRoots{}, err
@@ -675,7 +691,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 // command run in it.
 type checkoutProbe struct {
 	path      string
-	host      *string
+	host      *RemoteProjectHost
 	directory string
 	output    CommandOutput
 }
@@ -683,7 +699,7 @@ type checkoutProbe struct {
 // probeCheckout runs the first Git command for path, the one that finds out
 // whether Git is there: only its failure to start can mean that Git is
 // unavailable.
-func probeCheckout(path string, host *string, executor CommandExecutor) (checkoutProbe, error) {
+func probeCheckout(path string, host *RemoteProjectHost, executor CommandExecutor) (checkoutProbe, error) {
 	var directory string
 	if host == nil {
 		canonical, err := Canonicalize(path)
@@ -702,7 +718,7 @@ func probeCheckout(path string, host *string, executor CommandExecutor) (checkou
 			return checkoutProbe{}, RepositoryUnavailableDirectory{Path: path}
 		}
 	} else {
-		if !IsAbsolute(path) && !IsWindowsAbsolute(path) {
+		if !IsFilesystemPathForSSH(host.OS, path) {
 			return checkoutProbe{}, errors.New("remote project directory must be absolute")
 		}
 		directory = path
@@ -764,7 +780,8 @@ func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
 		return directoryRoots{}, err
 	}
 	gitCheckoutRoot := GitOutputLine(text)
-	if !IsProjectAbsolute(gitCheckoutRoot) {
+	hostOS := host.hostOS()
+	if !IsAbsoluteForSSH(hostOS, gitCheckoutRoot) {
 		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", debugString(text))
 	}
 	checkoutRoot := gitCheckoutRoot
@@ -778,7 +795,7 @@ func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	common, err := ResolveGitPath(directory, commonText)
+	common, err := ResolveGitPath(hostOS, directory, commonText)
 	if err != nil {
 		return directoryRoots{}, err
 	}
@@ -818,7 +835,7 @@ func CheckoutRemoteIdentity(path, fetchURL string) (RepositoryIdentity, error) {
 	return identity, nil
 }
 
-func directoryIdentity(path string, host *string, repositoryRoot string, executor CommandExecutor) (RepositoryIdentity, error) {
+func directoryIdentity(path string, host *RemoteProjectHost, repositoryRoot string, executor CommandExecutor) (RepositoryIdentity, error) {
 	url, err := IdentityFetchURL(path, executor)
 	if err != nil {
 		return nil, err
@@ -827,7 +844,7 @@ func directoryIdentity(path string, host *string, repositoryRoot string, executo
 		return CheckoutRemoteIdentity(path, *url)
 	}
 	if host != nil {
-		return RepositoryIdentityRemoteDirectory{Host: *host, Root: repositoryRoot}, nil
+		return RepositoryIdentityRemoteDirectory{Host: host.Name, Root: repositoryRoot}, nil
 	}
 	return RepositoryIdentityLocal{Root: repositoryRoot}, nil
 }

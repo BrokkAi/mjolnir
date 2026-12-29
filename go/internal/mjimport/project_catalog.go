@@ -106,7 +106,7 @@ func ResolveDirectory(target core.TargetTemplate, path string, executor core.Com
 			return "", core.ResolvedDirectory{}, errors.New("project host is missing")
 		}
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		resolved, err := core.ResolveDirectory(path, &host, workerstaging.ProjectGitExecutor(executor, &ssh))
+		resolved, err := core.ResolveDirectory(path, &core.RemoteProjectHost{Name: host, OS: template.SSH.Os}, workerstaging.ProjectGitExecutor(executor, &ssh))
 		if err != nil {
 			return "", core.ResolvedDirectory{}, err
 		}

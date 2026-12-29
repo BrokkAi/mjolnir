@@ -317,7 +317,7 @@ func WindowsHarnessStoragePaths(environment map[string]string) []string {
 	base, set := LookupEnvironmentForTarget(environment, "LocalAppData", SshHostOsWindows)
 	if !set {
 		base = windowsStorageLoginPrefix + "LOCALAPPDATA"
-	} else if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, base) {
+	} else if !IsAbsoluteForSSH(SshHostOsWindows, base) {
 		return paths
 	}
 	root := JoinForSSH(SshHostOsWindows, base, managedRuntimesDir)

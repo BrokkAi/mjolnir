@@ -670,7 +670,7 @@ func addLiveRoutes(hosts []core.DeploymentCapacityTarget, live liveStorage, rout
 				continue
 			}
 			for _, path := range sessions.unresolved {
-				if core.IsAbsoluteIncludingUNCForSSH(route.ssh.Os, path) {
+				if core.IsAbsoluteForSSH(route.ssh.Os, path) {
 					route.paths = append(route.paths, path)
 				}
 			}

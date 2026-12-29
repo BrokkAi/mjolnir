@@ -74,85 +74,6 @@ func storeBaseArguments(session string) []string {
 	return []string{"store-fetch", "--session", session}
 }
 
-// fetchSourceForStore maps a source path into an argument the destination's
-// worker store-fetch can turn into a unique location on its filesystem.
-// Windows-to-POSIX maps the Windows drive (such as C:) to the first POSIX
-// component; UNC sources remain unsupported by #2046. POSIX-to-Windows passes
-// through only conservatively Windows-safe lowercase components and digests
-// every other component, because a Windows volume treats / and \ alike, folds
-// case, and alters reserved or trailing-dot/space names. Every destination gets
-// checkpoint.FetchComponent's names, because its command line must be text, and
-// stores the copy under them as they are. The original source stays with the
-// daemon.
-func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
-	switch {
-	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
-		windowsPath := core.TextForSSH(core.SshHostOsWindows, source)
-		// A verbatim drive path names the same drive component; verbatim UNC and
-		// device namespaces do not pass the drive-root check below.
-		windowsPath = strings.TrimPrefix(windowsPath, `\\?\`)
-		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
-			return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
-		}
-		return checkpoint.FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
-	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:
-		parts := strings.Split(source, "/")
-		for index, part := range parts {
-			if part != "" {
-				parts[index] = windowsStoreFetchComponent(part)
-			}
-		}
-		return strings.Join(parts, "/"), nil
-	case sourceOS == core.SshHostOsWindows:
-		return checkpoint.FetchComponents(source, `/\`), nil
-	default:
-		return checkpoint.FetchComponents(source, "/"), nil
-	}
-}
-
-// windowsStoreFetchComponent keeps a component only when it is conservatively
-// safe on Windows and already lowercase; otherwise it replaces it with a
-// reserved prefix and the SHA-256 digest of the exact component.
-func windowsStoreFetchComponent(name string) string {
-	if windowsStoreFetchComponentSafe(name) {
-		return name
-	}
-	return checkpoint.FetchComponentDigest(name)
-}
-
-func windowsStoreFetchComponentSafe(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 251 || checkpoint.FetchComponent(name) != name {
-		return false
-	}
-	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
-		return false
-	}
-	for index := 0; index < len(name); index++ {
-		character := name[index]
-		switch {
-		case 'a' <= character && character <= 'z',
-			'0' <= character && character <= '9',
-			character == '.', character == '_', character == '-', character == ' ':
-		default:
-			return false
-		}
-	}
-	stem := name
-	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
-		stem = stem[:dot]
-	}
-	stem = strings.TrimRight(stem, " ")
-	switch stem {
-	case "con", "prn", "aux", "nul", "clock$":
-		return false
-	}
-	if len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) &&
-		'0' <= stem[3] && stem[3] <= '9' {
-		return false
-	}
-	return true
-}
-
 func restoreFetchSource(body []byte, source string) ([]byte, error) {
 	var saved checkpoint.SavedFetch
 	if err := json.Unmarshal(body, &saved); err != nil {
@@ -342,7 +263,7 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}
-		source, err := fetchSourceForStore(fetched.Path, fetched.SourceOS, layout.Backend.HostOS())
+		source, err := fetched.SourceForStore(layout.Backend.HostOS())
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}

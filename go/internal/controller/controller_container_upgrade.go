@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -286,11 +287,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err := executor.BeginResumableWork(); err != nil {
 		return false, err
 	}
-	liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, root)
+	liveness, err := worker.replacementControl(owner, backend, executor, "liveness")
 	if err != nil {
-		return false, err
-	}
-	if _, err := targets.CheckOutput(&core.CommandSpec{Purpose: "read worker liveness"}, liveness); err != nil {
 		return false, fmt.Errorf("cannot establish replacement worker liveness; environment retained: %w", err)
 	}
 	dead := strings.TrimSpace(string(liveness.Stdout)) == "dead"
@@ -361,13 +359,63 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	return true, nil
 }
 
+// ErrContainerControlNeedsPreparation asks the lifecycle to stage a private
+// executable even if the installed file has the expected digest.
+var ErrContainerControlNeedsPreparation = errors.New("container worker control needs preparation")
+
+// A retained root may still have the old architecture's hel. Only status 78
+// proves no command ran. Use the replacement pin directly in that case,
+// keeping it private for the launch even if the store did not survive.
+func (worker LifecycleWorker) replacementControl(owner *store.WorkerPermit, backend *core.TargetsTargetLocator, executor core.CommandExecutor, subcommand string) (core.CommandOutput, error) {
+	sessionID := owner.SessionID()
+	root, err := core.WorkerRoot(backend, sessionID)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	var installed core.CommandSpec
+	var purpose string
+	switch subcommand {
+	case "liveness":
+		installed = workerstaging.WorkerLivenessCommand(backend, root).UnstagedCommand()
+		purpose = "probe replacement worker liveness"
+	case "stop":
+		installed = workerstaging.StopWorkerCommand(backend, root).UnstagedCommand()
+		purpose = "stop failed replacement worker"
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unknown replacement control %q", subcommand)
+	}
+	output, err := executor.Execute(&installed)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	if output.Status != targets.WorkerControlUnstagedStatus {
+		return targets.CheckOutput(&installed, output)
+	}
+	if worker.Prepared == nil {
+		return output, ErrContainerControlNeedsPreparation
+	}
+	staging, err := worker.containerReplacementCandidate(backend, sessionID, executor)
+	if err != nil {
+		return output, err
+	}
+	if staging == nil {
+		return output, ErrContainerControlNeedsPreparation
+	}
+	executable, err := staging.Executable()
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	command := launchfence.Command(backend, executable, subcommand, "--root", root).WithPurpose(purpose)
+	return targets.ExecuteChecked(executor, command)
+}
+
 // Resolve the candidate before stopping a failed worker. Preparation may
 // need another pass outside admission, even for an image-carried worker.
 func (worker LifecycleWorker) containerReplacementCandidate(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) (*workerstaging.PreparedWorkerBinary, error) {
 	if worker.Prepared == nil {
 		return nil, worker.Request
 	}
-	if !worker.Prepared.ImageWorker {
+	if !worker.Prepared.ImageWorker || worker.Prepared.Candidate != nil {
 		return worker.Prepared.Candidate, nil
 	}
 	build, carried, err := workerstaging.ImageWorkerBuild(backend, executor)
@@ -377,7 +425,10 @@ func (worker LifecycleWorker) containerReplacementCandidate(backend *core.Target
 	if !carried || build != core.WorkerBuildID() {
 		return nil, worker.Request
 	}
-	return workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})
+	// The probe and launch share the same private image link. PreparedWorker
+	// closes it on every exit, just like a host candidate.
+	worker.Prepared.Candidate, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})
+	return worker.Prepared.Candidate, err
 }
 
 // Only a dead probe or a confirmed stop permits another start. Never
@@ -388,14 +439,11 @@ func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.Wo
 	if err != nil {
 		return err
 	}
-	if worker.Prepared.ImageWorker {
-		defer staging.Close()
-	}
 	if stopFailedWorker {
 		if err := executor.EndResumableWork("stop failed container worker"); err != nil {
 			return err
 		}
-		if err := workerstaging.StopWorker(owner, executor, backend, root); err != nil {
+		if _, err := worker.replacementControl(owner, backend, executor, "stop"); err != nil {
 			return err
 		}
 		if err := executor.BeginResumableWork(); err != nil {

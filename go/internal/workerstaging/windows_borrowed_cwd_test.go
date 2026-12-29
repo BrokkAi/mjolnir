@@ -9,8 +9,8 @@ import (
 )
 
 func TestWindowsBorrowedChildUsesTargetPathRules(t *testing.T) {
-	if err := core.ValidateBareProjectPath(core.SshHostOsWindows, `\\server\share\repo`); err == nil {
-		t.Fatal("UNC path must not be accepted as an SSH project")
+	if err := core.ValidateBareProjectPath(core.SshHostOsWindows, `\\server\share\repo`); err != nil {
+		t.Fatalf("a network path is refused as an SSH project: %v", err)
 	}
 	const sessionID = "0123456789abcdef0123456789abcdef"
 	project := `C:\work\repo`

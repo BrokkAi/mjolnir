@@ -121,7 +121,17 @@ func serveAPI(t *testing.T, versionHeader *string) (string, *seenRequests) {
 		recordAuthorization(seen, r)
 		seen.push("path=" + r.URL.Query().Get("path"))
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set(server.FetchedPathHeader, "%2Fworkspace%2Fdocs%2FREADME.md")
+		switch r.URL.Query().Get("path") {
+		case "network/README.md":
+			w.Header().Set(server.FetchedPathHeader, core.FormURLEncode("//server/share/README.md"))
+			w.Header().Set(server.FetchedOSHeader, "windows")
+		case "other/README.md":
+			w.Header().Set(server.FetchedPathHeader, core.FormURLEncode("/README.md"))
+			w.Header().Set(server.FetchedOSHeader, "plan9")
+		default:
+			// A daemon that predates the target system header sends none.
+			w.Header().Set(server.FetchedPathHeader, "%2Fworkspace%2Fdocs%2FREADME.md")
+		}
 		if _, err := w.Write([]byte("file bytes")); err != nil {
 			t.Errorf("write canned file: %v", err)
 		}
@@ -331,6 +341,19 @@ func TestEveryCallCarriesTheBearerTokenAndReadsTheTypedResponse(t *testing.T) {
 	if string(bytes) != "file bytes" {
 		t.Fatalf("bytes = %q", bytes)
 	}
+	if fetched.SourceOS != core.SshHostOsPosix {
+		t.Fatalf("a daemon without the header means POSIX, got %q", fetched.SourceOS)
+	}
+	// The target's system comes with its path, whatever form the path takes.
+	network, err := client.fetch(t.Context(), "session-1", "network/README.md", false)
+	check(t, err)
+	defer network.Close()
+	if network.SourceOS != core.SshHostOsWindows || network.Path != "//server/share/README.md" {
+		t.Fatalf("network fetch = %q on %q", network.Path, network.SourceOS)
+	}
+	if _, err := client.fetch(t.Context(), "session-1", "other/README.md", false); err == nil || !strings.Contains(err.Error(), "plan9") {
+		t.Fatalf("an unknown target system must be named, got %v", err)
+	}
 
 	entries := seen.snapshot()
 	authenticated := 0
@@ -339,7 +362,7 @@ func TestEveryCallCarriesTheBearerTokenAndReadsTheTypedResponse(t *testing.T) {
 			authenticated++
 		}
 	}
-	if authenticated != 3 {
+	if authenticated != 5 {
 		t.Fatalf("every call authenticates: %q", entries)
 	}
 	if !slices.Contains(entries, "path=docs/README.md") {

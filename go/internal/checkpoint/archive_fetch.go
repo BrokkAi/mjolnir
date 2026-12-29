@@ -144,12 +144,7 @@ func (h *fetchedHeader) UnmarshalJSON(data []byte) error {
 // so equal filenames from different paths or sessions cannot overwrite each
 // other.
 func (p *FetchedPath) LocalPath(temp, session string) (string, error) {
-	return localFetchPath(p.Kind, p.localSource(), temp, session)
-}
-
-// localSource is Path with the names its copy on this machine gets.
-func (p *FetchedPath) localSource() string {
-	return FetchComponents(p.Path, "/"+string(filepath.Separator))
+	return localFetchPath(p.Kind, p.storageNames(core.ThisMachineOS()), temp, session)
 }
 
 // FetchedPathFromFile is Rust's FetchedPath::from_file. It takes ownership
@@ -194,7 +189,7 @@ func (p *FetchedPath) Close() error {
 }
 
 func (p *FetchedPath) Save(temp, session string) (SavedFetch, error) {
-	saved, err := FetchedPathStore(p.Kind, p.localSource(), temp, session, p.length, p.Reader())
+	saved, err := FetchedPathStore(p.Kind, p.storageNames(core.ThisMachineOS()), temp, session, p.length, p.Reader())
 	if err == nil {
 		saved.Source = p.Path
 	}

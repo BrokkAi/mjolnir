@@ -286,6 +286,28 @@ func TestBundleEndpointRejectsConflictingEmptyOrOversizedSourceSets(t *testing.T
 	}
 }
 
+func TestBundleEndpointAnswersHandoffRefusalAsRetryable503(t *testing.T) {
+	app := newBundleViewerApp(t)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/bundles",
+		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}, `{"source":"example/app"}`)
+	call := receiveCall(t, app.bundles, "the bundle request")
+	r, _ := core.RefusalOf(core.UpgradeHandoffWaitingRefusal())
+	call.Reply.Send(InnerErr[CreateBundleResponse, BundleFailure](BundleFailureRefused{Refusal: r}))
+	response := awaitResponse(t, done)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", response.Code)
+	}
+	if got := jsonBody(t, response)["code"]; got != DaemonHandoffCode {
+		t.Fatalf("code = %v, want %s", got, DaemonHandoffCode)
+	}
+	if got := response.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+	if got := response.Header().Get(UpgradeHeader); got != "pending" {
+		t.Fatalf("%s = %q, want pending", UpgradeHeader, got)
+	}
+}
+
 // A quiet runtime produces no update that could incidentally release a dead
 // stream. Disconnect and daemon shutdown must release it themselves.
 func TestIdleEventStreamReleasesSnapshotOnDisconnectOrShutdown(t *testing.T) {

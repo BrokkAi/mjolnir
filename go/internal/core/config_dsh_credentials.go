@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 
@@ -54,20 +55,28 @@ type dshStoredCredentials struct {
 // whether another source makes it harmless.
 func dshStored(home, name string) (dshStoredCredentials, *unsuppliedReason) {
 	path := filepath.Join(home, dshCredentialsFile)
-	text, err := os.ReadFile(path)
+	file, err := OpenForReading(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return dshStoredCredentials{}, nil
 	}
 	if err != nil {
 		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsUnreadable, fmt.Errorf("read DSH's credentials %s: %w", path, err)}
 	}
-	// DSH refuses a credential file any other user can read.
-	problem, found, err := SecretsPermissionProblem(path)
-	if err != nil {
-		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsUnreadable, err}
+	defer file.Close() //nolint:errcheck // read-only handle
+	// DSH enforces POSIX mode bits only on Unix. On Windows it writes
+	// .credentials.yaml with inherited permissions, including for new sign-ins.
+	if runtime.GOOS != "windows" {
+		problem, found, err := secretsPermissionProblem(file)
+		if err != nil {
+			return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsUnreadable, err}
+		}
+		if found {
+			return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsExposed, fmt.Errorf("%s, so DSH refuses it; run `chmod 600 %s`", problem, path)}
+		}
 	}
-	if found {
-		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsExposed, fmt.Errorf("%s, so DSH refuses it; run `chmod 600 %s`", problem, path)}
+	text, err := io.ReadAll(file)
+	if err != nil {
+		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsUnreadable, fmt.Errorf("read DSH's credentials %s: %w", path, err)}
 	}
 	stored, err := dshCredentialsParse(string(text), name)
 	if err != nil {

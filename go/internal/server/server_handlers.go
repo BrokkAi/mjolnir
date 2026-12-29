@@ -929,6 +929,9 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if err != nil {
 			return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
 		}
+		preparation, stop := state.createPreparation(ctx)
+		defer stop()
+		created.Preparation = preparation
 		created.LaunchConfig = launch.Config
 		created.RememberLaunchChoices = true
 		if created.ProfileID == "" {

@@ -216,7 +216,7 @@ func profileTrustFiles(harness core.HarnessKind) []profileGrantFile {
 func machinePath(path string) bool {
 	return path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) ||
 		strings.HasPrefix(path, "$") || strings.HasPrefix(path, "{env:") ||
-		core.IsAbsoluteForSSH(core.SshHostOsPosix, path) || core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, path)
+		core.IsAbsoluteForSSH(core.SshHostOsPosix, path) || core.IsAbsoluteForSSH(core.SshHostOsWindows, path)
 }
 
 // pathGrants is a list or table of rules in a profile. at is its place, where
@@ -569,7 +569,7 @@ func omitCodexPathGrants(config map[string]any, hostOS core.SshHostOs) []string 
 		return value
 	}
 	keep := func(path string, denial bool) bool {
-		return denial && (path == "~" || strings.HasPrefix(path, "~/") || core.IsAbsoluteIncludingUNCForSSH(hostOS, path))
+		return denial && (path == "~" || strings.HasPrefix(path, "~/") || core.IsAbsoluteForSSH(hostOS, path))
 	}
 	denies := func(value any) bool { return value == "deny" || value == "none" }
 	var removed []string
