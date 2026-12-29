@@ -51,7 +51,7 @@ const (
 	// keyboard protocol.
 	backgroundQuery  = "\x1b]11;?\x1b\\\x1b[c"
 	backgroundAnswer = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?1;2c"
-	keyboardQuery    = "\x1b[?u\x1b[c"
+	keyboardQuery    = "\x1b[?u\x1b[?4m\x1b[c"
 	keyboardAnswer   = "\x1b[?1;2c"
 	// The dashboard's empty session list, which appears once it is ready.
 	readyMarker = "No live session"

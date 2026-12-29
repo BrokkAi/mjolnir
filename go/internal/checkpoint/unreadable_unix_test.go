@@ -698,7 +698,7 @@ func TestSubmoduleChecksReportAnUnsearchableSubmoduleFolder(t *testing.T) {
 			if err == nil {
 				t.Logf("submodule inspection: dirty %q", inspection.Dirty)
 			}
-			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout, CheckoutKey{}))
 			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
@@ -1900,7 +1900,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			}
 			_, err := InspectSubmodules(fileGit{}, r.checkout)
 			unreadable("submodule inspection", err)
-			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout, CheckoutKey{}))
 			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			stopsScans := tc.stops || tc.head != "" && tc.head != "detached" || !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
@@ -2163,7 +2163,7 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			}
 			_, err := InspectSubmodules(fileGit{}, r.checkout)
 			unreadable("submodule inspection", err)
-			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout, CheckoutKey{}))
 			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
@@ -2360,7 +2360,7 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 			}
 			_, err = InspectSubmodules(fileGit{}, r.checkout)
 			named("submodule inspection", err)
-			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout, CheckoutKey{}))
 		})
 	}
 }

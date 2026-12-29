@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -268,7 +269,7 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 	if mappedPrimary != nil {
 		idMapping = &checkpoint.RepositoryIDMapping{Source: HostCheckoutRepository, Destination: *mappedPrimary}
 	}
-	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, prepared.Canonical, session, target, bundleManifest,
+	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(context.Background(), verified, prepared.Canonical, session, target, bundleManifest,
 		repositories, idMapping, layout.MirrorArchiveTempDir())
 	if err != nil {
 		return preparedMirrorArchive{}, err
@@ -301,7 +302,7 @@ func (c *Controller) mirrorRepairContents(record *core.SessionRecord, repository
 // openMirrorRepairArchive builds and verifies a repair archive of the selected
 // mirror. The caller closes the returned temporary archive.
 func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
-	generated, err := c.mirrorRepairArchiveSelected(record, generation, repositoryOnly, selection)
+	generated, err := c.mirrorRepairArchiveSelected(context.Background(), record, generation, repositoryOnly, selection)
 	if err != nil {
 		return nil, verifiedResumeArchive{}, err
 	}
@@ -329,7 +330,7 @@ func emptyRepairSnapshot() core.CanonicalSessionSnapshot {
 	}
 }
 
-func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
+func (c *Controller) mirrorRepairArchiveSelected(ctx context.Context, record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
 	layout := core.CurrentDataLayout()
 	primary, repositories, err := c.mirrorRepairContents(record, repositoryOnly, selection)
 	if err != nil {
@@ -356,7 +357,7 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 	if repositoryOnly {
 		templates = repositories
 	}
-	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, emptyRepairSnapshot(), session, target, bundle,
+	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(ctx, verified, emptyRepairSnapshot(), session, target, bundle,
 		templates, nil, layout.MirrorArchiveTempDir())
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
@@ -386,11 +387,11 @@ type ExportCheckpoint struct {
 // waited for the sync slot. Otherwise stage a mirror as an archive owned
 // by the caller, or use the existing archive. StoppedCheckoutKept protects
 // a retained checkout that no verified recovery copy covers.
-func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (ExportSource, error) {
+func (c *Controller) CheckpointForExport(ctx context.Context, record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (ExportSource, error) {
 	if record.HasLiveCheckout(&c.Config) {
 		return ExportSourceLiveCheckout{}, nil
 	}
-	kept, err := c.StoppedCheckoutKept(record)
+	kept, err := c.StoppedCheckoutKept(ctx, record)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +399,7 @@ func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusi
 		return nil, record.KeptCheckoutRefusal()
 	}
 	exported := ExportCheckpoint{Record: *record}
-	selection, err := selectRestoreSource(&exported.Record, &c.Config, restoreScopeGitOnly, nil)
+	selection, err := selectRestoreSourceContext(ctx, &exported.Record, &c.Config, restoreScopeGitOnly, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +410,7 @@ func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusi
 	switch source := source.(type) {
 	case restoreSourceMirror:
 		generation := source.value
-		archive, err := c.mirrorRepairArchiveSelected(&exported.Record, &generation, true, &selection)
+		archive, err := c.mirrorRepairArchiveSelected(ctx, &exported.Record, &generation, true, &selection)
 		if err != nil {
 			return nil, err
 		}
