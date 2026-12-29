@@ -744,9 +744,13 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	var log *client.ControllerLog
 	if migrate, ok := parsed.command.(commandMigrate); !ok || !migrate.args.dryRun {
 		var err error
-		log, err = client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
+		kind := processKindOf(parsed.command)
+		log, err = client.StartControllerLog(commandName(parsed.command), kind)
 		if err != nil {
 			return err
+		}
+		if kind == client.ProcessKindCli || kind == client.ProcessKindTui {
+			client.StartCrashCapture(kind)
 		}
 	}
 	var logFile *string

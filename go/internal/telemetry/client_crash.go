@@ -1,0 +1,124 @@
+package telemetry
+
+import (
+	"regexp"
+	"strings"
+)
+
+const (
+	ProcessTUI = "tui"
+	ProcessCLI = "cli"
+)
+
+func clientProcess(p string) bool { return p == ProcessCLI || p == ProcessTUI }
+
+// ClientCrash carries only the facts needed to build an event on the daemon.
+type ClientCrash struct {
+	Process  string       `json:"process"`
+	Launch   string       `json:"launch"`
+	Version  string       `json:"version"`
+	Revision string       `json:"revision"`
+	Channel  string       `json:"channel"`
+	OS       string       `json:"os"`
+	Arch     string       `json:"arch"`
+	Capture  string       `json:"capture"`
+	Consent  string       `json:"consent"`
+	Category string       `json:"category"`
+	Frames   []CrashFrame `json:"frames,omitempty"`
+}
+
+type ClientCrashPolicy struct {
+	Capture     string `json:"capture"`
+	Consent     string `json:"consent,omitempty"`
+	Unavailable bool   `json:"unavailable,omitempty"`
+	Outcome     string `json:"outcome,omitempty"`
+}
+
+type ClientCrashRequest struct {
+	Report *ClientCrash `json:"report,omitempty"`
+}
+
+type ClientCrashVerdict int
+
+const (
+	ClientCrashEmpty ClientCrashVerdict = iota
+	ClientCrashRetire
+	ClientCrashReport
+)
+
+func ReadClientCrash(sample []byte, process, launch string) (ClientCrash, string, ClientCrashVerdict) {
+	category, hasCrash := CrashCategory(sample)
+	if !hasCrash {
+		return ClientCrash{}, category, ClientCrashEmpty
+	}
+	h, body, field := parseCrashHeader(sample)
+	if field != "" || h.Process != process || h.Launch != launch || !clientProcess(process) {
+		return ClientCrash{}, category, ClientCrashRetire
+	}
+	if h.Capture == CaptureOff || strings.HasPrefix(category, "signal/") {
+		return ClientCrash{}, category, ClientCrashRetire
+	}
+	c := ClientCrash{Process: process, Launch: launch, Version: h.Version, Revision: h.Revision, Channel: h.Channel, OS: h.OS, Arch: h.Arch, Capture: h.Capture, Consent: h.Consent, Category: category}
+	if stack := crashFrames(h, process, body, len(sample) >= CrashSampleSize, runningExecutableOpener(process)); stack != nil {
+		c.Frames = stack.Frames
+	}
+	return c, category, ClientCrashReport
+}
+
+func validCrashCategory(category string) bool {
+	if strings.HasPrefix(category, "signal/") {
+		return false
+	}
+	for _, group := range crashCategories {
+		if category == group.category+group.other {
+			return true
+		}
+		for _, entry := range group.entries {
+			if category == group.category+entry.category {
+				return true
+			}
+		}
+	}
+	return category == "unknown"
+}
+
+var clientFunction = regexp.MustCompile(`^((?:internal|cmd)(?:/[A-Za-z0-9_-]+)*)\.[A-Za-z0-9_.()*-]+$`)
+var clientFilename = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*\.go$`)
+
+func clientStack(frames []CrashFrame) *Stacktrace {
+	if len(frames) == 0 {
+		return nil
+	}
+	for _, f := range frames {
+		m := clientFunction.FindStringSubmatch(f.Function)
+		if m == nil || f.Line <= 0 {
+			return nil
+		}
+		base, ok := strings.CutPrefix(f.Filename, m[1]+"/")
+		if !ok || !clientFilename.MatchString(base) {
+			return nil
+		}
+	}
+	return &Stacktrace{Frames: frames}
+}
+
+func ClientCrashEvent(c ClientCrash, current Decision) (Event, string, bool, string) {
+	h := CrashHeader{Schema: 1, Process: c.Process, Launch: c.Launch, Version: c.Version, Revision: c.Revision, Channel: c.Channel, OS: c.OS, Arch: c.Arch, Capture: c.Capture, Consent: c.Consent}
+	if !clientProcess(c.Process) {
+		return Event{}, "", false, "process"
+	}
+	if c.Launch == "" || !consentPattern.MatchString(c.Launch) {
+		return Event{}, "", false, "launch"
+	}
+	if field := validHeaderFields(h); field != "" {
+		return Event{}, "", false, field
+	}
+	if !validCrashCategory(c.Category) {
+		return Event{}, "", false, "category"
+	}
+	destination := crashDestination(h.Capture, h.Consent, current)
+	if destination == "" {
+		return Event{}, "", false, ""
+	}
+	return newCrashEvent(h, c.Process, c.Category, clientStack(c.Frames)), destination, true, ""
+}

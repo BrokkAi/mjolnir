@@ -26,6 +26,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 - [ ] Milestone 4: pilot on the owner's install, local only, and count a day of events (needs the owner's approval).
 - [ ] Milestone 5: the daemon uploads spooled events to Sentry (needs the DSN, the default decision and approval of the first upload).
 - [x] (2026-12-11 21:15Z) Filed follow-up issues: worker ERROR records (#2039); TUI and CLI crashes (#2040); a status surface showing the telemetry decision (#2041); crash stack frames checked against the crashing build's own symbols (#2042).
+- [x] (2026-12-29) #2040: dashboard and CLI crashes are captured and handed to the daemon (`go/internal/client/crash_capture.go`, `go/internal/telemetry/client_crash.go`, route `POST /api/v1/telemetry/client-crash`). See the Decision Log.
 
 
 ## Surprises & Discoveries
@@ -216,6 +217,10 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
   Rationale: with a lock, every reconnect during a disk stall left one more goroutine waiting for it, and the crash-reporting task needed a goroutine per write to stay cancellable. With one writer, a stall leaves only the writer stuck, and a cancelled task leaves nothing behind. A cancellable lock would have kept both the per-write goroutine and two kinds of writer sharing a lock. Log events keep the queue; their IDs are random, so they need no merging. The oracle agreed, with two conditions that the design meets: crash requests are served between log events, and every wait also ends with the writer's lifetime.
   Date/Author: 2026-12-13, the user, Milestone 3 review round 12 check-in.
 
+
+- Decision: a dashboard or CLI process registers a crash file with capture off at start, named `mj-<tui|cli>-<pid>-<start time>-<launch>.crash` in its logs directory. When it first gets the daemon's HTTP endpoint, one background task asks the daemon for its capture level and consent generation, registers a fresh file under them (removing the off file), and hands over crash files of client processes proven dead (`WorkerIdentity.IsAlive`). The client verifies frames against its own executable and sends only build fields, capture, consent, category and verified frames; the daemon checks every field, builds the event with the daemon and worker code and writes it with `WriteActive` before answering. The client retires a file only after the daemon recorded or deliberately discarded it.
+  Rationale: the daemon stays the only owner of the decision, consent and spool, and in SSH and container placements the client's configuration is not the daemon's, so the client cannot decide for itself; the client's machine is the only one with its executable. A crash before the first connection, or in a command that never connects, had no daemon policy when it happened and stays a local diagnostic, as the capture-time rule requires. The task never starts or waits for a daemon and no exit waits for it, so delivery is best effort and a later connected run retries.
+  Date/Author: 2026-12-29, #2040.
 
 ## Outcomes & Retrospective
 

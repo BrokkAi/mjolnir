@@ -2452,6 +2452,11 @@ func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIE
 // DirectAPIEndpoint is the daemon's direct HTTP API base URL and bearer
 // token, or ok false when it has published none this client can reach.
 func (c *DaemonClient) DirectAPIEndpoint(identity *DaemonIdentity) (baseURL, token string, ok bool, err error) {
+	defer func() {
+		if ok {
+			scheduleCrashHandoff(baseURL, token, c.sshLease)
+		}
+	}()
 	if connector := c.Connector(); connector != nil && connector.IsSSH() {
 		if c.sshLease == nil {
 			return "", "", false, nil
