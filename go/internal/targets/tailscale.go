@@ -10,12 +10,9 @@ package targets
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -112,14 +109,18 @@ func mintCertificate(identity *tailscale, certPath string, keyPath string, execu
 	if err := core.CreateCredentialDirectory(parent); err != nil {
 		return fmt.Errorf("create web viewer TLS directory %s: %w", parent, err)
 	}
-	suffix, err := temporarySuffix()
+	// An existing parent may be shared. Keep the CLI's output private from creation.
+	stage, err := core.CreateOwnerOnlyTempDir(parent, ".tailscale-")
 	if err != nil {
-		return err
+		return fmt.Errorf("stage Tailscale certificate in %s: %w", parent, err)
 	}
-	stagedCert := filepath.Join(parent, fmt.Sprintf(".%s.%s.tmp", certFile, suffix))
-	stagedKey := filepath.Join(parent, fmt.Sprintf(".%s.%s.tmp", keyFile, suffix))
-	defer removeStagedFile(stagedKey)
-	defer removeStagedFile(stagedCert)
+	defer func() {
+		if err := os.RemoveAll(stage); err != nil {
+			slog.Warn("could not remove staged Tailscale certificate directory", "path", stage, "error", err)
+		}
+	}()
+	stagedCert := filepath.Join(stage, certFile)
+	stagedKey := filepath.Join(stage, keyFile)
 	command := core.NewCommandSpec(identity.binary, []string{
 		"cert", "--cert-file", stagedCert, "--key-file", stagedKey, identity.certDomain,
 	}).WithPurpose("obtain the web viewer Tailscale certificate")
@@ -147,14 +148,6 @@ func mintCertificate(identity *tailscale, certPath string, keyPath string, execu
 	return core.AtomicWriteExisting(keyPath, key)
 }
 
-func temporarySuffix() (string, error) {
-	var random [8]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", fmt.Errorf("generate temporary certificate filename: %w", err)
-	}
-	return fmt.Sprintf("%d.%016x", os.Getpid(), binary.LittleEndian.Uint64(random[:])), nil
-}
-
 func validatePEM(cert []byte, key []byte) error {
 	if !bytes.Contains(cert, []byte("-----BEGIN CERTIFICATE-----")) {
 		return errors.New("tailscale returned a certificate file without a PEM certificate")
@@ -163,12 +156,6 @@ func validatePEM(cert []byte, key []byte) error {
 		return errors.New("tailscale returned a key file without a PEM private key")
 	}
 	return nil
-}
-
-func removeStagedFile(path string) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		slog.Warn("could not remove staged Tailscale certificate file", "path", path, "error", err)
-	}
 }
 
 func findBinary() (string, bool) {

@@ -220,14 +220,6 @@ func (w *UnrepresentedWorktree) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(w), false)
 }
 
-// uninitializedOrigin is the configured local origin route of an
-// uninitialized submodule.
-type uninitializedOrigin struct {
-	owner     string
-	configKey string
-	route     string
-}
-
 type OriginDependency struct {
 	ModuleURLKey    *string `json:"module_url_key,omitempty"`
 	ObjectProvider  *string `json:"object_provider,omitempty"`
@@ -973,7 +965,7 @@ type WorkspaceInventory struct {
 	Presence                       []Scoped[string]                `json:"presence"`
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
-	uninitializedOrigins []uninitializedOrigin
+	uninitializedOrigins []originCandidate
 	// submoduleUninspected, not serialized, is whether a registered
 	// submodule could not be read.
 	submoduleUninspected bool
@@ -2734,7 +2726,7 @@ func ResolveRecordedOrigin(origin string, checkout string) (RecordedOrigin, erro
 	if len(origin) >= 5 && strings.EqualFold(origin[:5], "file:") {
 		path, err := fileURLPath(origin)
 		if err != nil {
-			return nil, err
+			return nil, core.RefusalPreconditionf("The saved Git origin has an invalid `file://` URL. Keep the recovery copy and start a new session from the original repository or a backup.").Wrap(err)
 		}
 		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: path}}, nil
 	}
@@ -2761,7 +2753,7 @@ func ResolveRecordedOrigin(origin string, checkout string) (RecordedOrigin, erro
 // spelling is not a local URL to Git (it becomes an scp-like `file:` host),
 // so only `file://` is read.
 func fileURLPath(origin string) (string, error) {
-	if len(origin) < 7 || (len(origin) > 7 && !utf8.RuneStart(origin[7])) {
+	if len(origin) < 7 || !strings.EqualFold(origin[:7], "file://") {
 		return "", errors.New("a local Git file URL must use file://")
 	}
 	rest := origin[7:]
@@ -2770,10 +2762,7 @@ func fileURLPath(origin string) (string, error) {
 		// `"file://" + path` spells one (`file://C:\repo`, `file://C:/repo`),
 		// as the whole path, not as a host (parse_connect_url in connect.c).
 		if whole := snapshotPercentDecode(rest); core.IsWindowsAbsolute(string(whole)) {
-			if !utf8.Valid(whole) {
-				return "", errors.New("a local Git file URL path is not UTF-8")
-			}
-			return string(whole), nil
+			return recordedFilePath(whole)
 		}
 	}
 	slash := strings.IndexByte(rest, '/')
@@ -2781,11 +2770,10 @@ func fileURLPath(origin string) (string, error) {
 		return "", errors.New("a local Git file URL must contain an absolute path")
 	}
 	host, encoded := rest[:slash], rest[slash:]
-	decodedBytes := snapshotPercentDecode(encoded)
-	if !utf8.Valid(decodedBytes) {
-		return "", errors.New("a local Git file URL path is not UTF-8")
+	decoded, err := recordedFilePath(snapshotPercentDecode(encoded))
+	if err != nil {
+		return "", err
 	}
-	decoded := string(decodedBytes)
 	if runtime.GOOS == "windows" {
 		if strings.HasPrefix(decoded, "/") && len(decoded) > 2 &&
 			(decoded[1] >= 'a' && decoded[1] <= 'z' || decoded[1] >= 'A' && decoded[1] <= 'Z') && decoded[2] == ':' {
@@ -2796,6 +2784,16 @@ func fileURLPath(origin string) (string, error) {
 		}
 	}
 	return decoded, nil
+}
+
+func recordedFilePath(decoded []byte) (string, error) {
+	if bytes.IndexByte(decoded, 0) >= 0 {
+		return "", errors.New("file origin contains an invalid NUL path byte")
+	}
+	if !utf8.Valid(decoded) {
+		return "", errors.New("a local Git file URL path is not UTF-8")
+	}
+	return string(decoded), nil
 }
 
 // resolveSubmoduleURL resolves .gitmodules URLs against the only remote
@@ -5279,7 +5277,7 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 // deletionRoots, removes, and the blockers.
 func finishSessionInventory(runner GitCommandRunner, repository RepositoryInput, inventory *WorkspaceInventory, deletionRoots []string) error {
 	if repository.Exclusions.Kind != ExclusionSourceCommits {
-		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, deletionRoots); err != nil {
+		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, deletionRoots, repository.Exclusions.Kind); err != nil {
 			return err
 		}
 	}
@@ -5432,7 +5430,13 @@ func originRouteIsRemoved(route string, roots []string, inspected map[string]boo
 
 // localOriginRoute is the filesystem path a local origin URL names, if it
 // names one.
-func localOriginRoute(repository string, text string) (string, bool, error) {
+func localOriginRoute(repository, text string) (string, bool, error) {
+	return localOriginRouteFor(repository, text, nil)
+}
+
+// Only inventory can identify the checkout setting that supplied a URL.
+// An explicit exclusion remote is independent of the checkout's origin.
+func localOriginRouteFor(repository, text string, setting *originCandidate) (string, bool, error) {
 	transport, address := transportURL(text)
 	if transport != "" {
 		for _, part := range strings.Split(transport, "::") {
@@ -5443,10 +5447,10 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 	}
 	if scheme, _, ok := strings.Cut(address, "://"); ok && strings.EqualFold(scheme, "file") {
 		route, err := localFileOriginRoute(address)
-		if err != nil {
-			return "", false, err
+		if err != nil && setting != nil {
+			err = core.RefusalPreconditionf("The local Git URL for %s is invalid. Use a `file://` URL with an absolute UTF-8 path and no NUL bytes, then try again.", setting.sourceLabel()).Wrap(err)
 		}
-		return route, true, nil
+		return route, err == nil, err
 	}
 	if core.HomeRelativeGitURL(address) {
 		return address, true, nil
@@ -5469,7 +5473,7 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 
 // teardownPathDependency is the canonical path absolute names, and whether
 // that target is itself removed, when absolute depends on a teardown root.
-func teardownPathDependency(absolute string, roots []string) (string, bool, bool, error) {
+func (c originCandidate) teardownPathDependency(absolute string, roots []string) (string, bool, bool, error) {
 	cursor := absolute
 	var missing []string
 	var canonical string
@@ -5515,7 +5519,8 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 		}
 	}
 	if !snapshotValidUTF8(canonical) {
-		return "", false, false, errors.New("origin dependency must be UTF-8; rename it")
+		cause := fmt.Errorf("origin dependency must be UTF-8: %q", canonical)
+		return "", false, false, core.RefusalPreconditionf("A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.", c.sourceLabel()).Wrap(cause)
 	}
 	return canonical, targetIsRemoved, true, nil
 }
@@ -5572,6 +5577,8 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	found.repository = repository
 	return found, nil
 }
+
+var errInvalidAlternateRoute = errors.New("invalid alternate route")
 
 // inspectLocalOriginProviders is localOriginObjectProviders for the
 // repository Git's transport opens: marker, whose Git directory is private.
@@ -5658,7 +5665,7 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 		for _, path := range snapshotNonEmptyFields(entries, '\n') {
 			unquoted, err := unquoteGitPath(path)
 			if err != nil {
-				return localOriginProviders{}, fmt.Errorf("invalid alternate route in %s: %w", alternates, err)
+				return localOriginProviders{}, fmt.Errorf("%w in %s: %w", errInvalidAlternateRoute, alternates, err)
 			}
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
@@ -5670,6 +5677,14 @@ type originCandidate struct {
 	key          CheckoutKey
 	moduleURLKey *string
 	route        string
+}
+
+// Name the checkout's setting, never the URL or the submodule name.
+func (c originCandidate) sourceLabel() string {
+	if c.moduleURLKey != nil {
+		return formatScopedPath(c.key, ".gitmodules")
+	}
+	return formatScopedPath(c.key, "origin")
 }
 
 // snapshotTreeEntry is an inventory or a nested worktree's, with its path
@@ -5687,7 +5702,7 @@ func snapshotTreesWithPaths(inventory *WorkspaceInventory) []snapshotTreeEntry {
 	return entries
 }
 
-func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory, roots []string) error {
+func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory, roots []string, kind ExclusionSourceKind) error {
 	inventory.OriginsRemovedByTeardown = nil
 	if inventory.Raw {
 		return nil
@@ -5695,19 +5710,18 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	trees := snapshotTreesWithPaths(inventory)
 	var candidates []originCandidate
 	for _, entry := range trees {
-		for _, origin := range entry.tree.uninitializedOrigins {
-			configKey := origin.configKey
-			candidates = append(candidates, originCandidate{
-				key:          nestedCheckoutKey(entry.tree.Checkout, origin.owner),
-				moduleURLKey: &configKey,
-				route:        origin.route,
-			})
-		}
+		candidates = append(candidates, entry.tree.uninitializedOrigins...)
 	}
-	addOrigin := func(path string, key CheckoutKey, effective string) error {
-		local, ok, err := localOriginRoute(path, effective)
+	addOrigin := func(path string, key CheckoutKey, effective string, source ExclusionSourceKind) error {
+		candidate := originCandidate{key: key}
+		setting := &candidate
+		if source == ExclusionSourceRemote {
+			setting = nil
+		}
+		local, ok, err := localOriginRouteFor(path, effective, setting)
 		if ok {
-			candidates = append(candidates, originCandidate{key: key, route: local})
+			candidate.route = local
+			candidates = append(candidates, candidate)
 		}
 		return err
 	}
@@ -5722,7 +5736,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if err != nil {
 			return err
 		}
-		if err := addOrigin(checkout, inventory.Checkout, source); err != nil {
+		if err := addOrigin(checkout, inventory.Checkout, source, kind); err != nil {
 			return err
 		}
 		restore, err := (exclusionRemote{url: *inventory.ObservedOrigin}).resolve(runner, checkout)
@@ -5730,7 +5744,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			return err
 		}
 		if restore != source {
-			if err := addOrigin(checkout, inventory.Checkout, restore); err != nil {
+			if err := addOrigin(checkout, inventory.Checkout, restore, kind); err != nil {
 				return err
 			}
 		}
@@ -5746,7 +5760,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 				continue
 			}
 			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
-			if err := addOrigin(path, key, core.GitOutputLine(string(output.Stdout))); err != nil {
+			if err := addOrigin(path, key, core.GitOutputLine(string(output.Stdout)), ExclusionSourceOrigin); err != nil {
 				return err
 			}
 		}
@@ -5765,7 +5779,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if err != nil {
 			return err
 		}
-		canonical, targetIsRemoved, depends, err := teardownPathDependency(absolute, roots)
+		canonical, targetIsRemoved, depends, err := candidate.teardownPathDependency(absolute, roots)
 		if err != nil {
 			return err
 		}
@@ -5782,6 +5796,9 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		found, cached := providerCache[candidate.route]
 		if !cached {
 			found, err = localOriginObjectProviders(runner, checkout, candidate.route)
+			if errors.Is(err, errInvalidAlternateRoute) {
+				return core.RefusalPreconditionf("A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.", candidate.sourceLabel()).Wrap(err)
+			}
 			if err != nil {
 				return err
 			}
@@ -5813,7 +5830,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		// only borrows objects from it can repack instead.
 		moved := false
 		for _, location := range found.locations {
-			canonical, targetIsRemoved, depends, err := teardownPathDependency(location, roots)
+			canonical, targetIsRemoved, depends, err := candidate.teardownPathDependency(location, roots)
 			if err != nil {
 				return err
 			}
@@ -5832,7 +5849,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			continue
 		}
 		for _, provider := range found.providers {
-			_, _, depends, err := teardownPathDependency(provider, roots)
+			_, _, depends, err := candidate.teardownPathDependency(provider, roots)
 			if err != nil {
 				return err
 			}
@@ -6111,7 +6128,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	}
 	// A worktree hidden by a folder that cannot be searched blocks capture;
 	// the rest are still inventoried.
-	nested, err := discoverLinkedWorktreesScoped(runner, checkout, scope)
+	nested, err := discoverLinkedWorktreesFor(runner, checkout, scope, &key)
 	hidden, err := keepUnreadable(checkout, nil, err)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -6187,7 +6204,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		if err := inventoryOriginDependencies(runner, checkout, &result, teardown); err != nil {
+		if err := inventoryOriginDependencies(runner, checkout, &result, teardown, source.Kind); err != nil {
 			return WorkspaceInventory{}, err
 		}
 	}

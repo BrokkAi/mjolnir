@@ -1,8 +1,11 @@
 package worker
 
 import (
+	"os"
 	"runtime"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // The features a Windows worker lacks today, each with the issue that adds
@@ -13,7 +16,6 @@ const (
 	windowsLacksGhRules            = "#1796: a Windows worker stages no gh rules into a harness profile"
 	windowsHasNoBashLoginShell     = "the test drives /bin/bash -l with a .bash_profile; a Windows session's shells are PowerShell and cmd.exe, which the launchers serve (worker_launchers_test.go)"
 	windowsShellFakeReordersPath   = "the fake git is a sh script, and the MSYS shell puts Git's own bin ahead of it on PATH, so the real git is found first and nothing recurses (TestGitLauncherStopsWhenTheGitOnPathRunsItAgain covers the launcher)"
-	windowsLacksOwnerOnlyModes     = "#1788: Windows has no owner-only file modes; an owner-only ACL is #1788"
 	windowsPosixIntegrationFixture = "the fixture uses a POSIX fake bridge or Unix-domain socket; native Windows integrations use real harnesses and local streams"
 	windowsLacksHarnessResolution  = "#1792: a Windows worker runs the harness command it finds on PATH; it probes no built-in bridge's version and selects no Node or image runtime (prepareWindowsLaunch)"
 	windowsLacksNativeDsh          = "#1825: a Windows worker does not launch DSH"
@@ -21,9 +23,15 @@ const (
 	windowsKeepsOpenFiles          = "Windows does not remove a file another handle holds open, so a root cannot be removed under a live relay"
 )
 
-// testHasOwnerOnlyModes reports whether files here have POSIX modes, so a
-// test asserts an owner-only mode only where one exists (Windows: #1788).
-func testHasOwnerOnlyModes() bool { return runtime.GOOS != "windows" }
+// requireOwnerOnly fails t unless path is private to its owner: mode want on
+// Unix, an ACL granting access to the process user alone on Windows. Use it
+// only for what the code under test created.
+func requireOwnerOnly(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	if err := core.CheckOwnerOnlyPath(path, want); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // skipOnWindows skips t on Windows for reason, one of the gaps above.
 func skipOnWindows(t *testing.T, reason string) {

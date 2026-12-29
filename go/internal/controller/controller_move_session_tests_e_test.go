@@ -576,6 +576,7 @@ func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //no
 			saved.RecoverySession != nil,
 			saved.Checkpoint != nil,
 			finalGeneration != nil,
+			saved.Error != nil,
 		) {
 			t.Fatal("the Move still awaits source stop reconciliation")
 		}

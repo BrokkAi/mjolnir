@@ -270,7 +270,7 @@ func VapidLoad() (*Vapid, error) {
 	if err := core.SyncDirectory(directory); err != nil {
 		return nil, err
 	}
-	document, err := os.ReadFile(path)
+	document, err := core.ReadOwnerOnlyFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func VapidLoad() (*Vapid, error) {
 // syncs it, and links it to path unless path already exists (tempfile's
 // persist_noclobber). A path that appeared meanwhile is kept.
 func webPushPublishNoClobber(directory, path string, document []byte) error {
-	file, err := os.CreateTemp(directory, ".tmp")
+	file, err := core.CreateOwnerOnlyTemp(directory, ".tmp")
 	if err != nil {
 		return err
 	}

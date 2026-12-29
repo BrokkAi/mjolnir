@@ -117,7 +117,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	if index < 0 {
 		return
 	}
-	probe := &detection.Machines[index]
+	probe := detection.Machines[index]
 	var added []string
 	if _, answered := probe.Finding.(wiretypes.MachineFindingAnswered); answered {
 		current, currentErr := client.ConfigFromDraft(d.draft)
@@ -126,7 +126,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 			d.notice = &notice
 			return
 		}
-		added, err = client.AddProbedRuntimes(&d.draft, &current, probe)
+		probe, added, err = client.AddProbedRuntimes(&d.draft, &current, probe)
 		if err != nil {
 			notice := l10n.F("Could not add the runtimes of %s: %s", machineID, err.Error())
 			d.notice = &notice
@@ -142,7 +142,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 // here, so the page shows whichever came last. An answer is about a
 // connection, so one for a machine whose connection the draft has since
 // changed, or that the draft has dropped, is not kept.
-func (d *SetupDialog) noteMachineAnswer(probe *wiretypes.MachineRuntimeProbe, added []string) {
+func (d *SetupDialog) noteMachineAnswer(probe wiretypes.MachineRuntimeProbe, added []string) {
 	machineID := probe.MachineID.String()
 	machine, ok := d.sshMachine(machineID)
 	asked, isSSH := probe.Machine.(core.MachineSsh)

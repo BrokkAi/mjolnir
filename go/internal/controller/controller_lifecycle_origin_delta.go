@@ -39,6 +39,8 @@ func (workerPollExited) isWorkerPoll() {}
 func (workerPollAlive) isWorkerPoll()  {}
 
 type originDeltaSuspend struct {
+	controller           *Controller
+	move                 *core.MoveOperation
 	sessionID            string
 	backend              core.TargetsTargetLocator
 	root                 string
@@ -469,7 +471,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 	if err != nil {
 		return originDeltaSuspend{}, err
 	}
-	// Only this operation's admitted controller writes the restart record.
+	// A pre-250 controller may have left a matching restart record.
 	// Workers can still update their request and receipt after this load.
 	rollback, _, err := decodeWire[core.SuspendReceipt](root, core.WorkerSuspendRestart, records[2])
 	if err != nil {
@@ -531,6 +533,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		}
 	}
 	return originDeltaSuspend{
+		controller:           controller,
 		sessionID:            sessionID,
 		backend:              backend,
 		root:                 root,
@@ -555,12 +558,16 @@ func (o *originDeltaSuspend) alreadyQuiescent() bool {
 
 // A failed Suspend can leave its acceptance behind on a running session.
 // Move and temporary stops must never inherit permission to skip holders.
-// Only replace an unstarted operation, and always give it a new identity.
+// Replace an unstarted attached suspend, or a running suspend left behind
+// after parking once the worker is gone. Give the next stop a new identity.
 func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExecutor, previous core.SessionState, owningSuspend bool) error {
-	if !o.skipCheckoutHolders || owningSuspend {
+	// Parking after a rollback whose cleanup failed can leave a live
+	// acceptance. Recovery uses the acceptance identity to restore Parked.
+	staleLive := previous == core.SessionStateParked && o.accepted() && !o.alreadyQuiescent()
+	if !staleLive && (!o.skipCheckoutHolders || owningSuspend) {
 		return nil
 	}
-	if o.requestRecorded() || previous == core.SessionStateClosing {
+	if previous == core.SessionStateClosing || (o.requestRecorded() && !staleLive) {
 		return errors.New("cannot replace an in-flight attached checkout suspend")
 	}
 	mode, present, err := o.liveWorkerMode(executor)
@@ -569,6 +576,9 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 	}
 	if present && mode == core.WorkerRunModeCheckpointOnly {
 		return errors.New("cannot replace an attached checkout suspend during checkpoint capture")
+	}
+	if staleLive && present {
+		return errors.New("cannot replace a suspend while a worker is still running in the parked session's root")
 	}
 	children, err := store.EnvironmentQuiescenceSessionIDs(o.sessionID)
 	if err != nil {
@@ -579,6 +589,7 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 	}
 	o.childSessions = children
 	o.acceptedField = false
+	o.requestRecordedField = false
 	o.skipCheckoutHolders = false
 	o.operation = ""
 	return nil
@@ -632,37 +643,57 @@ func (o *originDeltaSuspend) cancellationReason() string {
 	return "suspend was cancelled"
 }
 
-// Handoff can interrupt the target write. The local Closing intent then
-// carries the same veto, without replacing an earlier restart reason.
 func (o *originDeltaSuspend) loadClosingCancellation() error {
-	if o.restart != nil {
-		return nil
-	}
-	cancelled, err := store.LoadClosingCancelRequested(o.sessionID)
+	cancelled, reason, err := store.LoadClosingRollback(o.sessionID)
 	if err != nil {
 		return err
 	}
-	if cancelled {
-		reason := o.cancellationReason()
+	// A reasonless pre-250 flag keeps the matched legacy refusal.
+	if cancelled && (reason != "" || o.restart == nil) {
+		if reason == "" {
+			reason = o.cancellationReason()
+		}
 		o.restart = &reason
 	}
 	return nil
 }
 
-func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
-	// The first rollback decision belongs to the operation, even across handoff.
+// The admitted controller owns the session through settlement. Promote a
+// matched legacy reason before yielding, preserving the first SQLite decision.
+func (o *originDeltaSuspend) recordRollback(failure error) error {
+	reason := alternateErrorText(failure)
 	if o.restart != nil {
-		return nil
+		reason = *o.restart
 	}
-	text := alternateErrorText(errorArg)
-	if err := writeWire(&o.backend, o.sessionID, o.root, core.WorkerSuspendRestart, core.SuspendReceipt{
-		Operation: o.operation,
-		Error:     &text,
-	}, executor); err != nil {
+	current := o.controller.State.Sessions.Index(o.sessionID)
+	var owned bool
+	var err error
+	if o.move != nil && !o.move.InPlace {
+		reason, owned, err = store.RecordMoveRollback(current, o.move.OperationID, reason)
+		if owned && err == nil {
+			o.move.Error = &reason
+			if current.State != core.SessionStateClosing {
+				applyCloseCheckpointStarted(o.controller.State.Sessions.IndexMut(o.sessionID), now())
+			}
+		}
+	} else {
+		reason, owned, err = store.RecordClosingRollback(current, reason)
+	}
+	if err != nil {
 		return err
 	}
-	o.restart = &text
+	if !owned {
+		return errors.New("rollback no longer owns the source session")
+	}
+	o.restart = &reason
 	return nil
+}
+
+func (o *originDeltaSuspend) promoteRestart() error {
+	if o.restart == nil {
+		return nil
+	}
+	return o.recordRollback(errors.New(*o.restart))
 }
 
 func (o *originDeltaSuspend) clearAfterRestart(executor core.CommandExecutor) error {
@@ -887,18 +918,28 @@ func (o *originDeltaSuspend) pollWorker(worker core.WorkerIdentity, executor cor
 // interrupts those commands.
 func (o *originDeltaSuspend) waitForStop(ctx context.Context, executor core.CommandExecutor) error {
 	var cleanup core.CommandExecutor = core.NewShutdownOnly(executor)
-	if err := executor.BeginResumableWork(); err != nil {
-		return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	for {
+		if err := executor.BeginResumableWork(); err != nil {
+			return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+		}
+		outcome := o.waitForStopOutcome(ctx, executor, cleanup)
+		if err := executor.EndResumableWork("record suspend quiescence outcome"); err != nil {
+			return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+		}
+		if outcome == errRecordStopCancellation {
+			if err := o.recordRollback(core.OperationCancelled("suspend was cancelled")); err != nil {
+				return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+			}
+			continue
+		}
+		if outcome != nil {
+			return withLifecycleFailureReason(outcome, sessiontypes.LifecycleFailureReasonSuspendPending)
+		}
+		return nil
 	}
-	outcome := o.waitForStopOutcome(ctx, executor, cleanup)
-	if err := executor.EndResumableWork("record suspend quiescence outcome"); err != nil {
-		return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
-	}
-	if outcome != nil {
-		return withLifecycleFailureReason(outcome, sessiontypes.LifecycleFailureReasonSuspendPending)
-	}
-	return nil
 }
+
+var errRecordStopCancellation = errors.New("record suspend cancellation on readmission")
 
 // The body of `wait_for_stop` between the resumable-work calls.
 func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor core.CommandExecutor, cleanup core.CommandExecutor) error {
@@ -925,9 +966,7 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 			return errors.New("suspend process wait was handed off")
 		}
 		if executor.CancellationRequested() && o.restart == nil {
-			if err := o.recordRestart(core.OperationCancelled("suspend was cancelled"), cleanup); err != nil {
-				return err
-			}
+			return errRecordStopCancellation
 		}
 		afterCancellation := o.restart != nil || executor.CancellationRequested()
 		// A receipt can precede the worker's last cleanup tasks.
@@ -1088,17 +1127,14 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				existing, probeErr = o.liveWorkerLaunch(executor)
 			}
 			readmitted := executor.EndResumableWork("probe retained suspend worker")
+			if readmitted != nil {
+				return nil, readmitted
+			}
 			if executor.ShutdownInterrupted() {
-				if readmitted != nil {
-					return nil, readmitted
-				}
 				return nil, errors.New("retained suspend worker probe was handed off")
 			}
 			if probeErr != nil {
 				return nil, probeErr
-			}
-			if readmitted != nil {
-				return nil, readmitted
 			}
 		}
 		// Collect the live receipt while the wait is still resumable. Both

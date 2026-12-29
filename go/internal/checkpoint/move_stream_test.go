@@ -325,9 +325,11 @@ func TestPreservesExecutableAndPrivatePermissionsOnRoundTrip(t *testing.T) {
 	if mode := scriptInfo.Mode().Perm(); mode&0o200 == 0 {
 		t.Fatalf("a writable file must stay writable, got %o", mode)
 	}
-	// Windows has no executable bit (a file runs by its extension) and no
-	// group or other bits; an owner-only ACL there is #1788.
+	// Windows runs files by extension and keeps no executable bit.
 	if runtime.GOOS == "windows" {
+		if err := core.CheckOwnerOnlyPath(filepath.Join(dstKeep, "secret.key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		return
 	}
 	if mode := scriptInfo.Mode().Perm(); mode != 0o755 {

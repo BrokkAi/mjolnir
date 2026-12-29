@@ -2928,6 +2928,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s Recorded that machine %s runs Windows.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "%s Recovery: %s": {
       "in": [
         "internal/cli/main.go"
@@ -3751,6 +3756,16 @@
     "%s runs %s.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "%s runs Windows, and machine %s already records it as a Windows host, so machine %s would describe the same host. Remove one of the two machines in Settings › Machines.": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "%s runs Windows, where Mjolnir runs only a bare harness, but runtime %s (%s) runs on its machine %s. Remove that runtime in Settings › Runtimes, or point it at a Linux or macOS machine.": {
+      "in": [
+        "internal/core/config_machines.go"
       ]
     },
     "%s save task failed: %w": {
@@ -4608,6 +4623,11 @@
         "internal/store/database_startup.go"
       ]
     },
+    "A Windows machine runs only a bare harness.": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -4666,6 +4686,16 @@
     "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
+    "A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "A note shown with the refusal": {
@@ -5113,7 +5143,13 @@
     },
     "Added agent profiles: %s.": {
       "in": [
-        "internal/client/settings_detection.go"
+        "internal/client/settings_detection.go",
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
+    "Added runtimes for %s: %s.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
       ]
     },
     "Added runtimes: %s.": {
@@ -8864,6 +8900,11 @@
         "internal/client/settings_view.go",
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Detected Windows on %s and recorded it in the draft. Save to apply the change.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "Detection failed: %s": {
@@ -12734,6 +12775,11 @@
         "internal/daemon/daemon_create.go"
       ]
     },
+    "Mjolnir detected Windows on %s and recorded it on machine %s.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
       "in": [
         "internal/cli/main.go"
@@ -15995,6 +16041,11 @@
       "in": [
         "internal/cli/acp.go",
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Recorded that machine %s runs Windows.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
       ]
     },
     "Recover": {
@@ -20734,6 +20785,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "The external worktree destination %s uses a link. Replace the link at `.mj` or `.mj/worktrees` with a real directory and try again.": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "The first prompt. `-` reads it from standard input": {
       "in": [
         "internal/cli/api_commands.go"
@@ -20834,14 +20890,29 @@
         "internal/server/server_actions.go"
       ]
     },
+    "The linked worktree at %s blocks the `.mj/worktrees` destination for external worktrees. Move or recreate it outside `.mj` and try again.": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again.": {
       "in": [
         "internal/checkpoint/snapshot.go"
       ]
     },
+    "The linked worktree path %s is unsafe. Move or recreate the worktree outside any `.git` directory and try again.": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "The list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The local Git URL for %s is invalid. Use a `file://` URL with an absolute UTF-8 path and no NUL bytes, then try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.": {
@@ -21191,6 +21262,11 @@
     "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The saved Git origin has an invalid `file://` URL. Keep the recovery copy and start a new session from the original repository or a backup.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {

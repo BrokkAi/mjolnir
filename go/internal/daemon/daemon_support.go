@@ -222,6 +222,18 @@ func (d *daemonStageReportingExecutor[E]) ShutdownInterrupted() bool {
 	})
 }
 
+func (d *daemonStageReportingExecutor[E]) HoldsUpgradeAdmission() bool {
+	return withOwner(d.state, func(owner *runtimeStateOwner) bool {
+		active, ok := owner.lifecycle[d.sessionID]
+		if !ok || d.operationID == nil || *d.operationID != active.operationID {
+			return false
+		}
+		slot := active.upgradeWork.Lock()
+		defer active.upgradeWork.Unlock()
+		return *slot != nil
+	})
+}
+
 // Rust: `CommandExecutor::begin_resumable_work`.
 func (d *daemonStageReportingExecutor[E]) BeginResumableWork() error {
 	return withOwner(d.state, func(owner *runtimeStateOwner) error {
@@ -380,7 +392,7 @@ func writeMetadata(path string, metadata any) error {
 	if path == "" || parent == path {
 		return errors.New("daemon metadata path has no parent")
 	}
-	if err := os.MkdirAll(parent, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 		return fmt.Errorf("create daemon data directory %s: %w", parent, err)
 	}
 	body, err := core.SerdeJSONPretty(metadata)

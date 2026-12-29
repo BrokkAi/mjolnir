@@ -2113,6 +2113,10 @@ func (s *stagedExecutor[E]) ShutdownInterrupted() bool {
 	return s.inner.ShutdownInterrupted()
 }
 
+func (s *stagedExecutor[E]) HoldsUpgradeAdmission() bool {
+	return s.inner.HoldsUpgradeAdmission()
+}
+
 // Rust: `CommandExecutor::stage_started`.
 func (s *stagedExecutor[E]) StageStarted(stage core.ProvisionStage) {
 	s.inner.StageStarted(stage)

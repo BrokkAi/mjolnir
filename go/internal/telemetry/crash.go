@@ -85,7 +85,7 @@ func CreateCrashFile(path string, header CrashHeader) (*os.File, error) {
 	if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
 		header.Executable = crashExecutable()
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := core.CreateOwnerOnlyFile(path)
 	if err != nil {
 		return nil, err
 	}

@@ -345,7 +345,7 @@ func fetchedPathReadFrom(file *os.File) (*FetchedPath, error) {
 // destination; only rebuildable transport scratch lives here.
 func CreateFetchSpool() (*os.File, error) {
 	directory := core.CurrentDataLayout().FetchSpoolDir()
-	if err := os.MkdirAll(directory, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
 		return nil, fmt.Errorf("create fetch spool directory: %w", err)
 	}
 	file, err := fetchAnonymousFile(directory)
