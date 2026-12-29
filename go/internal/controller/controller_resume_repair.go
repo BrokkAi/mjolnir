@@ -2131,29 +2131,35 @@ const (
 	parentRestartHandoff
 )
 
-// The projection omits worker-owned quota input. An older copy could replay
-// input already consumed or cleared. Mirrors record only the event ordinal.
-func (r parentRecoveryCopy) restoreQuotaInput(canonical *core.CanonicalSessionSnapshot) {
+// Older copies can replay consumed input or revive cancelled schedules.
+// Mirrors record only the event ordinal.
+func (r parentRecoveryCopy) exactMailbox(canonical *core.CanonicalSessionSnapshot) *core.CanonicalMailbox {
+	if r.archived != nil {
+		if r.archived.EventFrontier != canonical.EventFrontier || r.archived.EventFrontierDigest != canonical.EventFrontierDigest {
+			return nil
+		}
+		return r.archived.Mailbox
+	}
+	if r.fields != nil && r.fields.Ordinal == canonical.EventFrontier {
+		return &r.fields.Mailbox.Mailbox
+	}
+	return nil
+}
+
+func (r parentRecoveryCopy) restoreProjectedMailbox(canonical *core.CanonicalSessionSnapshot, restart parentRestartContext) {
 	if canonical.Mailbox != nil {
 		return // The archive itself supplied the canonical session.
 	}
-	var quota core.CanonicalQuotaInput
-	switch {
-	case r.archived != nil:
-		if r.archived.Mailbox == nil || r.archived.EventFrontier != canonical.EventFrontier ||
-			r.archived.EventFrontierDigest != canonical.EventFrontierDigest {
-			return
-		}
-		quota = r.archived.Mailbox.QuotaInput
-	case r.fields != nil && r.fields.Ordinal == canonical.EventFrontier:
-		quota = r.fields.Mailbox.Mailbox.QuotaInput
-	}
-	if quota.IsEmpty() {
+	saved := r.exactMailbox(canonical)
+	if saved == nil {
 		return
 	}
-	mailbox := cloneCanonicalMailbox(core.CanonicalMailbox{QuotaInput: quota})
-	// Only exact queued IDs own claims. No active turn is being settled.
-	reconcileMirrorMailbox(&mailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, "")
+	mailbox := core.CanonicalMailbox{ScheduledWakes: core.DeepClone(saved.ScheduledWakes)}
+	if restart == parentRestartHandoff && !saved.QuotaInput.IsEmpty() {
+		mailbox.QuotaInput = core.DeepClone(saved.QuotaInput)
+		// Only exact queued IDs own claims. No active turn is being settled.
+		reconcileMirrorMailbox(&mailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, "")
+	}
 	if !mailbox.IsEmpty() {
 		canonical.Mailbox = &mailbox
 	}
@@ -2260,9 +2266,18 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 	if err != nil {
 		return core.CanonicalSessionSnapshot{}, nil, err
 	}
-	if !queuePolicy.KeepsQueue() {
-		return canonical, nil, nil
+	var lost []string
+	if queuePolicy.KeepsQueue() {
+		lost, err = recovery.restoreParentQueue(sessionID, &canonical, restart)
+		if err != nil {
+			return core.CanonicalSessionSnapshot{}, nil, err
+		}
 	}
+	recovery.restoreProjectedMailbox(&canonical, restart)
+	return canonical, lost, nil
+}
+
+func (recovery parentRecoveryCopy) restoreParentQueue(sessionID string, canonical *core.CanonicalSessionSnapshot, restart parentRestartContext) ([]string, error) {
 	var lost []string
 	kept := canonical.QueuedPrompts[:0]
 	for _, queued := range canonical.QueuedPrompts {
@@ -2275,7 +2290,7 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 		}
 		if !queued.PreparedRestart {
 			if err := recovery.restorePreparedRestart(&queued); err != nil {
-				return core.CanonicalSessionSnapshot{}, nil, err
+				return nil, err
 			}
 		}
 		if len(queued.Content) == 0 && core.CarriesMailboxWake(queued.CommandID) {
@@ -2285,10 +2300,10 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 		kept = append(kept, queued)
 	}
 	canonical.QueuedPrompts = kept
-	if err := restoreSteeringHold(sessionID, &canonical, canonical.EventFrontier, archived, nil); err != nil {
-		return core.CanonicalSessionSnapshot{}, nil, err
+	if err := restoreSteeringHold(sessionID, canonical, canonical.EventFrontier, recovery.archived, nil); err != nil {
+		return nil, err
 	}
-	return canonical, lost, nil
+	return lost, nil
 }
 
 // restoreSteeringHold uses the exact settled frontier, falling back to an
@@ -2506,9 +2521,6 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, restart, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
-	}
-	if restart == parentRestartHandoff {
-		recovery.restoreQuotaInput(&canonical)
 	}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {

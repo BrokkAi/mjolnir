@@ -2,6 +2,8 @@ package worker
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,94 +89,77 @@ func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderARese
 	}
 }
 
-// A wakeup or cron job lives only in the worker process. While one is
-// pending, a replacement nobody asked for is refused, and one the person
-// asked for is not. Under a granted reservation nothing can be scheduled, so
-// no wakeup is lost between the decision and the stop.
-func TestAPendingWakeupOrCronJobRefusesAnUnrequestedReplacement(t *testing.T) {
-	root := t.TempDir()
-	cell := NewRelayCell(readySuspendRelay(t, root))
-	defer cell.Close()
-	guard := utilMCPTestService(t, root, cell, newDispatchWakeChannel())
-	defer guard.Shutdown()
-	reserve := func(commandID string, unrequested bool) *uint64 {
-		t.Helper()
-		response := RelayWriteValue(cell, func(owner *DurableRelay) core.RelayResponseEnvelope {
-			return owner.Handle(relayRequest(commandID, core.RelayRequestReserveIdle{CommandID: commandID, Unrequested: unrequested}))
+func TestScheduledWakesAllowIdleReservations(t *testing.T) {
+	for _, name := range []string{"automatic", "manual", "suspend"} {
+		t.Run(name, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			cell := NewRelayCell(readySuspendRelay(t, root))
+			defer cell.Close()
+			guard := utilMCPTestService(t, root, cell, newDispatchWakeChannel())
+			defer guard.Shutdown()
+			reserve := func(id string) *uint64 {
+				t.Helper()
+				var request core.RelayRequest = core.RelayRequestReserveIdle{CommandID: id, Unrequested: name == "automatic"}
+				if name == "suspend" {
+					request = core.RelayRequestReserveSuspendIdle{CommandID: id}
+				}
+				response := RelayWriteValue(cell, func(r *DurableRelay) core.RelayResponseEnvelope { return r.Handle(relayRequest(id, request)) })
+				payload := rtOkPayload(t, response)
+				if name == "suspend" {
+					return payload.(core.RelayResponsePayloadSuspendReservation).Ordinal
+				}
+				return payload.(core.RelayResponsePayloadIdleReservation).Ordinal
+			}
+			timer := func(prompt string) error {
+				_, err := guard.service.schedule(jsonvalue.Object{
+					{Key: "delay_seconds", Value: int64(3600)}, {Key: "prompt", Value: prompt}, {Key: "reason", Value: "test"},
+				}, time.Minute)
+				return err
+			}
+			for _, prompt := range []string{"first", "second"} {
+				if err := timer(prompt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cron := jsonvalue.Object{{Key: "cron", Value: "0 0 29 2 *"}, {Key: "prompt", Value: "leap"}, {Key: "recurring", Value: false}}
+			view, err := utilMCPCronCreate(guard.service, cron)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, _ := view.(jsonvalue.Object).Get("id")
+			scheduled := func() []core.ScheduledWake {
+				return RelayReadValue(cell, func(r *DurableRelay) []core.ScheduledWake { return slices.Clone(r.snapshot.ScheduledWakes) })
+			}
+			before := scheduled()
+			if len(before) != 2 || !slices.ContainsFunc(before, func(w core.ScheduledWake) bool { return w.Prompt == "second" }) {
+				t.Fatalf("want replacement timer and cron, got %+v", before)
+			}
+			if !RelayWriteValue(cell, func(r *DurableRelay) bool { return rtMust(r.registerMonitor("monitor", "watching")) }) {
+				t.Fatal("monitor refused")
+			}
+			if reserve("with-monitor") != nil {
+				t.Fatal("reservation admitted over a live monitor")
+			}
+			cell.Write(func(r *DurableRelay) { r.unregisterMonitor("monitor") })
+			if reserve("only-schedules") == nil {
+				t.Fatal("pending schedules blocked reservation")
+			}
+			if err := timer("third"); err == nil {
+				t.Error("timer replaced under reservation")
+			}
+			if _, err := guard.service.schedule(jsonvalue.Object{{Key: "stop", Value: true}}, time.Minute); err == nil {
+				t.Error("timer cancelled under reservation")
+			}
+			if _, err := utilMCPCronCreate(guard.service, cron); err == nil {
+				t.Error("cron created under reservation")
+			}
+			if _, err := utilMCPCronDelete(guard.service, id.(string)); err == nil {
+				t.Error("cron deleted under reservation")
+			}
+			if after := scheduled(); !reflect.DeepEqual(before, after) {
+				t.Errorf("schedules changed under reservation: before %+v, after %+v", before, after)
+			}
 		})
-		return rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation).Ordinal
-	}
-	// The release is a write from the timer's own goroutine.
-	settled := func(want int) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			pending := RelayWriteValue(cell, func(owner *DurableRelay) int { return owner.scheduledWakes })
-			if pending == want {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%d wakes stayed pending, want %d", pending, want)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	wakeup := func(stop bool) error {
-		_, err := guard.service.schedule(jsonvalue.Object{
-			{Key: "stop", Value: stop}, {Key: "delay_seconds", Value: int64(600)},
-			{Key: "prompt", Value: "check"}, {Key: "reason", Value: "test"},
-		}, time.Minute)
-		return err
-	}
-	cron := jsonvalue.Object{{Key: "cron", Value: "0 0 29 2 *"}, {Key: "prompt", Value: "leap"}}
-
-	// Replacing a wakeup leaves one pending, not two and not none.
-	for range 2 {
-		if err := wakeup(false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	settled(1)
-	if reserve("over-wakeup", true) != nil {
-		t.Fatal("an unrequested replacement was reserved over a pending wakeup")
-	}
-	view, err := utilMCPCronCreate(guard.service, cron)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wakeup(true); err != nil {
-		t.Fatal(err)
-	}
-	settled(1)
-	if reserve("over-cron", true) != nil {
-		t.Fatal("an unrequested replacement was reserved over a cron job")
-	}
-	id, _ := view.(jsonvalue.Object).Get("id")
-	if _, err := utilMCPCronDelete(guard.service, id.(string)); err != nil {
-		t.Fatal(err)
-	}
-	settled(0)
-	if reserve("nothing-pending", true) == nil {
-		t.Fatal("an unrequested replacement was refused with nothing pending")
-	}
-	if err := wakeup(false); err == nil {
-		t.Fatal("a wakeup was scheduled under a reservation")
-	}
-	if _, err := utilMCPCronCreate(guard.service, cron); err == nil {
-		t.Fatal("a cron job was scheduled under a reservation")
-	}
-
-	askedRoot := t.TempDir()
-	asked := NewRelayCell(readySuspendRelay(t, askedRoot))
-	defer asked.Close()
-	askedGuard := utilMCPTestService(t, askedRoot, asked, newDispatchWakeChannel())
-	defer askedGuard.Shutdown()
-	if _, err := utilMCPCronCreate(askedGuard.service, cron); err != nil {
-		t.Fatal(err)
-	}
-	cell = asked
-	if reserve("asked-replacement", false) == nil {
-		t.Fatal("a replacement the person asked for was refused for a cron job")
 	}
 }
 
