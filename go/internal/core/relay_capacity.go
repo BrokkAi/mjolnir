@@ -69,6 +69,24 @@ func NewCapacityRetry(attempt uint32, ordinal uint64, nowMs int64) CapacityRetry
 	}
 }
 
+// Armed excludes a submitted retry retained only to advance the backoff.
+func (r *CapacityRetry) Armed() bool {
+	return r != nil && !r.Submitted
+}
+
+// Deadline identifies the timer that may submit this retry.
+func (r *CapacityRetry) Deadline() (int64, bool) {
+	if !r.Armed() {
+		return 0, false
+	}
+	return r.RetryAtMs, true
+}
+
+// NeedsNotice suppresses repeats only for the worker that announced this ID.
+func (r *CapacityRetry) NeedsNotice(announced string) bool {
+	return r.Armed() && r.CommandID != announced
+}
+
 // remainingSeconds is the wait until the deadline, rounded up.
 func (r CapacityRetry) remainingSeconds(nowMs int64) uint64 {
 	remaining := int64(0)

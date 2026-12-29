@@ -1989,7 +1989,7 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 		AcpReady:                   &acpReady,
 		CheckpointOnly:             r.checkpointOnly,
 		CheckpointBarrier:          r.snapshot.CheckpointBarrier != nil,
-		CapacityRetryArmed:         r.snapshot.CapacityRetry != nil && !r.snapshot.CapacityRetry.Submitted,
+		CapacityRetryArmed:         r.snapshot.CapacityRetry.Armed(),
 		LastAcpActivityAtMs:        lastACPActivityAtMs,
 		CurrentStepStartedAtMs:     r.stepClock.StartedAtMs(),
 		IdleSinceMs:                r.snapshot.IdleSinceMs,

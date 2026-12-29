@@ -839,3 +839,63 @@ func TestARoutineCheckpointKeepsAJournaledRetryAssessment(t *testing.T) {
 		t.Fatal("a user prompt did not supersede the retry assessment")
 	}
 }
+
+func TestCapacityRetryNoticeTracksPendingCommand(t *testing.T) {
+	root := t.TempDir()
+	relay := capacityOpen(t, root)
+	capacityStart(t, relay, "user-turn")
+	capacityFinish(t, relay, "user-turn", "Provider temporarily unavailable", "EndTurn")
+	capacityPrepare(t, relay)
+	capacityAssess(t, relay, true)
+	retry := *relay.snapshot.CapacityRetry
+	checkPending := func() {
+		t.Helper()
+		if due, armed := relay.CapacityRetryDeadline(); !armed || due != retry.RetryAtMs {
+			t.Fatalf("deadline = %d, %v, want %d, true", due, armed, retry.RetryAtMs)
+		}
+		if !relay.ActivityFacts().CapacityRetryArmed {
+			t.Fatal("pending retry absent from activity")
+		}
+	}
+	checkPending()
+	before := len(retainedEvents(relay))
+	relay.injectCommitWriteFault()
+	if err := relay.noticeArmedRetry(); err == nil || len(retainedEvents(relay)) != before {
+		t.Fatalf("expected notice write to roll back, got %v", err)
+	}
+	checkPending()
+	for attempt := range 2 {
+		if attempt == 1 {
+			// Restart permits another journal notice for the same command.
+			relay.Shutdown()
+			relay = capacityOpen(t, root)
+			before = len(retainedEvents(relay))
+		}
+		for range 2 {
+			if err := relay.noticeArmedRetry(); err != nil {
+				t.Fatal(err)
+			}
+			checkPending()
+		}
+		events := retainedEvents(relay)[before:]
+		if len(events) != 1 || events[0].CommandID == nil || *events[0].CommandID != retry.CommandID {
+			t.Fatalf("want one notice keyed to %s, got %+v", retry.CommandID, events)
+		}
+		if _, ok := events[0].Observation.(core.RelayObservationNotice); !ok {
+			t.Fatalf("got %T, want retry notice", events[0].Observation)
+		}
+	}
+	if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
+		t.Fatal("due retry was not submitted")
+	}
+	// Reopen so process-local suppression cannot mask a submitted retry.
+	relay.Shutdown()
+	relay = capacityOpen(t, root)
+	if _, armed := relay.CapacityRetryDeadline(); armed || relay.ActivityFacts().CapacityRetryArmed {
+		t.Fatal("submitted retry still armed")
+	}
+	before = len(retainedEvents(relay))
+	if err := relay.noticeArmedRetry(); err != nil || len(retainedEvents(relay)) != before {
+		t.Fatalf("expected no notice after submission, got %v", err)
+	}
+}
