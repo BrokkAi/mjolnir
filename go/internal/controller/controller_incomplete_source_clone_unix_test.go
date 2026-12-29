@@ -335,7 +335,7 @@ func TestManagedCloneRestoringACutoffSnapshotOfAShallowCheckoutTakesNothingFromO
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &cutoff,
 	}
-	_, err = createManagedCloneWithSnapshot(core.ProcessExecutor{}, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}}, nil)
+	_, err = createManagedCloneWithSnapshot(core.ProcessExecutor{}, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}, cutoffRoots: []string{cutoff}}, nil)
 	requireNoError(t, err)
 	clone := checkout.WorktreeRoot
 	if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != head {

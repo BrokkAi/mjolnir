@@ -422,16 +422,19 @@ Each transcript entry appears at its creation time with its latest content. Text
 
 If a worker restarts during a trace, lines can repeat, go missing or mix output from two runs. When `mj trace` detects log rotation, it warns and omits the worker logs. Run the command again after the restart for a fresh view.
 
-`mj new --at <sha>` starts the workspace checked out at that full commit ID in
-the bundle's primary repository, before the first prompt. It requires
-`--bundle`. With `--at`, `--branch <name>` creates that new branch at the
-commit; without `--branch`, HEAD is detached. Without `--at`, `--branch <name>`
-selects an existing branch to check out in a new isolated clone; otherwise the
-clone starts on the remote default branch. `--base <revision>` records the diff
-base for `mj diff` when it should not be `--at`; it defaults to `--at` and does
-not move the checkout. A local clone resolves the base in the source
-repository, while a network clone resolves it from fetched Git history. A base
-cannot be combined with a session that runs directly in the selected directory.
+`mj new --at <sha>` starts the workspace checked out at that full commit ID
+before the first prompt. Use `--bundle` for the bundle's primary repository.
+Use `--project-directory <directory>` on a supported bare host for a managed
+clone of that directory. The source checkout must have the commit.
+With `--at`, `--branch <name>` creates a new branch at the commit.
+Omit `--branch` for a detached HEAD. Without `--at`, `--branch <name>`
+selects an existing branch to check out in a new isolated clone. Otherwise
+the clone starts on the remote default branch.
+`--base <revision>` records the diff base for `mj diff` when it should not be
+`--at`. It defaults to `--at` and does not move the checkout. A local clone
+resolves the base in the source repository. A network clone resolves it from
+fetched Git history. A base cannot be combined with a session that runs
+directly in the selected directory.
 
 `mj new --at <sha> --no-later-history` gives the workspace the full history up
 to that commit and the `--base` commit, and nothing later. Use it when the
@@ -439,9 +442,12 @@ agent must not see what happened after a commit, for example to review a pull
 request as it stood. See
 [Start without later history](/api-reference/#start-without-later-history) for
 what the workspace holds and what the agent can still reach. `--base` must then
-be a full commit ID and the bundle must have one repository. `mj resume` and
-`mj move` keep the limit: the workspace gets back only that history and the
-session's own work.
+be a full commit ID. The project must have one repository. For a bundle
+session, `mj resume` and `mj move` keep the limit. The workspace gets back
+only that history and the session's own work. With `--project-directory`, the
+workspace is a separate clone under `<source>/.mj/clones/<session-id>`. It has
+no origin remote. Resume on the same target rebuilds it from the history in
+the source repository. Keep the session on that host.
 
 ```text
 mj new --workspace eval --bundle product --target builder \

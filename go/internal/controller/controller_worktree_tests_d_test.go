@@ -966,3 +966,143 @@ func TestSourceRepositoryChecksIgnoreTheRepositoryAroundIt(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedProjectDirectory(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_PINNED_PROJECT_DIRECTORY_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	controller := launchController(t, config)
+	executor := core.ProcessExecutor{}
+	source := CommittedRepository(t)
+	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "pin"})
+	at := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later"})
+	later := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(source, []string{"tag", "later"})
+	store.TestGit(source, []string{"remote", "add", "origin", wtcBareRepository(t)})
+	store.TestGit(source, []string{"push", "-u", "origin", "master", "--tags"})
+
+	t.Run("cutoff requires a commit as base", func(t *testing.T) {
+		store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "tag", "-a", "tagged", "-m", "tag", base})
+		tag := store.TestGit(source, []string{"rev-parse", "tagged"})
+		options := launchOptions(nil)
+		options.ProjectDirectory, options.At, options.Base, options.NoLaterHistory = &source, &at, &tag, true
+		reg, err := controller.RegisterSessionReportingReview("codex", "", "local", "tag base", options)
+		requireNoError(t, err)
+		if _, err := controller.prepareManagedRawWorktree(reg.ID, executor); err == nil || !strings.Contains(err.Error(), "not a commit object") {
+			t.Fatalf("expected refusal for tag object, got %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		branch string
+		cutoff bool
+	}{
+		{"detached", "", false},
+		{"private branch", "private", false},
+		{"limited history", "limited", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := launchOptions(nil)
+			options.ProjectDirectory = &source
+			options.At = &at
+			options.NoLaterHistory = tc.cutoff
+			wantBase := at
+			if tc.branch != "" {
+				options.Branch = &tc.branch
+				options.Base = &base
+				wantBase = base
+			}
+			reg, err := controller.RegisterSessionReportingReview("codex", "", "local", tc.name, options)
+			requireNoError(t, err)
+			prepared, err := controller.prepareManagedRawWorktree(reg.ID, executor)
+			requireNoError(t, err)
+			if !prepared {
+				t.Fatal("pin did not create a managed clone")
+			}
+			requireNoError(t, controller.Reload())
+			session := controller.State.Sessions.GetMut(reg.ID)
+			managed := *session.ManagedWorktree
+			if managed.BaseCommit == nil || *managed.BaseCommit != wantBase {
+				t.Fatalf("expected base %s in %+v", wantBase, managed)
+			}
+			check := func(head string) {
+				t.Helper()
+				git := func(args ...string) string { return store.TestGit(managed.WorktreeRoot, args) }
+				if got := git("rev-parse", "HEAD"); got != head {
+					t.Fatalf("HEAD = %s, want %s", got, head)
+				}
+				if got := git("branch", "--show-current"); got != tc.branch {
+					t.Fatalf("branch = %q, want %q", got, tc.branch)
+				}
+				if tc.branch != "" {
+					if got := store.TestGit(source, []string{"branch", "--list", tc.branch}); got != "" {
+						t.Fatalf("private branch leaked to source: %s", got)
+					}
+					if got := git("for-each-ref", "--format=%(upstream)", "refs/heads/"+tc.branch); got != "" {
+						t.Fatalf("private branch tracks %s", got)
+					}
+				}
+				if tc.cutoff {
+					if git("remote") != "" || git("tag", "-l", "later") != "" ||
+						strings.Contains(git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"), later) {
+						t.Fatal("limited clone exposes a remote, later tag or later commit")
+					}
+				}
+			}
+			check(at)
+			if !tc.cutoff {
+				return
+			}
+
+			session.State = core.SessionStateRunning
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: t.TempDir()}
+			policy, err := controller.exportPolicyWithDirectory(reg.ID, executor)
+			requireNoError(t, err)
+			if policy != checkpointExportPolicyOriginDeltaCutoff {
+				t.Fatalf("suspend policy = %v, want history cutoff", policy)
+			}
+			repos, err := controller.LiveSyncRepositories(reg.ID, executor)
+			requireNoError(t, err)
+			if len(repos) != 1 || repos[0].ID != HostCheckoutRepository || repos[0].Cutoff == nil || repos[0].OriginOverride != nil {
+				t.Fatalf("unexpected live capture layout %+v", repos)
+			}
+			repo := repos[0]
+			// The next capture still needs both cutoff roots even when the
+			// session's commit depends only on the base.
+			store.TestGit(managed.WorktreeRoot, []string{"reset", "--hard", base})
+			store.TestGit(managed.WorktreeRoot, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "session work"})
+			head := store.TestGit(managed.WorktreeRoot, []string{"rev-parse", "HEAD"})
+			dir := t.TempDir()
+			snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(checkpoint.SystemGit{}, repo.Checkout, filepath.Join(dir, "work.pack"), repo.OriginOverride, &reg.ID, repo.Cutoff, false, repo.Managed)
+			requireNoError(t, err)
+			input := worktreeTestsBArchiveInput(checkpoint.RepositorySnapshot{
+				OriginDeltaPack: snapshot.Pack,
+				Metadata: core.RepositoryMetadata{
+					ID:                  repo.ID,
+					RelativeDestination: repo.ID,
+					HeadCommit:          head,
+					Branch:              &tc.branch,
+					OriginDelta:         &snapshot.Metadata,
+				},
+			})
+			path := filepath.Join(dir, "session.zip")
+			_, err = checkpoint.WriteArchiveHashed(path, &input)
+			requireNoError(t, err)
+			manifest, err := checkpoint.ReadCheckpointManifest(path)
+			requireNoError(t, err)
+			requireNoError(t, os.RemoveAll(managed.WorktreeRoot))
+			_, err = restoreManagedCloneOriginDelta(executor, &managed, path, &manifest, nil, (*repo.Cutoff)...)
+			requireNoError(t, err)
+			check(head)
+			if got := store.TestGit(managed.WorktreeRoot, []string{"cat-file", "-t", at}); got != "commit" {
+				t.Fatalf("restored pin %s has type %q, want commit", at, got)
+			}
+		})
+	}
+}

@@ -33,17 +33,16 @@ func applyCutoffPolicy(repositories []checkpoint.CheckpointRepositorySpec, sessi
 	if owner.Checkout != nil {
 		cutoffID = &owner.Checkout.RepositoryID
 	}
-	excludeCommits := []string{cutoff.Head}
-	if cutoff.Base != nil && !slices.Contains(excludeCommits, *cutoff.Base) {
-		excludeCommits = append(excludeCommits, *cutoff.Base)
-	}
 	for i := range repositories {
 		repository := &repositories[i]
-		if repository.Capture.Mode == checkpoint.CheckpointRepositoryCaptureRemoteWorkspace &&
-			cutoffID != nil && *cutoffID == repository.ID {
+		// A managed bare clone is the single host checkout, keyed by
+		// HostCheckoutRepository instead of the bundle repository ID.
+		if repository.Capture.Mode == checkpoint.CheckpointRepositoryCaptureManagedClone ||
+			(repository.Capture.Mode == checkpoint.CheckpointRepositoryCaptureRemoteWorkspace &&
+				cutoffID != nil && *cutoffID == repository.ID) {
 			repository.Capture = checkpoint.CheckpointRepositoryCapture{
 				Mode:           checkpoint.CheckpointRepositoryCaptureOriginDeltaCutoff,
-				ExcludeCommits: slices.Clone(excludeCommits),
+				ExcludeCommits: cutoff.Commits(),
 			}
 			repository.OriginOverride = nil
 		}
@@ -97,12 +96,6 @@ func (c *Controller) LiveSyncRepositories(sessionID string, executor core.Comman
 	if err := applyCutoffPolicy(layout.Repositories, session, owner); err != nil {
 		return nil, err
 	}
-	var managedOrigin *string
-	if layout.ManagedWorktree != nil {
-		if origin, ok := managedOriginOverride(layout.ManagedWorktree); ok {
-			managedOrigin = &origin
-		}
-	}
 	repositories := []core.SyncRepository{}
 	for _, repository := range layout.Repositories {
 		if repository.Capture.Mode == checkpoint.CheckpointRepositoryCapturePlainDirectory {
@@ -124,8 +117,10 @@ func (c *Controller) LiveSyncRepositories(sessionID string, executor core.Comman
 			cutoff = &excludeCommits
 		}
 		originOverride := repository.OriginOverride
-		if originOverride == nil && primary {
-			originOverride = managedOrigin
+		if originOverride == nil && cutoff == nil && primary && layout.ManagedWorktree != nil {
+			if origin, ok := managedOriginOverride(layout.ManagedWorktree); ok {
+				originOverride = &origin
+			}
 		}
 		repositories = append(repositories, core.SyncRepository{
 			ID:             repository.ID,

@@ -1319,7 +1319,7 @@ func (c *Controller) exportPolicyWithDirectory(sessionID string, executor core.C
 	if err != nil {
 		return 0, err
 	}
-	if _, hasDirectory := checkout.ProjectDirectory(); owns && !hasDirectory {
+	if owns {
 		_, cutoff, err := sessionHistoryCutoff(session)
 		if err != nil {
 			return 0, err
@@ -1418,10 +1418,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy check
 		}
 		excludeCommits := []string{}
 		if hasCutoff {
-			excludeCommits = append(excludeCommits, cutoff.Head)
-			if cutoff.Base != nil && !slices.Contains(excludeCommits, *cutoff.Base) {
-				excludeCommits = append(excludeCommits, *cutoff.Base)
-			}
+			excludeCommits = cutoff.Commits()
 		}
 		cutoffRepo := func(id string, path string, exclude []string) core.WorkerPreflightRepo {
 			keepDir := checkpoint.CheckoutKeepDir(path)
