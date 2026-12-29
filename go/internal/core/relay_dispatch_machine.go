@@ -232,6 +232,12 @@ func (snapshot *RelaySnapshot) ConfigurationDispatchInProgress() bool {
 	return false
 }
 
+// CheckpointHeldOrPending excludes new mail and local admissions as soon
+// as a checkpoint is queued, even before the barrier is held.
+func (snapshot *RelaySnapshot) CheckpointHeldOrPending() bool {
+	return snapshot.CheckpointBarrier != nil || snapshot.PendingCheckpointBarrierOtherThan(nil)
+}
+
 // PendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
 // commandID is queued, pending or in flight.
 func (snapshot *RelaySnapshot) PendingCheckpointBarrierOtherThan(commandID *string) bool {
@@ -1485,7 +1491,7 @@ func (s *RelaySnapshot) inspectSubmission(facts *DispatchEventInspectSubmission)
 	// decision point for mailbox delivery and checkpoint cuts; a checkpoint's
 	// own project-memory notice is enqueued while its barrier is admitted and
 	// must be deferred by this refusal.
-	if _, mail := command.(RelayCommandDeliverMailboxEvent); mail && (s.CheckpointBarrier != nil || s.PendingCheckpointBarrierOtherThan(nil)) {
+	if _, mail := command.(RelayCommandDeliverMailboxEvent); mail && s.CheckpointHeldOrPending() {
 		return SubmitResultRefused{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidState,
 			"the checkpoint barrier is already admitted; deliver mailbox events after it", true, nil)}
 	}
@@ -1752,8 +1758,7 @@ func (s *RelaySnapshot) quotaRecoveryAdmissibleWithQueue(user, completed string,
 // CanClaimMailboxSteer runs before expiry, which may itself need a write.
 // A refused attempt must leave even an expired lease alone.
 func (s *RelaySnapshot) CanClaimMailboxSteer(check MailboxSteerPreflight) bool {
-	if check.CheckpointOnly || !check.AcpConfigured || s.InPlaceMoveHold != nil ||
-		s.CheckpointBarrier != nil || s.PendingCheckpointBarrierOtherThan(nil) {
+	if check.CheckpointOnly || !check.AcpConfigured || s.InPlaceMoveHold != nil || s.CheckpointHeldOrPending() {
 		return false
 	}
 	_, closing := s.PendingCloseBarrierID()

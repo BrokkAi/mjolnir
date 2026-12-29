@@ -652,3 +652,56 @@ func checkRelayBlockers(t *testing.T, gate *RecoveryGate, session string, owned 
 		}
 	}
 }
+
+func TestRelayPreparationSharesReviewObservationAndLease(t *testing.T) {
+	gate := NewRecoveryGate()
+	review, err := gate.ReserveWhenIdle(t.Context(), "session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer review.Release()
+	recoveryRefused(t, gate, "session", BackgroundWorkWorkerPreparation)
+
+	observation := recoveryStart(t, gate, "session", BackgroundWorkWorkerObservation)
+	defer observation.Release()
+	admission := observation.Admission()
+	defer admission.Release()
+	lease, err := admission.Lease(t.Context(), "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	relay := recoveryStart(t, gate, "session", BackgroundWorkRelayPreparation)
+	defer relay.Release()
+	if relay.Work().Label() != "relay recovery" {
+		t.Fatalf("relay preparation label = %q", relay.Work().Label())
+	}
+}
+
+func TestRelayPreparationExcludesOtherPreparationAndCannotSwap(t *testing.T) {
+	gate := NewRecoveryGate()
+	relay := recoveryStart(t, gate, "session", BackgroundWorkRelayPreparation)
+	defer relay.Release()
+	if relay.MayActOnWorker() {
+		t.Fatal("relay preparation may take a worker permit")
+	}
+	admission := relay.Admission()
+	lease, err := admission.Lease(t.Context(), "session")
+	admission.Release()
+	if err == nil {
+		lease.Release()
+		t.Fatal("relay preparation took the relay")
+	}
+	for _, kind := range []BackgroundWork{
+		BackgroundWorkRelayPreparation, BackgroundWorkWorkerPreparation,
+		BackgroundWorkWakePreparation, BackgroundWorkWorkerReplacement,
+	} {
+		recoveryRefused(t, gate, "session", kind)
+	}
+	if _, refusal := gate.TryEnterForeground("session", "move", LifecycleOriginPerson); refusal == nil {
+		t.Fatal("foreground admitted beside relay preparation")
+	}
+	if refusal, err := relay.WidenForSwap(t.Context()); err != nil || refusal == nil || relay.Work() != BackgroundWorkRelayPreparation {
+		t.Fatalf("widening relay preparation: refusal = %+v, err = %v, work = %v", refusal, err, relay.Work())
+	}
+}

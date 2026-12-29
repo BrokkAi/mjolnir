@@ -2232,13 +2232,14 @@ func TestFailedTurnReleasesPromptWorkOnly(t *testing.T) {
 // A producer can retry the original ID or redeliver the key under a new
 // one. Losing the acknowledgement must not make either attempt new work.
 type dmAdmissionState struct {
-	mail, barrier         uint8
-	quiesced, interrupted bool
+	mail                        uint8
+	checkpoint                  RelayDispatchState
+	held, quiesced, interrupted bool
 }
 
 func (s dmAdmissionState) Clone() dmAdmissionState { return s }
 func (s dmAdmissionState) Key() string {
-	return dmLines([]any{s.mail, s.barrier, s.quiesced, s.interrupted})
+	return dmLines([]any{s.mail, s.checkpoint, s.held, s.quiesced, s.interrupted})
 }
 
 type dmAdmissionModel struct{ mutant string }
@@ -2249,17 +2250,31 @@ func (dmAdmissionModel) Moves(s dmAdmissionState) iter.Seq2[string, dmAdmissionS
 		if s.quiesced {
 			return
 		}
-		if s.mail < 3 && s.barrier == 0 {
+		if s.mail < 3 && s.checkpoint == "" && !s.held {
 			next := s
 			next.mail++
 			if !yield([]string{"accept mail", "lease to hook", "acknowledge lease"}[s.mail], next) {
 				return
 			}
 		}
-		if s.barrier < 2 {
+		// Vary the dispatch record independently of the held barrier so
+		// neither can mask a missing check for the other.
+		if s.checkpoint == "" {
+			for _, state := range []RelayDispatchState{
+				RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight,
+				RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted,
+			} {
+				next := s
+				next.checkpoint = state
+				if !yield("checkpoint "+string(state), next) {
+					return
+				}
+			}
+		}
+		if !s.held {
 			next := s
-			next.barrier++
-			if !yield([]string{"queue checkpoint", "take checkpoint cut"}[s.barrier], next) {
+			next.held = true
+			if !yield("take checkpoint cut", next) {
 				return
 			}
 		}
@@ -2299,11 +2314,11 @@ func (m dmAdmissionModel) check(s dmAdmissionState) error {
 			return err
 		}
 	}
-	if s.barrier == 1 {
-		dmAdd(&view, "checkpoint", RelayCommandBeginCheckpoint{}, 5)
+	if s.checkpoint != "" {
+		view.Dispatches["checkpoint"] = RelayDispatchRecord{Command: RelayCommandBeginCheckpoint{}, State: s.checkpoint}
 	}
-	if s.barrier == 2 {
-		view.CheckpointBarrier = new("checkpoint")
+	if s.held {
+		view.CheckpointBarrier = new("held")
 	}
 	if s.interrupted {
 		view.OperatorInterruptID = "interrupt"
@@ -2322,6 +2337,10 @@ func (m dmAdmissionModel) check(s dmAdmissionState) error {
 		delete(view.Dispatches, "checkpoint")
 	case "ignore-cut":
 		view.CheckpointBarrier = nil
+	case "retain-terminal":
+		if s.checkpoint == RelayDispatchStateCompleted {
+			dmAdd(&view, "checkpoint", RelayCommandBeginCheckpoint{}, 5)
+		}
 	case "rewake":
 		view.OperatorInterruptID = ""
 	}
@@ -2345,7 +2364,9 @@ func (m dmAdmissionModel) check(s dmAdmissionState) error {
 	}
 	delivery.Event.Key = "fresh"
 	got := submit("new-mail", delivery)
-	if s.quiesced || s.barrier != 0 {
+	blocked := s.held || s.checkpoint == RelayDispatchStateQueued ||
+		s.checkpoint == RelayDispatchStatePending || s.checkpoint == RelayDispatchStateInFlight
+	if s.quiesced || blocked {
 		refused, ok := got.(SubmitResultRefused)
 		if m.mutant == "never-retry" {
 			refused.Refusal.Retryable = false
@@ -2360,6 +2381,19 @@ func (m dmAdmissionModel) check(s dmAdmissionState) error {
 			return fmt.Errorf("effective delivery %+v, want %+v", got, delivery)
 		}
 	}
+	// Steering checks the checkpoint before lease expiry. Quiesce is
+	// separate from this preflight, even when it refused fresh mail.
+	view.Dispatches["active"] = RelayDispatchRecord{Command: dmPrompt(), State: RelayDispatchStateInFlight}
+	view.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+	switch m.mutant {
+	case "steer-past-pending":
+		delete(view.Dispatches, "checkpoint")
+	case "steer-past-held":
+		view.CheckpointBarrier = nil
+	}
+	if view.CanClaimMailboxSteer(MailboxSteerPreflight{AcpConfigured: true}) == blocked {
+		return fmt.Errorf("wrong mailbox steer preflight for %+v", s)
+	}
 	return nil
 }
 
@@ -2370,13 +2404,19 @@ func (m dmAdmissionModel) system() *modelcheck.System[dmAdmissionState] {
 func TestMailboxAdmissionAcrossCheckpointAndQuiesce(t *testing.T) {
 	t.Parallel()
 	sys := dmAdmissionModel{}.system().Acyclic("settles")
-	sys.Reachable("retry_at_cut", func(s dmAdmissionState) bool { return s.mail == 3 && s.barrier == 2 && s.quiesced })
-	dmCheck(t, sys, "retry_at_cut")
+	sys.Reachable("retry_at_cut", func(s dmAdmissionState) bool { return s.mail == 3 && s.held && s.quiesced })
+	res := sys.Check(t, modelcheck.Options{})
+	if _, ok := res.Witness("retry_at_cut"); !ok || res.Truncated || res.States != 4*7*2*2*2 {
+		t.Fatal("expected every mail, checkpoint, hold, quiesce and interrupt combination")
+	}
 }
 
 func TestSubmissionMutantsAreCaught(t *testing.T) {
 	t.Parallel()
-	for _, mutant := range []string{"forget-id", "forget-pending", "forget-lease", "forget-delivery", "ignore-pending-cut", "ignore-cut", "rewake", "ignore-quiesce", "never-retry"} {
+	for _, mutant := range []string{
+		"forget-id", "forget-pending", "forget-lease", "forget-delivery", "rewake", "ignore-quiesce", "never-retry",
+		"ignore-pending-cut", "ignore-cut", "retain-terminal", "steer-past-pending", "steer-past-held",
+	} {
 		t.Run(mutant, func(t *testing.T) {
 			t.Parallel()
 			dmMutantCheck(t, dmAdmissionModel{mutant}.system(), "admission_order")

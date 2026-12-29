@@ -84,7 +84,7 @@ func (r *DurableRelay) WorkerWritesHeld() bool {
 // replacement holds the relay. Called only on the relay writer.
 func (r *DurableRelay) workerReserved() bool {
 	return r.isQuiesced() || r.checkpointOnly || r.snapshot.Execution == core.RelayExecutionStateClosed ||
-		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier()
+		r.snapshot.CheckpointHeldOrPending()
 }
 
 func (r *DurableRelay) closeCutRefusal(barrierCommandID string, expected *core.RelayCursor) (string, bool) {
