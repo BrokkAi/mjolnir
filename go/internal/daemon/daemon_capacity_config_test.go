@@ -1127,6 +1127,14 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 		t.Cleanup(lease.Drop)
 	}
 	check(newCapacityConfigFixture(t, soft, nil).state, repos, "unknown capacity", local)
+	check(newCapacityConfigFixture(t, hard, nil).state, repos, "both hard limits unmeasured", local)
+	remoteMeasured := map[string]uint64{"ssh:remote": 40}
+	check(newCapacityConfigFixture(t, hard, remoteMeasured).state, repos, "only remote hard limit measured", remote)
+	mixed := configFor(true)
+	mixed.Targets["a-remote"] = soft.Targets["a-remote"]
+	mixedState := newCapacityConfigFixture(t, mixed, remoteMeasured).state
+	fill(mixedState, mixed, "a-remote", container(2, 32<<30))
+	check(mixedState, repos, "remote soft warning before unmeasured local hard limit", remote)
 	tiny := map[string]uint64{core.LocalCapacityHostID: 1, "ssh:remote": 32}
 	check(newCapacityConfigFixture(t, soft, tiny).state, repos, "local below minimum size", remote)
 	state := newCapacityConfigFixture(t, soft, hosts).state

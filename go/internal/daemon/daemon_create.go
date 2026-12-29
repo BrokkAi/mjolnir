@@ -201,8 +201,9 @@ func parentProjectCloneableInContainer(project *core.ProjectBundleSnapshot) bool
 	return true
 }
 
-// Prefer a launch without a RAM warning, then a local target. EnabledTargets
-// breaks ties by ID. Admission samples hosts with no published budget on demand.
+// Prefer launches without a RAM warning, then those with a soft RAM warning,
+// then unmeasured hard-limit targets. Prefer local targets within each tier.
+// EnabledTargets breaks ties by ID.
 func suggestedContainerTarget(ctx context.Context, metadata *wiretypes.RuntimeMetadata, bundleSize *core.HostContainerSize) (best string, hasContainer bool, blockers []string, err error) {
 	config := metadata.Config.Get()
 	availability := metadata.Availability.Get()
@@ -226,14 +227,17 @@ func suggestedContainerTarget(ctx context.Context, metadata *wiretypes.RuntimeMe
 			continue
 		}
 		rank := 0
+		reason, hardLimit := core.ContainerMemoryHardLimitReason(target)
 		if capacity := sizing.capacity; capacity != nil {
-			if reason, hardLimit := core.ContainerMemoryHardLimitReason(target); hardLimit && capacity.Refuses(allocation, true) {
+			if hardLimit && capacity.Refuses(allocation, true) {
 				blocked(capacity.RefusalMessage(allocation, reason.Explanation()))
 				continue
 			}
 			if _, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
 				rank = 2
 			}
+		} else if hardLimit {
+			rank = 4
 		}
 		if target.SSHConnection() != nil {
 			rank++
