@@ -89,6 +89,18 @@ func restoreToolCacheRoot(path string) error {
 }
 
 func toolCachePrepare(cwd string, environment launcherEnvironment) error {
+	// Nx uses ~/.nx independently of the general cache. Native Windows has
+	// no bind mount, so never grant the login profile's cache to another home.
+	home, hasHome := homeFromEnvironment(environment)
+	mounted, hasNx := environment.get("MJ_NX_HOME_DIR")
+	nxMismatch := hasNx && (!hasHome || !launcherSamePath(core.Join(home, ".nx"), mounted))
+	rootNx := nxMismatch && toolCacheIsFile(core.Join(cwd, "nx.json"))
+	if runtime.GOOS == "windows" && nxMismatch {
+		environment.unset("MJ_NX_HOME_DIR")
+		if rootNx {
+			slog.Warn("Nx cache does not match USERPROFILE; continuing with Nx's default cache location", "home", home, "cache", mounted)
+		}
+	}
 	shared, ok := environment.get("MJ_TOOL_CACHE_DIR")
 	if !ok {
 		return nil
@@ -96,9 +108,11 @@ func toolCachePrepare(cwd string, environment launcherEnvironment) error {
 	if !filepath.IsAbs(shared) {
 		return errors.New("native build cache must be absolute")
 	}
-	home, ok := homeFromEnvironment(environment)
-	if !ok {
+	if !hasHome {
 		return errors.New("build caches need a home directory")
+	}
+	if runtime.GOOS != "windows" && rootNx {
+		return errors.New("Nx cache mount does not match HOME; set the container HOME in its target environment")
 	}
 	private, ok := environment.get("MJ_TOOL_CACHE_HOME")
 	if !ok {
@@ -174,21 +188,8 @@ func toolCachePrepare(cwd string, environment launcherEnvironment) error {
 			return err
 		}
 	}
-	// Nx uses ~/.nx unless the user opts out. Containers need HOME to
-	// match the bind mount. Native Windows has no mount and can follow
-	// USERPROFILE even when the session overrides the probed home.
-	if mounted, ok := environment.get("MJ_NX_HOME_DIR"); ok && !launcherSamePath(core.Join(home, ".nx"), mounted) {
-		if toolCacheIsFile(core.Join(cwd, "nx.json")) {
-			if runtime.GOOS != "windows" {
-				return errors.New("Nx cache mount does not match HOME; set the container HOME in its target environment")
-			}
-			slog.Warn("Nx cache does not match USERPROFILE; continuing with Nx's default cache location", "home", home, "cache", mounted)
-		} else if toolCacheHasAny(roots[1:], []string{"nx.json"}) {
-			slog.Warn("nested Nx cache mount does not match HOME; continuing with Nx's default cache location", "home", home, "mounted", mounted)
-		}
-		if runtime.GOOS == "windows" {
-			environment.unset("MJ_NX_HOME_DIR")
-		}
+	if nxMismatch && !rootNx && toolCacheHasAny(roots[1:], []string{"nx.json"}) {
+		slog.Warn("nested Nx cache mount does not match HOME; continuing with Nx's default cache location", "home", home, "mounted", mounted)
 	}
 
 	bazel := toolCacheHasAny(roots, []string{"MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelversion"})

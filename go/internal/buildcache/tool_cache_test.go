@@ -330,6 +330,30 @@ func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBefore
 	}
 }
 
+func TestWindowsContainerToolCachePlacement(t *testing.T) {
+	ssh := core.SshConnection{Host: "win-container", Os: core.SshHostOsWindows}
+	legacy, absolute := "/cache", "D:/cache"
+	config := core.Config{Targets: map[string]core.TargetTemplate{
+		"podman": core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{
+			BuildCache: &core.TargetBuildCache{ToolsDirectory: &legacy},
+		}},
+		"docker": core.TargetTemplateSshDocker{SSH: ssh, ContainerTemplate: core.ContainerTemplate{
+			BuildCache: &core.TargetBuildCache{ToolsDirectory: &absolute},
+		}},
+	}}
+	for kind := range config.Targets {
+		t.Run(kind, func(t *testing.T) {
+			executor := newHomeHost(t, `C:\Users\Builder`, core.SshHostOsWindows)
+			executor.notice = func(message string) { t.Errorf("unexpected notice: %s", message) }
+			var mounts []core.AdditionalMount
+			got := ToolCachePrepare(&config, kind, &mounts, executor)
+			if got != nil || len(mounts) != 0 || len(executor.seen) != 0 {
+				t.Fatalf("placement = %+v, mounts = %v, commands = %v", got, mounts, executor.seen)
+			}
+		})
+	}
+}
+
 // A Windows SSH machine supplies the login home even on a POSIX controller.
 // Only the worker can create the shared directories with native operations.
 func TestWindowsBareToolCachePlacement(t *testing.T) {

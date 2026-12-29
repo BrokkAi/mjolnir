@@ -330,3 +330,24 @@ func TestWindowsToolCacheKeepsExistingMbxConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsToolCacheNxGrantWithoutGeneralCache(t *testing.T) {
+	root := core.ShortTempDir(t)
+	nx := filepath.Join(root, "login", ".nx")
+	blocked := filepath.Join(root, "nx.json")
+	toolCacheMust(t, os.WriteFile(blocked, []byte("{}"), 0o600))
+	env := launcherEnvironment{
+		"MJ_TOOL_CACHE_DIR": blocked,
+		"MJ_NX_HOME_DIR":    nx,
+		"USERPROFILE":       filepath.Join(root, "session"),
+	}
+	notices := restoreToolCacheRoots(env)
+	if len(notices) != 1 || env["MJ_TOOL_CACHE_DIR"] != "" || env["MJ_NX_HOME_DIR"] != nx {
+		t.Fatalf("expected only the general cache to fail: %v, notices = %v", env, notices)
+	}
+	toolCacheMust(t, toolCachePrepare(root, env))
+	grants := resolveSessionDirectories(&core.WorkerLaunchConfig{}, env)
+	if _, ok := env.get("MJ_NX_HOME_DIR"); ok || slices.Contains(grants.toolCache, nx) || slices.Contains(grants.additional, nx) {
+		t.Fatalf("login Nx cache still configured: %v, grants = %+v", env, grants)
+	}
+}

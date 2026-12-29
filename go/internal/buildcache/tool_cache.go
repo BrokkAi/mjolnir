@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -49,6 +50,13 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return nil, nil
 	default:
 	}
+	// Windows hosts cannot bind these directories into a container. A local
+	// container's HostOS describes the guest, so check the controller too.
+	hostOS := template.HostOS()
+	container := template.Container() != nil
+	if container && (hostOS.IsWindows() || (template.SSHConnection() == nil && runtime.GOOS == "windows")) {
+		return nil, nil
+	}
 	// Use the same mapping as configuration serialization, including implicit
 	// local machines and raw SSH runtimes whose template has no cache fields.
 	machines := maps.Clone(config.Machines)
@@ -63,19 +71,12 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	if settings != nil && settings.Enabled != nil && !*settings.Enabled {
 		return nil, nil
 	}
-	hostOS := template.HostOS()
 	if hostOS.IsWindows() && settings != nil && settings.ToolsDirectory != nil && !core.IsAbsoluteForSSH(hostOS, *settings.ToolsDirectory) {
 		return nil, fmt.Errorf("Windows build cache tools_directory %q must be an absolute path with a drive letter", *settings.ToolsDirectory)
 	}
 	host, err := CacheHostForPathTarget(template)
 	if err != nil {
 		return nil, err
-	}
-	var container bool
-	switch template.(type) {
-	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-	default:
-		container = true
 	}
 	// A container shares these directories through a bind mount, which needs
 	// the host's own kernel. Macs and Windows hosts only share bare caches.
