@@ -563,3 +563,119 @@ func TestFinalLiveSyncCancellationAndRetirement(t *testing.T) {
 		t.Fatalf("retired actor reply: %v %v", value.Err, err)
 	}
 }
+
+func TestFinalLiveSyncWorkerWait(t *testing.T) {
+	for _, mode := range []string{"missing", "checkpoint", "cancel", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				target := smTarget("sh")
+				send, commands := async.NewMpsc[ActorCommand](1)
+				_, retirement := async.NewWatch(false)
+				_, recovery := async.NewWatch(target.WorkerRecovery)
+				updates, _ := CoalescedUpdateChannel()
+				actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+					async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+				defer actor.stopStorage()
+				lookup, manager := async.NewMpsc[ManagerCommand](1)
+				control := SessionManagerControl{Commands: lookup}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				guard, err := actor.memorySlot.Checkpoint(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selection := &FinalSyncSelection{Exclusion: guard}
+				done := make(chan error, 1)
+				go func() {
+					_, err := control.FinalLiveSync(ctx, target.SessionID, "final", nil, false, selection)
+					done <- err
+				}()
+				find, _ := manager.Recv(ctx)
+				find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send})
+				command, _ := commands.Recv(ctx)
+				reader := make(chan *core.ProjectMemorySyncGuard, 1)
+				if mode != "missing" {
+					go func() {
+						g, e := actor.memorySlot.Checkpoint(t.Context())
+						if e != nil {
+							t.Error(e)
+						}
+						reader <- g
+					}()
+					synctest.Wait()
+				}
+				actor.handleCommand(command)
+				actor.beginPass()
+				if mode != "missing" {
+					held := <-reader
+					actor.beginPass() // Observe the checkpoint holding the slot.
+					time.Sleep(relayHandshakeTimeout + time.Second)
+					synctest.Wait()
+					select {
+					case err := <-done:
+						t.Fatalf("expired behind checkpoint: %v", err)
+					default:
+					}
+					switch mode {
+					case "cancel":
+						cancel()
+					case "shutdown":
+						actor.shutdown()
+					case "checkpoint":
+						actor.schedule.deadline = time.Now().Add(time.Hour)
+						go func() { time.Sleep(time.Second); held.Release() }()
+						if _, ok := actor.nextEvent().(evMemoryReady); !ok {
+							t.Fatal("slot release did not wake actor")
+						}
+						actor.beginPass()
+					}
+					if mode != "checkpoint" {
+						err := <-done
+						if err == nil || mode == "cancel" && !errors.Is(err, context.Canceled) {
+							t.Fatalf("queued result: %v", err)
+						}
+						if mode == "cancel" {
+							actor.beginPass()
+						}
+						if _, ok := actor.memorySlot.TryExclusive(); ok {
+							t.Fatal("released reader guard")
+						}
+						held.Release()
+					}
+				}
+				if mode == "missing" || mode == "checkpoint" {
+					start := time.Now()
+					for i := range 3 {
+						if mode == "checkpoint" && i == 1 {
+							// A second reader pauses the existing worker wait without renewing it.
+							g, err := actor.memorySlot.Checkpoint(ctx)
+							if err != nil {
+								t.Fatal(err)
+							}
+							actor.beginPass()
+							pause := 2 * relayHandshakeTimeout
+							time.Sleep(pause)
+							start = start.Add(pause)
+							g.Release()
+							actor.beginPass()
+						}
+						time.Sleep(relayHandshakeTimeout / 4)
+						actor.beginPass()
+					}
+					if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != relayHandshakeTimeout {
+						t.Fatalf("worker wait %v: %v", time.Since(start), err)
+					}
+					actor.beginPass()
+				}
+				if selection.Exclusion != nil || len(actor.finalPending) != 0 || actor.livePending != nil {
+					t.Fatal("retained selection or unexpected pending sync")
+				}
+				free, ok := actor.memorySlot.TryExclusive()
+				if !ok {
+					t.Fatal("slot leaked")
+				}
+				free.Release()
+			})
+		})
+	}
+}

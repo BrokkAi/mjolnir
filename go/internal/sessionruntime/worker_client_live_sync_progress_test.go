@@ -236,3 +236,121 @@ func TestLiveSyncInventoryWritesAndStalledPartialReply(t *testing.T) {
 		}
 	})
 }
+
+func TestLiveSyncLegacyObservation(t *testing.T) {
+	for _, version := range []uint32{104, 133} {
+		for _, mode := range []string{"healthy", "failed", "timeout", "cancel", "partial", "after hello", "status failure", "upload", "missing"} {
+			t.Run(fmt.Sprintf("%d/%s", version, mode), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					controller, peer := net.Pipe()
+					client := duplexRelayClientAt(controller, SessionID, version)
+					defer client.Close()
+					defer peer.Close()
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					outer := time.AfterFunc(relayHistoryTimeout, cancel)
+					defer outer.Stop()
+					ctx = core.WithLiveSyncProgress(ctx, func() { outer.Reset(relayHistoryTimeout) })
+					const window = reviewCaptureTimeout
+					dials, statuses := 0, 0
+					if mode != "missing" {
+						client.dialObservation = func(ctx context.Context) (*RelayClient, error) {
+							dials++
+							switch mode {
+							case "failed":
+								return nil, errors.New("control unavailable")
+							case "cancel":
+								time.AfterFunc(time.Second, cancel)
+								fallthrough
+							case "timeout", "partial":
+								<-ctx.Done()
+								return nil, ctx.Err()
+							}
+							conn, control := net.Pipe()
+							go func() {
+								defer control.Close()
+								reader := bufio.NewReader(control)
+								for {
+									req, err := readRequestFrame(reader)
+									if err != nil {
+										return
+									}
+									if _, ok := req.Request.(core.RelayRequestStatus); !ok {
+										t.Errorf("unexpected %T", req.Request)
+										return
+									}
+									statuses++
+									if mode == "status failure" {
+										return
+									}
+									snapshot := core.NewRelaySnapshot(SessionID)
+									if err := writeResponseFrame(control, core.RelayResponseEnvelope{RequestID: req.RequestID, ProtocolVersion: version, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: snapshot.OperationalState()}}}); err != nil {
+										t.Error(err)
+										return
+									}
+								}
+							}()
+							return duplexRelayClientAt(conn, SessionID, version), nil
+						}
+					}
+					if mode != "upload" {
+						go func() {
+							req, err := readRequestFrame(bufio.NewReader(peer))
+							if err != nil {
+								t.Error(err)
+								return
+							}
+							switch mode {
+							case "healthy":
+								select {
+								case <-time.After(3*window + time.Second):
+								case <-ctx.Done():
+									return
+								}
+								err = writeResponseFrame(peer, core.RelayResponseEnvelope{RequestID: req.RequestID, ProtocolVersion: version, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSyncPrepared{PrepareID: "capture"}}})
+							case "partial", "after hello":
+								select {
+								case <-time.After(window + time.Second):
+								case <-ctx.Done():
+									return
+								}
+								_, err = io.WriteString(peer, "{")
+							}
+							if err != nil && mode == "healthy" {
+								t.Error(err)
+							}
+						}()
+					}
+					start := time.Now()
+					_, err := client.Call(ctx, core.RelayRequestPrepareSync{})
+					synctest.Wait()
+					if mode == "healthy" {
+						if err != nil || dials != 1 || statuses != 2 {
+							t.Fatalf("dials=%d statuses=%d err=%v", dials, statuses, err)
+						}
+						return
+					}
+					want, wantDials := window, 1
+					switch mode {
+					case "missing", "upload":
+						wantDials = 0
+					case "partial", "after hello":
+						want += window + time.Second
+					case "timeout":
+						want += relayHandshakeTimeout
+					case "status failure":
+						want += window
+					case "cancel":
+						want += time.Second
+						if !errors.Is(err, context.Canceled) {
+							t.Fatal(err)
+						}
+					}
+					if err == nil || client.abandoned == nil || time.Since(start) != want || dials != wantDials {
+						t.Fatalf("elapsed=%v want=%v dials=%d err=%v", time.Since(start), want, dials, err)
+					}
+				})
+			})
+		}
+	}
+}

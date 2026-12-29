@@ -201,6 +201,11 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	if client.ProtocolVersion() < core.RelayLiveSyncProtocol {
 		return nil, errors.New("worker does not support live sync")
 	}
+	if client.ProtocolVersion() < core.RelayLiveSyncProgressProtocol {
+		client.dialObservation = func(ctx context.Context) (*RelayClient, error) {
+			return ConnectRelayClient(ctx, &target.Spec, sessionID)
+		}
+	}
 	repositories := inputs.Repositories
 	requested := repositories
 	if inputs.prior != nil {

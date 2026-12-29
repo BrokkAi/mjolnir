@@ -29,6 +29,7 @@ const deferredSubmitCapacity = 32
 
 // pendingFinalSync is a final live sync the actor accepted and has not run.
 type pendingFinalSync struct {
+	wait         *finalWait
 	ctx          context.Context
 	trigger      string
 	repositories *[]core.SyncRepository
@@ -529,6 +530,7 @@ type sessionActor struct {
 	liveFailures            uint32
 	liveRetryAt             time.Time
 	finalPending            []pendingFinalSync
+	finalSlotChanged        <-chan struct{}
 	finalActive             *async.OneshotSender[async.Result[FinalSyncReceipt]]
 	finalCoversLive         bool
 	finalCoveredPending     *string
@@ -838,6 +840,18 @@ func (a *sessionActor) beginPass() bool {
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
 	coversLive := !isFinal || finalCoversLive
+	a.finalSlotChanged = nil
+	if isFinal && wasIdle {
+		phase := finalWaitQueued
+		if protocol == nil {
+			var available bool
+			available, a.finalSlotChanged = a.memorySlot.ObserveAvailability()
+			if available {
+				phase = finalWaitMissingWorker
+			}
+		}
+		a.finalPending[0].wait.transition(phase)
+	}
 	if a.liveSyncReady(time.Now()) {
 		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, caller: caller}, a.memorySlot, &a.memory, pendingTrigger,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
@@ -1042,6 +1056,8 @@ func (a *sessionActor) nextEvent() actorEvent {
 		} else {
 			event = evProjection{request: request}
 		}
+	case <-a.finalSlotChanged:
+		event = evMemoryReady{}
 	case <-finalCanceled:
 		event = evMemoryReady{}
 	case <-memoryDone:
@@ -2328,7 +2344,9 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			a.liveRetryAt = time.Time{}
 		}
 	case ActorCommandFinalLiveSync:
+		command.wait.transition(finalWaitQueued)
 		a.finalPending = append(a.finalPending, pendingFinalSync{
+			wait:         command.wait,
 			ctx:          command.Context,
 			trigger:      command.Trigger,
 			repositories: command.Repositories,

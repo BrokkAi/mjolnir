@@ -138,32 +138,70 @@ type FinalSyncSelection struct {
 	ValidateBeforePublish func() error
 }
 
+type finalWaitPhase int
+
+const (
+	finalWaitDispatch finalWaitPhase = iota
+	finalWaitQueued
+	finalWaitMissingWorker
+	finalWaitRunning
+)
+
+// finalWait owns one request's clock. Only the actor changes queue state.
+// The first progress report comes from scheduleLiveSync after StartTurn.
+type finalWait struct {
+	mu        sync.Mutex
+	ctx       context.Context
+	timer     *time.Timer
+	phase     finalWaitPhase
+	remaining time.Duration
+	since     time.Time
+}
+
+func (w *finalWait) transition(next finalWaitPhase) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ctx.Err() != nil || (next == w.phase && next != finalWaitRunning) {
+		return
+	}
+	// Once expiry wins, neither repeated passes nor late progress can rearm it.
+	if w.phase != finalWaitQueued && !w.timer.Stop() {
+		return
+	}
+	if w.phase == finalWaitMissingWorker {
+		w.remaining -= time.Since(w.since)
+	}
+	w.phase = next
+	switch next {
+	case finalWaitDispatch, finalWaitQueued:
+		// Dispatch starts at creation. The queue has no operation deadline.
+	case finalWaitMissingWorker:
+		w.since = time.Now()
+		w.timer.Reset(w.remaining)
+	case finalWaitRunning:
+		w.timer.Reset(relayHistoryTimeout)
+	}
+}
+
 // FinalLiveSync runs a final live sync of the session. A nil repositories
 // resolves them through the provider; a non-nil one uses exactly the supplied
 // list, including an empty list for native-only capture. Only a missing
 // checkout may supply a prior generation for Git inheritance.
 func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool, selection *FinalSyncSelection) (FinalSyncReceipt, error) {
-	// Bound the initial wait for a worker and slot, then allow the longest
-	// silent relay operation (history attachment) between progress reports.
 	wait, cancel := context.WithCancelCause(ctx)
-	timer := time.AfterFunc(relayHandshakeTimeout, func() {
+	clock := &finalWait{ctx: wait, phase: finalWaitDispatch, remaining: relayHandshakeTimeout}
+	clock.timer = time.AfterFunc(relayHandshakeTimeout, func() {
 		cancel(fmt.Errorf("final live sync for %s made no progress: %w", sessionID, context.DeadlineExceeded))
 	})
-	var mu sync.Mutex
-	ctx = core.WithLiveSyncProgress(wait, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		// Concurrent reports and late work cannot restart an expired or
-		// stopped timer.
-		if wait.Err() == nil && timer.Stop() {
-			timer.Reset(relayHistoryTimeout)
-		}
-	})
+	ctx = core.WithLiveSyncProgress(wait, func() { clock.transition(finalWaitRunning) })
 	defer func() {
 		cancel(nil)
-		mu.Lock()
-		timer.Stop()
-		mu.Unlock()
+		clock.mu.Lock()
+		clock.timer.Stop()
+		clock.mu.Unlock()
 	}()
 	syncError := func(err error) error {
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
@@ -191,6 +229,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		Prior:        selection.Prior,
 		validation:   validation,
 		selection:    selection.Exclusion,
+		wait:         clock,
 		Reply:        reply,
 	}); err != nil {
 		return FinalSyncReceipt{}, syncError(fmt.Errorf("session actor stopped before final live sync: %w", err))

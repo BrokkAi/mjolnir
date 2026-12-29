@@ -106,6 +106,7 @@ type ActorCommandTriggerLiveSync struct{ Trigger string }
 
 // ActorCommandFinalLiveSync runs a final live sync.
 type ActorCommandFinalLiveSync struct {
+	wait         *finalWait
 	selection    *core.ProjectMemorySyncGuard
 	Prior        *PriorGit
 	validation   *publishValidation
