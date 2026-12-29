@@ -143,10 +143,16 @@ func PriorityResponseItemID(id string) string { return "response:" + id }
 // FormSlotKey identifies the reusable slot of a pending form across routing
 // changes, normalizing reviewer question IDs in one place.
 func FormSlotKey(holder string, native bool, requestID string) string {
+	return fmt.Sprintf("%q:%t:%q", holder, native, CanonicalFormRequestID(holder, native, requestID))
+}
+
+// CanonicalFormRequestID is the ID the holder itself gives the request: the
+// review host's mirror routes a reviewer's question under its own ID.
+func CanonicalFormRequestID(holder string, native bool, requestID string) string {
 	if role, inner, ok := ParseReviewerQuestionID(requestID); !native && ok && role == holder {
-		requestID = inner
+		return inner
 	}
-	return fmt.Sprintf("%q:%t:%q", holder, native, requestID)
+	return requestID
 }
 
 // FormOccurrenceChanged reports whether two observations of the same form slot

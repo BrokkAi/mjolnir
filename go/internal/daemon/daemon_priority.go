@@ -129,8 +129,9 @@ func (h *runtimeHistory) unreportedForms(p *wiretypes.RuntimeProjection, committ
 		if turn == nil || p.Transcripts.ContainsKey(form.Holder) || carried[activityKey(form)] {
 			continue
 		}
-		seq, pending := turn.PendingFormSeqs[form.RequestID]
-		if pending && !core.FormOccurrenceChanged(form, core.ActivityFeedEntry{OccurrenceSeq: seq, CreatedAtMs: turn.PendingFormTimes[form.RequestID]}) {
+		id := core.CanonicalFormRequestID(form.Holder, form.Native, form.RequestID)
+		seq, pending := turn.PendingFormSeqs[id]
+		if pending && !core.FormOccurrenceChanged(form, core.ActivityFeedEntry{OccurrenceSeq: seq, CreatedAtMs: turn.PendingFormTimes[id]}) {
 			forms = append(forms, form)
 		}
 	}

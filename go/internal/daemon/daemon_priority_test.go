@@ -734,14 +734,18 @@ func TestPriorityUnreachableNativeOwnerHasNoLiveForm(t *testing.T) {
 func TestPriorityRecordedFormWaitsOnlyWhileTheStoreHoldsIt(t *testing.T) {
 	native := core.ActivityFeedEntry{Seq: 4, Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", Native: true, RequestID: "n", CreatedAtMs: 5}
 	asked := core.ActivityFeedEntry{Seq: 5, Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: "q", OccurrenceSeq: 3, CreatedAtMs: 7}
+	// The review host's mirror routes a reviewer's question under its own ID.
+	mirrored := core.ActivityFeedEntry{Seq: 6, Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: "review.parent.r", OccurrenceSeq: 2, CreatedAtMs: 8}
 	rows := map[string]store.ActivityRow{}
-	for _, e := range []core.ActivityFeedEntry{native, asked} {
+	for _, e := range []core.ActivityFeedEntry{native, asked, mirrored} {
 		rows[activityKey(e)] = store.ActivityRow{ActivityFeedEntry: e, State: store.ActivityRetained}
 	}
 	var r RuntimeState
 	r.activity.publish(&store.ActivityState{Rows: rows})
 	published := r.activity.current.Load()
 	waiting := core.PriorityFormItemID(core.PriorityKindElicitation, "parent", false, "q", 3)
+	reviewer := core.PriorityFormItemID(core.PriorityKindElicitation, "parent", false, mirrored.RequestID, 2)
+	recordedAt := map[string]uint64{waiting: asked.Seq, reviewer: mirrored.Seq}
 	for _, step := range []struct {
 		name     string
 		pending  map[string]uint64
@@ -752,6 +756,7 @@ func TestPriorityRecordedFormWaitsOnlyWhileTheStoreHoldsIt(t *testing.T) {
 		{"answered", map[string]uint64{}, false, nil},
 		{"asked again", map[string]uint64{"q": 9}, false, nil},
 		{"reported without it", map[string]uint64{"q": 3}, true, nil},
+		{"mirrored reviewer question", map[string]uint64{"r": 2}, false, []string{reviewer}},
 	} {
 		p := attnRuntime()
 		p.Records.GetMut("parent").State = core.SessionStateCheckpointing
@@ -761,7 +766,7 @@ func TestPriorityRecordedFormWaitsOnlyWhileTheStoreHoldsIt(t *testing.T) {
 			p.Transcripts.Insert("parent", attnTail(&m, 0))
 		}
 		var committed store.CommittedState
-		committed.Turns.Insert("parent", store.CommittedTurn{PendingFormSeqs: step.pending, PendingFormTimes: map[string]int64{"q": 7}})
+		committed.Turns.Insert("parent", store.CommittedTurn{PendingFormSeqs: step.pending, PendingFormTimes: map[string]int64{"q": 7, "r": 8}})
 		var empty wiretypes.RuntimeProjection
 		update(&empty, &p, &committed)
 		h := runtimeHistory{incarnation: "i", activityRows: published.state.Rows, activityForms: published.forms}
@@ -769,8 +774,8 @@ func TestPriorityRecordedFormWaitsOnlyWhileTheStoreHoldsIt(t *testing.T) {
 		var got []string
 		for _, item := range p.PriorityNotifications.UnlistedItems {
 			got = append(got, item.ID)
-			if item.Seq != asked.Seq {
-				t.Fatalf("%s: %s has sequence %d, want the recorded %d", step.name, item.ID, item.Seq, asked.Seq)
+			if item.Seq != recordedAt[item.ID] {
+				t.Fatalf("%s: %s has sequence %d, want the recorded %d", step.name, item.ID, item.Seq, recordedAt[item.ID])
 			}
 		}
 		if len(p.PriorityNotifications.Items) != 0 || !slices.Equal(got, step.want) {
