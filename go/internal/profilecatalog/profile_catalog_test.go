@@ -1364,34 +1364,37 @@ func TestDisabledReadReclaimsCurrentIdentityAfterToggle(t *testing.T) {
 }
 
 func TestAdmissionAheadOfSync(t *testing.T) {
-	catalogTest(t, func(t *testing.T, shutdown context.Context) {
-		ctx := context.Background()
-		calls := newCalls()
-		catalog := withProbe(shutdown, CountingProbe(calls))
-		live := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
-		catalog.SyncNow(ctx, &live)
-		ahead := cloneConfig(&live)
-		p := ahead.Profiles["p"]
-		p.Home += "-new"
-		ahead.Profiles["p"] = p
-		if p.CapabilitiesKey("p") == live.Profiles["p"].CapabilitiesKey("p") {
-			t.Fatal("new home did not change identity")
-		}
-		selection := ModelSelectionKey{Harness: core.HarnessKindCodex, Model: "p-model"}
-		admit := func() error {
-			_, err := catalog.AdmissionOptions(ctx, &ahead, "p", map[ModelSelectionKey]bool{selection: true})
-			return err
-		}
-		err := admit()
-		refusal, ok := core.RefusalOf(err)
-		if code, _ := refusal.Code(); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.IsFinal() || code != "" {
-			t.Errorf("expected retryable precondition, got %v", err)
-		}
-		catalog.SyncNow(ctx, &ahead)
-		if err := admit(); err != nil {
-			t.Fatal(err)
-		}
-	})
+	// Forced discovery uses the process-wide probe locks, whose cancellation
+	// channels must outlive a synctest bubble.
+	ctx := t.Context()
+	calls := newCalls()
+	catalog := withProbe(ctx, CountingProbe(calls))
+	live := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+	catalog.SyncNow(ctx, &live)
+	ahead := cloneConfig(&live)
+	p := ahead.Profiles["p"]
+	p.Home += "-new"
+	ahead.Profiles["p"] = p
+	if p.CapabilitiesKey("p") == live.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("new home did not change identity")
+	}
+	selection := ModelSelectionKey{Harness: core.HarnessKindCodex, Model: "p-model"}
+	admit := func() error {
+		_, err := catalog.AdmissionOptions(ctx, &ahead, "p", map[ModelSelectionKey]bool{selection: true})
+		return err
+	}
+	err := admit()
+	refusal, ok := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.IsFinal() || code != "" {
+		t.Errorf("expected retryable precondition, got %v", err)
+	}
+	if _, err := catalog.AdmissionCapabilities(ctx, &ahead, "p", nil, true); !IsStaleConfiguration(err) {
+		t.Errorf("forced discovery must refuse the unadopted identity: %v", err)
+	}
+	catalog.SyncNow(ctx, &ahead)
+	if err := admit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDraftHomeRepairRetriesBeforeSave(t *testing.T) {

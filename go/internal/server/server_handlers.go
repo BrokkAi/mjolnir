@@ -922,11 +922,17 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if err != nil {
 		return nil, apiErrorBadRequest(err.Error())
 	}
+	committed := false
 	var autoPrimarySelection *SubagentSelection
 	if created, ok := decoded.(ControllerActionNew); ok {
+		launch, err := state.sessionLaunch(ctx)
+		if err != nil {
+			return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
+		}
+		created.LaunchConfig = launch.Config
 		created.RememberLaunchChoices = true
 		if created.ProfileID == "" {
-			backend := state.subagent
+			backend := launch.Backend
 			if backend == nil {
 				return nil, apiErrorControllerUnavailable()
 			}
@@ -945,8 +951,18 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			created.ExpectedHarness = &selection.SelectedHarness
 			created.DelegationFallback = selection.DelegationFallback
 			autoPrimarySelection = &selection
+			defer func() {
+				if !committed {
+					selection.Reservation.CommitSession(nil)
+				}
+			}()
+		}
+		if err := launch.validate(ctx, created); err != nil {
+			return nil, err
 		}
 		decoded = created
+	} else if err := validateActionLive(ctx, state, decoded); err != nil {
+		return nil, err
 	}
 	if subscribed, ok := decoded.(ControllerActionPushSubscribe); ok {
 		subscribed.Language = requestLocalizer(ctx).Language()
@@ -955,18 +971,6 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if renewed, ok := decoded.(ControllerActionPushRenew); ok {
 		renewed.Language = requestLocalizer(ctx).Language()
 		decoded = renewed
-	}
-	// A reservation not committed to a session is released.
-	committed := false
-	if autoPrimarySelection != nil {
-		defer func() {
-			if !committed {
-				autoPrimarySelection.Reservation.CommitSession(nil)
-			}
-		}()
-	}
-	if err := validateActionLive(ctx, state, decoded); err != nil {
-		return nil, err
 	}
 	if action, ok := decoded.(ControllerActionAskDecisionQuestion); ok {
 		return askDecisionQuestionAction(ctx, state, action)

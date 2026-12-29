@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -192,84 +191,31 @@ func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 			}
 		})
 	}
+	// Both launch routes must keep file paths and parser diagnostics private.
+	writeConfig(t, core.ConfigPath(), "invalid = [")
+	options := newPlainViewerApp(t).server.options
+	options.SetLaunchSource(func(context.Context) (SessionLaunch, error) {
+		_, err := store.LoadConfig()
+		return SessionLaunch{}, err
+	})
+	handler := serve(options)
+	for _, route := range []struct {
+		path    string
+		headers map[string]string
+		body    string
+	}{
+		{"/api/v1/sessions", bearer, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`},
+		{"/api/v1/actions", phone, `{"action":"new","profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`},
+	} {
+		response := request(handler, http.MethodPost, route.path, route.headers, route.body)
+		if response.Code != http.StatusConflict || strings.TrimSpace(response.Body.String()) != `{"error":"Could not read the saved configuration."}` {
+			t.Errorf("%s with invalid configuration: %d %s", route.path, response.Code, response.Body)
+		}
+	}
 }
 
 // A settings change during profile discovery must never redirect a path
 // between the controller and an SSH host.
 func TestDirectoryStartRechecksTheTargetBeforeSavingAProject(t *testing.T) {
-	repository := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		command := core.NewCommandSpec("git", args)
-		command.Cwd = &repository
-		result, err := core.ProcessExecutor{}.Execute(&command)
-		if err != nil || result.Status != 0 {
-			t.Fatalf("git %v: status %d: %v: %s", args, result.Status, err, result.Stderr)
-		}
-	}
-	git("init", "--quiet")
-	git("remote", "add", "origin", "https://gitlab.example/team/hel.git")
-	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
-	body, err := core.SerdeJSON(map[string]any{"profile_id": "codex-1", "target_id": "podman", "project_directory": repository})
-	if err != nil {
-		t.Fatal(err)
-	}
-	makeBare := func(view *ViewerSnapshot) {
-		view.Targets = slices.Clone(view.Targets)
-		for i := range view.Targets {
-			if view.Targets[i].ID == "podman" {
-				view.Targets[i] = ViewerTarget{ID: "podman", Kind: "ssh", Machine: "builder", RequiresProjectDirectory: true}
-			}
-		}
-	}
-	for _, test := range []struct {
-		name   string
-		status int
-		reason string
-	}{
-		{"removed", http.StatusBadRequest, "unknown target"},
-		{"isolated to SSH bare", http.StatusConflict, "retry the request"},
-		{"SSH bare to isolated", http.StatusConflict, "retry the request"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, server := apiApp(t, &FakeBackend{}, nil)
-			resolved := server.options.SnapshotRx.Borrow()
-			changed := sampleSnapshot()
-			switch test.name {
-			case "removed":
-				changed.Targets = slices.DeleteFunc(slices.Clone(changed.Targets), func(target ViewerTarget) bool { return target.ID == "podman" })
-			case "isolated to SSH bare":
-				makeBare(&changed)
-			case "SSH bare to isolated":
-				makeBare(&resolved)
-			}
-			reads := 0
-			server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
-				reads++
-				if reads == 1 {
-					return BrowserViews{Current: &resolved}, nil
-				}
-				return BrowserViews{Current: &changed}, nil
-			}
-			app := serve(server.options)
-			response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(body)) })
-			deadline := time.Now().Add(within)
-			for !response.Finished() {
-				if !noCall(server.bundles) {
-					t.Fatal("the launch saved a project for a target the newest view no longer offers as a container")
-				}
-				if forwarded, ok, _ := server.actions.TryRecv(); ok {
-					t.Error("forwarded a launch after the target changed")
-					forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1")})
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the launch did not answer")
-				}
-				time.Sleep(time.Millisecond)
-			}
-			if got := response.value.Code; got != test.status || !strings.Contains(response.value.Body.String(), test.reason) {
-				t.Fatalf("status = %d, want %d: %s", got, test.status, response.value.Body.String())
-			}
-		})
-	}
+	testDirectoryAdmission(t, true)
 }
