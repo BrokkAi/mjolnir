@@ -142,13 +142,12 @@ func run(ctx context.Context, state *RuntimeState, cancellation context.Context)
 			} else {
 				outcome = joined
 			}
-			if outcome.err == nil && (len(outcome.report.AddedProfiles) != 0 || len(outcome.report.AddedRuntimes) != 0) {
+			if outcome.err == nil && (len(outcome.report.AddedProfiles) != 0 || len(outcome.report.AddedRuntimes) != 0 || len(outcome.report.RecordedWindows) != 0) {
 				// Publish the newly written configuration without waiting for
 				// the periodic config watcher to notice it.
 				refreshRuntimeController(ctx, state)
 			}
-			var notice *string
-			var failureNotice *l10n.Message
+			var notice, failureNotice *l10n.Message
 			state.availabilityField.With(func(held *availability) {
 				if outcome.err == nil {
 					report := outcome.report
@@ -174,7 +173,7 @@ func run(ctx context.Context, state *RuntimeState, cancellation context.Context)
 			case failureNotice != nil:
 				state.pushNoticeWithPublicTextf(*failureNotice, l10n.Msg("Could not check what is available. Check the daemon configuration and try again."))
 			case notice != nil:
-				state.pushPublicNotice("", *notice)
+				state.pushSurfaceNoticeWords("", *notice, notice)
 			default:
 				state.publishRevision()
 			}
@@ -189,19 +188,27 @@ func (r *RuntimeState) startAvailabilityCheck() bool {
 	return started
 }
 
-func discoveries(report *setup.AvailabilityReport) (string, bool) {
-	sentences := []string{}
+func discoveries(report *setup.AvailabilityReport) (l10n.Message, bool) {
+	var sentences []l10n.Message
 	if len(report.AddedProfiles) != 0 {
-		sentences = append(sentences, fmt.Sprintf("Added agent profiles: %s.", strings.Join(report.AddedProfiles, ", ")))
+		sentences = append(sentences, l10n.Msg("Added agent profiles: %s.", strings.Join(report.AddedProfiles, ", ")))
 	}
 	// Rust walks a `BTreeMap`: by machine id.
 	for _, machine := range slices.Sorted(maps.Keys(report.AddedRuntimes)) {
-		sentences = append(sentences, fmt.Sprintf("Added runtimes for %s: %s.", machine, strings.Join(report.AddedRuntimes[machine], ", ")))
+		sentences = append(sentences, l10n.Msg("Added runtimes for %s: %s.", string(machine), strings.Join(report.AddedRuntimes[machine], ", ")))
+	}
+	// The configuration changed under the user, so say what changed.
+	for _, machine := range report.RecordedWindows {
+		sentences = append(sentences, recordedWindows(machine))
 	}
 	if len(sentences) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return strings.Join(sentences, " "), true
+	return joinNotices(sentences), true
+}
+
+func recordedWindows(id core.MachineID) l10n.Message {
+	return l10n.Msg("Recorded that machine %s runs Windows.", string(id))
 }
 
 // Whether a local engine command is on PATH. Keep the existing PATH cache
@@ -367,7 +374,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 	if report != nil {
 		for index := range report.Machines {
 			probe := &report.Machines[index]
-			if current, found := config.Machines[probe.MachineID]; found && reflect.DeepEqual(current, probe.Machine) {
+			if current, found := config.Machines[probe.MachineID]; found && (reflect.DeepEqual(current, probe.Machine) || reflect.DeepEqual(current, probe.EffectiveMachine())) {
 				machines[string(probe.MachineID)] = probe
 			}
 		}
@@ -525,8 +532,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 func availabilityTargetFinding(config *core.Config, id string, target core.TargetTemplate, report *setup.AvailabilityReport, machines map[string]*setup.MachineProbe) targetFinding {
 	unknown := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}}
 	available := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}}
-	// The configured directory decides this even before a probe completes,
-	// and on Windows, where there is no runtime probe.
+	// The configured directory decides this even before a probe completes.
 	machineID, configured := core.TargetMachineID(target, config.Machines)
 	if bare, ok := target.(core.TargetTemplateSshBare); ok {
 		machine, found := config.Machines[machineID].(core.MachineSsh)

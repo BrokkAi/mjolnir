@@ -20,8 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// RetryKind is the retry's worker-owned barriers, evaluated at the same
-// serialized cut.
+// RetryKind carries the inputs specific to a retry attempt.
 //
 //sumtype:decl
 type RetryKind interface {
@@ -35,7 +34,6 @@ type RetryKindAuthentication struct {
 
 // RetryKindCapacity is Rust's RetryKind::Capacity.
 type RetryKindCapacity struct {
-	PendingClose  bool
 	DueDeadlineMs int64
 }
 
@@ -76,6 +74,15 @@ func QueuedTurnTarget(snapshot *RelaySnapshot, steer bool) RelayCommand {
 	return RelayCommandApplyQueuedFor{ActivePromptID: active, QueuedCommandID: queued}
 }
 
+// BlocksAutomaticRetry reports whether the work waits on a person or the
+// session is ending. This withdraws authentication intent and prevents a
+// due capacity retry from entering the queue.
+func (s *RelaySnapshot) BlocksAutomaticRetry() bool {
+	_, closing := s.PendingCloseBarrierID()
+	return closing || len(s.AssessmentQuestions) > 0 || s.Goal.BudgetLimited() ||
+		(s.Goal.Snapshot != nil && s.Goal.Snapshot.Status == "paused")
+}
+
 // mayRetryDispatchNow reports whether an automatic retry may enter the queue
 // at this instant.
 func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind RetryKind) bool {
@@ -87,13 +94,9 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 		return CanSubmit(&facts) && !DriverPresent(&facts) && !kind.PendingCheckpoint
 	case RetryKindCapacity:
 		facts.CapacityRetryArmed = false
-		retry := snapshot.CapacityRetry
-		return retry != nil && !retry.Submitted && retry.RetryAtMs == kind.DueDeadlineMs &&
-			len(snapshot.AssessmentQuestions) == 0 &&
-			!snapshot.Goal.BudgetLimited() &&
-			!(snapshot.Goal.Snapshot != nil && snapshot.Goal.Snapshot.Status == "paused") &&
-			QuietOf(&facts).IsYes() &&
-			!kind.PendingClose
+		deadline, armed := snapshot.CapacityRetry.Deadline()
+		return armed && deadline == kind.DueDeadlineMs &&
+			!snapshot.BlocksAutomaticRetry() && QuietOf(&facts).IsYes()
 	}
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
 }
@@ -227,6 +230,12 @@ func (snapshot *RelaySnapshot) ConfigurationDispatchInProgress() bool {
 		}
 	}
 	return false
+}
+
+// CheckpointHeldOrPending excludes new mail and local admissions as soon
+// as a checkpoint is queued, even before the barrier is held.
+func (snapshot *RelaySnapshot) CheckpointHeldOrPending() bool {
+	return snapshot.CheckpointBarrier != nil || snapshot.PendingCheckpointBarrierOtherThan(nil)
 }
 
 // PendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
@@ -1244,11 +1253,15 @@ func (SubmitResultFlush) isSubmitResult()         {}
 func (SubmitResultNeedsDigest) isSubmitResult()   {}
 func (SubmitResultNeedsActivity) isSubmitResult() {}
 
+func relayBudgetExceeded(err error) bool {
+	var budget *RelayBudgetExceeded
+	return errors.As(err, &budget)
+}
+
 // CommandAcceptanceRefusal maps a full queue only during acceptance.
 // Preparation and settlement failures still reach the caller as errors.
 func CommandAcceptanceRefusal(err error) *RelayProtocolError {
-	var budget *RelayBudgetExceeded
-	if !errors.As(err, &budget) {
+	if !relayBudgetExceeded(err) {
 		return nil
 	}
 	return new(NewRelayProtocolError(RelayErrorCodeInvalidState, "The session queue is full. Wait for queued prompts to run or remove queued input, then try again.", false, nil))
@@ -1478,7 +1491,7 @@ func (s *RelaySnapshot) inspectSubmission(facts *DispatchEventInspectSubmission)
 	// decision point for mailbox delivery and checkpoint cuts; a checkpoint's
 	// own project-memory notice is enqueued while its barrier is admitted and
 	// must be deferred by this refusal.
-	if _, mail := command.(RelayCommandDeliverMailboxEvent); mail && (s.CheckpointBarrier != nil || s.PendingCheckpointBarrierOtherThan(nil)) {
+	if _, mail := command.(RelayCommandDeliverMailboxEvent); mail && s.CheckpointHeldOrPending() {
 		return SubmitResultRefused{Refusal: NewRelayProtocolError(RelayErrorCodeInvalidState,
 			"the checkpoint barrier is already admitted; deliver mailbox events after it", true, nil)}
 	}
@@ -1602,7 +1615,7 @@ func (s *RelaySnapshot) admitSubmission(commandID string, command RelayCommand, 
 			}
 			valid = s.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID) &&
 				(recovery.RetryAtMs == nil || !s.turnHandedBack(recovery.CompletedCommandID)) &&
-				!recovery.Submitted &&
+				recovery.Armed() &&
 				len(recovery.Notice) <= 4096 &&
 				recovery.ProfileID != "" &&
 				deadlines
@@ -1618,10 +1631,9 @@ func (s *RelaySnapshot) admitSubmission(commandID string, command RelayCommand, 
 		return SubmitResultNeedsActivity{Command: command}
 	}
 	if resume, ok := command.(RelayCommandResumeAfterQuota); ok {
-		recovery := s.Continuation.QuotaRecovery
+		recovery := s.quotaRecoveryForResume()
 		if resume.Expected.Ordinal != s.LatestOrdinal || resume.Expected.Digest != s.LatestDigest ||
-			recovery == nil || recovery.Submitted || s.turnHandedBack(resume.CompletedCommandID) ||
-			recovery.CompletedCommandID != resume.CompletedCommandID || recovery.RetryAtMs == nil {
+			recovery == nil || recovery.CompletedCommandID != resume.CompletedCommandID {
 			return invalidState("quota recovery is not scheduled or its evidence changed")
 		}
 		return SubmitResultNeedsActivity{Command: command}
@@ -1671,17 +1683,11 @@ func (s *RelaySnapshot) admitSubmission(commandID string, command RelayCommand, 
 func (s *RelaySnapshot) checkSubmissionActivity(command RelayCommand, facts *ActivityFacts) DispatchEffectReply {
 	switch control := command.(type) {
 	case RelayCommandGoalControl:
-		// The daemon set the deadline of a quota recovery and decides on its own
-		// clock when it has passed. The checks below only confirm that the recovery
-		// it resumes is still the one recorded here and has a deadline at all.
-		recovery := s.Continuation.QuotaRecovery
+		recovery := s.quotaRecoveryForResume()
 		valid := control.Action == GoalControlActionResume &&
 			s.Goal.ResumableAfterQuota() &&
 			CanSubmit(facts) &&
 			recovery != nil &&
-			!recovery.Submitted &&
-			!s.turnHandedBack(recovery.CompletedCommandID) &&
-			recovery.RetryAtMs != nil &&
 			s.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID)
 		if !valid {
 			return DispatchEffectReply{Result: invalidState("quota goal resume has no scheduled recovery or its goal changed")}
@@ -1708,6 +1714,16 @@ func (s *RelaySnapshot) checkSubmissionActivity(command RelayCommand, facts *Act
 		return DispatchEffectReply{Err: fmt.Errorf("unexpected command awaiting submission activity %T", command)}
 	}
 	return DispatchEffectReply{Result: SubmitResultNew{Command: command}}
+}
+
+// Prompt and goal resumes require a scheduled recovery for a turn that
+// has not handed back. The daemon decides when the deadline has passed.
+func (s *RelaySnapshot) quotaRecoveryForResume() *QuotaRecovery {
+	r := s.Continuation.QuotaRecovery
+	if !r.Armed() || r.RetryAtMs == nil || s.turnHandedBack(r.CompletedCommandID) {
+		return nil
+	}
+	return r
 }
 
 func (s *RelaySnapshot) turnHandedBack(completed string) bool {
@@ -1742,8 +1758,7 @@ func (s *RelaySnapshot) quotaRecoveryAdmissibleWithQueue(user, completed string,
 // CanClaimMailboxSteer runs before expiry, which may itself need a write.
 // A refused attempt must leave even an expired lease alone.
 func (s *RelaySnapshot) CanClaimMailboxSteer(check MailboxSteerPreflight) bool {
-	if check.CheckpointOnly || !check.AcpConfigured || s.InPlaceMoveHold != nil ||
-		s.CheckpointBarrier != nil || s.PendingCheckpointBarrierOtherThan(nil) {
+	if check.CheckpointOnly || !check.AcpConfigured || s.InPlaceMoveHold != nil || s.CheckpointHeldOrPending() {
 		return false
 	}
 	_, closing := s.PendingCloseBarrierID()
@@ -2195,6 +2210,17 @@ type InterruptDecisionRecord struct{ Observation RelayObservation }
 
 func (InterruptDecisionAlreadyTerminal) isInterruptDecision() {}
 func (InterruptDecisionRecord) isInterruptDecision()          {}
+
+// SmallerInterruption uses the snapshot after a failed append. If settlement
+// failed after publication, the original dispatch is already gone. Only a
+// rejected continuation can shrink by releasing the original prompt payload.
+func (s *RelaySnapshot) SmallerInterruption(recorded RelayObservationCommandInterrupted, err error) *RelayObservationCommandInterrupted {
+	if _, dispatched := s.Dispatches[recorded.CommandID]; !dispatched || recorded.ContinuationID == nil || !relayBudgetExceeded(err) {
+		return nil
+	}
+	recorded.ContinuationID = nil
+	return &recorded
+}
 
 // debugAssert is Rust's debug_assert!: a programming error, checked where
 // Rust's debug builds check it (tests).

@@ -34,6 +34,20 @@
       "View": "Affichage",
       "Window": "Fenêtre"
     },
+    "move phase": {
+      "admitting the destination queue": "admission de la file d'attente de la destination",
+      "cancelled": "annulé",
+      "capturing the source snapshot": "capture de l'instantané de la source",
+      "completed": "terminé",
+      "failed": "échec",
+      "releasing in-place dispatch": "reprise de la distribution sur place",
+      "restoring the destination": "restauration de la destination",
+      "retiring the source": "retrait de la source",
+      "settling the move": "finalisation du déplacement",
+      "starting the destination worker": "démarrage du worker de destination",
+      "transferring the snapshot": "transfert de l'instantané",
+      "unknown phase": "phase inconnue"
+    },
     "navigation": {
       "Primary": "Principale"
     },
@@ -1225,8 +1239,8 @@
     "Prepare move": "Préparer le déplacement",
     "Preparing is read-only. Nothing is stopped or provisioned until you confirm.": "La préparation est en lecture seule. Rien n'est arrêté ni provisionné avant votre confirmation.",
     "Previous match": "Occurrence précédente",
-    "Previous move %s.": "Déplacement précédent : %s.",
-    "Previous move %s: %s": "Déplacement précédent : %s : %s",
+    "Previous move: %s.": "Déplacement précédent : %s.",
+    "Previous move: %s. %s": "Déplacement précédent : %s. %s",
     "Previous session in the sidebar": "Session précédente dans la barre latérale",
     "Primary agents": "Agents principaux",
     "Priority": "Priorité",

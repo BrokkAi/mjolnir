@@ -1989,7 +1989,7 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 		AcpReady:                   &acpReady,
 		CheckpointOnly:             r.checkpointOnly,
 		CheckpointBarrier:          r.snapshot.CheckpointBarrier != nil,
-		CapacityRetryArmed:         r.snapshot.CapacityRetry != nil && !r.snapshot.CapacityRetry.Submitted,
+		CapacityRetryArmed:         r.snapshot.CapacityRetry.Armed(),
 		LastAcpActivityAtMs:        lastACPActivityAtMs,
 		CurrentStepStartedAtMs:     r.stepClock.StartedAtMs(),
 		IdleSinceMs:                r.snapshot.IdleSinceMs,
@@ -3548,7 +3548,7 @@ func (r *DurableRelay) registerMonitor(taskID, description string) (bool, error)
 	if r.isQuiesced() {
 		return false, errors.New("relay session is quiescing")
 	}
-	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
+	if r.snapshot.CheckpointHeldOrPending() {
 		return false, nil
 	}
 	previousWork := maps.Clone(r.knownBackgroundWork)
@@ -3615,7 +3615,7 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 		r.unregisterMonitor(taskID)
 		return MonitorFinishOutcomeCancelled, nil
 	}
-	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
+	if r.snapshot.CheckpointHeldOrPending() {
 		return MonitorFinishOutcomeRetry, nil
 	}
 	if err := r.DeliverAgentWake(core.UtilMCPServer, "monitor-finish-"+taskID, text); err != nil {

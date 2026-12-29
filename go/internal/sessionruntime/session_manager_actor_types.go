@@ -106,6 +106,7 @@ type ActorCommandTriggerLiveSync struct{ Trigger string }
 
 // ActorCommandFinalLiveSync runs a final live sync.
 type ActorCommandFinalLiveSync struct {
+	wait         *finalWait
 	selection    *core.ProjectMemorySyncGuard
 	Prior        *PriorGit
 	validation   *publishValidation
@@ -469,6 +470,7 @@ func (l *ActorLifecycle) ReturnLease(leaseID uint64) bool {
 
 // ActorRegistration is the manager's record of one session actor.
 type ActorRegistration struct {
+	controlWait    *actorControlWait
 	Target         *sessiontypes.RelaySessionTarget
 	WorkerRecovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]
 	Commands       async.MpscSender[ActorCommand]

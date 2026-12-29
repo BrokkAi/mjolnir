@@ -3520,10 +3520,8 @@ func applyProfileConfiguration(
 		}
 		profileRegistration = false
 	}
-	if supportsToolCache() {
-		if err := linkCache(); err != nil {
-			return false, false, nil, err
-		}
+	if err := linkCache(); err != nil {
+		return false, false, nil, err
 	}
 	return profileRegistration, boundaryMailboxHookAvailable, mailboxDeliveryMode, nil
 }
@@ -3753,10 +3751,8 @@ func prepareHarnessPrivateWith(
 	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
 		removeEnvKey(sessionEnvironment, name)
 	}
-	if supportsToolCache() {
-		if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
-			return nil, err
-		}
+	if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
+		return nil, err
 	}
 	noGithubCredentials := config.NoGithubCredentials
 	config.ExcludedEnvironment = gitConfigExclusions(config.ExcludedEnvironment, sessionEnvironment)
@@ -4909,7 +4905,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				continue
 			case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 				operation := core.RelayRequestMethodName(envelope.Request)
-				response, interrupted := liveSyncResponse(ctx, relay, envelope, &liveSync, frames)
+				response, interrupted := liveSyncResponse(ctx, relay, envelope, &liveSync, frames, stream, sessionID)
 				releaseMutation()
 				// Aborted: Rust drops the preparation at its await.
 				if err := ctx.Err(); err != nil {
@@ -4923,7 +4919,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 					if ended {
 						return nil
 					}
-					return errors.New("protocol error: received a request before the prepare_sync response")
+					return fmt.Errorf("protocol error: received a request before the %s response", operation)
 				}
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err

@@ -5,6 +5,7 @@ package buildcache
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -326,5 +327,95 @@ func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBefore
 	}
 	if got := host.purposes(); !slices.Equal(got, []string{"detect build cache host platform and home"}) {
 		t.Fatalf("nothing was created on the host: %q", got)
+	}
+}
+
+func TestWindowsContainerToolCachePlacement(t *testing.T) {
+	ssh := core.SshConnection{Host: "win-container", Os: core.SshHostOsWindows}
+	legacy, absolute := "/cache", "D:/cache"
+	config := core.Config{Targets: map[string]core.TargetTemplate{
+		"podman": core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{
+			BuildCache: &core.TargetBuildCache{ToolsDirectory: &legacy},
+		}},
+		"docker": core.TargetTemplateSshDocker{SSH: ssh, ContainerTemplate: core.ContainerTemplate{
+			BuildCache: &core.TargetBuildCache{ToolsDirectory: &absolute},
+		}},
+	}}
+	for kind := range config.Targets {
+		t.Run(kind, func(t *testing.T) {
+			executor := newHomeHost(t, `C:\Users\Builder`, core.SshHostOsWindows)
+			executor.notice = func(message string) { t.Errorf("unexpected notice: %s", message) }
+			var mounts []core.AdditionalMount
+			got := ToolCachePrepare(&config, kind, &mounts, executor)
+			if got != nil || len(mounts) != 0 || len(executor.seen) != 0 {
+				t.Fatalf("placement = %+v, mounts = %v, commands = %v", got, mounts, executor.seen)
+			}
+		})
+	}
+}
+
+// A Windows SSH machine supplies the login home even on a POSIX controller.
+// Only the worker can create the shared directories with native operations.
+func TestWindowsBareToolCachePlacement(t *testing.T) {
+	const home = `C:\Users\Jörg Smith`
+	const source = `version = %d
+[machines.win]
+kind = "ssh"
+host = "win-cache-%s"
+os = "windows"
+[machines.win.build_cache]
+%s
+[targets.builder]
+kind = "bare"
+machine = "win"
+`
+	for _, tc := range []struct {
+		name, settings, want string
+	}{
+		{"default", "", home + `\.cache\mjolnir\build`},
+		{"configured", `tools_directory = "D:/cache"`, `D:\cache`},
+		{"spaces", `tools_directory = "D:/build cache"`, `D:\build cache`},
+		{"disabled", `enabled = false
+tools_directory = "/cache"`, ""},
+		{"legacy", `enabled = true
+tools_directory = "/cache"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := fmt.Sprintf(source, core.ConfigVersion, tc.name, tc.settings)
+			config, err := core.ConfigLoadFromBytes("config.toml", []byte(data), true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			executor := newHomeHost(t, home, core.SshHostOsWindows)
+			var notices []string
+			executor.notice = func(message string) { notices = append(notices, message) }
+			var mounts []core.AdditionalMount
+			got := ToolCachePrepare(&config, "builder", &mounts, executor)
+			if len(mounts) != 0 {
+				t.Fatalf("unexpected mounts: %v", mounts)
+			}
+			if tc.name == "legacy" {
+				if len(notices) != 1 || !strings.Contains(notices[0], "tools_directory") {
+					t.Fatalf("expected a cache path notice, got %v", notices)
+				}
+			} else if len(notices) != 0 {
+				t.Fatalf("unexpected notices: %v", notices)
+			}
+			if tc.want == "" {
+				if got != nil || len(executor.seen) != 0 {
+					t.Fatalf("unexpected cache: %+v, commands %v", got, executor.seen)
+				}
+				return
+			}
+			want := core.ToolCachePlacement{Host: "ssh:win-cache-" + tc.name, Directory: tc.want, NxHome: home + `\.nx`}
+			if got == nil || *got != want {
+				t.Fatalf("placement = %+v, want %+v", got, want)
+			}
+			for _, command := range executor.seen {
+				if command.Purpose != homePurpose {
+					t.Fatalf("unexpected command: %v", command)
+				}
+			}
+		})
 	}
 }

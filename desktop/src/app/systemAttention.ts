@@ -9,7 +9,7 @@ import { visiblePriorityNotificationCount, visiblePriorityNotificationItems } fr
 import { useSessionStore, type SessionState } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
-import { advanceAttention, waitingItems, type AttentionBaseline } from './attentionModel';
+import { advanceAttention, type AttentionBaseline } from './attentionModel';
 import { isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
@@ -27,20 +27,35 @@ function foregroundRelevant(sessionId: string): boolean {
   );
 }
 
-/** The items whose alerts may stay open, less those this client is dismissing. */
+/**
+ * The items whose alerts may stay open, less those this client is dismissing:
+ * those listed, and those the daemon says still wait while their session
+ * cannot show them.
+ */
 function openItems(
-  previous: AttentionBaseline | null,
   notifications: PriorityNotifications | undefined,
-  rows: SessionState['sessionsById'],
   pending: SessionState['pendingPriorityActions'],
 ): PriorityItem[] {
   return notifications
-    ? visiblePriorityNotificationItems({ ...notifications, items: waitingItems(previous, notifications.items, rows) }, pending)
+    ? visiblePriorityNotificationItems({ ...notifications, items: [...notifications.items, ...notifications.unlisted_items ?? []] }, pending)
     : [];
 }
 
-/** `previous` is the list the hook below last compared. */
-async function performAction(event: NotificationAction, context: AttentionContext, previous: AttentionBaseline | null): Promise<void> {
+/**
+ * The items whose alerts may stay on screen: those listed, and those still
+ * waiting unlisted that this desktop saw listed. An unlisted item it never saw
+ * has no alert to keep.
+ */
+function alertedItems(
+  notifications: PriorityNotifications | undefined,
+  pending: SessionState['pendingPriorityActions'],
+  baseline: AttentionBaseline | null,
+): PriorityItem[] {
+  const listed = new Set(notifications?.items.map(item => item.id));
+  return openItems(notifications, pending).filter(item => listed.has(item.id) || baseline?.seen.has(item.id));
+}
+
+async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
   const state = useSessionStore.getState();
   const { intent } = event;
   const stale = (): void => {
@@ -51,7 +66,7 @@ async function performAction(event: NotificationAction, context: AttentionContex
   const row = state.sessionsById[intent.sessionId];
   if (!row) return stale();
   if (intent.kind === 'mute' && row.notifications_ignored) return;
-  const item = openItems(previous, state.meta?.priority_notifications, state.sessionsById, state.pendingPriorityActions).find(item =>
+  const item = openItems(state.meta?.priority_notifications, state.pendingPriorityActions).find(item =>
     item.id === intent.itemId && item.session_id === intent.sessionId);
   if (!item) return stale();
   const headers = { 'x-mj-desktop-action': context.epoch };
@@ -118,7 +133,7 @@ export function useSystemAttention(): void {
       notificationCount: connected ? visiblePriorityNotificationCount(notifications, pending) : 0,
       badgeCount,
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
-      urgent: connected ? openItems(seen.current, notifications, rows, pending).flatMap(item => {
+      urgent: connected ? alertedItems(notifications, pending, seen.current).flatMap(item => {
         const sessionId = item.session_id;
         const target = { itemId: item.id, sessionId, targetSessionId: priorityTargetSessionId(item) };
         if (item.kind === 'decision') {
@@ -144,7 +159,7 @@ export function useSystemAttention(): void {
     if (!bridge || !context) return;
     if (auth === 'signed_out') { seen.current = null; return; }
     if (auth !== 'signed_in' || stream !== 'live' || !notifications) return;
-    const next = advanceAttention(seen.current, notifications.items, byId, rows, recorded);
+    const next = advanceAttention(seen.current, notifications.items, byId, recorded);
     for (const { item, card } of next.changed) {
       const targetSessionId = priorityTargetSessionId(item);
       const shared = {
@@ -172,10 +187,8 @@ export function useSystemAttention(): void {
   useEffect(() => {
     if (!bridge || !context) return;
     let held: NotificationAction[] = [];
-    // performAction refuses an item known to be gone. The list cannot show
-    // whether an item still waits while its worker is unreachable, so Mute then
-    // applies, as it does from an alert still open (#2629).
-    const act = (event: NotificationAction): void => { void performAction(event, context, seen.current); };
+    // performAction refuses an item the daemon no longer lists or says still waits.
+    const act = (event: NotificationAction): void => { void performAction(event, context); };
     const current = (state: SessionState): boolean => state.streamStatus === 'live' && state.caughtUp;
     const offStore = useSessionStore.subscribe(state => {
       if (state.auth !== 'signed_in') held = [];

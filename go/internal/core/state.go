@@ -3524,7 +3524,9 @@ func (r *SessionRecord) HasLiveCheckout(config *Config) bool {
 // the target, the remote host recorded for the checkout's storage and, for a
 // container or instance, the resource, so the person can copy the work out
 // before Destroy removes it, even when the target's configuration has
-// changed since. It names no paths, like every export refusal.
+// changed since. Resume restarts that target in place
+// (controller.Controller.reopenKeptTarget). It names no paths, like every
+// export refusal.
 func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
 	resource := RecoveryResource(r.Target)
 	host := ""
@@ -3533,13 +3535,13 @@ func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
 	}
 	switch {
 	case resource != "" && host != "":
-		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
 	case resource != "":
-		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
 	case host != "":
-		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
 	default:
-		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
 	}
 }
 
@@ -3565,11 +3567,14 @@ func (r *SessionRecord) RestoresFromRecoveryCopy(environmentOwnerID *string) boo
 }
 
 // HasResumeSource reports whether Resume has something to work from: a
-// recovery copy, or the environment a failed session kept, which Resume
-// repairs in place. A recovery copy counts only when RestoresFromRecoveryCopy
-// allows it.
+// recovery copy, the environment a failed session kept, which Resume
+// repairs in place, or the target a stopped session still owns, which Resume
+// either retires before restoring a recovery copy or restarts in place when
+// it keeps a checkout no recovery copy covers. A recovery copy counts only
+// when RestoresFromRecoveryCopy allows it.
 func (r *SessionRecord) HasResumeSource(environmentOwnerID *string) bool {
-	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil)
+	keptTarget := r.State == SessionStateStopped && r.Target != nil && environmentOwnerID != nil && *environmentOwnerID == r.ID
+	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil) || keptTarget
 }
 
 // LatestRecoveryCopyAtMs is the time of the newest recovery copy, the
@@ -4552,34 +4557,35 @@ func (r *SessionRecord) PublicError() (string, bool) {
 // entire controller. The diagnostic contains only public identifiers, so
 // both UIs can show it.
 func (r *SessionRecord) ConfigurationIssue(config *Config) (string, bool) {
-	return r.ConfigurationIssueIn(r.RecordCheckout(), config)
+	words, ok := r.ConfigurationIssueIn(r.RecordCheckout(), config)
+	return words.English(), ok
 }
 
 // ConfigurationIssueIn is ConfigurationIssue for the checkout State
 // resolved for this session. A sub-agent borrows its owner's checkout,
 // which the record alone cannot name.
-func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) (string, bool) {
+func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) (l10n.Message, bool) {
 	if !r.State.IsActive() {
-		return "", false
+		return l10n.Message{}, false
 	}
-	var issues []string
+	var issues []any
 	if profile, ok := config.Profiles[r.LastProfile]; !ok {
-		issues = append(issues, fmt.Sprintf("missing profile %s", debugString(r.LastProfile)))
+		issues = append(issues, l10n.Msg("missing profile %s", debugString(r.LastProfile)))
 	} else if profile.Kind != r.HarnessKind {
-		issues = append(issues, fmt.Sprintf("expects %s, but profile %s is %s",
+		issues = append(issues, l10n.Msg("expects %s, but profile %s is %s",
 			HarnessKindDebug(r.HarnessKind), debugString(r.LastProfile), HarnessKindDebug(profile.Kind)))
 	}
 	if _, ok := checkout.ProjectDirectory(); !ok && r.ProjectBundle(config) == nil {
-		issues = append(issues, fmt.Sprintf("missing bundle %s", debugString(r.BundleID)))
+		issues = append(issues, l10n.Msg("missing bundle %s", debugString(r.BundleID)))
 	}
 	if _, ok := config.Targets[r.TargetTemplateID]; r.TargetRuntime == nil && !ok {
-		issues = append(issues, fmt.Sprintf("missing target template %s", debugString(r.TargetTemplateID)))
+		issues = append(issues, l10n.Msg("missing target template %s", debugString(r.TargetTemplateID)))
 	}
 	if len(issues) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("Session %s needs configuration repair: %s. Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
-		debugString(r.ID), strings.Join(issues, "; ")), true
+	return l10n.Msg("Session %s needs configuration repair: %s. Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
+		debugString(r.ID), listWords("%s; %s", issues)), true
 }
 
 // HarnessKindDebug is HarnessKind's Rust Debug name.
@@ -4619,7 +4625,7 @@ func (r *SessionRecord) ValidateConfiguration(config *Config) error {
 
 func (r *SessionRecord) ValidateConfigurationIn(checkout Checkout, config *Config) error {
 	if issue, ok := r.ConfigurationIssueIn(checkout, config); ok {
-		return RefusalPrecondition(issue)
+		return RefusalPreconditionMsg(issue)
 	}
 	return nil
 }
@@ -4694,19 +4700,24 @@ func (r *SessionRecord) ProjectName(config *Config) string {
 // targets identify the project directory they open directly; workspace
 // targets already identify the provisioned environment on their own.
 func (r *SessionRecord) ProjectTarget(config *Config, targetID string) string {
-	var project *string
-	switch checkout := r.RecordCheckout().Effective().(type) {
+	return TargetLabel(config, targetID, SourceProjectDirectory(r.RecordCheckout()))
+}
+
+// SourceProjectDirectory returns the original directory selected on a bare
+// target, which can be a subdirectory of a managed checkout's source repository.
+func SourceProjectDirectory(checkout Checkout) *string {
+	switch c := checkout.Effective().(type) {
 	case CheckoutManagedWorktree:
-		directory := checkout.Worktree.SourceProjectDirectory
-		project = &directory
+		source := c.Worktree.SourceProjectDirectory
+		return &source
 	case CheckoutAttached:
-		path := checkout.Path
-		project = &path
+		return &c.Path
 	case CheckoutManagedWorkspace:
+		return nil
 	case CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	return TargetLabel(config, targetID, project)
+	panic(fmt.Sprintf("unclassified checkout %T", checkout))
 }
 
 // ProjectSource is the stable source identity used to group sessions.
@@ -5666,17 +5677,23 @@ func (s *StateState) CheckoutForRecord(sessionID string, session *SessionRecord)
 // A session whose owner is unknown to this projection is judged by its own
 // record.
 func (s *StateState) ConfigurationIssue(session *SessionRecord, config *Config) (string, bool) {
+	issue, ok := s.ConfigurationIssueWords(session, config)
+	return issue.English(), ok
+}
+
+// ConfigurationIssueWords keeps the repair advice in pieces for each reader.
+func (s *StateState) ConfigurationIssueWords(session *SessionRecord, config *Config) (l10n.Message, bool) {
 	checkout, err := s.CheckoutForRecord(session.ID, session)
 	if err != nil {
-		return session.ConfigurationIssue(config)
+		checkout = session.RecordCheckout()
 	}
 	return session.ConfigurationIssueIn(checkout, config)
 }
 
 // ValidateSessionConfiguration is ConfigurationIssue as a refusal.
 func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config *Config) error {
-	if issue, ok := s.ConfigurationIssue(session, config); ok {
-		return RefusalPrecondition(issue)
+	if issue, ok := s.ConfigurationIssueWords(session, config); ok {
+		return RefusalPreconditionMsg(issue)
 	}
 	return nil
 }

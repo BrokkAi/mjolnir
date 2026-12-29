@@ -1483,7 +1483,7 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		AcpReady:               s.ACPReady,
 		CheckpointOnly:         s.CheckpointOnly,
 		CheckpointBarrier:      s.CheckpointBarrier != nil,
-		CapacityRetryArmed:     s.CapacityRetry != nil && !s.CapacityRetry.Submitted,
+		CapacityRetryArmed:     s.CapacityRetry.Armed(),
 		LastAcpActivityAtMs:    s.LastACPActivityAtMs,
 		CurrentStepStartedAtMs: s.CurrentStepStartedAtMs,
 		TurnImminent:           s.TurnImminent,
@@ -1530,8 +1530,8 @@ func (s *RelayOperationalState) RunningTurnOrRetry() (string, bool) {
 		{s.ActivePrompt != nil, "a prompt is active"},
 		{s.HarnessTurn != nil, "the harness is in a turn"},
 		{s.Goal.Running(), "a goal is running"},
-		{s.CapacityRetry != nil && !s.CapacityRetry.Submitted, "a capacity retry is armed"},
-		{s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted, "a quota recovery is armed"},
+		{s.CapacityRetry.Armed(), "a capacity retry is armed"},
+		{s.Continuation.QuotaRecovery.Armed(), "a quota recovery is armed"},
 	} {
 		if check.fired {
 			return check.name, true
@@ -1600,7 +1600,7 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext) IdleVerdict {
 			adjusted.suspendTurn = "steering is settling"
 		case s.AuthenticationRetryIntent != nil:
 			adjusted.suspendTurn = "an authentication retry is waiting"
-		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
+		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery.Armed():
 			adjusted.suspendTurn = "a quota recovery is armed"
 		}
 	}
@@ -2785,7 +2785,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		}
 	}
 	var capacityRetry *CapacityRetry
-	if s.CapacityRetry != nil && !s.CapacityRetry.Submitted {
+	if s.CapacityRetry.Armed() {
 		retry := *s.CapacityRetry
 		capacityRetry = &retry
 	}

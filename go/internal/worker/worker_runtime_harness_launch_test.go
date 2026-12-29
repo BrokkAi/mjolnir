@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -130,23 +131,34 @@ func TestReviewerAndPrimaryHomesReadTheSameReplacedMachinePolicy(t *testing.T) {
 	if err := core.AtomicWrite(policy, []byte("[target]\nmax_size = '100GiB'\n")); err != nil {
 		t.Fatal(err)
 	}
+	configHome := "XDG_CONFIG_HOME"
+	if runtime.GOOS == "windows" {
+		configHome = "AppData"
+	}
 	for _, home := range []string{"primary", "reviewer"} {
 		environment := map[string]string{
 			"MJ_MBX_CONFIG_DIR": shared,
-			"XDG_CONFIG_HOME":   filepath.Join(root, home),
+			configHome:          filepath.Join(root, home),
 		}
 		if err := linkBuildCacheConfiguration(context.Background(), environment); err != nil {
 			t.Fatal(err)
 		}
-		if environment["XDG_CONFIG_HOME"] != filepath.Join(root, home) {
-			t.Fatalf("XDG_CONFIG_HOME = %s", environment["XDG_CONFIG_HOME"])
+		if environment[configHome] != filepath.Join(root, home) {
+			t.Fatalf("%s = %s", configHome, environment[configHome])
 		}
 	}
 	if err := core.AtomicWrite(policy, []byte("[target]\nmax_size = '300GiB'\n")); err != nil {
 		t.Fatal(err)
 	}
 	for _, home := range []string{"primary", "reviewer"} {
-		body, err := os.ReadFile(filepath.Join(root, home, "mbx/config.toml"))
+		directory := filepath.Join(root, home, "mbx")
+		if runtime.GOOS == "windows" {
+			if _, err := os.Lstat(directory); !os.IsNotExist(err) {
+				t.Fatalf("expected no account mbx directory for %s, got %v", home, err)
+			}
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(directory, "config.toml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,18 +180,25 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "mbx"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := core.InstallObstructingLink(filepath.Join(missing, "config.toml"), filepath.Join(home, "mbx/config.toml")); err != nil {
+	destination := filepath.Join(home, "mbx/config.toml")
+	stored, err := core.InstallObstructingLink(filepath.Join(missing, "config.toml"), destination)
+	if err != nil {
 		t.Fatal(err)
 	}
 	environment := map[string]string{
 		"MJ_MBX_CONFIG_DIR": missing,
 		"XDG_CONFIG_HOME":   home,
+		"APPDATA":           home,
 	}
 	if err := linkBuildCacheConfiguration(context.Background(), environment); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "mbx/config.toml")); err == nil {
-		t.Fatal("no machine policy may be visible")
+	if runtime.GOOS == "windows" {
+		if target, err := os.Readlink(destination); err != nil || target != stored {
+			t.Fatalf("account link = %q, %v, want %q", target, err, stored)
+		}
+	} else if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatalf("expected stale policy link removed, got %v", err)
 	}
 }
 

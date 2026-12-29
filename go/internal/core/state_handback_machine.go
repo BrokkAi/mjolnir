@@ -93,9 +93,9 @@ func (s *RelaySnapshot) LocalTurnFinish(ctx LocalFinishContext) (LocalFinish, *s
 	}
 	unfinished := ClassifyPromptCompletion(ctx.StopReason) != PromptCompletionFinished ||
 		ctx.HasDiagnostic ||
-		(s.CapacityRetry != nil && !s.CapacityRetry.Submitted) ||
+		s.CapacityRetry.Armed() ||
 		s.RetryAssessment != nil ||
-		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted) ||
+		s.Continuation.QuotaRecovery.Armed() ||
 		ctx.KimiTaskPending
 	var message *string
 	for _, handback := range slices.Backward(s.RecordedHandbacks) {

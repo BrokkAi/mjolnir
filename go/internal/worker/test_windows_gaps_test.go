@@ -18,7 +18,6 @@ const (
 	windowsShellFakeReordersPath   = "the fake git is a sh script, and the MSYS shell puts Git's own bin ahead of it on PATH, so the real git is found first and nothing recurses (TestGitLauncherStopsWhenTheGitOnPathRunsItAgain covers the launcher)"
 	windowsPosixIntegrationFixture = "the fixture uses a POSIX fake bridge or Unix-domain socket; native Windows integrations use real harnesses and local streams"
 	windowsLacksHarnessResolution  = "#1792: a Windows worker runs the harness command it finds on PATH; it probes no built-in bridge's version and selects no Node or image runtime (prepareWindowsLaunch)"
-	windowsLacksToolCaches         = "a Windows worker links no shared build-tool caches (supportsToolCache): their launchers are POSIX scripts"
 	windowsLacksNativeDsh          = "#1825: a Windows worker does not launch DSH"
 	windowsLacksNativeAntigravity  = "#1825: a Windows worker does not launch Antigravity, and Windows does not remove the open database files this test removes under it"
 	windowsKeepsOpenFiles          = "Windows does not remove a file another handle holds open, so a root cannot be removed under a live relay"

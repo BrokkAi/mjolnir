@@ -148,7 +148,7 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	default:
 		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
 	}
-	return finishedGit(repository, output, err)
+	return g.finishedGit(repository, output, err)
 }
 
 // RunToFile runs Git with its stdout written directly to output. The caller
@@ -162,13 +162,16 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	} else {
 		result, err = core.RunWithInputToFile(process, command.Stdin, output)
 	}
-	return finishedGit(repository, result, err)
+	return g.finishedGit(repository, result, err)
 }
 
 // finishedGit is a command's result. A repository that Git could not enter is
 // an error, not a status: callers read a nonzero status as an answer about the
 // repository, such as "it has no origin".
-func finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
+func (g SystemGit) finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
+	if err == nil && core.HasLiveSyncProgress(g.Context) {
+		err = core.LiveSyncProgress(g.Context)
+	}
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
@@ -2156,7 +2159,7 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner *frozenCheckout, repos
 // trees. A file `git rm --cached` left on disk is in neither, because
 // collectUntrackedTar carries it.
 func unstagedTrees(runner *frozenCheckout, repository string, head string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
-	temporary, err := copyIndex(runner.index.path)
+	temporary, err := copyIndex(runner, runner.index.path)
 	if err != nil {
 		return "", "", err
 	}

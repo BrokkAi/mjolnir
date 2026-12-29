@@ -4,6 +4,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -212,6 +213,33 @@ func TestFileAttachmentNamesAndMetadataAreSafe(t *testing.T) {
 	}
 }
 
+func TestVisitArchiveArtifactsCancellationDuringBlob(t *testing.T) {
+	store := NewAttachmentStore(t.TempDir())
+	data := bytes.Repeat([]byte("blob"), 64<<10)
+	path := filepath.Join(store.Root(), LowerHex(attachmentDigest(data)))
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reports := 0
+	ctx = WithLiveSyncProgress(ctx, func() {
+		reports++
+		// One directory entry, then multiple reads before the visitor runs.
+		if reports == 3 {
+			cancel()
+		}
+	})
+	visited := false
+	err := store.VisitArchiveArtifactsContext(ctx, func(NativeArtifact) error {
+		visited = true
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || reports != 3 || visited {
+		t.Fatalf("reports=%d visited=%t err=%v, want cancellation during the read", reports, visited, err)
+	}
+}
+
 func TestVisitArchiveArtifactsStopsBeforeCorruptBlob(t *testing.T) {
 	store := NewAttachmentStore(t.TempDir())
 	first := LowerHex(attachmentDigest(nil))
@@ -221,7 +249,7 @@ func TestVisitArchiveArtifactsStopsBeforeCorruptBlob(t *testing.T) {
 		}
 	}
 	stop := errors.New("stop")
-	err := store.VisitArchiveArtifacts(func(a NativeArtifact) error {
+	err := store.VisitArchiveArtifactsContext(t.Context(), func(a NativeArtifact) error {
 		if a.RelativePath != filepath.Join(ArchiveAttachmentDir, first) {
 			t.Fatalf("visited %q", a.RelativePath)
 		}

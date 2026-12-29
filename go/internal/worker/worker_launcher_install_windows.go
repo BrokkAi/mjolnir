@@ -13,7 +13,14 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
+
+// A checkout's build launcher may still be running when a new worker
+// replaces it. Unlink its name with the store's open-image deletion rules.
+func removeLauncherLink(path string) error {
+	return workerstore.RemoveWindowsWorkerPin("", path)
+}
 
 // windowsLauncherPins owns the generation's links into the worker store.
 // A setup is unpublished until every pin exists. Cleanup uses the store's

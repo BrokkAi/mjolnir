@@ -16,8 +16,9 @@ import {
   type RoutePreview,
   type SessionResourceAllocation,
   type SuspendConsent,
+  type ViewerMoveRecovery,
 } from '../../api/types';
-import { t, tf, tfc, tn } from '../../l10n';
+import { t, tc, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
@@ -49,6 +50,42 @@ function keepSizeLabel(bytes: number, incomplete = false): string {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function movePhaseLabel(phase: string): string {
+  switch (phase) {
+    case 'capturing':
+      return tc('move phase', 'capturing the source snapshot');
+    case 'transferring':
+      return tc('move phase', 'transferring the snapshot');
+    case 'restoring':
+      return tc('move phase', 'restoring the destination');
+    case 'destination_starting':
+      return tc('move phase', 'starting the destination worker');
+    case 'destination_owns':
+      return tc('move phase', 'retiring the source');
+    case 'source_retired':
+      return tc('move phase', 'admitting the destination queue');
+    case 'queue_admitted':
+      return tc('move phase', 'settling the move');
+    case 'dispatch_released':
+      return tc('move phase', 'releasing in-place dispatch');
+    case 'completed':
+      return tc('move phase', 'completed');
+    case 'failed':
+      return tc('move phase', 'failed');
+    case 'cancelled':
+      return tc('move phase', 'cancelled');
+    default:
+      return tc('move phase', 'unknown phase');
+  }
+}
+
+function previousMoveText(recovery: ViewerMoveRecovery): string {
+  const label = movePhaseLabel(recovery.phase);
+  return recovery.failure_notice
+    ? tf('Previous move: %s. %s', label, recovery.failure_notice)
+    : tf('Previous move: %s.', label);
 }
 
 function routeLabel(route: RoutePreview | string | undefined): string {
@@ -588,13 +625,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )
                 : ''}
             </p>
-            {detail.move_recovery && (
-              <p className="text-xs text-warn">
-                {detail.move_recovery.failure_notice
-                  ? tf('Previous move %s: %s', detail.move_recovery.phase, detail.move_recovery.failure_notice)
-                  : tf('Previous move %s.', detail.move_recovery.phase)}
-              </p>
-            )}
+            {retry && <p className="text-xs text-warn">{previousMoveText(retry)}</p>}
           </article>
 
           <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">

@@ -24,6 +24,7 @@ import (
 type SyncInputs struct {
 	prior             *PriorGit
 	validation        *publishValidation
+	wait              *finalWait
 	Repositories      []core.SyncRepository
 	ReportDirectories []string
 }
@@ -463,6 +464,7 @@ func (s *SessionManagerShutdown) Close() {
 // mailbox, keeping at most one pending update per session. Copy it by value:
 // the shared state is behind its pointers.
 type CoalescedUpdateSender struct {
+	controlWait        *actorControlWait
 	SessionGate        *core.RecoveryGate
 	CredentialWakes    *CredentialWakes
 	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
