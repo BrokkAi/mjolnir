@@ -31,7 +31,11 @@ func TestClientCrashHandoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		client.StartCrashCapture(client.ProcessKindCli)
-		client.RunCrashHandoffForTest(dir, url, token)
+		// The first policy request fails, the second answers, and the
+		// answer ends this process's handoffs.
+		for range 3 {
+			client.RunCrashHandoffForTest(dir, url, token)
+		}
 		go panicClientHelper()
 		select {}
 	}
@@ -39,11 +43,19 @@ func TestClientCrashHandoff(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "")
 	old := telemetry.StartDecision()
 	defer telemetry.SetStartDecision(old)
-	telemetry.SetStartDecision(telemetry.Decision{Collect: true})
+	daemonA, daemonB := telemetry.ClientCrashInstanceID("a"), telemetry.ClientCrashInstanceID("b")
+	telemetry.SetStartDecision(telemetry.Decision{Collect: true, InstanceID: daemonA})
 	fixture := apiOptionsWithClientState(t, &FakeBackend{profileBackend: true}, nil, absentPreferencesPath(t), nil)
 	fixture.options.SetLoopbackToken(token)
 	app := serve(fixture.options)
-	policyServer := httptest.NewServer(app)
+	var policyRequests atomic.Int32
+	policyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if policyRequests.Add(1) == 1 {
+			http.Error(w, "restarting", http.StatusServiceUnavailable)
+			return
+		}
+		app.ServeHTTP(w, r)
+	}))
 	tmp := t.TempDir()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestClientCrashHandoff$")
 	cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_URL="+policyServer.URL, "MJ_DATA_DIR="+tmp, "MJ_CONFIG_DIR="+tmp)
@@ -51,6 +63,9 @@ func TestClientCrashHandoff(t *testing.T) {
 	policyServer.Close()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if n := policyRequests.Load(); n != 2 {
+		t.Fatalf("policy requests %d, want a failed one and one answer", n)
 	}
 	files, err := filepath.Glob(filepath.Join(core.DataLayoutAt(tmp).LogsDir(), "*.crash"))
 	// The policy's file replaced the header-only one registered at start.
@@ -77,7 +92,7 @@ func TestClientCrashHandoff(t *testing.T) {
 		}
 		category, crashed := telemetry.CrashCategory(data)
 		switch {
-		case h.Capture == telemetry.CaptureLocal && h.Executable != "" && crashed && category == "panic" && sample == nil:
+		case h.Capture == telemetry.CaptureLocal && h.Executable != "" && h.InstanceID == daemonA && crashed && category == "panic" && sample == nil:
 			name, nonce, sample = filepath.Base(file), h.Launch, data
 		default:
 			t.Fatalf("unexpected capture %s", data)
@@ -90,7 +105,9 @@ func TestClientCrashHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"local", "off", "veto", "malformed", "old", "unavailable", "alive", "empty"} {
+	// "other" and "other-off" are a different daemon, with collection on and
+	// off: neither may take or retire daemon A's crash.
+	for _, mode := range []string{"local", "off", "veto", "malformed", "old", "unavailable", "alive", "empty", "other", "other-off"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			spool, err := telemetry.OpenSpool(root, "")
@@ -98,7 +115,11 @@ func TestClientCrashHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer telemetry.StartSpool(t.Context(), spool, telemetry.DestinationLocal)()
-			telemetry.SetStartDecision(telemetry.Decision{Collect: mode != "off" && mode != "unavailable", Unavailable: mode == "unavailable"})
+			instance := daemonA
+			if mode == "other" || mode == "other-off" {
+				instance = daemonB
+			}
+			telemetry.SetStartDecision(telemetry.Decision{Collect: mode != "off" && mode != "other-off" && mode != "unavailable", Unavailable: mode == "unavailable", InstanceID: instance})
 			path := filepath.Join(root, name)
 			data := sample
 			switch mode {

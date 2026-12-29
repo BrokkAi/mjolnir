@@ -1,14 +1,24 @@
 package telemetry
 
 import (
+	"crypto/sha256"
 	"regexp"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const (
 	ProcessTUI = "tui"
 	ProcessCLI = "cli"
 )
+
+// ClientCrashInstanceID derives the daemon identity clients bind their crash
+// files to from the store's stable instance ID, without disclosing that ID.
+func ClientCrashInstanceID(storeInstanceID string) string {
+	digest := sha256.Sum256([]byte("mj-client-crash:" + storeInstanceID))
+	return core.LowerHex(digest[:16])
+}
 
 func clientProcess(p string) bool { return p == ProcessCLI || p == ProcessTUI }
 
@@ -25,11 +35,16 @@ type ClientCrash struct {
 	Consent  string       `json:"consent"`
 	Category string       `json:"category"`
 	Frames   []CrashFrame `json:"frames,omitempty"`
+	// InstanceID is the header's daemon binding; the client compares it
+	// with the policy and never sends it.
+	InstanceID string `json:"-"`
 }
 
 type ClientCrashPolicy struct {
-	Capture     string `json:"capture"`
-	Consent     string `json:"consent,omitempty"`
+	Capture string `json:"capture"`
+	Consent string `json:"consent,omitempty"`
+	// InstanceID identifies the answering daemon (Decision.InstanceID).
+	InstanceID  string `json:"instance_id,omitempty"`
 	Unavailable bool   `json:"unavailable,omitempty"`
 	Outcome     string `json:"outcome,omitempty"`
 }
@@ -58,7 +73,7 @@ func ReadClientCrash(sample []byte, process, launch string) (ClientCrash, string
 	if h.Capture == CaptureOff || strings.HasPrefix(category, "signal/") {
 		return ClientCrash{}, category, ClientCrashRetire
 	}
-	c := ClientCrash{Process: process, Launch: launch, Version: h.Version, Revision: h.Revision, Channel: h.Channel, OS: h.OS, Arch: h.Arch, Capture: h.Capture, Consent: h.Consent, Category: category}
+	c := ClientCrash{Process: process, Launch: launch, Version: h.Version, Revision: h.Revision, Channel: h.Channel, OS: h.OS, Arch: h.Arch, Capture: h.Capture, Consent: h.Consent, Category: category, InstanceID: h.InstanceID}
 	if stack := crashFrames(h, process, body, len(sample) >= CrashSampleSize, runningExecutableOpener(process)); stack != nil {
 		c.Frames = stack.Frames
 	}

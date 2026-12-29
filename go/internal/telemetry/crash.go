@@ -28,6 +28,9 @@ type CrashHeader struct {
 	Capture    string `json:"capture"`
 	Consent    string `json:"consent"`
 	Executable string `json:"executable,omitempty"`
+	// InstanceID binds a client's crash to the daemon whose policy it was
+	// captured under; empty for daemon and worker crashes.
+	InstanceID string `json:"instance_id,omitempty"`
 }
 
 // NewCrashHeader identifies this process with capture disabled.
@@ -53,6 +56,10 @@ var crashExecutable = sync.OnceValue(func() string {
 	digest, _ := core.RunningExecutableDigest()
 	return digest
 })
+
+// CrashExecutable is the digest crash headers record for this executable,
+// computed once per process.
+func CrashExecutable() string { return crashExecutable() }
 
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
 func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {

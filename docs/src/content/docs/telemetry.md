@@ -35,9 +35,12 @@ the process connects to a daemon, it asks the daemon how to capture crashes and
 hands over crash files left by earlier processes that have exited. It sends only
 the facts an event contains, with stack frames checked against the `mj`
 executable on that computer, so this also works when the daemon runs over SSH or
-in a container. `DO_NOT_TRACK` or `CI` in the client's environment stops it from
-sending anything. Crash files stay on disk, marked `.crash.handled` after the
-daemon has taken or declined them.
+in a container. A crash goes only to the daemon whose decision covered it: after
+you switch to another daemon, earlier crash files wait until you use the first
+one again. `DO_NOT_TRACK` or `CI` in the client's environment stops it from
+sending anything. A process that exits normally removes its crash file. A crash
+file stays on disk, marked `.crash.handled` after the daemon has taken or
+declined it.
 
 `mj daemon status` reports the running daemon's decision: whether it collects
 and uploads, why it does not when off, the spool path, and how many events are

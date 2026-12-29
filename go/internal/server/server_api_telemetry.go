@@ -22,7 +22,7 @@ func clientCrash(ctx context.Context, _ *serverState, r *http.Request) (*Respons
 		return nil, err
 	}
 	d := telemetry.StartDecision()
-	policy := telemetry.ClientCrashPolicy{Capture: d.Capture(), Unavailable: d.Unavailable}
+	policy := telemetry.ClientCrashPolicy{Capture: d.Capture(), InstanceID: d.InstanceID, Unavailable: d.Unavailable}
 	if policy.Capture == telemetry.CaptureUpload {
 		policy.Consent = d.Consent
 	}

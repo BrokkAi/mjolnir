@@ -772,6 +772,8 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	} else {
 		slog.Info("Mjolnir stopped")
 	}
+	// Only a normal return reaches here; a panic keeps its crash file.
+	client.FinishCrashCapture()
 	if log != nil {
 		// A forced exit waits for this flush too. The flush is bounded, the
 		// terminal has been restored by now, and the lines being flushed are
