@@ -359,7 +359,7 @@ const (
 func quiesceCheckpointCheckout(root string, sessionID string, capture *core.SuspendCapture) error {
 	RecordStartupStep(root, "checkout-quiescence")
 	quiesced, err := core.SpawnBlocking(func() error {
-		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint, nil)
+		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint, nil, nil)
 	}).Join(context.Background())
 	if err != nil {
 		return fmt.Errorf("join checkpoint checkout quiescence: %w", err)
@@ -380,8 +380,8 @@ func waitForSuspend(ctx context.Context, signal *SuspendSignal) (core.SuspendReq
 // finishSuspend stops every process of the session and its child sessions,
 // then publishes the receipt. relayFlushError is the failure to journal the
 // relay's in-memory state first, which the receipt reports with any failure
-// to stop the processes.
-func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string, publisher *suspendProgressPublisher) error {
+// to stop the processes. sessionTree is passed to the drain.
+func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string, publisher *suspendProgressPublisher, sessionTree *stopTree) error {
 	sealSuspendSpawns()
 	written, joinErr := core.SpawnBlocking(func() error {
 		capture := core.SuspendCapture{
@@ -400,7 +400,7 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 				mode = drainLiveParent
 				capture.ChildSessions = nil
 			}
-			outcome = terminateSessionProcesses(root, sessionID, &capture, mode, publisher)
+			outcome = terminateSessionProcesses(root, sessionID, &capture, mode, publisher, sessionTree)
 		}
 		receipt := core.SuspendReceipt{Operation: capture.Operation}
 		var terminate *string
