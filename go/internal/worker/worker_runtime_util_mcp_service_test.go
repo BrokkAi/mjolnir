@@ -409,7 +409,7 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 		err := RelayWriteValue(relay, func(r *DurableRelay) error {
 			return r.DeliverAgentWake(core.UtilMCPServer, key, prompt)
 		})
-		return retry.result(key, err)
+		return retry.result(key, err, time.Now())
 	}
 	op := "move"
 	relay.Write(func(r *DurableRelay) { r.setQuiescedOperation(&op) })
@@ -496,7 +496,8 @@ func TestUtilMcpScheduledWakeRetryDoesNotDelayEarlierJob(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	start := time.Unix(10, 0)
+	now := start
 	fireAt := now.Add(150 * time.Millisecond).UnixMilli()
 	expiresAt := now.Add(500 * time.Millisecond).UnixMilli()
 	// large fails immediately on mailbox space; small becomes due and expires
@@ -507,41 +508,42 @@ func TestUtilMcpScheduledWakeRetryDoesNotDelayEarlierJob(t *testing.T) {
 			{ID: "small", Cron: "* * * * *", Prompt: "deliver before expiry", NextFireAtMs: fireAt, ExpiresAtMs: &expiresAt},
 		}
 	})
-	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
-	defer guard.Shutdown()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deadlines := []time.Time{time.UnixMilli(1), time.UnixMilli(fireAt), start.Add(time.Second)}
+	service := utilMCPService{
+		ctx: ctx, relay: relay, dispatch: newDispatchWakeChannel(),
+		now: func() time.Time { return now },
+		waitTimer: func(deadline time.Time) (<-chan time.Time, func()) {
+			if !deadline.Equal(deadlines[0]) {
+				t.Fatalf("scheduler deadline = %v, want %v", deadline, deadlines[0])
+			}
+			deadlines = deadlines[1:]
+			if len(deadlines) == 0 {
+				// The next timer is large's retry. Stop before it fires.
+				cancel()
+				return nil, func() {}
+			}
+			if deadline.After(now) {
+				now = deadline
+			}
+			tick := make(chan time.Time, 1)
+			tick <- now
+			return tick, func() {}
+		},
+	}
+	service.runScheduledWakes()
+	if len(deadlines) != 0 {
+		t.Fatalf("missing deadlines %v", deadlines)
+	}
+	if jobs := utilMCPTestScheduledWakes(relay); len(jobs) != 1 || jobs[0].ID != "large" {
+		t.Fatal("only large should remain in backoff")
+	}
 	wantKey := fmt.Sprintf("small-%d", fireAt)
-	deadline := time.After(5 * time.Second)
-	for {
-		type wakeStatus struct {
-			delivered bool
-			pending   bool
-		}
-		status := RelayReadValue(relay, func(r *DurableRelay) wakeStatus {
-			hasSmall := false
-			for _, job := range r.snapshot.ScheduledWakes {
-				if job.ID == "small" {
-					hasSmall = true
-					break
-				}
-			}
-			for _, event := range r.snapshot.PendingMailboxEvents {
-				if event.Key == wantKey {
-					return wakeStatus{delivered: true, pending: hasSmall}
-				}
-			}
-			return wakeStatus{pending: hasSmall}
-		})
-		if status.delivered {
-			return
-		}
-		if !status.pending {
-			t.Fatal("small wake expired without being delivered during large wake retry backoff")
-		}
-		select {
-		case <-deadline:
-			t.Fatal("timed out waiting for small wake delivery")
-		case <-time.After(10 * time.Millisecond):
-		}
+	if !RelayReadValue(relay, func(r *DurableRelay) bool {
+		return slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Key == wantKey })
+	}) {
+		t.Fatal("small wake was not delivered during large wake retry backoff")
 	}
 }
 

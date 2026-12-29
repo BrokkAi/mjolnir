@@ -694,7 +694,7 @@ func TestCanonicalMailboxValidateWakeExpiry(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mailbox := CanonicalMailbox{ScheduledWakes: []ScheduledWake{{
-				ID: "wake-1", Cron: "0 * * * *", Prompt: "ping", NextFireAtMs: 1_000, ExpiresAtMs: tc.expires,
+				ID: "cron-1", Cron: "0 * * * *", Prompt: "ping", NextFireAtMs: 1_000, ExpiresAtMs: tc.expires,
 			}}}
 			err := mailbox.Validate()
 			if tc.valid && err != nil {
@@ -940,5 +940,43 @@ func TestGithubMailboxTranscriptLines(t *testing.T) {
 				t.Errorf("%T: got %q, want %q", tc.body, got, tc.want)
 			}
 		}
+	}
+}
+
+func TestCanonicalMailboxScheduledWakeDeliveryIDs(t *testing.T) {
+	dynamic := "wakeup-" + strings.Repeat("x", 113)
+	cron := "cron-" + strings.Repeat("x", 113)
+	expiryTwoDigits := int64(100)
+	expiryThreeDigits := int64(101)
+	for _, tc := range []struct {
+		name, id        string
+		cron, recurring bool
+		expires         *int64
+		valid           bool
+	}{
+		{"dynamic boundary", dynamic, false, false, nil, true},
+		{"dynamic overflow", dynamic + "x", false, false, nil, false},
+		{"invalid character", "wakeup bad", false, false, nil, false},
+		{"reserved dynamic", "wake-1", false, false, nil, false},
+		{"reserved cron", "wake", true, false, nil, false},
+		{"cron boundary", cron, true, false, nil, true},
+		{"cron overflow", cron + "x", true, false, nil, false},
+		{"bounded recurrence two-digit max boundary", cron[:117], true, true, &expiryTwoDigits, true},
+		{"bounded recurrence two-digit max overflow", cron, true, true, &expiryTwoDigits, false},
+		{"bounded recurrence three-digit max overflow", cron[:117], true, true, &expiryThreeDigits, false},
+		{"bounded recurrence three-digit max boundary", cron[:116], true, true, &expiryThreeDigits, true},
+		{"unbounded recurrence overflow", cron[:101], true, true, nil, false},
+		{"unbounded recurrence boundary", cron[:100], true, true, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wake := ScheduledWake{ID: tc.id, Prompt: "ping", Reason: "poll", NextFireAtMs: 1, Recurring: tc.recurring, ExpiresAtMs: tc.expires}
+			if tc.cron {
+				wake.Cron = "* * * * *"
+			}
+			mailbox := CanonicalMailbox{ScheduledWakes: []ScheduledWake{wake}}
+			if err := mailbox.Validate(); (err == nil) != tc.valid {
+				t.Fatalf("Validate() = %v, want valid=%t", err, tc.valid)
+			}
+		})
 	}
 }

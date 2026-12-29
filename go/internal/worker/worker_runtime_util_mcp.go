@@ -117,6 +117,8 @@ type utilMCPService struct {
 	// Shutdown joins monitor supervisors registered under monitorsMu while ctx is live.
 	supervisors     sync.WaitGroup
 	scheduleChanged chan struct{}
+	now             func() time.Time
+	waitTimer       func(deadline time.Time) (<-chan time.Time, func())
 	// fetchCache is the worker-scoped cache web_fetch pages from.
 	fetchCache *utilMCPFetchCache
 	// monitorBeforeResolve stops the next monitor start before its shell is
@@ -168,7 +170,7 @@ type scheduledWakeRetry struct {
 	retryAt time.Time
 }
 
-func (r *scheduledWakeRetry) result(key string, err error) bool {
+func (r *scheduledWakeRetry) result(key string, err error, now time.Time) bool {
 	if err != nil {
 		var refused *mailboxEventRefusal
 		// Local wakes wait through lifecycle changes even when the relay
@@ -179,7 +181,7 @@ func (r *scheduledWakeRetry) result(key string, err error) bool {
 			slog.Debug("utility wake still not accepted", "key", key, "error", err)
 		} else {
 			if r.since.IsZero() {
-				r.since = time.Now()
+				r.since = now
 			}
 			r.reason = reason
 			slog.Warn("utility wake not accepted; retrying", "key", key, "retry_after", scheduledWakeRetryInterval, "error", err)
@@ -187,7 +189,7 @@ func (r *scheduledWakeRetry) result(key string, err error) bool {
 		return false
 	}
 	if !r.since.IsZero() {
-		slog.Info("utility wake delivered after failures", "key", key, "elapsed", time.Since(r.since))
+		slog.Info("utility wake delivered after failures", "key", key, "elapsed", now.Sub(r.since))
 		r.reason = ""
 		r.since = time.Time{}
 	}

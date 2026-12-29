@@ -1124,7 +1124,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.CancelledCommandAdmissions = append(s.CancelledCommandAdmissions, "cancelled")
 	s.FinishedKeyPins = map[string]string{"finished:child": "pin"}
 	s.ScheduledWakes = []core.ScheduledWake{{
-		ID: "wake", Cron: "*/5 * * * *", Reason: "poll", Prompt: "check",
+		ID: "cron-poll", Cron: "*/5 * * * *", Reason: "poll", Prompt: "check",
 		Recurring: true, NextFireAtMs: 5, ExpiresAtMs: &nine,
 	}}
 	var fixtureFields map[string]json.RawMessage

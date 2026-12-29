@@ -805,6 +805,20 @@ type ScheduledWake struct {
 	ExpiresAtMs  *int64 `json:"expires_at_ms,omitempty"`
 }
 
+// DeliveryKey is the mailbox event key used when this wake fires.
+func (w ScheduledWake) DeliveryKey() string {
+	if w.Cron == "" {
+		return w.ID
+	}
+	return fmt.Sprintf("%s-%d", w.ID, w.NextFireAtMs)
+}
+
+// DeliveryCommandID is the relay command ID used to enqueue this wake at fireAtMs.
+func (w ScheduledWake) DeliveryCommandID(fireAtMs int64) string {
+	w.NextFireAtMs = fireAtMs
+	return "mailbox-" + w.DeliveryKey()
+}
+
 // ExpiredAt reports whether this wake has reached or passed its expiry at ms.
 func (w ScheduledWake) ExpiredAt(ms int64) bool {
 	return w.ExpiresAtMs != nil && ms >= *w.ExpiresAtMs

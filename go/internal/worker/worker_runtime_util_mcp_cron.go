@@ -177,14 +177,27 @@ func (s *utilMCPService) changeSchedule(id string, replacement *core.ScheduledWa
 	return cancelled, err
 }
 
+func (s *utilMCPService) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
 // A zero deadline waits for the first schedule. Stop the timer even when
 // the service shuts down or an edit moves the deadline.
 func (s *utilMCPService) waitForSchedule(deadline time.Time) bool {
 	var due <-chan time.Time
 	if !deadline.IsZero() {
-		timer := time.NewTimer(time.Until(deadline))
-		defer timer.Stop()
-		due = timer.C
+		if s.waitTimer != nil {
+			var stop func()
+			due, stop = s.waitTimer(deadline)
+			defer stop()
+		} else {
+			timer := time.NewTimer(time.Until(deadline))
+			defer timer.Stop()
+			due = timer.C
+		}
 	}
 	select {
 	case <-s.ctx.Done():
@@ -233,20 +246,21 @@ func (s *utilMCPService) runScheduledWakes() {
 			if s.ctx.Err() != nil {
 				return
 			}
-			if dueAt(job).After(time.Now()) {
+			if dueAt(job).After(s.currentTime()) {
 				continue
 			}
 			sent, err := RelayWriteResult(s.relay, func(r *DurableRelay) (bool, error) {
-				return r.fireScheduledWake(job, time.Now())
+				return r.fireScheduledWake(job, s.currentTime())
 			})
 			retry := retries[job.ID]
 			if retry == nil {
 				retry = &scheduledWakeRetry{}
 			}
-			if retry.result(job.ID, err) {
+			now := s.currentTime()
+			if retry.result(job.ID, err, now) {
 				delete(retries, job.ID)
 			} else {
-				retry.retryAt = time.Now().Add(scheduledWakeRetryInterval)
+				retry.retryAt = now.Add(scheduledWakeRetryInterval)
 				retries[job.ID] = retry
 			}
 			if sent {
@@ -275,12 +289,11 @@ func (r *DurableRelay) fireScheduledWake(job core.ScheduledWake, now time.Time) 
 		next.ScheduledWakes = slices.Delete(next.ScheduledWakes, i, i+1)
 		return false, r.commitSnapshot(next)
 	}
-	key := job.ID
+	key := job.DeliveryKey()
 	var text string
 	if job.Cron == "" {
 		text = scheduledWakeText(job.Reason, job.Prompt)
 	} else {
-		key = fmt.Sprintf("%s-%d", job.ID, job.NextFireAtMs)
 		text = cronWakeText(job)
 	}
 	// Coalesce missed ticks into one wake and start the next search at now.

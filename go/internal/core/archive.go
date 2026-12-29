@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1602,6 +1603,25 @@ func (m *CanonicalMailbox) Validate() error {
 		}
 		if wake.ExpiredAt(wake.NextFireAtMs) {
 			return fmt.Errorf("archived scheduled wake %q fires at or after its expiry", wake.ID)
+		}
+		checkDelivery := func(at int64) error {
+			id := wake.DeliveryCommandID(at)
+			if !ValidCommandID(id) || CarriesMailboxWake(id) {
+				return fmt.Errorf("archived scheduled wake %q produces invalid or reserved delivery command ID %q", wake.ID, id)
+			}
+			return nil
+		}
+		if err := checkDelivery(wake.NextFireAtMs); err != nil {
+			return err
+		}
+		if wake.Cron != "" && wake.Recurring {
+			maxFire := int64(math.MaxInt64)
+			if wake.ExpiresAtMs != nil {
+				maxFire = *wake.ExpiresAtMs - 1
+			}
+			if err := checkDelivery(maxFire); err != nil {
+				return err
+			}
 		}
 		if seen[wake.ID] {
 			return fmt.Errorf("duplicate archived scheduled wake %q", wake.ID)
