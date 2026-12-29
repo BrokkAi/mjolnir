@@ -310,18 +310,18 @@ func ManagedNodeCacheRoot(environment map[string]string) (string, error) {
 	return filepath.Join(base, managedNodeDir), nil
 }
 
-// WindowsManagedStoragePaths names the same cache roots for the board as
-// ManagedHarnessCacheRoot and ManagedNodeCacheRoot do on the worker. With
-// no override, the probe places the login's %LOCALAPPDATA% on its drive.
-func WindowsManagedStoragePaths(environment map[string]string) []string {
+// WindowsHarnessStoragePaths names the launch's temporary directory and
+// managed caches. Unknown login values are resolved by the SSH probe.
+func WindowsHarnessStoragePaths(environment map[string]string) []string {
+	paths := []string{windowsTemporaryPath(environment)}
 	base, set := LookupEnvironmentForTarget(environment, "LocalAppData", SshHostOsWindows)
 	if !set {
 		base = "%LOCALAPPDATA%"
 	} else if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, base) {
-		return nil
+		return paths
 	}
 	root := JoinForSSH(SshHostOsWindows, base, managedRuntimesDir)
-	return []string{JoinForSSH(SshHostOsWindows, root, managedHarnessesDir), JoinForSSH(SshHostOsWindows, root, managedNodeDir)}
+	return append(paths, JoinForSSH(SshHostOsWindows, root, managedHarnessesDir), JoinForSSH(SshHostOsWindows, root, managedNodeDir))
 }
 
 func managedCacheBase(environment map[string]string) (string, error) {

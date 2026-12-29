@@ -486,7 +486,7 @@ func ensureHarnessRoom(locator *core.TargetsTargetLocator, workerRoot string, la
 	}
 	if isWindows {
 		env := core.LayerEnvironmentForTarget(nil, core.SshHostOsWindows, launch.TargetEnvironment, launch.Environment)
-		paths = append(paths, core.WindowsManagedStoragePaths(env)...)
+		paths = append(paths, core.WindowsHarnessStoragePaths(env)...)
 	} else {
 		paths = append(paths, targets.HarnessCachePath(locator))
 	}

@@ -752,6 +752,9 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 			// read in probe order.
 			type answer struct {
 				output core.CommandOutput
+				// sample is a Windows connection's measurement, which
+				// core.MeasureWindowsSSHStorage makes in two commands.
+				sample *core.HostStorageSample
 				err    error
 			}
 			handles := make([]scopedJoinHandle[answer], len(target.StorageProbes))
@@ -761,8 +764,12 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				}
 				probe := &target.StorageProbes[index]
 				handles[index] = spawnScoped(func() answer {
+					if probe.IsWindowsCommand() {
+						sample, err := core.MeasureWindowsSSHStorage(probe, executor.Execute)
+						return answer{sample: &sample, err: err}
+					}
 					output, err := executor.Execute(probe)
-					return answer{output, err}
+					return answer{output: output, err: err}
 				})
 			}
 			destinations := make([]string, len(target.StorageProbes))
@@ -791,7 +798,8 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				}
 				fail := func(detail, remediation string) {
 					if probe.IsWindowsCommand() {
-						command := destinations[index] + " fsutil volume diskfree %SystemDrive%"
+						// The measurement runs Git for Windows' own tools.
+						command := destinations[index] + " git --version"
 						remediation = l10n.F("Verify `ssh %s` succeeds, then run `%s` again.", command, core.MjCommand("doctor"))
 					}
 					unmeasured(l10n.F("Could not measure free space through %s: %s", destination, detail), remediation)
@@ -801,6 +809,12 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				switch {
 				case err != nil:
 					fail(alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
+				case answer.sample != nil:
+					if len(answer.sample.Filesystems) == 0 {
+						fail(l10n.T("The probe reported no filesystem."), l10n.T("Check that `df -Pk` runs on the host."))
+						break
+					}
+					evaluate(probe.StorageConnection(), answer.sample.Home, answer.sample.Filesystems)
 				case output.Status == 0:
 					// Each connection's paths are read against its own home,
 					// as on the daemon's storage board.

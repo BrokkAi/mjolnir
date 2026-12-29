@@ -14,7 +14,6 @@
 package core
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
@@ -307,7 +306,6 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 		paths.Connection = StorageConnectionOf(locator.SSH)
 		if locator.SSH != nil && locator.SSH.Os.IsWindows() {
 			paths.Others = slices.DeleteFunc(paths.Others, func(p string) bool { return p == TemporaryDirectory })
-			paths.Others = append(paths.Others, "%TEMP%")
 			if projectDirectory != nil {
 				paths.Others = append(paths.Others, *projectDirectory)
 			}
@@ -316,7 +314,7 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 				site.Environment = session.TargetRuntime.Environment
 			}
 			env := config.Profiles[session.LastProfile].EnvironmentAt(site)
-			paths.Others = append(paths.Others, WindowsManagedStoragePaths(env)...)
+			paths.Others = append(paths.Others, WindowsHarnessStoragePaths(env)...)
 		}
 	}
 	// A borrowing session writes to the directories its owner's environment
@@ -449,6 +447,53 @@ func LocalHomePath(relative string) string {
 	return filepath.Join(home, relative)
 }
 
+// GetTempPath tries each name in order in the merged environment. A TEMP
+// override still loses to a nonempty login TMP. Keep the unresolved choices
+// together as a single alias until the probe reads that login. A pipe cannot
+// occur in a Windows path.
+func windowsTemporaryPath(overrides map[string]string) string {
+	var choices []string
+	for _, key := range []string{"TMP", "TEMP", "USERPROFILE", "SYSTEMROOT"} {
+		value, set := LookupEnvironmentForTarget(overrides, key, SshHostOsWindows)
+		if !set {
+			choices = append(choices, "%"+key+"%")
+		} else if value != "" {
+			choices = append(choices, value)
+			break
+		}
+	}
+	return strings.Join(choices, "|")
+}
+
+func windowsStoragePath(path string, login map[string]string) string {
+	for candidate := range strings.SplitSeq(path, "|") {
+		first, rest, _ := strings.Cut(TextForSSH(SshHostOsWindows, candidate), `\`)
+		switch first {
+		case "%LOCALAPPDATA%", "%TMP%", "%TEMP%", "%USERPROFILE%", "%SYSTEMROOT%":
+			base := login[strings.Trim(first, "%")]
+			if base == "" {
+				continue
+			}
+			candidate = JoinForSSH(SshHostOsWindows, base, rest)
+		}
+		return windowsStorageAbsolute(candidate, login["USERPROFILE"])
+	}
+	return ""
+}
+
+func windowsStorageAbsolute(path, home string) string {
+	path = WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
+	if windowsPathIsAbsolute(path) || strings.HasPrefix(path, `\`) || strings.HasPrefix(path, "%") {
+		return path
+	}
+	path, _ = cutHomeForSSH(SshHostOsWindows, path)
+	path = strings.TrimPrefix(path, `.\`)
+	if path == "~" || path == "." {
+		path = ""
+	}
+	return JoinForSSH(SshHostOsWindows, home, path)
+}
+
 // NormalizeTargetPath is a target path as the board compares it: absolute
 // against home, without a trailing slash. `~/x` and `x` are home-relative, as
 // for ssh and scp.
@@ -456,16 +501,8 @@ func NormalizeTargetPath(path string, home *string) string {
 	path = strings.TrimSpace(path)
 	// The SSH login identifies the target's path syntax, even on a POSIX
 	// controller. Keep Windows absolute paths independent of that login.
-	if home != nil && IsWindowsAbsolute(*home) {
-		path = WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
-		if !windowsPathIsAbsolute(path) && !strings.HasPrefix(path, `\`) && !strings.HasPrefix(path, "%") {
-			path, _ = cutHomeForSSH(SshHostOsWindows, path)
-			path = strings.TrimPrefix(path, `.\`)
-			if path == "~" || path == "." {
-				path = ""
-			}
-			path = JoinForSSH(SshHostOsWindows, *home, path)
-		}
+	if home != nil && IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, *home) {
+		path = windowsStorageAbsolute(path, *home)
 		return strings.ToLower(strings.ReplaceAll(strings.TrimRight(path, `\`), `\`, "/"))
 	}
 	var joined string
@@ -751,6 +788,9 @@ type HostStorageSample struct {
 	// Home is the probing user's home, against which relative paths are read.
 	Home        *string           `json:"home"`
 	Filesystems []FilesystemSpace `json:"filesystems"`
+	// UnmeasuredPaths names requested paths missing from a partial sample.
+	// The board must not use readings elsewhere to clear their holds.
+	UnmeasuredPaths []string `json:"-"`
 }
 
 // MarshalJSON writes Filesystems as [] when empty, as serde does.
@@ -915,7 +955,7 @@ func (v *TargetStorageView) FilesystemFor(path string) *FilesystemView {
 	for i := range v.Filesystems {
 		filesystem := &v.Filesystems[i]
 		for _, base := range filesystem.Paths {
-			if v.Home != nil && IsWindowsAbsolute(*v.Home) {
+			if v.Home != nil && IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, *v.Home) {
 				base = NormalizeTargetPath(base, v.Home)
 			}
 			// Rust's max_by_key keeps the last of equal maxima.
@@ -1316,12 +1356,9 @@ for hel_path in "$@"; do
 done
 `
 
-// ParseStorageLines parses the storage probe output into the probing user's
+// ParseStorageLines parses the POSIX storage probe output into the probing user's
 // home and one entry per filesystem, each listing the measured paths on it.
 func ParseStorageLines(output []byte) (home *string, filesystems []FilesystemSpace) {
-	if bytes.HasPrefix(output, []byte("mj-windows-storage")) {
-		return parseWindowsStorage(output)
-	}
 	text := targetsLossyText(output)
 	lines := targetsLines(text)
 	for _, line := range lines {

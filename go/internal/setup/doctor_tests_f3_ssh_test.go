@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -492,7 +493,7 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 	aliceProbed := []string{"build-cache.host:ssh:" + alice, "build-cache.remote:alice-nitro", "git.ssh-bare:alice", "sshd:alice", "sshd:alice-nitro", "sshd:alice-podman", "worker.target:alice"}
 	bobProbed := []string{"build-cache.host:ssh:" + bob, "sshd:bob"}
 	windowsProbed := []string{"git.ssh-bare:alice-windows", "worker.target:alice-windows"}
-	windowsFix := "Verify `ssh alice@example.test fsutil volume diskfree %SystemDrive%` succeeds, then run `" + core.MjCommand("doctor") + "` again."
+	windowsFix := "Verify `ssh alice@example.test git --version` succeeds, then run `" + core.MjCommand("doctor") + "` again."
 	const (
 		posixName   = "alice@example.test (alice, alice-nitro, alice-podman)"
 		windowsName = "alice@example.test (alice-windows)"
@@ -517,7 +518,7 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 			map[string]core.CommandOutput{aliceWindows: failed("Access denied"), bob: roomy}, []string{aliceWindows, bob},
 			CheckStatusWarning,
 			"/: 42.95 GB free. Free space through " + posixName + " was not measured because its SSH access check failed; " +
-				"Could not measure free space through " + windowsName + ": Access denied",
+				"Could not measure free space through " + windowsName + ": Windows storage login query exited with status 1",
 			"Fix the failed SSH access check for this host first. " + windowsFix, aliceProbed},
 		{"a Windows login's failure is its own", []string{aliceWindows},
 			map[string]core.CommandOutput{alice: roomy, bob: roomy}, []string{alice, bob},
@@ -527,13 +528,13 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 			map[string]core.CommandOutput{alice: dropped, aliceWindows: dropped, bob: dropped}, []string{alice, aliceWindows, bob},
 			CheckStatusWarning,
 			"Could not measure free space through " + posixName + ": Connection closed by 192.0.2.7 port 22; " +
-				"Could not measure free space through " + windowsName + ": Connection closed by 192.0.2.7 port 22; " +
+				"Could not measure free space through " + windowsName + ": Windows storage login query exited with status 255; " +
 				"Could not measure free space through bob@example.test: Connection closed by 192.0.2.7 port 22",
 			"Check that the host is reachable and `df` runs on it. " + windowsFix, nil},
 		{"one connection drops after its access check", nil,
 			map[string]core.CommandOutput{alice: roomy, aliceWindows: dropped, bob: roomy}, []string{alice, aliceWindows, bob},
 			CheckStatusWarning,
-			"/: 42.95 GB free. Could not measure free space through " + windowsName + ": Connection closed by 192.0.2.7 port 22",
+			"/: 42.95 GB free. Could not measure free space through " + windowsName + ": Windows storage login query exited with status 255",
 			windowsFix, nil},
 		{"no connection reaches the host", []string{alice, aliceWindows, bob},
 			nil, nil, "", "", "", slices.Concat(aliceProbed, windowsProbed, bobProbed)},
@@ -639,6 +640,55 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 				t.Fatalf("got  %s %q %q\nwant %s %q %q", check.Status, check.Detail, remediation, c.status, c.detail, c.remediation)
 			}
 		})
+	}
+}
+
+// A Windows connection is measured in two commands, a login query and one
+// batch of Git for Windows' tools whose operands travel on stdin, and its
+// failure details carry the exit status, never the host's own output.
+func TestDoctorMeasuresAWindowsConnectionThroughGitTools(t *testing.T) {
+	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe\r\n"
+	units := utf16.Encode([]rune(login))
+	encoded := make([]byte, 0, 2*len(units))
+	for _, unit := range units {
+		encoded = append(encoded, byte(unit), byte(unit>>8))
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	f2ConfigAt(t, "[machines.w]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nos = \"windows\"\n\n[targets.w]\nmachine = \"w\"\nkind = \"bare\"\n", path)
+	var lock sync.Mutex
+	var measured []core.CommandSpec
+	executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "verify SSH connectivity" {
+			return output(""), nil
+		}
+		if command.Purpose != "measure deployment host free space" {
+			return failed(""), nil
+		}
+		lock.Lock()
+		defer lock.Unlock()
+		measured = append(measured, *command)
+		input, ok := command.SensitiveStdin()
+		if !ok {
+			return core.CommandOutput{Status: 0, Stdout: encoded, Stderr: []byte{}}, nil
+		}
+		var rows strings.Builder
+		for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
+			rows.WriteString(operand + "\t2ccca6e200000000\t4096\t124721407\t79885893\t79885893\x00")
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte(rows.String()), Stderr: []byte{}}, nil
+	}}
+	checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
+	index := slices.IndexFunc(checks, func(check DoctorCheck) bool { return check.ID == "storage:ssh:example.test" })
+	if index < 0 || checks[index].Status != CheckStatusReady {
+		t.Fatalf("storage check %+v of %v", checks, f3CheckIDs(checks))
+	}
+	if len(measured) != 2 {
+		t.Fatalf("%d storage commands, want login query and stat batch", len(measured))
+	}
+	for index := range measured {
+		if strings.Contains(strings.Join(measured[index].Args, " "), "mj-storage") {
+			t.Fatalf("POSIX probe ran on a Windows connection: %q", measured[index].Args)
+		}
 	}
 }
 

@@ -15,16 +15,8 @@ func GitForWindowsShell(git, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Dir(resolved)
-	root := filepath.Dir(dir)
-	switch strings.ToLower(filepath.Base(dir)) {
-	case "cmd":
-	case "bin":
-		switch strings.ToLower(filepath.Base(root)) {
-		case "ucrt64", "mingw64", "mingw32", "clangarm64":
-			root = filepath.Dir(root)
-		}
-	default:
+	root, ok := gitForWindowsRoot(resolved)
+	if !ok {
 		return "", fmt.Errorf("unrecognized Git for Windows installation at %s", resolved)
 	}
 	shell := filepath.Join(root, "bin", name)
@@ -36,4 +28,27 @@ func GitForWindowsShell(git, name string) (string, error) {
 		return "", fmt.Errorf("%s is not a regular file", shell)
 	}
 	return shell, nil
+}
+
+// gitForWindowsRoot recognizes both the PATH wrappers and the toolchain
+// binary. The path may be local or reported by a Windows SSH target.
+func gitForWindowsRoot(git string) (string, bool) {
+	dir, _ := ProjectParent(git)
+	root, ok := ProjectParent(dir)
+	if !ok {
+		return "", false
+	}
+	name, _ := ProjectFileName(dir)
+	switch strings.ToLower(name) {
+	case "cmd":
+	case "bin":
+		toolchain, _ := ProjectFileName(root)
+		switch strings.ToLower(toolchain) {
+		case "ucrt64", "mingw64", "mingw32", "clangarm64":
+			return ProjectParent(root)
+		}
+	default:
+		return "", false
+	}
+	return root, true
 }

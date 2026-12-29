@@ -243,6 +243,7 @@ func deploymentCapacity(config *core.Config, state *core.StateState, stored core
 		_, offered := stored.Targets[targetID]
 		return offered
 	}
+	windowsLaunch := windowsLaunchPaths(config, active)
 	live := liveSessionStorage(state, config, active)
 	hosts = append(hosts, live.uncoveredHosts(hosts, byRoute)...)
 	var routes []storageRoute
@@ -261,7 +262,9 @@ func deploymentCapacity(config *core.Config, state *core.StateState, stored core
 	addLiveRoutes(hosts, live, &routes)
 	for _, route := range routes {
 		host := &hosts[route.owner]
-		host.StableIdentity.StorageConnections = append(host.StableIdentity.StorageConnections, core.StorageConnectionOf(&route.ssh))
+		connection := core.StorageConnectionOf(&route.ssh)
+		host.StableIdentity.StorageConnections = append(host.StableIdentity.StorageConnections, connection)
+		route.paths = append(route.paths, windowsLaunch[connection]...)
 		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&route.ssh, sortedDedup(route.paths)))
 	}
 	return hosts
@@ -573,8 +576,7 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 			paths := &connections[position].Paths
 			pushUnique(paths, sshRuntimeStoragePaths(template))
 			if template.HostOS().IsWindows() {
-				settings := core.TargetRuntimeSettingsFromTemplate(template)
-				pushUnique(paths, windowsCacheDrives(config, settings.Environment))
+				pushUnique(paths, core.WindowsHarnessStoragePaths(core.TemplateSite(template).Environment))
 			}
 		}
 	}
@@ -597,21 +599,40 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 	}
 }
 
-// Before launch, measure both the target default and every enabled profile's
-// override. The directory can be private, so keep only the drive in the plan.
-func windowsCacheDrives(config *core.Config, target map[string]string) []string {
-	var drives []string
-	add := func(environment map[string]string) {
-		base, _ := core.LookupEnvironmentForTarget(environment, "LocalAppData", core.SshHostOsWindows)
-		if drive := core.WindowsStorageDrive(base); drive != "" {
-			drives = append(drives, drive+`\`)
+// A profile has no machine binding. When several Windows logins could run
+// it, wait for the launch to select one before sending its private paths.
+// Once a session has a locator, liveSessionStorage uses its recorded route.
+func windowsLaunchPaths(config *core.Config, active []*core.SessionRecord) map[string][]string {
+	byTarget := map[string]string{}
+	paths := map[string][]string{}
+	for id, template := range config.EnabledTargets() {
+		if ssh := template.SSHConnection(); ssh != nil && ssh.Os.IsWindows() {
+			login := core.SshTargetFromSshConnection(ssh)
+			byTarget[id] = core.StorageConnectionOf(&login)
+			paths[byTarget[id]] = nil
 		}
 	}
-	add(target)
-	for _, profile := range config.EnabledProfiles() {
-		add(profile.Environment.Resolved(core.SshHostOsWindows))
+	add := func(id string, profile core.HarnessProfile) {
+		connection := byTarget[id]
+		env := profile.EnvironmentAt(core.TemplateSite(config.Targets[id]))
+		paths[connection] = append(paths[connection], core.WindowsHarnessStoragePaths(env)...)
 	}
-	return drives
+	if len(paths) == 1 {
+		for id := range byTarget {
+			for _, profile := range config.EnabledProfiles() {
+				if _, refused := core.TargetLaunchRefusal(profile.Kind, core.SshHostOsWindows); !refused {
+					add(id, profile)
+				}
+			}
+		}
+	} else if len(paths) > 1 {
+		for _, session := range active {
+			if session.Target == nil && byTarget[session.TargetTemplateID] != "" {
+				add(session.TargetTemplateID, config.Profiles[session.LastProfile])
+			}
+		}
+	}
+	return paths
 }
 
 func indexOfRoute(routes []storageRoute, ssh *core.SshTarget) int {
@@ -649,7 +670,7 @@ func addLiveRoutes(hosts []core.DeploymentCapacityTarget, live liveStorage, rout
 				continue
 			}
 			for _, path := range sessions.unresolved {
-				if core.IsAbsoluteForSSH(route.ssh.Os, path) {
+				if core.IsAbsoluteIncludingUNCForSSH(route.ssh.Os, path) {
 					route.paths = append(route.paths, path)
 				}
 			}
@@ -693,7 +714,7 @@ func sortedDedup(paths []string) []string {
 // and binary caches. Each is measured at its nearest existing ancestor.
 func sshHostStoragePaths(hostOS core.SshHostOs) []string {
 	if hostOS.IsWindows() {
-		return []string{core.WindowsWorkerDataRoot()}
+		return append([]string{core.WindowsWorkerDataRoot(), core.WindowsWorkerStoreRoot()}, core.WindowsHarnessStoragePaths(nil)...)
 	}
 	return []string{
 		core.RemoteCacheDirectory,

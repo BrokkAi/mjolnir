@@ -374,29 +374,49 @@ func TestWindowsSSHStoragePlansOverrideAndWorkspaceDrives(t *testing.T) {
 	profile.Environment.Insert("LoCalAppData", `d:\Cache & 100% private`)
 	config.Profiles = map[string]core.HarnessProfile{"dev": profile}
 	state := core.NewStateState()
-	probe := func(want string) core.CommandSpec {
+	probe := func(want ...string) core.CommandSpec {
 		t.Helper()
 		routes := DeploymentCapacityRoutes(&config, &state, func() ([]string, error) { return nil, nil })
-		if len(routes) != 1 || len(routes[0].StorageProbes) != 1 {
-			t.Fatalf("got routes %+v", routes)
+		for _, route := range routes {
+			if !slices.Contains(route.TargetIDs, "win") || len(route.StorageProbes) != 1 {
+				continue
+			}
+			command := route.StorageProbes[0]
+			if !command.IsWindowsCommand() || strings.Contains(strings.Join(command.Args, " "), "private") {
+				t.Fatalf("unexpected Windows storage command %q", command.Args)
+			}
+			for _, path := range want {
+				if !slices.Contains(command.WindowsStoragePaths(), path) {
+					t.Fatalf("missing %q in %q", path, command.WindowsStoragePaths())
+				}
+			}
+			return command
 		}
-		command := routes[0].StorageProbes[0]
-		line := command.Args[len(command.Args)-1]
-		if !command.IsWindowsCommand() || !strings.Contains(line, "mj-drives="+want+"&") || strings.Contains(line, "private") {
-			t.Fatalf("unexpected Windows storage command %q", line)
-		}
-		return command
+		t.Fatalf("missing Windows storage probe")
+		return core.CommandSpec{}
 	}
-	probe("D:E:")
+	const cache = `d:\Cache & 100% private\mjolnir\harnesses`
+	probe(cache, `d:\Cache & 100% private\mjolnir\node`, template.WorkspacePrefix, core.WindowsWorkerStoreRoot())
+	other := template
+	other.SSH.Host = "other"
+	config.Targets["other"] = other
+	if unbound := probe(); slices.Contains(unbound.WindowsStoragePaths(), cache) {
+		t.Fatal("unselected profile paths sent to several logins")
+	}
 	session := core.SessionRecord{
 		ID: "live", TargetTemplateID: "win", LastProfile: "dev", State: core.SessionStateRunning,
 		Target: core.TargetLocatorSshBare{Host: "win", Workspace: `F:\old\live`},
 	}
 	state.Sessions.Insert(session.ID, session)
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
-	command := probe("D:E:F:")
+	command := probe(cache, template.WorkspacePrefix, `F:\old\live`)
+	for _, route := range DeploymentCapacityRoutes(&config, &state, func() ([]string, error) { return nil, nil }) {
+		if route.Host == "other" && slices.Contains(route.StorageProbes[0].WindowsStoragePaths(), cache) {
+			t.Fatal("live profile shared with another login")
+		}
+	}
 	paths, err := state.SessionStorage(&session, &config)
-	if err != nil || paths.Connection != command.StorageConnection() || !slices.Contains(paths.All(), `d:\Cache & 100% private\mjolnir\harnesses`) {
+	if err != nil || paths.Connection != command.StorageConnection() || !slices.Contains(paths.All(), cache) {
 		t.Fatalf("session storage %+v, %v", paths, err)
 	}
 
@@ -405,10 +425,7 @@ func TestWindowsSSHStoragePlansOverrideAndWorkspaceDrives(t *testing.T) {
 	config.Profiles["dev"] = core.HarnessProfile{Enabled: true}
 	settings := core.TargetRuntimeSettingsFromTemplate(template)
 	settings.Environment["LOCALAPPDATA"] = `G:\private`
-	if drives := windowsCacheDrives(&config, settings.Environment); !slices.Contains(drives, `G:\`) {
-		t.Fatalf("target cache missing from planned drives %q", drives)
-	}
 	session.TargetRuntime = &settings
 	state.Sessions.Insert(session.ID, session)
-	probe("E:F:G:")
+	probe(template.WorkspacePrefix, `F:\old\live`, `G:\private\mjolnir\harnesses`)
 }

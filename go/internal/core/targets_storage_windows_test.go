@@ -5,9 +5,12 @@
 package core
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -41,16 +44,25 @@ func TestWindowsSSHStorageCommandOnWindows(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "Zoë & 花")
 	ssh := windowsHostTarget()
-	command := SSHWindowsStorageCommand(&ssh, []string{dir})
-	out, err := runWindowsLine(command.Args[len(command.Args)-1],
-		"USERPROFILE="+home, "LocalAppData="+dir, "TEMP="+dir)
+	probe := SSHWindowsStorageCommand(&ssh, []string{home})
+	sample, err := MeasureWindowsSSHStorage(&probe, func(command *CommandSpec) (CommandOutput, error) {
+		line := command.Args[len(command.Args)-1]
+		cmd := exec.Command("cmd.exe")
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c "` + line + `"`}
+		cmd.Env = append(os.Environ(), "USERPROFILE="+home, "LocalAppData="+dir, "TEMP="+dir, "TMP="+dir)
+		input, _ := command.SensitiveStdin()
+		out, err := RunWithInput(cmd, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return CommandOutput{Status: out.Status.ExitCode(), Stdout: out.Stdout, Stderr: out.Stderr}, nil
+	})
 	if err != nil {
-		t.Fatalf("probe failed: %v", err)
+		t.Fatal(err)
 	}
-	gotHome, spaces := ParseStorageLines(out)
 	native := MeasureWindowsFilesystems([]string{dir})
-	if gotHome == nil || *gotHome != home || len(spaces) != 1 || len(native) != 1 ||
-		!strings.EqualFold(spaces[0].Mount, native[0].Mount) || spaces[0].TotalBytes != native[0].TotalBytes {
-		t.Fatalf("storage=%+v, native=%+v, output length=%d", spaces, native, len(out))
+	if sample.Home == nil || *sample.Home != home || len(sample.Filesystems) != 1 || len(native) != 1 ||
+		sample.Filesystems[0].TotalBytes != native[0].TotalBytes || !slices.Contains(sample.Filesystems[0].Paths, home) {
+		t.Fatalf("storage=%+v, native=%+v", sample, native)
 	}
 }

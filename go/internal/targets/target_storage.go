@@ -59,6 +59,10 @@ type connectionEntry struct {
 	// sampledAt is when the connection was last measured (epoch seconds); nil
 	// before the first sample, as for an entry that holds only a failure.
 	sampledAt *uint64
+	// missed records the last actual reading for still-requested mounts
+	// absent from the latest sample. Keep their rows for late failures only.
+	missed          map[string]uint64
+	unmeasuredPaths []string
 	// noSpace is failures attributed to one filesystem, by mount point.
 	noSpace map[string]noSpaceFailure
 	// unattributed is a failure that named no path this board could place.
@@ -66,6 +70,15 @@ type connectionEntry struct {
 }
 
 func (e *connectionEntry) view(host, connection string) core.TargetStorageView {
+	view := e.routingView(host, connection)
+	view.Filesystems = slices.DeleteFunc(view.Filesystems, func(fs core.FilesystemView) bool {
+		_, missed := e.missed[fs.Mount]
+		return missed && fs.NoSpaceDetail == nil
+	})
+	return view
+}
+
+func (e *connectionEntry) routingView(host, connection string) core.TargetStorageView {
 	var unattributed *string
 	if e.unattributed != nil {
 		detail := e.unattributed.detail
@@ -89,20 +102,59 @@ func (e *connectionEntry) view(host, connection string) core.TargetStorageView {
 	return view
 }
 
-// measuredSince reports whether the connection was measured noSpaceHoldSeconds
-// after at, so its reading says what its disk holds since a write failed.
-func (e *connectionEntry) measuredSince(at uint64) bool {
-	return e.sampledAt != nil && *e.sampledAt >= core.SaturatingAddUint64(at, noSpaceHoldSeconds)
+func (e *connectionEntry) measuredSince(mount string, at uint64) bool {
+	if e.sampledAt == nil {
+		return false
+	}
+	measured, missed := e.missed[mount]
+	if !missed {
+		measured = *e.sampledAt
+	}
+	return measured >= core.SaturatingAddUint64(at, noSpaceHoldSeconds)
 }
 
-// clearMeasuredHolds drops the failures the latest measurement is later than.
-func (e *connectionEntry) clearMeasuredHolds() {
+func (e *connectionEntry) record(sample *core.HostStorageSample, sampledAt uint64) {
+	if e.sampledAt != nil && sampledAt < *e.sampledAt {
+		return
+	}
+	if sample.Home != nil {
+		home := *sample.Home
+		e.home = &home
+	}
+	e.unmeasuredPaths = slices.Clone(sample.UnmeasuredPaths)
+	rows := storageCloneFilesystems(sample.Filesystems)
+	var missed map[string]uint64
+	if len(sample.UnmeasuredPaths) != 0 && e.sampledAt != nil {
+		missed = make(map[string]uint64)
+		previous := e.routingView(sample.Host, sample.Connection)
+		var retained []core.FilesystemSpace
+		for _, path := range sample.UnmeasuredPaths {
+			fs := previous.FilesystemFor(path)
+			if fs == nil || slices.ContainsFunc(sample.Filesystems, func(row core.FilesystemSpace) bool { return row.Mount == fs.Mount }) {
+				continue
+			}
+			if _, kept := missed[fs.Mount]; kept {
+				continue
+			}
+			last, alreadyMissed := e.missed[fs.Mount]
+			if !alreadyMissed {
+				last = *e.sampledAt
+			}
+			missed[fs.Mount] = last
+			retained = append(retained, fs.FilesystemSpace)
+		}
+		// FilesystemFor breaks ties in favor of the last matching alias.
+		if len(retained) != 0 {
+			rows = append(retained, rows...)
+		}
+	}
+	e.filesystems, e.missed, e.sampledAt = rows, missed, &sampledAt
 	for mount, failure := range e.noSpace {
-		if e.measuredSince(failure.at) {
+		if e.measuredSince(mount, failure.at) {
 			delete(e.noSpace, mount)
 		}
 	}
-	if e.unattributed != nil && e.measuredSince(e.unattributed.at) {
+	if e.unattributed != nil && e.measuredSince("", e.unattributed.at) {
 		e.unattributed = nil
 	}
 }
@@ -241,12 +293,11 @@ func AttachRefresh(refresh *FullHostReports) (detach func()) {
 	}
 }
 
-// RecordSamples installs what probes measured. Each sample replaces the
-// reading of exactly its (host, connection) and supersedes the full-disk
-// failures it was taken after; nothing else on the board changes. Which
-// entries the board keeps is the published probe plan's to say
-// (PublishStoragePlan): a sample of a key the plan does not measure, such as
-// a late answer for a retired probe, is not recorded.
+// RecordSamples replaces each connection's reading. A partial sample keeps
+// prior routes and holds for explicitly missed mounts. Only a fresh reading
+// can supersede a failure on a still-requested mount after the hold interval.
+// PublishStoragePlan determines which connections can accept samples, so a
+// late answer for a retired probe is ignored.
 func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
 	b := currentBoard()
 	changed := false
@@ -265,25 +316,9 @@ func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
 		}
 		for index := range samples {
 			sample := &samples[index]
-			entries := b.hosts[sample.Host]
-			if entries == nil {
-				entries = map[string]*connectionEntry{}
-				b.hosts[sample.Host] = entries
-			}
-			entry, ok := entries[sample.Connection]
-			if !ok {
-				entry = &connectionEntry{noSpace: map[string]noSpaceFailure{}}
-				entries[sample.Connection] = entry
-			}
-			// A sample that names no home keeps the one the connection reported.
-			if sample.Home != nil {
-				home := *sample.Home
-				entry.home = &home
-			}
-			entry.filesystems = storageCloneFilesystems(sample.Filesystems)
-			measured := sampledAt
-			entry.sampledAt = &measured
-			entry.clearMeasuredHolds()
+			entry, attach := b.entryFor(sample.Host, sample.Connection)
+			attach()
+			entry.record(sample, sampledAt)
 		}
 		for host, views := range before {
 			if !reflect.DeepEqual(views, b.hostViewsLocked(host)) {
@@ -453,26 +488,34 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 			return true, false, false
 		}
 		entry, attach := b.entryFor(host, connection)
-		if entry.measuredSince(at) {
-			// A sample of the connection taken after the failure already says
-			// what its disk holds.
-			return false, true, false
-		}
+		view := entry.routingView(host, connection)
 		before := b.hostViewsLocked(host)
-		view := entry.view(host, connection)
-		mounts := map[string]struct{}{}
+		failure := noSpaceFailure{at: at, detail: detail}
+		// A missed path with no previous row cannot be placed yet. A
+		// reading elsewhere on the connection cannot supersede its report.
+		unknown := core.TargetStorageView{Home: entry.home, Filesystems: []core.FilesystemView{
+			{FilesystemSpace: core.FilesystemSpace{Paths: entry.unmeasuredPaths}},
+		}}
+		placed, recorded, missed := false, false, false
 		for _, path := range paths {
-			if filesystem := view.FilesystemFor(path); filesystem != nil {
-				mounts[filesystem.Mount] = struct{}{}
+			if fs := view.FilesystemFor(path); fs != nil {
+				placed = true
+				if !entry.measuredSince(fs.Mount, at) && entry.noSpace[fs.Mount].at <= at {
+					entry.noSpace[fs.Mount] = failure
+					recorded = true
+				}
+			} else if unknown.FilesystemFor(path) != nil {
+				missed = true
 			}
 		}
+		if !placed && (missed || !entry.measuredSince("", at)) && (entry.unattributed == nil || entry.unattributed.at <= at) {
+			entry.unattributed = &failure
+			recorded = true
+		}
+		if !recorded {
+			return false, true, false
+		}
 		attach()
-		if len(mounts) == 0 {
-			entry.unattributed = &noSpaceFailure{at: at, detail: detail}
-		}
-		for mount := range mounts {
-			entry.noSpace[mount] = noSpaceFailure{at: at, detail: detail}
-		}
 		changed := !reflect.DeepEqual(before, b.hostViewsLocked(host))
 		b.invalidatePublicationLocked()
 		return false, false, changed
@@ -482,7 +525,7 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 		return
 	}
 	if superseded {
-		slog.Debug("a later measurement supersedes this full-disk failure", "host", host, "connection", connection, "detail", detail)
+		slog.Debug("a later reading or failure supersedes this full-disk failure", "host", host, "connection", connection, "detail", detail)
 		return
 	}
 	slog.Warn("a write failed because the target's disk is full", "host", host, "connection", connection, "paths", paths, "detail", detail)

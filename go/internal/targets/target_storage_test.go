@@ -724,3 +724,87 @@ func TestAPodmanHostDirectoryWorkspaceIsJudgedByThatDirectorysFilesystem(t *test
 		})
 	}
 }
+
+func TestPartialStorageCoverage(t *testing.T) {
+	const host = "partial"
+	const c = `C:\worker`
+	const d = `D:\projects`
+	const alias = `D:\other`
+	const shared = `C:\logical`
+	home := `C:\user`
+	full := core.HostStorageSample{Host: host, Home: &home, Filesystems: []core.FilesystemSpace{
+		{Mount: "C:", Paths: []string{c}, AvailableBytes: 40 << 30},
+		{Mount: "D:", Paths: []string{d, alias, shared}, AvailableBytes: 40 << 30},
+	}}
+	partial := full
+	partial.Filesystems = slices.Clone(full.Filesystems[:1])
+	partial.Filesystems[0].Paths = []string{c, shared}
+	partial.UnmeasuredPaths = []string{d}
+	record := func(sample core.HostStorageSample, at uint64) { RecordSamples([]core.HostStorageSample{sample}, at) }
+	check := func(t *testing.T, cFull, dFull bool) {
+		t.Helper()
+		view, _ := View(host, "")
+		for path, want := range map[string]bool{c: cFull, d: dFull, alias: dFull} {
+			if _, got := view.ProblemFor([]string{path}); got != want {
+				t.Fatalf("%s full = %v, want %v: %+v", path, got, want, view)
+			}
+		}
+	}
+	t.Run("missed mount retains only its own failure", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		record(full, 100)
+		ObserveNoSpaceOn(host, "", []string{c, d}, "full", 110)
+		record(partial, 124)
+		check(t, true, true)
+		record(partial, 125)
+		check(t, false, true)
+		view, _ := View(host, "")
+		if fs := view.FilesystemFor(shared); fs == nil || fs.Mount != "C:" {
+			t.Fatalf("retained D: route shadowed the fresh C: alias: %+v", fs)
+		}
+		record(full, 124)
+		check(t, false, true)
+		ObserveNoSpaceAt(host, "", new(d), "again", 130)
+		ObserveNoSpaceAt(host, "", new(d), "older", 110)
+		record(full, 144)
+		check(t, false, true)
+		record(full, 145)
+		check(t, false, false)
+	})
+	t.Run("late failure and retired route", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		record(full, 100)
+		record(partial, 130)
+		record(partial, 140)
+		view, _ := View(host, "")
+		if view.FilesystemFor(d) != nil {
+			t.Fatal("stale measurement published")
+		}
+		ObserveNoSpaceOn(host, "", []string{c, d}, "old", 85)
+		check(t, false, false)
+		ObserveNoSpaceOn(host, "", []string{c, d}, "late", 110)
+		check(t, false, true)
+		removed := partial
+		removed.UnmeasuredPaths = []string{`E:\missing`}
+		record(removed, 150)
+		record(partial, 149)
+		record(partial, 160)
+		check(t, false, false)
+	})
+	t.Run("cold connection with optional path", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		ObserveNoSpaceAt(host, "", nil, "unknown", 100)
+		record(partial, 114)
+		check(t, true, true)
+		record(partial, 115)
+		check(t, false, false)
+		view, _ := View(host, "")
+		if view.FilesystemFor(d) != nil {
+			t.Fatal("optional path gained a measurement")
+		}
+		ObserveNoSpaceAt(host, "", new(d), "late unplaced failure", 100)
+		check(t, true, true)
+		record(partial, 116)
+		check(t, false, false)
+	})
+}

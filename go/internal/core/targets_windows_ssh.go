@@ -24,8 +24,10 @@ package core
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -419,36 +421,102 @@ func SSHWindowsDirectProbeCommand(ssh *SshTarget, args []string, purpose string)
 	return probeState(ssh, windowsDirect(line, err), purpose, sshProbeLineCommand)
 }
 
-// WindowsStorageDrive returns the drive letter and colon of an absolute
-// target path. No user-supplied directory text reaches cmd.exe.
-func WindowsStorageDrive(path string) string {
-	path = WindowsPathWithoutVerbatimPrefix(path)
-	if !IsWindowsAbsolute(path) {
-		return ""
-	}
-	return strings.ToUpper(path[:2])
+// SSHWindowsStorageCommand discovers the login environment before a worker
+// exists. set prints values without interpreting shell metacharacters. Let
+// cmd /u emit the where results too, so stdout has a single encoding.
+func SSHWindowsStorageCommand(ssh *SshTarget, paths []string) CommandSpec {
+	const line = `cmd /d /u /c "set USERPROFILE&set LOCALAPPDATA&set TMP&set TEMP&set SYSTEMROOT&for /f "delims=" %G in ('where git.exe') do @echo GIT=%G"`
+	probe := windowsSSHCommand(SshTrafficClassControl, ssh, windowsDirect(line, nil))
+	probe.windowsStoragePaths = slices.Clone(paths)
+	probe.SensitiveOutput = true
+	return probe
 }
 
-// SSHWindowsStorageCommand also works before the first worker is staged.
-// cmd /u preserves the login's Unicode paths. The outer cmd and fsutil
-// emit ordinary text, separated from the environment by the first marker.
-// A failed volume aborts the sample so another drive cannot lift its hold.
-func SSHWindowsStorageCommand(ssh *SshTarget, paths []string) CommandSpec {
-	drives := map[string]bool{}
-	for _, path := range paths {
-		if drive := WindowsStorageDrive(path); drive != "" {
-			drives[drive] = true
+// WindowsStoragePaths returns the planned operands kept out of the SSH line.
+func (c *CommandSpec) WindowsStoragePaths() []string { return slices.Clone(c.windowsStoragePaths) }
+
+func windowsStorageLogin(data []byte) (map[string]string, error) {
+	invalid := errors.New("invalid Windows storage login response")
+	units := make([]uint16, len(data)/2)
+	if n, err := binary.Decode(data, binary.LittleEndian, units); err != nil || n != len(data) {
+		return nil, invalid
+	}
+	runes := utf16.Decode(units)
+	env, ok := strings.CutSuffix(string(runes), "\r\n")
+	if !ok || !slices.Equal(utf16.Encode(runes), units) {
+		return nil, invalid
+	}
+	login := make(map[string]string)
+	for line := range strings.SplitSeq(env, "\r\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || key == "" || strings.ContainsAny(line, "\x00\r\n") {
+			return nil, invalid
+		}
+		key = strings.ToUpper(key)
+		switch key {
+		case "USERPROFILE", "LOCALAPPDATA", "TMP", "TEMP", "SYSTEMROOT":
+			if _, duplicate := login[key]; duplicate {
+				return nil, invalid
+			}
+		case "GIT":
+			// where lists matches in search order.
+			if login[key] != "" {
+				continue
+			}
+		default:
+			// set also reports longer variable names sharing the prefix.
+			continue
+		}
+		login[key] = value
+	}
+	for _, key := range []string{"USERPROFILE", "SYSTEMROOT"} {
+		if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, login[key]) {
+			return nil, fmt.Errorf("missing or invalid Windows %s", key)
 		}
 	}
-	volumes := []string{`"%USERPROFILE%"`, `"%LOCALAPPDATA%"`, `"%TEMP%"`}
-	extra := sortedKeys(drives)
-	for _, drive := range extra {
-		volumes = append(volumes, drive+`\`)
+	return login, nil
+}
+
+// MeasureWindowsSSHStorage follows discovery with one NUL-delimited batch.
+// Executor errors can contain private names from either command's output.
+func MeasureWindowsSSHStorage(probe *CommandSpec, run func(*CommandSpec) (CommandOutput, error)) (HostStorageSample, error) {
+	var empty HostStorageSample
+	if probe.SSHSession == nil {
+		return empty, errors.New("Windows storage requires an SSH target")
 	}
-	// Delayed expansion prints just these values without interpreting
-	// metacharacters or exposing other variables sharing their prefixes.
-	line := `echo mj-windows-storage&cmd /d /u /v:on /c "echo USERPROFILE=!USERPROFILE!&echo LOCALAPPDATA=!LOCALAPPDATA!&echo TEMP=!TEMP!" && ` +
-		`echo mj-drives=` + strings.Join(extra, "") + `&for %I in (` + strings.Join(volumes, " ") +
-		`) do @(echo mj-volume=%~dI&"%SystemRoot%\System32\fsutil.exe" volume diskfree %~dI || exit /b 1)&echo mj-end`
-	return windowsSSHCommand(SshTrafficClassControl, ssh, windowsDirect(line, nil))
+	ssh := &probe.SSHSession.Target
+	out, err := run(probe)
+	if err != nil {
+		return empty, errors.New("Windows storage login query failed over SSH")
+	}
+	if out.Status != 0 {
+		return empty, fmt.Errorf("Windows storage login query exited with status %d", out.Status)
+	}
+	login, err := windowsStorageLogin(out.Stdout)
+	if err != nil {
+		return empty, err
+	}
+	git := login["GIT"]
+	name, _ := ProjectFileName(git)
+	root, ok := gitForWindowsRoot(git)
+	if !ok || !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, git) || !strings.EqualFold(name, "git.exe") {
+		return empty, errors.New("could not locate a Git for Windows installation on PATH")
+	}
+	input, parse, err := windowsStorageBatch(probe.windowsStoragePaths, login)
+	if err != nil {
+		return empty, err
+	}
+	command := SSHWindowsDirectCommand(SshTrafficClassControl, ssh, []string{
+		JoinForSSH(SshHostOsWindows, root, `usr\bin\xargs.exe`), "-0",
+		JoinForSSH(SshHostOsWindows, root, `usr\bin\stat.exe`), "-f", `--printf=%n\t%i\t%S\t%b\t%f\t%a\0`, "--",
+	}).WithSensitiveStdin(input).WithPurpose(probe.Purpose)
+	command.SensitiveOutput = true
+	if !command.IsWindowsCommand() {
+		return empty, errors.New("invalid Windows storage tool command line")
+	}
+	out, err = run(&command)
+	if err != nil {
+		return empty, errors.New("Windows storage stat failed over SSH")
+	}
+	return parse(out)
 }

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -2296,6 +2297,47 @@ func twoLoginRunner(fails map[string]bool) capacityResourceRunner {
 			return core.CommandOutput{}, fmt.Errorf("wait for %s: deadline has elapsed", command.Purpose)
 		}
 		return core.CommandOutput{Stdout: []byte(twoLoginOutput[destination])}, nil
+	}
+}
+
+// A Windows host is measured in two commands through the runner, a login query
+// and one stat batch whose operands travel on stdin. A changed planned path is
+// a different probe for the outage and wait bookkeeping, though its command
+// line is the same.
+func TestWindowsHostStorageIsMeasuredInTwoCommandsAndPlannedPathsIdentifyTheProbe(t *testing.T) {
+	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe\r\n"
+	encoded := []byte{}
+	for _, unit := range utf16.Encode([]rune(login)) {
+		encoded = append(encoded, byte(unit), byte(unit>>8))
+	}
+	ssh := core.SshTarget{Destination: "dev@" + sshStorageHost, SSHArgs: []string{}, Os: core.SshHostOsWindows}
+	target := sshStorageTarget(false)
+	target.StorageProbes = []core.CommandSpec{targets.SSHHostStorageCommand(&ssh, []string{`C:\Users\dev\work`})}
+	moved := targets.SSHHostStorageCommand(&ssh, []string{`D:\work`})
+	if sameCommand(&target.StorageProbes[0], &moved) || !sameCommand(&target.StorageProbes[0], &target.StorageProbes[0]) {
+		t.Fatal("planned paths must tell Windows storage probes apart")
+	}
+	batches := 0
+	run := func(_ context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+		input, sensitive := command.SensitiveStdin()
+		if !sensitive {
+			return core.CommandOutput{Stdout: encoded}, nil
+		}
+		var rows strings.Builder
+		for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
+			rows.WriteString(operand + "\t2ccca6e200000000\t4096\t124721407\t79885893\t79885893\x00")
+		}
+		batches++
+		return core.CommandOutput{Stdout: []byte(rows.String())}, nil
+	}
+	answers := collectHostStorage(context.Background(), &target, run)
+	if len(answers) != 1 || !answers[0].answered || answers[0].err != nil || batches != 1 {
+		t.Fatalf("answers %+v, stat batches %d", answers, batches)
+	}
+	sample := answers[0].samples[0]
+	if sample.Host != probeStorageHost(&target.StorageProbes[0]) || sample.Connection != target.StorageProbes[0].StorageConnection() ||
+		sample.Home == nil || *sample.Home != `C:\Users\dev` || len(sample.Filesystems) == 0 {
+		t.Fatalf("sample %+v", sample)
 	}
 }
 
