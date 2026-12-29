@@ -2786,6 +2786,9 @@ func RecordClosingRollback(accepted *core.SessionRecord, reason string) (string,
 		if stored == nil {
 			stored = &closingConsentRecord{}
 		}
+		if stored.CancelRequested && stored.RollbackReason != "" {
+			return rollbackResult{stored.RollbackReason, true}, nil
+		}
 		stored.CancelRequested = true
 		if stored.RollbackReason == "" {
 			stored.RollbackReason = reason

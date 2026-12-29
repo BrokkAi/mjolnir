@@ -1419,11 +1419,12 @@ func RecordMoveRollback(expected *core.SessionRecord, operationID, reason string
 		default:
 			return rollbackResult{}, nil
 		}
-		if op.Error == nil || *op.Error == "" {
-			op.Error = &reason
-			if err := saveMoveOperationWith(tx, op); err != nil {
-				return rollbackResult{}, err
-			}
+		if op.Error != nil && *op.Error != "" {
+			return rollbackResult{*op.Error, true}, nil
+		}
+		op.Error = &reason
+		if err := saveMoveOperationWith(tx, op); err != nil {
+			return rollbackResult{}, err
 		}
 		return rollbackResult{*op.Error, true}, tx.Commit()
 	})

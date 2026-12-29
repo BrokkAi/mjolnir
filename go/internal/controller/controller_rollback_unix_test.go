@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestRecoverMoveCutFailure(t *testing.T) {
@@ -433,4 +434,99 @@ func TestRecoverMovePinnedMissingCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLiveStopRollback(t *testing.T) {
+	const child = "MJ_TEST_LIVE_STOP_ROLLBACK"
+	mode := os.Getenv(child)
+	if mode == "" {
+		name := targets.TestName(lifecycleTestsModule, t.Name())
+		for _, mode := range []string{"suspend-idle", "move-idle", "suspend-interrupt", "move-interrupt"} {
+			t.Run(mode, func(t *testing.T) {
+				hook := filepath.Join(t.TempDir(), "hook")
+				requireNoError(t, os.WriteFile(hook+".release", nil, 0o600))
+				runIsolatedChild(t, targets.NewIsolatedTest(name).
+					Env(child, mode).
+					Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
+					Env("MJ_INSTANCE", "live-stop-rollback").
+					Env("MJ_TEST_CUT_QUIESCE_HOOK", hook).
+					Env("MJ_TEST_CUT_QUIESCE_MODE", "invalid").
+					IsolatedStore(t.TempDir()))
+			})
+		}
+		return
+	}
+	c, ch, _ := liveStopFixture(t)
+	ctx := t.Context()
+	const id = core.LatchRelaySession
+	root := c.State.Sessions.Index(id).Target.(core.TargetLocatorLocalBare).WorkerRoot
+	a := store.SessionAdmission(id)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	_, err = db.Exec("CREATE TRIGGER refuse_restore BEFORE UPDATE ON sessions WHEN OLD.state='closing' AND NEW.state='running' BEGIN SELECT RAISE(ABORT,'restore refused'); END")
+	requireNoError(t, err)
+	moving := strings.HasPrefix(mode, "move")
+	idle := strings.HasSuffix(mode, "idle")
+	exec := NewRecordingProcessExecutor(WorkerCheckpoint{})
+	consent := &core.SuspendConsent{Interrupt: !idle}
+	if moving {
+		op := SourceRecoveryOperation(c.State.Sessions.Index(id))
+		op.AcknowledgeInterruption = !idle
+		requireNoError(t, store.SaveMoveOperation(&op))
+		err = c.ExecuteMove(ctx, &a, &op, nil, exec, &ch.Control, MoveSourceRelay{}, LifecycleWorker{})
+	} else {
+		var held *SuspendRelayReservation
+		if idle {
+			r, e := ReserveSuspendIdle(ctx, &a, &ch.Control, id, false)
+			requireNoError(t, e)
+			held = &r
+		}
+		_, err = c.SuspendSessionManagedControlledReserved(ctx, &a, id, exec, &ch.Control, consent, nil, SuspendSettlementSuspend, CheckpointRetryAfterRepair, held)
+	}
+	requireErrorContains(t, err, "restore refused")
+	if CheckpointWasDeferred(err) != idle {
+		t.Fatal(err)
+	}
+	*c.State.Sessions.IndexMut(id) = *lifecycleCRequireDurableState(t, id, core.SessionStateClosing, "")
+	lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendRestart), "restart file")
+	lifecycleCRequireAbsent(t, filepath.Join(root, "restarted"), "relaunch")
+	requested := filepath.Join(root, "quiesced")
+	want := "injected quiescence refusal"
+	if idle {
+		requested = os.Getenv("MJ_TEST_CUT_QUIESCE_HOOK") + ".requested"
+		deferred := CheckpointDeferredHarnessBusy()
+		want = deferred.Error()
+	}
+	requireNoError(t, os.Remove(requested))
+	op, e := store.LoadMoveOperation(id)
+	requireNoError(t, e)
+	if moving {
+		if op == nil || op.Error == nil || *op.Error != want {
+			t.Fatalf("lost Move veto %q for %v", want, err)
+		}
+	} else {
+		cancel, reason, e := store.LoadClosingRollback(id)
+		requireNoError(t, e)
+		if !cancel || reason != want {
+			t.Fatalf("got veto %q, want %q for %v", reason, want, err)
+		}
+	}
+	_, e = db.Exec("DROP TRIGGER refuse_restore")
+	requireNoError(t, e)
+	if moving {
+		_, e = c.RecoverMoveManagedControlled(ctx, &a, *op, exec, &ch.Control, LifecycleWorker{})
+		requireNoError(t, e)
+		op, e = store.LoadMoveOperation(id)
+		requireNoError(t, e)
+		if op.IsActive() || op.Error == nil || !strings.Contains(*op.Error, want) {
+			t.Fatalf("Move resumed: %+v", op)
+		}
+	} else {
+		_, e = c.RecoverInterruptedCloseManaged(ctx, &a, id, exec, &ch.Control, consent, func(context.Context) error { return nil }, SuspendSettlementSuspend)
+		requireErrorContains(t, e, want)
+	}
+	lifecycleCRequireAbsent(t, requested, "second stop")
+	lifecycleCRequireAbsent(t, filepath.Join(root, "restarted"), "relaunch")
+	lifecycleCRequireDurableState(t, id, core.SessionStateRunning, "")
 }

@@ -300,21 +300,22 @@ func suspendReservationOn(relay controllerRelayLease) *SuspendRelayReservation {
 
 // An idle Suspend's barrier belongs to the old worker. Retire it before
 // staging an upgrade so the actor can use the connection during downloads.
-func releaseForSuspendUpgrade(ctx context.Context, relay controllerRelayLease) error {
+// On failure the caller still owns the lease through stop classification.
+func releaseForSuspendUpgrade(ctx context.Context, held *controllerRelayLease) error {
+	relay := *held
 	if relay == nil {
 		return nil
 	}
 	if reservation := suspendReservationOn(relay); reservation != nil {
 		_, closed, err := closeCheckpointBarrier(ctx, controllerRelayLeaseConnectionMut(&relay), &reservation.barrierCommandID)
 		if err != nil || !closed {
-			reservation.Close()
 			if err == nil {
 				err = errors.New("worker did not release the suspend barrier before upgrade")
 			}
 			return err
 		}
 	}
-	controllerRelayLeaseRelease(relay)
+	controllerRelayLeaseRelease(takeHeldRelay(held))
 	return nil
 }
 
@@ -363,6 +364,13 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		return attempt.liveWorkerMode(executor)
 	}
 
+	restart := func(reason error) error {
+		if err := originDelta.recordCaptureRollback(executor, reason); err != nil {
+			return err
+		}
+		dropHeldRelay(heldRelay)
+		return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, originDelta, previous, reason)
+	}
 	if attempt := originDelta; attempt != nil {
 		if attempt.move == nil && previous.State == core.SessionStateClosing {
 			if err := attempt.loadClosingCancellation(); err != nil {
@@ -389,8 +397,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 			if !owningSuspend && attempt.restart != nil {
 				reason := *attempt.restart
-				dropHeldRelay(heldRelay)
-				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errors.New(reason))
+				return false, false, restart(errors.New(reason))
 			}
 		}
 		// A cancelled Suspend still has to settle its accepted stop.
@@ -432,8 +439,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return nil
 			}
 			if checkedStop || attempt.alreadyQuiescent() {
-				dropHeldRelay(heldRelay)
-				return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, children)
+				return restart(children)
+			}
+			if err := attempt.recordCaptureRollback(executor, children); err != nil {
+				return err
 			}
 			record := c.State.Sessions.GetMut(sessionID)
 			applyCloseCheckpointFailure(record, previous, children, now(), capture.harnessFailure)
@@ -492,7 +501,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						needsUpgrade = controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol
 					}
 					if needsUpgrade {
-						if err := releaseForSuspendUpgrade(ctx, takeHeldRelay(heldRelay)); err != nil {
+						if err := releaseForSuspendUpgrade(ctx, heldRelay); err != nil {
 							return err
 						}
 						upgrade := func() error {
@@ -515,7 +524,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								}
 								capable, err := attempt.workerCapable(executor)
 								if err != nil {
-									dropSubagentCloseRelay(relay)
+									*heldRelay = relay
 									return err
 								}
 								needsUpgrade = !capable
@@ -646,6 +655,12 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					func() (core.WorkerRunMode, bool, error) { return liveWorkerMode(attempt) },
 				)
 				if classifyErr != nil {
+					// A failed probe cannot undo a definite idle refusal.
+					if CheckpointWasDeferred(stopped) {
+						if err := attempt.recordCaptureRollback(executor, stopped); err != nil {
+							return err
+						}
+					}
 					return classifyErr
 				}
 				switch decision {
@@ -654,6 +669,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				case core.PostStopErrorDecisionAlreadyStopped:
 					return nil
 				case core.PostStopErrorDecisionClearAndRollbackDeferred, core.PostStopErrorDecisionClearAndFailCheckpoint:
+					if err := attempt.recordCaptureRollback(executor, classified); err != nil {
+						return err
+					}
 					var cleared error
 					if userCancelled() {
 						cleared = attempt.clearAfterRestart(cleanup)
@@ -664,10 +682,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(cleared))
 					}
 					if decision == core.PostStopErrorDecisionClearAndRollbackDeferred {
-						if managed, ok := (*heldRelay).(controllerRelayLeaseManaged); ok && managed.lease == nil {
-							takeHeldRelay(heldRelay)
-						}
-						return c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, nil, previous, heldRelay, classified)
+						// Close only our lease. A returned lease belongs to the actor.
+						dropHeldRelay(heldRelay)
+						return c.restoreLiveHarness(sessionID, previous, classified)
 					}
 					record := c.State.Sessions.GetMut(sessionID)
 					applyCloseCheckpointFailure(record, previous, classified, now(), capture.harnessFailure)
@@ -711,8 +728,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			rollback = core.RefusalPrecondition(*receipt.Error)
 		}
 		if rollback != nil {
-			dropHeldRelay(heldRelay)
-			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, rollback)
+			return false, false, restart(rollback)
 		}
 
 		observeOriginal := false
@@ -797,22 +813,26 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		}
 		if attempt.restart != nil {
 			reason := *attempt.restart
-			dropHeldRelay(heldRelay)
-			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errors.New(reason))
+			return false, false, restart(errors.New(reason))
 		}
 	}
 
 	return false, false, nil
 }
 
-func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, capture *suspendCapture, attempt *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, errorArg error) error {
+func (attempt *originDeltaSuspend) recordCaptureRollback(executor core.CommandExecutor, reason error) error {
 	if executor.ShutdownInterrupted() || !executor.HoldsUpgradeAdmission() {
-		return errorArg
+		return reason
 	}
-	if attempt != nil {
-		if err := attempt.recordRollback(errorArg); err != nil {
-			return fmt.Errorf("record capture rollback: %w: %w", err, errorArg)
-		}
+	if err := attempt.recordRollback(reason); err != nil {
+		return fmt.Errorf("record capture rollback: %w: %w", err, reason)
+	}
+	return nil
+}
+
+func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, capture *suspendCapture, attempt *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, errorArg error) error {
+	if err := attempt.recordCaptureRollback(executor, errorArg); err != nil {
+		return err
 	}
 	if relay := takeHeldRelay(heldRelay); relay != nil {
 		if cancel := controllerRelayLeaseCancelAbandonedBarrier(ctx, &relay, admission); cancel != nil {
@@ -820,21 +840,16 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 		}
 		dropSubagentCloseRelay(relay)
 	}
-	if attempt != nil {
-		return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errorArg)
-	}
-	// A nil attempt restores the original, still-running worker. There
-	// is no harness launch or pending restart in this branch.
+	return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errorArg)
+}
+
+func (c *Controller) restoreLiveHarness(sessionID string, previous *core.SessionRecord, errorArg error) error {
 	current := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.GetMut(sessionID)
 	if WorkerRestartLeftNoWorkerMarks(errorArg) {
 		applyCloseCheckpointFailure(record, previous, errorArg, now(), nil)
 	} else {
 		record.State = stateAfterUnsealedClose(previous)
-		if !CheckpointWasDeferred(errorArg) {
-			text := alternateErrorText(errorArg)
-			record.LastError = &text
-		}
 		record.UpdatedAt = now()
 	}
 	if rollback := persistSessionRecordTransitionOrRestore(
@@ -1037,7 +1052,6 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	// A standalone capture relay was not registered with the actor and
 	// therefore cannot serve its final sync.
 	if _, standalone := (*heldRelay).(controllerRelayLeaseStandalone); standalone {
-		dropHeldRelay(heldRelay)
 		err := errors.New("final suspend worker could not be registered with its session actor")
 		return nil, withLifecycleFailureReason(
 			c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err),
@@ -1069,15 +1083,14 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 				sessiontypes.LifecycleFailureReasonCheckpoint,
 			)
 		}
-		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
-			controllerRelayLeaseRelease(relay)
+		*heldRelay = relay
+		if controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, retry)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
 			)
 		}
-		*heldRelay = relay
 	}
 	if missing != nil {
 		// The notice is stored for every client, so it names no path; this
@@ -2378,6 +2391,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				)
 			}
 			if previous.State == core.SessionStateClosing {
+				if err := originDelta.recordCaptureRollback(executor, failure); err != nil {
+					return false, err
+				}
 				record := c.State.Sessions.GetMut(sessionID)
 				applyCloseCheckpointFailure(record, &previous, failure, now(), capture.harnessFailure)
 				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, failure)
