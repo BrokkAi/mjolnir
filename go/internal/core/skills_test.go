@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func writeSkill(t *testing.T, home, relative string, data []byte) {
@@ -1021,10 +1020,18 @@ func TestInstalledSkillsCompareTheSameDirectoriesThatInstallReplaces(t *testing.
 	}
 }
 
-func TestSkillsSourcesDigest(t *testing.T) {
+func TestProbeSkillFilesDigest(t *testing.T) {
 	home := t.TempDir()
 	digest := func() [32]byte {
-		d, err := SkillsSourcesDigest(HarnessKindClaude, SkillSourcesForHome(home))
+		sources := SkillSourcesForHome(home)
+		_, want, ok, err := CollectSessionSkillFilesWithDigest(HarnessKindClaude, sources, SkillsArchiveFormatGzip)
+		if err != nil || !ok {
+			t.Fatalf("collection failed: %v", err)
+		}
+		d, err := ProbeSkillFilesDigest(HarnessKindClaude, sources, SkillsArchiveFormatGzip)
+		if d != want {
+			t.Fatalf("probe %x differs from collection %x: %v", d, want, err)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1051,24 +1058,27 @@ func TestSkillsSourcesDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed()
-	later := info.ModTime().Add(time.Hour)
-	if err := os.Chtimes(path, later, later); err != nil {
-		t.Fatal(err)
-	}
-	changed()
-	writeSkill(t, home, "skills/a/file", []byte("longer"))
-	changed()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	changed()
-	for range 2 {
-		if err := InstallDirectoryLink(t.TempDir(), path); err != nil {
-			t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		links := map[string]string{"skills/mj": "mj", "skills/broken": "missing"}
+		if runtime.GOOS != "darwin" {
+			links["skills/a/invalid\xff"] = "invalid\xff"
 		}
-		changed()
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
+		for link, target := range links {
+			if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if digest() != previous {
+			t.Fatal("skipped links affected digest")
 		}
 	}
+	data := make([]byte, MaxSkillsFileBytes+1024)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, home, "skills/a/file", data)
+	changed()
+	clear(data)
+	writeSkill(t, home, "skills/a/file", data)
+	changed()
 }

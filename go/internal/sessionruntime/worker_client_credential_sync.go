@@ -1315,7 +1315,7 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 		}
 	}
 	// Targets share a profile but can differ in host CLI access. Share a
-	// lazy snapshot, checking sources once before the session loop.
+	// snapshot built before entering the session loop.
 	skillsTarget := first
 	skills, err := core.SpawnBlockingIn(ctx, func() *CanonicalSkills {
 		return passTargets.skillsCache.collect(&skillsTarget)
@@ -2426,7 +2426,7 @@ type skillsCacheKey struct {
 type CanonicalSkillsCache struct {
 	mu        sync.Mutex
 	live      map[skillsCacheKey]bool
-	snapshots map[skillsCacheKey]*CanonicalSkills
+	snapshots map[skillsCacheKey][2]*canonicalFormatSnapshot
 }
 
 func skillsCacheKeyFor(t *core.CredentialSyncTarget) skillsCacheKey {
@@ -2456,89 +2456,102 @@ func (c *CanonicalSkillsCache) retainTargets(targets []core.CredentialSyncTarget
 }
 
 func (c *CanonicalSkillsCache) collect(t *core.CredentialSyncTarget) *CanonicalSkills {
-	if c == nil {
-		return CollectCanonicalSkills(t)
-	}
+	sources := t.SkillSources.ForProfile(t.ProfileHome)
 	key := skillsCacheKeyFor(t)
-	digest, err := core.SkillsSourcesDigest(t.Harness, t.SkillSources.ForProfile(t.ProfileHome))
+	var result CanonicalSkills
+	for _, format := range []core.SkillsArchiveFormat{core.SkillsArchiveFormatPlain, core.SkillsArchiveFormatGzip} {
+		if c != nil {
+			c.mu.Lock()
+			prior := c.snapshots[key][format]
+			c.mu.Unlock()
+			if prior != nil {
+				if probe, err := core.ProbeSkillFilesDigest(t.Harness, sources, format); err == nil && probe == prior.digest {
+					result.formats[format] = prior
+					continue
+				}
+			}
+		}
+		fresh, cacheable := buildCanonicalFormatSnapshot(t, sources, format)
+		result.formats[format] = fresh
+		if c != nil {
+			c.store(key, format, fresh, cacheable)
+		}
+	}
+	return &result
+}
+
+func (c *CanonicalSkillsCache) store(key skillsCacheKey, format core.SkillsArchiveFormat, fresh *canonicalFormatSnapshot, cacheable bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// A pass can finish hashing after its last target left.
-	if err != nil || (c.live != nil && !c.live[key]) {
-		delete(c.snapshots, key)
-		return CollectCanonicalSkills(t)
+	// A pass can finish after its last target has left.
+	if c.live != nil && !c.live[key] {
+		return
 	}
-	if old := c.snapshots[key]; old != nil && old.digest == digest && !old.failed.Load() {
-		return old
+	entry := c.snapshots[key]
+	if !cacheable {
+		fresh = nil
+	}
+	entry[format] = fresh
+	if entry == [2]*canonicalFormatSnapshot{} {
+		delete(c.snapshots, key)
+		return
 	}
 	if c.snapshots == nil {
-		c.snapshots = make(map[skillsCacheKey]*CanonicalSkills)
+		c.snapshots = make(map[skillsCacheKey][2]*canonicalFormatSnapshot)
 	}
-	snapshot := CollectCanonicalSkills(t)
-	snapshot.digest = digest
-	c.snapshots[key] = snapshot
-	return snapshot
+	c.snapshots[key] = entry
 }
 
-// CanonicalSkills shares a file walk per requested format and validates
-// only the scoped archives workers actually need.
+// CanonicalSkills is immutable when published to the session actors.
 type CanonicalSkills struct {
-	kind    core.HarnessKind
-	sources core.SkillSources
-	profile string
-	digest  [32]byte
-	failed  atomic.Bool
+	formats [2]*canonicalFormatSnapshot
 	failure error
-	formats [2]canonicalFormat
 }
 
-type canonicalFormat struct {
-	once   sync.Once
-	files  core.SkillsArchive
-	err    error
-	scopes [2]canonicalScope
+type canonicalFormatSnapshot struct {
+	digest [32]byte
+	scopes [2]canonicalScopeSlot
 }
 
-type canonicalScope struct {
-	once    sync.Once
+type canonicalScopeSlot struct {
 	archive core.SkillsArchive
 	state   core.SkillsSyncState
 	err     error
 }
 
+func buildCanonicalFormatSnapshot(t *core.CredentialSyncTarget, sources core.SkillSources, format core.SkillsArchiveFormat) (*canonicalFormatSnapshot, bool) {
+	files, digest, cacheable, walkErr := core.CollectSessionSkillFilesWithDigest(t.Harness, sources, format)
+	snapshot := &canonicalFormatSnapshot{digest: digest}
+	for _, scope := range []core.SkillsScope{core.SkillsScopeLocalhost, core.SkillsScopeIsolated} {
+		slot := &snapshot.scopes[scope]
+		err := walkErr
+		if err == nil {
+			archive, scopeErr := files.ForSession(t.Harness, scope, format)
+			if scopeErr == nil {
+				slot.archive = archive
+				slot.state = archive.State()
+				continue
+			}
+			err = scopeErr
+		}
+		slot.err = fmt.Errorf("collect canonical skills for profile %s from %s: %w", t.ProfileID, sources.Describe(t.Harness), err)
+	}
+	return snapshot, cacheable
+}
+
 func CollectCanonicalSkills(t *core.CredentialSyncTarget) *CanonicalSkills {
-	return &CanonicalSkills{kind: t.Harness, sources: t.SkillSources.ForProfile(t.ProfileHome), profile: t.ProfileID}
+	return (*CanonicalSkillsCache)(nil).collect(t)
 }
 
 func failedCanonicalSkills(reason string) *CanonicalSkills {
 	return &CanonicalSkills{failure: errors.New(reason)}
 }
 
-func (s *CanonicalSkills) scoped(format core.SkillsArchiveFormat, scope core.SkillsScope) (*canonicalScope, error) {
+func (s *CanonicalSkills) scoped(format core.SkillsArchiveFormat, scope core.SkillsScope) (*canonicalScopeSlot, error) {
 	if s.failure != nil {
 		return nil, s.failure
 	}
-	f := &s.formats[format]
-	f.once.Do(func() {
-		var skipped bool
-		f.files, f.err = core.CollectSessionSkillFiles(s.kind, s.sources, format, &skipped)
-		if skipped || f.err != nil {
-			s.failed.Store(true)
-		}
-	})
-	slot := &f.scopes[scope]
-	slot.once.Do(func() {
-		slot.err = f.err
-		if slot.err == nil {
-			slot.archive, slot.err = f.files.ForSession(s.kind, scope, format)
-		}
-		if slot.err != nil {
-			s.failed.Store(true)
-			slot.err = fmt.Errorf("collect canonical skills for profile %s from %s: %w", s.profile, s.sources.Describe(s.kind), slot.err)
-			return
-		}
-		slot.state = slot.archive.State()
-	})
+	slot := &s.formats[format].scopes[scope]
 	return slot, slot.err
 }
 
