@@ -33,8 +33,9 @@ type obsState struct {
 	// entry holds the settled turn until the next observation.
 	judging bool
 	held    bool
-	// The running daemon judged the woken turn; history: a judgement
-	// reminded the child of a turn whose notice the parent already has.
+	// The running daemon judged the woken turn and decided to park the
+	// child; history: a judgement reminded the child of a turn whose notice
+	// the parent already has.
 	judged   bool
 	reminded bool
 }
@@ -167,13 +168,6 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 	case obsActionQueryWorker:
 		n.queryReply = true
 	case obsActionQueryReply:
-		image := ChildFinishImage{CompletedOrdinal: 1}
-		if s.noticed.some {
-			image.NoticedTurn = hbU64(s.noticed.value)
-		}
-		if !slices.Contains(Recover(&image), ChildEffectOf(ChildEffectKindEnqueueReport)) {
-			return obsState{}, false
-		}
 		n.queryReply = false
 		n.observed = true
 		n.observerLive = true
@@ -188,7 +182,10 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		}
 		n.judging = true
 	case obsActionJudge:
-		// The completion reads the noticed turn from the store.
+		// The completion (daemon_delegation.go: complete) reads the noticed
+		// turn from the store, then, the parent having been told of the turn,
+		// asks about the parent's turn and parks the child when nothing is
+		// left to wait for.
 		image := ChildFinishImage{CompletedOrdinal: 1}
 		if s.noticed.some {
 			image.NoticedTurn = hbU64(s.noticed.value)
@@ -198,10 +195,14 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		}
 		effects := Recover(&image)
 		n.reminded = n.reminded || slices.Contains(effects, ChildEffectOf(ChildEffectKindRemind))
+		image.ReportFact = ReportFactTold{}
+		checksParent := slices.Contains(SettleChildStep(&image), ChildEffectOf(ChildEffectKindCheckParentTurn))
+		image.ParentWait = new(bool)
+		parks := slices.Contains(SettleChildStep(&image), ChildEffectOf(ChildEffectKindPark))
 		// A settled completion holds the turn until the next observation.
 		n.judging = false
 		n.held = true
-		n.judged = true
+		n.judged = slices.Contains(effects, ChildEffectOf(ChildEffectKindEnqueueReport)) && checksParent && parks
 	}
 	return n, true
 }

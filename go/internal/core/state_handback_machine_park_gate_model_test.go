@@ -346,6 +346,11 @@ func (m parkGateModel) NextState(s pgState, a pgAction) (pgState, bool) {
 		n.stopping = false
 		n.faults.fire(hbFaultParkConfirm)
 	case pgActionRestartChild:
+		// As C1's cpActorRecover, this assumes the session manager restarts
+		// the dead worker it classifies (session_manager_recovery.go); that
+		// dispatch is tested with real fixtures in internal/sessionruntime
+		// (TestStaleRecoveryChecksDurableStateUnderTargetOwnership,
+		// TestRecoveryPublishesExactLaunchSettingsBeforeRestart).
 		if WorkerRestartMachineRecoveryOf("dead", false, false) != WorkerRestartMachineRecoveryDead {
 			return pgState{}, false
 		}
