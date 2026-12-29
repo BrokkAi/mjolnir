@@ -86,6 +86,7 @@ func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessi
 	if !inMissingNativeHistoryChild(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "-work")
 	installIsolatedWriter(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
 	session, checkout := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
@@ -107,12 +108,13 @@ func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessi
 		checkout,
 		"kept untouched",
 		"no blank conversation was started",
-		"mj transcript --session",
-		"mj diff --session",
-		"mj export --session",
-		"mj fetch --session",
-		"mj new",
-		"mj destroy --session",
+		"`mj --instance=-work transcript --session " + sessionID + "`",
+		"`mj-memory`",
+		"`mj --instance=-work diff --session " + sessionID + "`",
+		"`mj --instance=-work export --session " + sessionID + "`",
+		"`mj --instance=-work fetch --session " + sessionID + "`",
+		"`mj --instance=-work new`",
+		"`mj --instance=-work destroy --session " + sessionID + "`",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("missing %q: %s", want, message)
@@ -146,6 +148,7 @@ func TestARecoveryArchiveForAnotherNativeSessionIsRefusedWithBothIdsAndTheFreshP
 	if !inMissingNativeHistoryChild(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "-work")
 	installIsolatedWriter(t)
 	directory := t.TempDir()
 	sessionID := "0123456789abcdef0123456789abcdef"
@@ -179,8 +182,10 @@ func TestARecoveryArchiveForAnotherNativeSessionIsRefusedWithBothIdsAndTheFreshP
 		checkout,
 		"children were kept untouched",
 		"Supply a matching recovery archive",
-		"mj new",
-		"mj destroy --session",
+		"`mj --instance=-work transcript --session " + sessionID + "`",
+		"`mj --instance=-work export --session " + sessionID + "`",
+		"`mj --instance=-work new`",
+		"`mj --instance=-work destroy --session " + sessionID + "`",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("missing %q: %s", want, message)

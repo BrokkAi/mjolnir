@@ -94,7 +94,7 @@ func sshdCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) Do
 		title,
 		detail,
 		// The lines are a file's contents, which stay as they are.
-		l10n.F("On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.", strings.TrimSuffix(content, "\n")),
+		l10n.F("On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `%s` to verify the effective values.", strings.TrimSuffix(content, "\n"), core.MjCommand("doctor")),
 	)
 }
 
