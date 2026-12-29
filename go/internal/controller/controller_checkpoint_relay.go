@@ -5,7 +5,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -143,45 +142,6 @@ func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, executor
 	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
 }
 
-// RecoverCheckpointContainer rechecks the source under the worker permit.
-// Only its owner can finish an interrupted stop. A borrower must leave
-// its parent's container alone even if preparation observed stale state.
-func (c *Controller) RecoverCheckpointContainer(owner *store.WorkerPermit, moveID *string, expected core.TargetsTargetLocator, executor core.CommandExecutor) (core.TargetRecoveryOutcome, error) {
-	id := owner.SessionID()
-	source, err := c.checkpointSource(id, moveID)
-	if err != nil {
-		return 0, err
-	}
-	if source == nil || source.Target == nil {
-		return core.TargetRecoveryOutcomeMissing, nil
-	}
-	backend, err := targets.BackendLocator(source.Target, source, &c.Config)
-	if err != nil {
-		return 0, err
-	}
-	if !reflect.DeepEqual(expected, backend) {
-		return 0, errors.New("checkpoint worker's placement changed before container recovery")
-	}
-	plan, err := targets.TargetRecoveryPlan(&backend, id)
-	if err != nil || plan == nil {
-		return core.TargetRecoveryOutcomeNotRequired, err
-	}
-	upgrading, err := store.ContainerUpgradeRecorded(id)
-	if err != nil {
-		return 0, err
-	}
-	if upgrading {
-		return 0, core.BorrowRefusalContainerUpgrading{}
-	}
-	var outcome core.TargetRecoveryOutcome
-	err = suspendResumableWork(executor, "checkpoint container recovery", func() error {
-		var recoverErr error
-		outcome, recoverErr = targets.EnsureRecoveryTargetRunning(executor, plan)
-		return recoverErr
-	})
-	return outcome, err
-}
-
 // The original preparation belongs to the lifecycle. A rollback or second
 // capture in this pass reuses the installation made by the first start.
 type checkpointWorkerKey string
@@ -193,19 +153,6 @@ func WithCheckpointWorker(ctx context.Context, id string, prepared *PreparedWork
 func checkpointWorker(ctx context.Context, id string) *LifecycleWorker {
 	worker, _ := ctx.Value(checkpointWorkerKey(id)).(*LifecycleWorker)
 	return worker
-}
-
-// Check before committing to a live stop as well as at the restart itself.
-// A successful reattachment does not need the preparation to have succeeded.
-func checkCheckpointWorker(ctx context.Context, id string, backend *core.TargetsTargetLocator) error {
-	worker := checkpointWorker(ctx, id)
-	if worker == nil {
-		return nil // This caller owns its installation.
-	}
-	if worker.Prepared == nil {
-		return errors.New("no checkpoint worker was prepared for this session")
-	}
-	return worker.Prepared.checkPlacement(*backend, "checkpoint worker")
 }
 
 // `source_relay` is the connection a Move holds on its source. When it
@@ -264,9 +211,6 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			}
 			if executor.CancellationRequested() || operation.CancellationRequested {
 				return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
-			}
-			if err := checkCheckpointWorker(ctx, sessionID, &backend); err != nil {
-				return struct{}{}, err
 			}
 			// A running sync reads the worker over its own connection, which
 			// the relay lease does not end. Join it before the replacement

@@ -1282,11 +1282,6 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 			if err := owner.VerifyTarget(target); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
-			if !restart.Prepared {
-				if err := checkCheckpointWorker(ctx, sessionID, restart.Backend); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-			}
 			pending, err := store.LoadWorkerRestart(sessionID)
 			if err != nil {
 				return sessionruntime.StandaloneSession{}, err
@@ -1383,7 +1378,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// worker running or cannot tell: the marker covers all of it.
 		if err := func() error {
 			if !restart.Prepared {
-				if worker := checkpointWorker(ctx, sessionID); worker != nil {
+				if worker := checkpointWorker(ctx, sessionID); worker != nil && worker.Prepared != nil && reflect.DeepEqual(worker.Prepared.Backend, *restart.Backend) {
 					if pin := worker.Prepared.Candidate; pin != nil {
 						if err := pin.InstallWithExecutor(owner, executor); err != nil {
 							return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
@@ -1391,7 +1386,9 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 						worker.installed()
 					}
 				} else {
-					// This caller has no checkpoint preparation pass.
+					if worker != nil && worker.Prepared != nil {
+						slog.Warn("checkpoint worker placement changed after preparation; installing under worker permit", "session_id", sessionID)
+					}
 					worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
 					if err != nil {
 						return err

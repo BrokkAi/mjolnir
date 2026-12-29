@@ -22,7 +22,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type parkDeadEc2Host struct{}
@@ -1194,7 +1193,6 @@ type lifecycleOutcome struct {
 type lifecycleTask struct {
 	checkpointWorker        bool
 	withoutCheckpoint       bool
-	recoveredContainer      bool
 	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
@@ -1265,7 +1263,7 @@ func (t *lifecycleTask) run() {
 		if t.parkAdmission != nil {
 			admission = t.parkAdmission
 		} else {
-			if prepared == nil && t.checkpointWorker && !t.settling && !t.recoveredContainer {
+			if prepared == nil && t.checkpointWorker && !t.settling {
 				prepared, foregroundErr = t.prepareBetweenPasses(ctx, &executor, &lifecyclePreparation{prepare: t.prepareCheckpointWorker})
 			} else if kind == lifecycleKindUnpark {
 				foregroundErr = executor.BeginResumableWork()
@@ -1918,30 +1916,12 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		if t.checkpointWorker && !t.settling {
 			checkpoint := wake
 			wake = nil
-			if checkpoint != nil && errors.Is(checkpoint.Err, targets.ErrContainerNeedsRecovery) && !t.recoveredContainer {
-				// Reconcile once. The lifecycle still owns settlement on failure,
-				// even when it can finish without a checkpoint worker.
-				t.recoveredContainer = true
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					checkpoint.Err = err
-				} else {
-					executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
-					outcome, err := loaded.RecoverCheckpointContainer(workerOwner, t.moveOperationID, checkpoint.Backend, &executor)
-					switch {
-					case err != nil:
-						if !executor.HoldsUpgradeAdmission() || executor.ShutdownInterrupted() {
-							return lifecycleOutcome{err: err}
-						}
-						checkpoint.Err = err
-					case outcome == core.TargetRecoveryOutcomeStarted || outcome == core.TargetRecoveryOutcomeAlreadyRunning:
-						return lifecycleOutcome{err: &lifecyclePreparation{prepare: t.prepareCheckpointWorker}}
-					default:
-						checkpoint = nil
-					}
-				}
+			if checkpoint != nil && checkpoint.Err == nil {
+				ctx = controller.WithCheckpointWorker(ctx, sessionID, checkpoint)
+			} else if checkpoint != nil {
+				slog.Warn("checkpoint worker preparation did not stage a binary; installing under worker permit if needed",
+					"session_id", sessionID, "error", errorChainText(checkpoint.Err))
 			}
-			ctx = controller.WithCheckpointWorker(ctx, sessionID, checkpoint)
 		}
 		value, err := t.work(workerOwner.Scope(ctx), state, sessionID, t.operationControl, sessionAdmission, wake)
 		return lifecycleOutcome{value: value, err: err}

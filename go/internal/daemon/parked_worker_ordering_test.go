@@ -102,6 +102,7 @@ case "$command" in
  *uname*-sm*) if [ -f restart ]; then echo x >> prepare; fi; exec sh -c "$command";;
  *prepare-harness*) if [ -f restart ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 0; fi; exec sh -c "$command";;
  *hel_launch_log*)
+   if [ -f in-place ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
    # The fake worker just records its start. Let it finish before SSH exits.
    if [ -f restart ]; then command=$(printf '%s' "$command" | sed "s/ &'$/'/"); fi
    exec sh -c "$command";;
@@ -670,9 +671,10 @@ func TestCancelledMoveReportsSettlementWait(t *testing.T) {
 	}
 }
 
-// Block each side of the worker stop. Only promotion may hold the session.
+// On a preparation hit only promotion may hold the session. A miss uses the
+// ordinary in-place installer when the restart needs the binary.
 func TestCheckpointWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"move", "suspend", "upload-failure", "fenced-cancel"} {
+	for _, mode := range []string{"move", "suspend", "upload-failure", "placement-changed", "fenced-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			if isolatedTestStore(t, daemonTestsModule) {
 				checkCheckpointWorkerUpload(t, mode, pinUploadedWorker(t))
@@ -713,7 +715,6 @@ echo dead
 	fencedSaveSession(t, s)
 	state := testRuntimeStateLoadingTheStore(t)
 	gate := state.sessionGate()
-	worked := make(chan error, 1)
 	var watch lifecycleWatch
 	if mode == "fenced-cancel" {
 		// With no archive requested, only the fenced Move requires a
@@ -733,9 +734,11 @@ echo dead
 		started, err := state.admitPreparedLifecycle(t.Context(), id, kind, start, nil,
 			func(ctx context.Context, state *RuntimeState, _ string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
 				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
-				err := controller.SeedDeadWorkerMoveHold(ctx, &ctl, &admission, &operation, &executor)
-				worked <- err
-				return nil, err
+				current, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				return nil, controller.SeedDeadWorkerMoveHold(ctx, &current, &admission, &operation, &executor)
 			})
 		fencedMustNoError(t, "start lifecycle", err)
 		defer started.acceptance.Close()
@@ -781,11 +784,24 @@ echo dead
 	if t.Failed() {
 		t.FailNow()
 	}
-	if mode == "upload-failure" {
-		write("break")
+	inPlace := mode == "upload-failure" || mode == "placement-changed"
+	if inPlace {
+		write("in-place")
+		write("promote.release")
+		if mode == "upload-failure" {
+			write("break")
+		} else {
+			// Change the durable workspace while preparation holds a pin
+			// for the previous placement on the same host.
+			changed := *s
+			target := changed.Target.(core.TargetLocatorSshBare)
+			target.Workspace = ".local/share/hel/moved/" + id
+			changed.Target = target
+			fencedSaveSession(t, &changed)
+		}
 	}
 	write("upload.release")
-	if mode != "upload-failure" {
+	if !inPlace {
 		wait("promote")
 		if len(gate.ForegroundReservationLabels(id)) == 0 || len(read("stopped")) == 0 {
 			t.Fatal("promotion must follow stop under foreground admission")
@@ -806,20 +822,12 @@ echo dead
 	if _, err := waitLifecycleOutcome(ctx, watch); err == nil {
 		t.Error("the interrupted restart's lifecycle succeeded")
 	}
-	if mode == "upload-failure" {
-		select {
-		case failure := <-worked:
-			if failure == nil || !strings.Contains(failure.Error(), "upload broke") {
-				t.Fatalf("expected the staging error, got %v", failure)
-			}
-		case <-ctx.Done():
-			t.Fatal("no result from the failed preparation")
+	if inPlace {
+		if !bytes.Equal(read(root+"/hel"), data) || len(read("promote")) != 0 {
+			t.Fatalf("expected in-place installation without promotion: %s", read("log"))
 		}
-		intent, err := store.LoadWorkerRestart(id)
-		fencedMustNoError(t, "read restart", err)
-		if intent != nil || len(read("stopped")) != 0 || len(read("promote")) != 0 {
-			t.Fatal("a failed upload reached the swap")
-		}
+	} else if string(read("upload")) != "x\n" {
+		t.Fatal("checkpoint worker uploaded again under admission")
 	}
 	pins, err := filepath.Glob(path(root + "/hel.prepared-*"))
 	fencedMustNoError(t, "list prepared workers", err)
@@ -850,15 +858,10 @@ func stalePodmanSource(t *testing.T, mode string) (*controller.Controller, strin
 	return &ctl, dir
 }
 
-// A stale Podman owner is first seen by checkpoint preparation, which runs
-// outside foreground admission. Only the stop and the restart that repair it
-// hold the session. The staging, the probe and the upload that follow run
-// outside it again, and the lifecycle's own work runs once.
 func TestStalePodmanCheckpointPreparation(t *testing.T) {
-	for _, mode := range []string{"reconciled", "stale-again", "no-worker", "handoff"} {
+	for _, mode := range []string{"stale", "transient"} {
 		t.Run(mode, func(t *testing.T) {
 			if isolatedTestStore(t, daemonTestsModule) {
-				pinUploadedWorker(t)
 				checkStalePodmanCheckpoint(t, mode)
 			}
 		})
@@ -867,101 +870,61 @@ func TestStalePodmanCheckpointPreparation(t *testing.T) {
 
 func checkStalePodmanCheckpoint(t *testing.T, mode string) {
 	const id = core.LatchRelaySession
+	data := pinUploadedWorker(t)
 	ctl, dir := stalePodmanSource(t, mode)
 	path := func(name string) string { return filepath.Join(dir, name) }
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
-	write := func(name string) { fencedMustNoError(t, "write "+name, os.WriteFile(path(name), nil, 0600)) }
-	count := func(name string) int { return bytes.Count(read(name), []byte("x")) }
 	state := testRuntimeStateLoadingTheStore(t)
-	gate := state.sessionGate()
-	foreground := func() bool { return len(gate.ForegroundReservationLabels(id)) != 0 }
+	logs := captureLifecycleLogs(t)
 	var calls atomic.Int32
 	start := lifecycleStartRequest("", nil, nil)
 	start.checkpointWorker = true
 	started, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindSuspend, start, nil,
 		func(ctx context.Context, state *RuntimeState, _ string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
 			calls.Add(1)
-			if !foreground() {
+			if len(state.sessionGate().ForegroundReservationLabels(id)) == 0 {
 				return nil, fmt.Errorf("checkpoint work needs foreground admission")
 			}
-			switch mode {
-			case "stale-again":
+			if string(read("probes")) != "x\n" || len(read("changes")) != 0 {
+				return nil, fmt.Errorf("expected only a probe before checkpoint work: %s", read("log"))
+			}
+			if mode == "transient" {
 				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
+				if _, err := ctl.PreflightOriginDeltaSuspension(ctx, &admission, id, &core.SuspendConsent{WithoutCheckpoint: true}, &executor); err != nil {
+					return nil, err
+				}
+				if string(read("changes")) != "stop\nstart\n" {
+					return nil, fmt.Errorf("Suspend preflight did not recover the stale target: %s", read("log"))
+				}
+				// Exercise the checkpoint-only restart up to the fake engine's
+				// detached launch boundary. The fixture bytes are not executable.
 				operation := controller.InPlaceOperation(ctl, controller.InPlaceDestinationProfile)
-				return nil, controller.SeedDeadWorkerMoveHold(ctx, ctl, &admission, &operation, &executor)
-			case "reconciled":
-				if !parkedFileExists(path("pin")) {
-					return nil, fmt.Errorf("checkpoint work needs the staged worker")
+				err := controller.SeedDeadWorkerMoveHold(ctx, ctl, &admission, &operation, &executor)
+				if err == nil || string(read("start")) != "x\n" {
+					return nil, fmt.Errorf("expected launch failure after installation, got %v", err)
 				}
 			}
 			return daemonLifecycleResultDone{}, nil
 		})
 	parkedMust(t, err)
 	defer started.acceptance.Close()
-	watch := started.result
-	defer func() {
-		for _, name := range []string{"first-probe.release", "stop.release", "start.release", "release"} {
-			write(name)
-		}
-		pollDaemonTest(t, daemonTestWait, "lifecycle finish", func() bool {
-			return withOwner(state, func(owner *runtimeStateOwner) bool {
-				active, ok := owner.lifecycle[id]
-				return !ok || !active.isVisible()
-			})
-		})
-	}()
-	step := func(marker, release string, admitted bool) {
-		t.Helper()
-		pollDaemonTest(t, daemonTestWait, marker, func() bool {
-			if result := watch.Borrow(); result != nil {
-				t.Fatalf("ended before %s: %v, %s", marker, result.Err, read("log"))
-			}
-			return parkedFileExists(path(marker))
-		})
-		if foreground() != admitted {
-			t.Fatalf("foreground admission at %s, want %v: %s", marker, admitted, read("log"))
-		}
-		// Recovery keeps foreground admission, but even a stalled stop or
-		// start must let the daemon hand off.
-		waitForCommandWithoutHandoffAdmission(t)
-		if marker != "upload" && parkedFileExists(path("upload")) {
-			t.Fatalf("upload before recovery at %s", marker)
-		}
-		if mode == "handoff" && marker == "stops" && !core.UpgradeGate().TryClose() {
-			t.Fatal("could not close handoff gate during recovery")
-		}
-		write(release)
-	}
-	step("first-probe", "first-probe.release", false)
-	step("stops", "stop.release", true)
-	var starts, uploads int
-	if mode == "reconciled" || mode == "stale-again" {
-		step("starts", "start.release", true)
-		starts = 1
-	}
-	if mode == "reconciled" {
-		step("upload", "release", false)
-		uploads = 1
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
-	_, err = waitLifecycleOutcome(ctx, watch)
-	wantCalls := int32(1)
-	switch mode {
-	case "stale-again":
-		if err == nil || !strings.Contains(err.Error(), targets.ErrContainerNeedsRecovery.Error()) {
-			t.Errorf("checkpoint restart should report the second stale observation, got %v", err)
-		}
-	case "handoff":
-		wantCalls = 0
-		if !isUpgradeHandoffRefusal(err) {
-			t.Errorf("expected handoff refusal, got %v", err)
-		}
-	default:
-		parkedMust(t, err)
+	if _, err := waitLifecycleOutcome(ctx, started.result); err != nil {
+		t.Fatalf("checkpoint work failed: %v; commands: %s", err, read("log"))
 	}
-	if count("stops") != 1 || count("starts") != starts || count("upload") != uploads || calls.Load() != wantCalls {
-		t.Errorf("stops %d, starts %d, uploads %d, work calls %d: %s", count("stops"), count("starts"), count("upload"), calls.Load(), read("log"))
+	if calls.Load() != 1 {
+		t.Errorf("checkpoint work ran %d times, want once", calls.Load())
+	}
+	reason := targets.ErrContainerNeedsRecovery.Error()
+	if mode == "transient" {
+		reason = "temporary probe failure"
+		if string(read("changes")) != "stop\nstart\nupload\ninstall\n" || !bytes.Equal(read("hel"), data) {
+			t.Errorf("expected Suspend recovery, one in-place install and launch: %s", read("log"))
+		}
+	}
+	if log := logs.String(); !strings.Contains(log, `level=WARN msg="checkpoint worker preparation did not stage a binary; installing under worker permit if needed"`) || !strings.Contains(log, reason) {
+		t.Errorf("missing preparation warning for %s: %s", reason, log)
 	}
 }
 
@@ -974,9 +937,6 @@ func TestFailedSourceStopRecoverySettlesMoveAndKeepsCancellation(t *testing.T) {
 	pinUploadedWorker(t)
 	const id = core.LatchRelaySession
 	ctl, dir := stalePodmanSource(t, "move-failed")
-	for _, release := range []string{"first-probe.release", "stop.release"} {
-		parkedMust(t, os.WriteFile(filepath.Join(dir, release), nil, 0600))
-	}
 	session := ctl.State.Sessions.GetMut(id)
 	session.State = core.SessionStateClosing
 	fencedSaveSession(t, session)
@@ -1035,9 +995,7 @@ func TestFailedSourceStopRecoverySettlesMoveAndKeepsCancellation(t *testing.T) {
 	if durable == nil || durable.State != core.SessionStateClosing {
 		t.Errorf("the session left Closing although the stop is uncertain: %+v", durable)
 	}
-	stops, err := os.ReadFile(filepath.Join(dir, "stops"))
-	parkedMust(t, err)
-	if string(stops) != "x\n" || parkedFileExists(filepath.Join(dir, "starts")) || parkedFileExists(filepath.Join(dir, "upload")) {
-		t.Fatalf("expected one failed stop without restart or upload, got stops %q", stops)
+	if parkedFileExists(filepath.Join(dir, "changes")) {
+		t.Error("failed Move recovery changed the stale container")
 	}
 }

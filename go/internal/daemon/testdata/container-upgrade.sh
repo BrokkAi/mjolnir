@@ -11,32 +11,34 @@ case "$*" in
     "update "*) echo x >>updated ;;
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
 esac
-# Checkpoint preparation may observe a stale container but only the
-# admitted recovery can stop and start it. Hold each boundary for the test.
-case "$MJ_TEST_MODE $*" in
-    checkpoint-*" exec "*" sh -c :")
-        if [ ! -f first-probe ]; then touch first-probe; hold first-probe.release; fi
-        if [ -f started ]; then
-            if [ "$MJ_TEST_MODE" != checkpoint-stale-again ] || [ ! -f verified ]; then
-                touch verified
-                exit 0
-            fi
-        fi
-        echo "Error: OCI runtime error: crun: container not running" >&2
-        exit 126 ;;
-    checkpoint-move-failed" exec "*) echo "container not running" >&2; exit 126 ;;
-    checkpoint-*" stop --time 0 "*)
-        echo x >>stops
-        hold stop.release
-        case "$MJ_TEST_MODE" in
-            checkpoint-move-failed|checkpoint-no-worker|checkpoint-handoff)
-                echo "failed to stop stale container" >&2; exit 125 ;;
-        esac
-        touch killed
-        exit ;;
-    checkpoint-*" start "*)
-        echo x >>starts
-        hold start.release ;;
+# The first probe belongs to preparation. Suspend then finds the stale
+# runtime and reconciles it before the checkpoint-only worker restart.
+case "$MJ_TEST_MODE" in
+    checkpoint-*)
+        case "$*" in
+            "exec "*" sh -c :")
+                echo x >>probes
+                if [ "$MJ_TEST_MODE" = checkpoint-transient ] && [ ! -f failed ]; then
+                    touch failed
+                    echo "temporary probe failure" >&2; exit 125
+                fi
+                if [ -f started ]; then exit 0; fi
+                echo "Error: OCI runtime error: crun: container not running" >&2
+                exit 126 ;;
+            "stop "*)
+                echo stop >>changes
+                touch killed; exit ;;
+            "kill "*|"start "*) echo "$1" >>changes ;;
+            "cp "*)
+                echo upload >>changes
+                cp "$2" pin; exit ;;
+            *'source=$1; temporary=$2; destination=$3'*)
+                [ -f pin ] || exit 75
+                while [ "$1" != mj-worker-store ]; do shift; done
+                case "$5" in */hel) echo install >>changes; mv pin hel ;; esac
+                exit ;;
+            "exec "*) if [ "$MJ_TEST_MODE" = checkpoint-move-failed ]; then echo "container not running" >&2; exit 126; fi ;;
+        esac ;;
 esac
 # Run the script of an image check as an image with only these commands would.
 image_check() {
