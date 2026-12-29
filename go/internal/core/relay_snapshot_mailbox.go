@@ -402,6 +402,56 @@ func (s *RelaySnapshot) ApplyFinishedKeysRetired(eventKeys []string) {
 	trimDeliveredMailboxEventKeys(s, released)
 }
 
+// LocalMailboxLeases borrows only the running worker's reservations.
+// A legacy hook lease belongs to the snapshot itself.
+type LocalMailboxLeases struct {
+	Hook  *MailboxHookLease
+	Steer []MailboxEvent
+}
+
+// UnleasedPendingMailboxEvents is a read-only view in pending order.
+func (s *RelaySnapshot) UnleasedPendingMailboxEvents(local LocalMailboxLeases) []MailboxEvent {
+	if local.Steer == nil && local.Hook == nil && s.MailboxHookLease == nil {
+		return s.PendingMailboxEvents
+	}
+	leased := map[string]bool{}
+	for _, event := range local.Steer {
+		leased[event.Key] = true
+	}
+	for _, hook := range []*MailboxHookLease{local.Hook, s.MailboxHookLease} {
+		if hook != nil {
+			for _, event := range hook.Events {
+				leased[event.Key] = true
+			}
+		}
+	}
+	var events []MailboxEvent
+	for _, event := range s.PendingMailboxEvents {
+		if !leased[event.Key] {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+// PendingMailboxPartition copies parent messages (true), other messages
+// (false), or all unleased messages (nil).
+func (s *RelaySnapshot) PendingMailboxPartition(local LocalMailboxLeases, parent *bool) []MailboxEvent {
+	return s.pendingMailboxEventsWhere(local, func(event *MailboxEvent) bool {
+		return parent == nil || event.IsParentMessage() == *parent
+	})
+}
+
+func (s *RelaySnapshot) pendingMailboxEventsWhere(local LocalMailboxLeases, keep func(*MailboxEvent) bool) []MailboxEvent {
+	var events []MailboxEvent
+	for _, event := range s.UnleasedPendingMailboxEvents(local) {
+		if keep(&event) {
+			events = append(events, DeepClone(event))
+		}
+	}
+	return events
+}
+
 // MailboxEventKeys preserves delivery order and the non-nil empty key list
 // of a steering-only hook acknowledgement.
 func MailboxEventKeys(events []MailboxEvent) []string {

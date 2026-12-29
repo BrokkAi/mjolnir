@@ -7276,6 +7276,54 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 	rtEqual(t, replayedAgain.LatestDigest(), replayDigest)
 }
 
+func TestCodexPromptJournalsOnlyUnleasedNonParentMailInOrder(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	queuePrompt(t, relay, "initial-prompt", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+	deliver := func(key string) core.MailboxEvent {
+		event := mailboxFixtureEvent(key, false)
+		if key != "parent" {
+			event.Source = "peer"
+			event.Body = core.MailboxEventBodyPlainText{Text: "message for " + key}
+		}
+		submitRelay(relay, "deliver-"+key, core.RelayCommandDeliverMailboxEvent{Event: event})
+		return event
+	}
+	leased := deliver("leased")
+	_, count, leaseID := requestMailboxDrainForTest(t, relay, "hook-drain")
+	rtEqual(t, count, 1)
+	if leaseID == nil {
+		t.Fatal("expected a live hook lease")
+	}
+	first := deliver("z-first")
+	parent := deliver("parent")
+	second := deliver("a-second")
+	queuePrompt(t, relay, "follow-up", "next")
+	finishPrompt(relay, "initial-prompt")
+
+	claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, nil))
+	rtEqual(t, len(claims), 1)
+	rtEqual(t, claims[0].CommandID, "follow-up")
+	batch := []core.MailboxEvent{first, second}
+	rtEqual(t, claims[0].HiddenPromptContext, rtString(core.RenderMailboxEvents(batch)))
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{leased, parent})
+	var deliveries []core.RelayObservationMailboxEventsDelivered
+	for _, record := range retainedEvents(relay) {
+		if delivery, ok := record.Observation.(core.RelayObservationMailboxEventsDelivered); ok {
+			deliveries = append(deliveries, delivery)
+		}
+	}
+	rtEqual(t, deliveries, []core.RelayObservationMailboxEventsDelivered{{
+		EventKeys:       []string{first.Key, second.Key},
+		Path:            core.MailboxDeliveryPathPrompt,
+		PromptCommandID: rtString("follow-up"),
+		Events:          batch,
+	}})
+}
+
 func TestALiveMailboxLeaseIsNotClaimedByAPromptOrIdleWake(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "test"))

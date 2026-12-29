@@ -3128,3 +3128,79 @@ func TestDurableHookLeaseReturnRetriesAfterWriteFailure(t *testing.T) {
 	}
 	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
 }
+
+func TestMailboxSteerClaimRereadsHookLeaseAfterPreflightAndDurableExpiry(t *testing.T) {
+	r := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindDsh, nil))
+	t.Cleanup(r.Shutdown)
+	r.SetSteeringSupported(rtBool(true))
+	r.SetAutomaticSteering(true)
+	r.setAcpReady(true)
+	queuePrompt(t, r, "prompt-first", "work")
+	rtEqual(t, len(rtMust(r.ClaimPendingCommands(true))), 1)
+	event := mailboxFixtureEvent("leased-wake", true)
+	submitRelay(r, "deliver-mailbox", core.RelayCommandDeliverMailboxEvent{Event: event})
+	lease := core.MailboxHookLease{
+		LeaseID: "durable", Events: []core.MailboxEvent{event}, HookEvent: "PostToolBatch",
+		ExpiresAtMs: 1,
+	}
+	rtMust(r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{Lease: lease}))
+	before := r.LatestOrdinal()
+	heldLease := func() bool { return r.snapshot.MailboxHookLease != nil }
+
+	// The lease is past its deadline, but a claim the preflight refuses must not expire it.
+	if rtMust(r.ClaimPendingMailboxSteer(false)) != nil || !heldLease() || r.LatestOrdinal() != before {
+		t.Fatal("a refused claim expired the hook lease")
+	}
+	// A failed durable return reports the error and leaves the lease for the retry.
+	r.injectCommitWriteFault()
+	if steer, err := r.ClaimPendingMailboxSteer(true); steer != nil || err == nil || r.db.fault != nil {
+		t.Fatalf("expected a failed lease return, got steer %v, error %v", steer, err)
+	}
+	if !heldLease() || r.activeMailboxSteer != nil || r.LatestOrdinal() != before {
+		t.Fatal("a failed lease return changed the lease or claimed a steer")
+	}
+	// The retry reads the returned lease in the same call and steers the returned mail.
+	steer := rtMust(r.ClaimPendingMailboxSteer(true))
+	if steer == nil || heldLease() || r.LatestOrdinal() <= before {
+		t.Fatalf("retry did not return the lease durably and steer: %v", steer)
+	}
+	rtEqual(t, steer.Prompt, []acpschema.ContentBlock{relayTextBlock(core.RenderMailboxEvents([]core.MailboxEvent{event}))})
+}
+
+func TestMailboxSteerReleaseSuppressionIsScopedToTheLeasedPrompt(t *testing.T) {
+	r := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindDsh, nil))
+	t.Cleanup(r.Shutdown)
+	r.SetSteeringSupported(rtBool(true))
+	r.SetAutomaticSteering(true)
+	r.setAcpReady(true)
+	queuePrompt(t, r, "prompt-first", "work")
+	rtEqual(t, len(rtMust(r.ClaimPendingCommands(true))), 1)
+	first := mailboxFixtureEvent("first-wake", true)
+	submitRelay(r, "deliver-first", core.RelayCommandDeliverMailboxEvent{Event: first})
+
+	// With no lease, a release changes nothing and does not suppress the prompt.
+	rtNoErr(r.ReleaseMailboxSteer("", ""))
+	steer := rtMust(r.ClaimPendingMailboxSteer(true))
+	if steer == nil {
+		t.Fatal("a release without a lease suppressed steering")
+	}
+	// The empty lease ID releases whichever lease is held and suppresses retries on its prompt.
+	rtNoErr(r.ReleaseMailboxSteer("", ""))
+	if r.activeMailboxSteer != nil || rtMust(r.ClaimPendingMailboxSteer(true)) != nil {
+		t.Fatal("a wildcard release kept the lease or allowed a retry on the same prompt")
+	}
+	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{first})
+
+	// The turn ends, the pending mail starts its own turn, and steering resumes there.
+	finishPrompt(r, "prompt-first")
+	claimed := rtMust(r.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{first}})
+	second := mailboxFixtureEvent("second-wake", true)
+	submitRelay(r, "deliver-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+	next := rtMust(r.ClaimPendingMailboxSteer(true))
+	if next == nil || next.ActivePromptID != claimed[0].CommandID {
+		t.Fatalf("suppression outlived the prompt it was set for: %v", next)
+	}
+	rtEqual(t, next.Prompt, []acpschema.ContentBlock{relayTextBlock(core.RenderMailboxEvents([]core.MailboxEvent{second}))})
+}

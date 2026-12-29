@@ -404,6 +404,24 @@ type DispatchEventSelectClaims struct {
 	Maximum              int
 	MaxCheckpointOrdinal *uint64
 	SteeringUsesAcp      bool
+	Codex                bool
+	Leases               LocalMailboxLeases
+}
+
+type MailboxSteerPreflight struct {
+	CheckpointOnly  bool
+	AcpConfigured   bool
+	SteerLeased     bool
+	BlockedPromptID string
+}
+
+// DispatchEventSelectMailboxSteer describes the routes available after
+// expiry has returned any expired hook lease to the pending list.
+type DispatchEventSelectMailboxSteer struct {
+	Leases      LocalMailboxLeases
+	WholeBatch  bool
+	Codex       bool
+	CodexParent bool
 }
 
 type DispatchEventBoundaryTurnEnded struct {
@@ -494,6 +512,7 @@ func (DispatchEventFinalizeSteering) isDispatchEvent()         {}
 func (DispatchEventCheckControls) isDispatchEvent()            {}
 func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
+func (DispatchEventSelectMailboxSteer) isDispatchEvent()       {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
 func (DispatchEventBoundaryTurnEnded) isDispatchEvent()        {}
 func (DispatchEventAckMailboxSteer) isDispatchEvent()          {}
@@ -580,7 +599,15 @@ type DispatchEffectLocalLifecycle struct {
 	Claim  *ClaimedRelayCommand
 }
 
-type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
+type DispatchEffectClaimable struct {
+	Claims  []DispatchClaimable
+	Mailbox *RelayObservationMailboxEventsDelivered
+}
+
+type DispatchEffectMailboxSteer struct {
+	ActivePromptID string
+	Events         []MailboxEvent
+}
 
 // DispatchEffectQueuePromotion opens the queue. A nil ID means the queue
 // is empty and the worker may consider a mailbox wake. No effect holds it.
@@ -644,6 +671,7 @@ func (DispatchEffectStartCommands) isDispatchEffect()                 {}
 func (DispatchEffectBoundarySteer) isDispatchEffect()                 {}
 func (DispatchEffectMailboxAck) isDispatchEffect()                    {}
 func (DispatchEffectLocalLifecycle) isDispatchEffect()                {}
+func (DispatchEffectMailboxSteer) isDispatchEffect()                  {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
@@ -1665,6 +1693,121 @@ func (s *RelaySnapshot) quotaRecoveryAdmissibleWithQueue(user, completed string,
 		!closing
 }
 
+// CanClaimMailboxSteer runs before expiry, which may itself need a write.
+// A refused attempt must leave even an expired lease alone.
+func (s *RelaySnapshot) CanClaimMailboxSteer(check MailboxSteerPreflight) bool {
+	if check.CheckpointOnly || !check.AcpConfigured || s.InPlaceMoveHold != nil ||
+		s.CheckpointBarrier != nil || s.PendingCheckpointBarrierOtherThan(nil) {
+		return false
+	}
+	_, closing := s.PendingCloseBarrierID()
+	return !closing && !check.SteerLeased && s.mailboxSteerTarget(check.BlockedPromptID)
+}
+
+func (s *RelaySnapshot) mailboxSteerTarget(blocked string) bool {
+	return s.ActivePrompt != nil && s.ActivePrompt.CommandID != blocked
+}
+
+// WholeMailboxSteerAllowed also guards wake reservation in the hook drain.
+// A queued prompt takes precedence over a whole-batch steer.
+func (s *RelaySnapshot) WholeMailboxSteerAllowed(blocked string) bool {
+	return s.InPlaceMoveHold == nil && len(s.QueuedPrompts) == 0 && s.mailboxSteerTarget(blocked)
+}
+
+func (s *RelaySnapshot) selectMailboxSteer(event DispatchEventSelectMailboxSteer) DispatchEffectMailboxSteer {
+	if s.ActivePrompt == nil {
+		return DispatchEffectMailboxSteer{}
+	}
+	var events []MailboxEvent
+	switch {
+	case event.WholeBatch && s.MailboxHookLease == nil && event.Leases.Hook == nil:
+		events = s.PendingMailboxPartition(event.Leases, nil)
+	case event.Codex:
+		// User input may pass queued work. Parent messages can steer only
+		// at a tool boundary with an empty queue. Peer mail never steers.
+		events = s.pendingMailboxEventsWhere(event.Leases, func(e *MailboxEvent) bool {
+			return e.IsFromUser() || (e.IsParentMessage() && event.CodexParent && len(s.QueuedPrompts) == 0)
+		})
+	}
+	for _, e := range events {
+		if e.Wake {
+			return DispatchEffectMailboxSteer{ActivePromptID: s.ActivePrompt.CommandID, Events: events}
+		}
+	}
+	return DispatchEffectMailboxSteer{}
+}
+
+// MailboxSteerRelease treats an empty request ID as a wildcard. Only the
+// original turn suppresses a retry, even when a later turn is active.
+func (s *RelaySnapshot) MailboxSteerRelease(requestID, leaseID, promptID string) (release, block bool) {
+	if requestID != "" && requestID != leaseID {
+		return false, false
+	}
+	return true, s.ActivePrompt != nil && s.ActivePrompt.CommandID == promptID
+}
+
+// Only the first eligible claim within the limit can capture new mail.
+// A replay with existing context must not pass the batch to another prompt.
+func (s *RelaySnapshot) claimPromptMail(claims []DispatchClaimable, event DispatchEventSelectClaims) *RelayObservationMailboxEventsDelivered {
+	for _, candidate := range claims {
+		id := candidate.CommandID
+		dispatch, ok := s.Dispatches[id]
+		if !ok || !RelayCommandAcceptsPromptContext(dispatch.Command) || (event.Codex && CarriesMailboxWake(id)) {
+			continue
+		}
+		if _, owned := s.MailboxPromptContexts[id]; owned {
+			return nil
+		}
+		var partition *bool
+		if event.Codex {
+			partition = ptrTo(false)
+		}
+		events := s.PendingMailboxPartition(event.Leases, partition)
+		if len(events) == 0 {
+			return nil
+		}
+		return &RelayObservationMailboxEventsDelivered{
+			EventKeys: MailboxEventKeys(events), Events: events,
+			Path: MailboxDeliveryPathPrompt, PromptCommandID: &id,
+		}
+	}
+	return nil
+}
+
+// PrepareClaim reads the published snapshot after any prompt mail delivery.
+func (s *RelaySnapshot) PrepareClaim(candidate DispatchClaimable, steeringUsesAcp bool) ClaimedRelayCommand {
+	id := candidate.CommandID
+	dispatch, ok := s.Dispatches[id]
+	if !ok {
+		panic("claimable command disappeared")
+	}
+	claim := ClaimedRelayCommand{
+		CommandID: id, AcceptedOrdinal: candidate.Ordinal, Command: dispatch.Command,
+		QuotaInterruptedInput: slices.Clone(s.QuotaPromptContexts[id]),
+	}
+	if _, steer := dispatch.Command.(RelayCommandSteer); steer && steeringUsesAcp && len(s.QueuedPrompts) > 0 {
+		head := s.QueuedPrompts[0].CommandID
+		if target, ok := s.Dispatches[head]; ok && !CarriesMailboxWake(head) {
+			if prompt, ok := RelayCommandPromptBlocks(target.Command); ok {
+				claim.SteeringPrompt = &ClaimedSteeringPrompt{QueuedCommandID: head, Prompt: slices.Clone(prompt)}
+			}
+		}
+	}
+	if RelayCommandAcceptsPromptContext(dispatch.Command) {
+		var contexts []string
+		if context, ok := s.MailboxPromptContexts[id]; ok {
+			contexts = append(contexts, context)
+		}
+		if context, ok := s.FrozenPromptContexts[id]; ok {
+			contexts = append(contexts, context)
+		}
+		if len(contexts) > 0 {
+			claim.HiddenPromptContext = ptrTo(strings.Join(contexts, "\n\n"))
+		}
+	}
+	return claim
+}
+
 func (s *RelaySnapshot) boundaryTurnEnded(event DispatchEventBoundaryTurnEnded) DispatchEffectBoundarySteer {
 	op := s.Steering
 	if event.UsesACP || op == nil || op.ActivePromptID != event.ActivePromptID || !op.IsSettling() {
@@ -2243,6 +2386,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		})
 	case DispatchEventSelectStarts:
 		return []DispatchEffect{DispatchEffectStartCommands{CommandIDs: selectStarts(machine.snapshot(), event)}}
+	case DispatchEventSelectMailboxSteer:
+		return []DispatchEffect{machine.snapshot().selectMailboxSteer(event)}
 	case DispatchEventSelectClaims:
 		snapshot := machine.snapshot()
 		barrier := snapshot.CheckpointBarrier
@@ -2274,7 +2419,9 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		if len(claimable) > event.Maximum {
 			claimable = claimable[:event.Maximum]
 		}
-		return []DispatchEffect{DispatchEffectClaimable{Claims: claimable}}
+		return []DispatchEffect{DispatchEffectClaimable{
+			Claims: claimable, Mailbox: snapshot.claimPromptMail(claimable, event),
+		}}
 	case DispatchEventInterrupt:
 		snapshot := machine.snapshot()
 		if event.Reason == OutcomeReasonWorkerRestarted {
