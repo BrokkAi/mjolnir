@@ -6,7 +6,19 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// pathIdentity is the canonical path (links resolved) in this mount namespace,
+// not the device and inode: two bind mounts of one directory share those but
+// can expose different submounts beneath them.
+type pathIdentity = string
+
+func pathIdentityOf(path string) (pathIdentity, bool) {
+	id, err := core.Canonicalize(path)
+	return id, err == nil
+}
 
 func mbxPathInfo(path string) (os.FileInfo, error) {
 	return os.Stat(path)

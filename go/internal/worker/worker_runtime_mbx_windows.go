@@ -13,6 +13,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// pathIdentity is the volume and full 128-bit file ID of the file a path leads
+// to. os.SameFile compares only a 64-bit index, which can collide on ReFS.
+type pathIdentity = core.WindowsFileID
+
+func pathIdentityOf(path string) (pathIdentity, bool) {
+	file, err := core.OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	if err != nil {
+		return pathIdentity{}, false
+	}
+	id, err := core.WindowsFileIDOf(windows.Handle(file.Fd()))
+	closeErr := file.Close()
+	return id, err == nil && closeErr == nil
+}
+
 // File.Stat captures the identity now. With os.Stat, SameFile can reopen
 // the original path later and report a failed long-path lookup as unequal.
 // Existing writable roots must follow aliases to their destination.
