@@ -38,10 +38,14 @@ Each event has an event ID, time, platform, severity, Mjolnir version, build
 channel, a generated title and grouping key, and build and process details.
 A log event identifies the source code location and may include fixed error
 classes and approved operation, harness, or target kinds. A crash event names
-only a crash category. These values come from the program or fixed lists.
+a crash category. It may also identify Mjolnir functions, source files relative
+to the Go module, and line numbers from the crashing goroutine. Mjolnir includes
+only frames it can verify against the executable that crashed. A different
+build or an incomplete trace can leave the event with just the category.
 
-Events never contain log message text, crash text, stack traces, server or user
-names, IP addresses, module lists, or environment data. They do not contain
+Events never contain log message text, panic values, function arguments,
+local paths, raw stack traces, server or user names, IP addresses, module lists,
+or environment data. They do not contain
 conversation text or arbitrary log attributes. Local logs and crash files can
 contain more detail than these events.
 

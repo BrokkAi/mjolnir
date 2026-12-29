@@ -22,6 +22,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+const modulePrefix = "github.com/BrokkAi/mjolnir/go/"
+
 var fieldValues = map[string][]string{
 	"operation":   {"create", "suspend", "resume", "move", "destroy_stopped", "force_destroy", "stop_subagent", "cleanup"},
 	"harness":     {"codex", "claude", "kimi", "grok", "muse", "muse-native", "open-code", "dsh", "antigravity", "mcode", "copilot", "vibe"},
@@ -60,11 +62,10 @@ func (h *Handler) Handle(ctx context.Context, record slog.Record) error {
 		return err
 	}
 	frame, _ := runtime.CallersFrames([]uintptr{record.PC}).Next()
-	const prefix = "github.com/BrokkAi/mjolnir/go/"
-	if !strings.HasPrefix(frame.Function, prefix) {
+	if !strings.HasPrefix(frame.Function, modulePrefix) {
 		return err
 	}
-	name := strings.TrimPrefix(frame.Function, prefix)
+	name := strings.TrimPrefix(frame.Function, modulePrefix)
 	slash := strings.LastIndexByte(name, '/')
 	dot := strings.IndexByte(name[slash+1:], '.')
 	if dot < 0 {
