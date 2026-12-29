@@ -9,9 +9,9 @@
 // steer admission and claim commits succeed. Recovery interrupts all
 // in-flight commands and runs restart continuations to completion
 // atomically. It does not compose these with R1's lost replies, Close, or
-// continuation faults, which the R1 model checks separately. A combined model
-// with multiple pending sends and outcomes (an active prompt and an in-flight
-// steer) remains a follow-up.
+// continuation faults, which the R1 model checks separately. The combined
+// dmBatchModel checks outstanding sends and outcomes for an active prompt,
+// its steer and a cancellation against R1's commit and restart faults.
 
 package core
 
