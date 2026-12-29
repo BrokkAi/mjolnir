@@ -20685,6 +20685,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
     "The list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -21188,6 +21193,11 @@
       "in": [
         "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.": {
