@@ -436,7 +436,7 @@ func (r *RuntimeState) parkedForResume(sessionID string, asked func(*core.Sessio
 // can still put it back into service and release the old capture (#2353).
 func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord, move *core.MoveOperation, holds controller.AccountHolds) error {
 	if !keepsPlacement(request, record) {
-		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
+		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `%s` to change its profile, target, mounts or size, or change its workspace once it runs.", core.MjCommand("move")).Final()
 	}
 	if err := controller.ValidateResumeMove(move); err != nil {
 		return err

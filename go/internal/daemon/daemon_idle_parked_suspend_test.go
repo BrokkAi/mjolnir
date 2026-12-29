@@ -706,9 +706,15 @@ func TestAutoSuspendLiveTargetGuidance(t *testing.T) {
 	exports.records["child-1"] = record
 	exports.mu.Unlock()
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, exports)
-	err := requireLiveTarget(t.Context(), backend.exports, "child-1")
-	if err == nil || !strings.Contains(err.Error(), "send_message") || !strings.Contains(err.Error(), "mj resume child-1") {
-		t.Fatalf("guidance = %v", err)
+	for _, tc := range []struct{ instance, command string }{
+		{"", "mj resume --session child-1"},
+		{"-work", "mj --instance=-work resume --session child-1"},
+	} {
+		t.Setenv(core.InstanceEnv, tc.instance)
+		err := requireLiveTarget(t.Context(), backend.exports, "child-1")
+		if err == nil || !strings.Contains(err.Error(), "send_message") || !strings.Contains(err.Error(), tc.command) {
+			t.Fatalf("guidance for %q = %v", tc.instance, err)
+		}
 	}
 	if record, ok := exports.SessionRecord("child-1"); !ok || record.State != core.SessionStateStopped {
 		t.Fatalf("state changed: %+v", record)
@@ -1902,4 +1908,8 @@ func TestIdleParkedSkipsRemovedHostBeforeAndAfterPreparation(t *testing.T) {
 	proceed <- struct{}{}
 	resumeMust(t, <-done)
 	checkSkipped()
+}
+
+func (e reconcileTestExports) HoldChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
 }

@@ -312,3 +312,7 @@ func (c *parkingMultiControl) Session(_ context.Context, id string) (client.Sess
 }
 
 func (e *parkingTestExports) CancelOrWaitIdleAutoSuspend(context.Context, string) {}
+
+func (e *parkingTestExports) HoldChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
+}

@@ -59,10 +59,17 @@ session, afin que l'agent puisse corriger la recette et relancer `mise install`.
 échec affiche aussi un avis dans la session ; la session elle-même n'est
 pas affectée. Fermer la session arrête l'installation.
 
+Les sessions Windows locales et SSH reçoivent les mêmes racines de copies de
+travail que les sessions en conteneur. Le worker fait confiance à chaque copie
+de travail du projet pour la session, vérifie ce qui manque et exécute
+`mise install`. Une commande `[hooks] postinstall` s'exécute sous le compte
+Windows à chaque nouveau démarrage, même lorsque les outils sont déjà
+installés. Les sessions en conteneur appliquent en outre les paquets système de
+la recette.
+
 Les paquets système exigent les droits root, dont disposent les sessions Podman ; sur Docker et Apple
 container, l'utilisateur de l'image doit être root ou disposer de `sudo` sans mot de passe. Les sessions sur des cibles
-bare n'exécutent jamais cette étape : les paquets système seraient sinon installés sur
-votre propre machine.
+bare POSIX omettent cette étape.
 
 L'installation s'exécute dans chaque nouveau conteneur : le téléchargement d'une chaîne d'outils à froid est donc
 répété à chaque session. Rust et Node sur l'image par défaut prennent environ vingt

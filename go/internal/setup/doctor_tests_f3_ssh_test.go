@@ -868,6 +868,11 @@ func TestSSHDoctorAdviceNamesInstance(t *testing.T) {
 		t.Run(tc.language+tc.instance, func(t *testing.T) {
 			t.Setenv("MJ_INSTANCE", tc.instance)
 			l10n.Configure(tc.language)
+			probe := MachineProbe{MachineID: "remote", Machine: core.MachineSsh{SSH: sshConnection()},
+				Outcome: MachineProbeOutcomeAnswered{Value: []RuntimeProbe{{Kind: RuntimeKindBare, Status: CheckStatusReady}}}}
+			if advice := f3Remediation(t, machineRuntimeCheck(probe)); !strings.Contains(advice, "`"+tc.command+"`") {
+				t.Errorf("missing dashboard command in %q", advice)
+			}
 			want := func(text, args string) {
 				t.Helper()
 				command := "`" + tc.command + " " + args + "`"
@@ -875,6 +880,24 @@ func TestSSHDoctorAdviceNamesInstance(t *testing.T) {
 					t.Errorf("missing %q in %q", command, text)
 				}
 			}
+			sshd := newFakeExecutor(respond(output("maxsessions 10\nmaxstartups 10:30:100\n")))
+			want(f3Remediation(t, sshdCheck("remote", &ssh, sshd)), "doctor")
+			noPassword := f3Exit(128, "", "no password")
+			for _, responses := range [][]fakeResponse{
+				{f3Rewritten(), f3Unrewritten(), f3Greeting(), noPassword},
+				{f3Rewritten(), f3Unrewritten(), f3Denied(), f3Credential()},
+				{f3Unrewritten(), f3Unrewritten(), f3Denied(), noPassword},
+			} {
+				check, _ := f3RunGithubAccess(responses...)
+				want(f3Remediation(t, check), "doctor")
+			}
+
+			want(notChecked("ds8bit", "offline").Detail, "doctor")
+			large := catalogOpenrouter(LargeCatalog + 1)
+			want(f3Remediation(t, catalogCheckOf(t, nil, large)), "models --profile ds8bit --unrestricted")
+			profile := catalogProfile("missing")
+			want(f3Remediation(t, catalogCheck("-work", &profile, &large)), "models --profile=-work --unrestricted")
+
 			podman := sshPodmanProbeExecutor(t, lingerProbe{0, "yes\n", ""})
 			ready, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", newSSHReachability(podman), podman, false)
 			want(ready.Detail, "doctor --json --smoke")

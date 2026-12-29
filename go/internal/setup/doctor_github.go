@@ -258,7 +258,7 @@ func githubAccessCheck(checkID string, title string, host bareHost, executor cor
 			checkID,
 			title,
 			l10n.F("Git on %s rewrites %s to HTTPS, but %s. Mjolnir's source fetch and publication checks there will fail for those GitHub remotes; agents' pushes in a session use the session's synced GitHub token instead.", location, remotes(overHTTPS), *httpsGap),
-			l10n.F("On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `mj doctor` afterwards.", location),
+			l10n.F("On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `%s` afterwards.", location, core.MjCommand("doctor")),
 		)
 	case httpsGap == nil:
 		fixes := make([]string, 0, len(overSSH))
@@ -269,7 +269,7 @@ func githubAccessCheck(checkID string, title string, host bareHost, executor cor
 			checkID,
 			title,
 			l10n.F("A Git credential helper on %s supplies github.com credentials, but Git there does not rewrite %s to HTTPS, and SSH fails: %s. Agents' pushes to SSH GitHub remotes will fail.", location, remotes(overSSH), sshGap(refusal)),
-			l10n.F("On %s, run %s, then rerun `mj doctor`.", location, joinAnd(fixes)),
+			l10n.F("On %s, run %s, then rerun `%s`.", location, joinAnd(fixes), core.MjCommand("doctor")),
 		)
 	default:
 		return doctorCheckWarning(
@@ -311,7 +311,7 @@ func noAccessRemediation(location string, ssh sshFailure, rewritten bool) string
 	}
 	commands := rewriteCommands()
 	scpRewrite, sshRewrite := commands[0], commands[1]
-	return l10n.F("%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.", sshFix, location, scpRewrite, sshRewrite)
+	return l10n.F("%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `%s` afterwards.", sshFix, location, scpRewrite, sshRewrite, core.MjCommand("doctor"))
 }
 
 // bareHostEnv is one `(&str, &str)` environment pair of `BareHost::command`.

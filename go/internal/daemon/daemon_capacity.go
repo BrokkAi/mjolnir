@@ -761,6 +761,7 @@ func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessio
 
 // containerLaunch is a launch asking for admission.
 type containerLaunch struct {
+	config   *core.Config
 	targetID string
 	// allocation is the size this launch already has; nil for none.
 	allocation core.SessionResourceAllocation
@@ -774,6 +775,15 @@ type containerLaunch struct {
 	override  core.ContainerSizeOverride
 	sessionID *string
 	replaced  map[string]struct{}
+}
+
+// Fresh launches keep their prepared configuration and refresh only live state.
+func loadLaunchController(config *core.Config) (controller.Controller, error) {
+	if config == nil {
+		return controller.ControllerLoad()
+	}
+	state, err := store.LoadState()
+	return controller.Controller{Config: *config, State: state}, err
 }
 
 // admitContainerLaunch is the one serialized decision for create, resume and
@@ -795,7 +805,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		hardLimit bool
 	}
 	template, err := blocking(ctx, func() (checkedTemplate, error) {
-		loaded, err := controller.ControllerLoad()
+		loaded, err := loadLaunchController(launch.config)
 		if err != nil {
 			return checkedTemplate{}, err
 		}

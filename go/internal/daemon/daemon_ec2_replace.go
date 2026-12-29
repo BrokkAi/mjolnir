@@ -617,7 +617,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			_, isOwned := owned[rec.Operation]
 			_, surfaced := surfacedOps[rec.Operation]
 			if !isOwned && !surfaced {
-				s.emitNotice(l10n.F("EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s", rec.Operation, rec.Target, rec.Region, rec.Operation, rec.Region))
+				s.emitNotice(l10n.F("EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: %s", rec.Operation, rec.Target, rec.Region, ec2DestroyCommand(rec.Operation, rec.Region)))
 			}
 		}
 	}
@@ -678,4 +678,8 @@ func (r *RuntimeState) NotifySessionReconnected(id string) {
 			s.ensureImdsWatcher(op)
 		}
 	}
+}
+
+func ec2DestroyCommand(operation, region string) string {
+	return core.MjCommand("ec2 destroy " + operation + " --region " + region)
 }

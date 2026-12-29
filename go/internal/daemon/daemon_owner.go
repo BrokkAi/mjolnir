@@ -231,10 +231,18 @@ func (p *pollableWorkerInputs) controller() controller.Controller {
 	return controller.Controller{Config: p.config, State: p.records}
 }
 
-func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
+// preparedWorkerTargets is what pollableWorkerInputs.prepare built.
+// storeFailed: a target lacks its recovery plan only because this daemon's
+// store failed, so the same inputs have to be prepared again.
+type preparedWorkerTargets struct {
+	targets     []sessiontypes.RelaySessionTarget
+	storeFailed bool
+}
+
+func (p *pollableWorkerInputs) prepare() preparedWorkerTargets {
 	resolver := core.NewCodexProviderResolver()
 	ctrl := p.controller()
-	var targets []sessiontypes.RelaySessionTarget
+	var prepared preparedWorkerTargets
 	for _, id := range p.ids {
 		session := ctrl.State.Sessions.Index(id)
 		var move *core.MoveOperation
@@ -242,11 +250,13 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 			copied := *operation
 			move = &copied
 		}
-		if target, ok := workerPollTargetWithResolver(&ctrl, session, async.Result[*core.MoveOperation]{Value: move}, resolver); ok {
-			targets = append(targets, target)
+		target, ok, storeFailed := workerPollTargetWithResolver(&ctrl, session, async.Result[*core.MoveOperation]{Value: move}, resolver)
+		if ok {
+			prepared.targets = append(prepared.targets, target)
 		}
+		prepared.storeFailed = prepared.storeFailed || storeFailed
 	}
-	return targets
+	return prepared
 }
 
 // Records, control ownership and eligibility change under one lock. External

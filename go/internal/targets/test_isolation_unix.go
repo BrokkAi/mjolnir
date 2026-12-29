@@ -42,12 +42,12 @@ func MakeTreeWritable(root string) {
 	})
 }
 
-func startIsolatedTree(command *exec.Cmd) (*isolatedProcessGroupGuard, error) {
+func startIsolatedTree(command *exec.Cmd) (*isolatedProcessGroupGuard, func() error, error) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return newIsolatedProcessGroupGuard(command.Process.Pid), nil
+	return newIsolatedProcessGroupGuard(command.Process.Pid), command.Wait, nil
 }
 
 func waitForIsolatedExit(process *os.Process) error {

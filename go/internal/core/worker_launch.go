@@ -250,7 +250,7 @@ const SessionMessageMCPEnv = "MJ_SESSION_MESSAGE_MCP"
 const MemoryMcpServer = "mj-memory"
 
 // SessionProjectToolsRoots is controller-authored JSON checkout roots for
-// container-only project tool installation. The worker consumes this
+// project tools in containers and on Windows. The worker consumes this
 // directive before starting a harness.
 const SessionProjectToolsRoots = "MJ_SESSION_PROJECT_TOOLS_ROOTS"
 
@@ -1267,23 +1267,22 @@ func WorkerExecutableDigest(path string) (string, error) {
 	return executableDigest(path)
 }
 
+// RunningExecutablePath still names our original image on Linux after an
+// upgrade has replaced the executable at its installed path.
+func RunningExecutablePath() (string, error) {
+	if runtime.GOOS == "linux" {
+		return "/proc/self/exe", nil
+	}
+	return os.Executable()
+}
+
 // RunningExecutableDigest is the content address of the executable running
 // this process; ok is false when it cannot be read.
-//
-// Read through `/proc/self/exe` on Linux: a worker whose file was replaced
-// under it - which is exactly what an upgrade does - still has its own image
-// there, while the resolved path no longer names it.
 func RunningExecutableDigest() (string, bool) {
-	var path string
-	if runtime.GOOS == "linux" {
-		path = "/proc/self/exe"
-	} else {
-		executable, err := os.Executable()
-		if err != nil {
-			slog.Warn("could not resolve this executable to report its build", "error", err)
-			return "", false
-		}
-		path = executable
+	path, err := RunningExecutablePath()
+	if err != nil {
+		slog.Warn("could not resolve this executable to report its build", "error", err)
+		return "", false
 	}
 	digest, err := WorkerExecutableDigest(path)
 	if err != nil {

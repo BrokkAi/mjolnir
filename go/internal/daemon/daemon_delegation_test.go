@@ -2446,3 +2446,7 @@ func TestCoordinatorReparksReobservedChild(t *testing.T) {
 }
 
 func (e delegationTestExports) CancelOrWaitIdleAutoSuspend(context.Context, string) {}
+
+func (e delegationTestExports) HoldChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
+}

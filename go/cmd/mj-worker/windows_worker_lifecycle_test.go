@@ -269,8 +269,8 @@ func TestAcpSupervisorTerminatesGrandchildBeforeDrainingOutput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the output was not drained")
 	}
-	if err := core.WaitForProcessExitByBirth(pid, birth, 0); err != nil {
-		t.Fatal(err)
+	if exited, err := core.WaitForProcessExitByBirth(pid, birth, 0); err != nil || !exited {
+		t.Fatalf("process %d still running: exited=%v err=%v", pid, exited, err)
 	}
 }
 
@@ -475,8 +475,8 @@ func TestAcpSupervisorRejectsBridgeThatClosesStdoutWithoutExiting(t *testing.T) 
 	if err := waitWithDeadline(t, command, 20*time.Second, "supervisor"); err == nil {
 		t.Fatal("bridge with closed stdout must fail")
 	}
-	if err := core.WaitForProcessExitByBirth(pid, birth, 0); err != nil {
-		t.Fatal(err)
+	if exited, err := core.WaitForProcessExitByBirth(pid, birth, 0); err != nil || !exited {
+		t.Fatalf("process %d still running: exited=%v err=%v", pid, exited, err)
 	}
 }
 

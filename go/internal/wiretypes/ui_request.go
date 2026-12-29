@@ -228,7 +228,7 @@ func (r UiRequestRefusalInvalid) String() string { return r.Reason }
 func (r UiRequestRefusalInvalid) Error() string  { return r.Reason }
 
 func (UiRequestRefusalNoDashboard) String() string {
-	return "no dashboard is open to show this; ask the person to start `mj`, then send it again"
+	return "no dashboard is open to show this; ask the person to start `" + core.MjCommand("") + "`, then send it again"
 }
 
 func (r UiRequestRefusalNoDashboard) Error() string { return r.String() }

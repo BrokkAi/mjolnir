@@ -12,7 +12,9 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,11 +29,39 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+const workerCrashCanary = "worker-panic-canary"
+
+func TestWorkerCrashPanic(t *testing.T) {
+	attempt := os.Getenv("MJ_TEST_CRASH_ATTEMPT")
+	if attempt == "" {
+		return
+	}
+	header := telemetry.NewCrashHeader("worker", attempt)
+	header.Capture = telemetry.CaptureLocal
+	path := os.Getenv("MJ_TEST_CRASH_PATH")
+	if err := telemetry.OpenCrashFile(path, header, false); err != nil {
+		t.Fatal(err)
+	}
+	go func() { panic(workerCrashCanary + " " + path) }()
+	select {}
+}
 
 func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_TEST_CRASH_REPORTS_CHILD") {
 		return
+	}
+	executable := core.TestWorkerExecutable()
+	snapshot := workerstaging.WorkerBinarySourceSnapshotCapture(t.TempDir(), func(_ string, requirement workerstaging.WorkerBinaryRequirement) (workerstaging.WorkerBinaryAvailability, error) {
+		if requirement != workerstaging.WorkerBinaryRequirementLocalHost {
+			return nil, os.ErrNotExist
+		}
+		return workerstaging.WorkerBinaryAvailabilityLocal{Path: executable}, nil
+	})
+	if !workerstaging.PinnedWorkerBinarySources.Set(snapshot) {
+		t.Fatal("worker source already pinned")
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
@@ -200,15 +230,11 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	stopSpool := telemetry.StartSpool(ctx, spool, telemetry.DestinationLocal)
 	defer func() { telemetry.SetStartDecision(oldDecision); stopSpool() }()
 	retryID := newID()
-	header := telemetry.NewCrashHeader("worker", retryID)
-	header.Version, header.Revision, header.Channel = "1.2.3", "abcdef0", "development"
-	header.Capture = telemetry.CaptureLocal
-	raw, err := json.Marshal(header)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path(retryID), append(append([]byte("mj-crash "), raw...), []byte("\npanic: x\n")...), 0600); err != nil {
-		t.Fatal(err)
+	cmd := exec.Command(executable, "-test.run=^TestWorkerCrashPanic$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_ATTEMPT="+retryID, "MJ_TEST_CRASH_PATH="+path(retryID), "GOTRACEBACK=single")
+	out, err := core.RunWithInput(cmd, nil)
+	if err != nil || out.Status.Success() || !bytes.Contains(out.Stderr, []byte(workerCrashCanary)) {
+		t.Fatalf("worker panic: %v, %v: %s", out.Status, err, out.Stderr)
 	}
 	local := filepath.Join(spoolRoot, "telemetry", "local")
 	if err := os.Remove(local); err != nil {
@@ -233,10 +259,37 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("retry events %v: %v", events, err)
 	}
+	event, err := os.ReadFile(filepath.Join(local, events[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report telemetry.Event
+	if err := json.Unmarshal(event, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Exception == nil || len(report.Exception.Values) == 0 || report.Exception.Values[0].Stacktrace == nil {
+		t.Fatalf("missing exception stacktrace: %s", event)
+	}
+	found := false
+	for _, frame := range report.Exception.Values[0].Stacktrace.Frames {
+		if strings.HasSuffix(frame.Function, "TestWorkerCrashPanic.func1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing worker panic frame: %s", event)
+	}
+	_, source, _, _ := runtime.Caller(0)
+	if bytes.Contains(event, []byte(workerCrashCanary)) || bytes.Contains(event, []byte(root)) ||
+		(filepath.IsAbs(source) && bytes.Contains(event, []byte(filepath.Dir(source)))) {
+		t.Fatal("worker event leaked panic text or a local path")
+	}
 	// An unavailable collection decision also retains a report for later.
 	unavailableID := newID()
-	header.Launch = unavailableID
-	raw, err = json.Marshal(header)
+	header := telemetry.NewCrashHeader("worker", unavailableID)
+	header.Version, header.Revision, header.Channel = "1.2.3", "abcdef0", "development"
+	header.Capture = telemetry.CaptureLocal
+	raw, err := json.Marshal(header)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,10 +316,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	// The managed actor probes on its own connection, then uses another
 	// connection for the blocked spool write and acknowledgement.
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	spec := core.NewCommandSpec(executable, []string{"-test.run=^TestWorkerCrashRelayProxy$"}).WithPurpose("crash relay proxy")
 	spec.Env["MJ_CRASH_PROXY_SOCKET"] = filepath.Join(root, "control.sock")
 	spec.Env["MJ_CRASH_PROXY_PID"] = filepath.Join(spoolRoot, "proxy.pid")

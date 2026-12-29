@@ -32,7 +32,7 @@ import (
 //   - an unfinished Move holding the source environment: the same
 //     MoveEnvironmentHeldRefusal as the dashboard draws.
 const (
-	parkedResumeRefusal       = "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs."
+	parkedResumeFormat        = "This session is parked, and Resume starts it where it is. Use `%s` to change its profile, target, mounts or size, or change its workspace once it runs."
 	failedLaunchResumeRefusal = "Retry launch uses the session's stored launch request. Retry without changing its settings."
 	moveRetainedResumeRefusal = "Move still holds this environment. Retry Move with the same destination."
 )
@@ -279,9 +279,9 @@ func TestResumePreflightsAgreeWithResumeForAParkedTopLevelSession(t *testing.T) 
 			f.t = t
 			profile := change.profile
 			// Resume refuses before it does any work, in startResumeSession.
-			wantRefusal(t, "Resume", f.resume(request(parked, change.profile, change.target)), parkedResumeRefusal)
-			wantRefusal(t, "web preflight", f.web(parked.ID, &profile, change.target), parkedResumeRefusal)
-			wantRefusal(t, "terminal preflight", f.tui(parked.ID, &profile, change.target), parkedResumeRefusal)
+			wantRefusal(t, "Resume", f.resume(request(parked, change.profile, change.target)), parkedResumeRefusal())
+			wantRefusal(t, "web preflight", f.web(parked.ID, &profile, change.target), parkedResumeRefusal())
+			wantRefusal(t, "terminal preflight", f.tui(parked.ID, &profile, change.target), parkedResumeRefusal())
 		})
 	}
 	t.Run("kept placement", func(t *testing.T) {
@@ -507,7 +507,7 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 				f.t = t
 				want, translated := moveRetainedResumeRefusal, l10n.For("es").T(moveRetainedResumeRefusal)
 				if session.State == core.SessionStateParked && (placement.profile != session.LastProfile || placement.target != session.TargetTemplateID) {
-					want, translated = parkedResumeRefusal, l10n.For("es").T(parkedResumeRefusal)
+					want, translated = parkedResumeRefusal(), l10n.For("es").F(parkedResumeFormat, core.MjCommand("move"))
 				}
 				profile := placement.profile
 				web := f.web(session.ID, &profile, placement.target)
@@ -584,9 +584,9 @@ func TestResumePreflightsAgreeWithResumeForAHeldAccount(t *testing.T) {
 	t.Run("changed placement is refused for the placement", func(t *testing.T) {
 		f.t = t
 		profile := agreementOtherProfile
-		wantRefusal(t, "Resume", f.resume(request(parked, agreementOtherProfile, parked.TargetTemplateID)), parkedResumeRefusal)
-		wantRefusal(t, "web preflight", f.web(parked.ID, &profile, parked.TargetTemplateID), parkedResumeRefusal)
-		wantRefusal(t, "terminal preflight", f.tui(parked.ID, &profile, parked.TargetTemplateID), parkedResumeRefusal)
+		wantRefusal(t, "Resume", f.resume(request(parked, agreementOtherProfile, parked.TargetTemplateID)), parkedResumeRefusal())
+		wantRefusal(t, "web preflight", f.web(parked.ID, &profile, parked.TargetTemplateID), parkedResumeRefusal())
+		wantRefusal(t, "terminal preflight", f.tui(parked.ID, &profile, parked.TargetTemplateID), parkedResumeRefusal())
 	})
 }
 
@@ -751,3 +751,5 @@ func TestResumePreflightsAgreeWithResumeForSelectedHeldProfile(t *testing.T) {
 	wantRefusal(t, "terminal with blank profile", f.tui(session.ID, &blank, target), held)
 	wantRefusal(t, "Resume with blank profile", resumeAnswer(f.state.ResumeSession(t.Context(), direct)), unheld.words)
 }
+
+func parkedResumeRefusal() string { return fmt.Sprintf(parkedResumeFormat, core.MjCommand("move")) }
