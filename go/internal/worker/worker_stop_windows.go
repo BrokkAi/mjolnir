@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -44,9 +45,11 @@ func rawWorkerStartupRecord(root string) *rawWorkerRecord {
 func stopThisWorker(string) error { return nil }
 
 // WorkerStopStop is worker_stop::stop: stop the worker for root and
-// everything it started, then return. The worker's named job is terminated,
-// and the stop returns once its lock is free.
-func WorkerStopStop(root string, _ time.Duration) error {
+// everything it started, then return. grace is how long the worker may take
+// to stop on its own after its stop event is set, as Unix gives it after
+// TERM; zero, or a worker without a stop event, terminates its named job at
+// once. The stop returns once the lock is free and the job is gone.
+func WorkerStopStop(root string, grace time.Duration) error {
 	recordDeadline := time.Now().Add(workerStopRecordWait)
 	var pid uint32
 	var birth string
@@ -72,8 +75,14 @@ func WorkerStopStop(root string, _ time.Duration) error {
 		}
 		time.Sleep(workerStopPollInterval)
 	}
-	deadline := time.Now().Add(workerStopKillWait)
 	jobName := core.WorkerJobName(pid, birth)
+	if grace > 0 {
+		stopped, err := stopWorkerGracefully(pid, birth, grace)
+		if err != nil || stopped {
+			return err
+		}
+	}
+	deadline := time.Now().Add(workerStopKillWait)
 	found, err := core.TerminateAndWaitNamedJob(jobName, max(time.Until(deadline), 0))
 	if err != nil {
 		return err
@@ -100,4 +109,35 @@ func WorkerStopStop(root string, _ time.Duration) error {
 		}
 		time.Sleep(workerStopPollInterval)
 	}
+}
+
+// stopWorkerGracefully sets the stop event of the worker with this pid and
+// birth, waits up to grace for that process to exit, and then terminates its
+// job and waits for every process in it. It holds the job open throughout, so
+// the worker's exit cannot start the job's teardown unawaited, and it waits
+// on the worker's own process, so a successor taking the root's lock cannot
+// change the result. A worker without a stop event, built before it, has its
+// job terminated at once. False when the job is already gone; the caller
+// then checks the lock.
+func stopWorkerGracefully(pid uint32, birth string, grace time.Duration) (bool, error) {
+	job, found, err := core.OpenNamedJob(core.WorkerJobName(pid, birth))
+	if err != nil || !found {
+		return false, err
+	}
+	defer job.Close()
+	signalled, err := core.SignalNamedEvent(core.WorkerStopEventName(pid, birth))
+	if err != nil {
+		return false, err
+	}
+	var waitErr error
+	if signalled {
+		_, waitErr = core.WaitForProcessExitByBirth(pid, birth, grace)
+	}
+	// What the worker left in its job ends as Unix kills what outlived it in
+	// its tree. Once the job is empty, no process of this worker holds the
+	// root's lock.
+	if err := errors.Join(waitErr, job.TerminateAndWait(1, workerStopKillWait)); err != nil {
+		return false, err
+	}
+	return true, nil
 }

@@ -286,3 +286,29 @@ func TestProjectRemovalAliasEdges(t *testing.T) {
 		t.Error("the refused removal hid the project")
 	}
 }
+
+func TestLaunchRefusesTargetDisabledAfterPreparation(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_DISABLED_TARGET_AFTER_PREPARATION") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	requireNoError(t, config.Save())
+	prepared, err := ControllerLoad()
+	requireNoError(t, err)
+	_, _, err = core.ConfigUpdate(func(current *core.Config) (struct{}, error) {
+		current.DisabledTargets["podman"] = struct{}{}
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+	_, err = prepared.RegisterSessionWithResources("codex", "project", "podman", "raced", launchOptions(nil))
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Errorf("disabled target: expected precondition, got %v", err)
+	}
+	after, err := store.LoadState()
+	requireNoError(t, err)
+	_, shown := catalogShows(t, "project")
+	if shown || after.Sessions.Len() != 0 || len(after.LastSubagentPolicies) != 0 || after.ContainerSizes.Len() != 0 {
+		t.Error("refused launch committed a project, session or preference")
+	}
+}

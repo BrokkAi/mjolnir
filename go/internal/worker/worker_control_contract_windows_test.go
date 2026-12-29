@@ -18,7 +18,8 @@ import (
 )
 
 // TestWindowsControlContractGolden freezes the commands and startup record a
-// newer controller needs to stop an older worker without staging another one.
+// newer controller needs to stop an older worker without staging another one,
+// and the names of the job and stop event a stop derives from that record.
 func TestWindowsControlContractGolden(t *testing.T) {
 	root := `.local\share\hel\workers\contract`
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "dev@win.test", Os: core.SshHostOsWindows}}
@@ -46,7 +47,7 @@ func TestWindowsControlContractGolden(t *testing.T) {
 	if !ok {
 		t.Fatal("startup record rejected")
 	}
-	fmt.Fprintf(&out, "startup: %s\njob: %s\n", record, core.WorkerJobName(pid, birth))
+	fmt.Fprintf(&out, "startup: %s\njob: %s\nstop event: %s\n", record, core.WorkerJobName(pid, birth), core.WorkerStopEventName(pid, birth))
 	core.AssertGolden(t, "testdata", "windows_worker_control_contract", out.String())
 }
 

@@ -1069,6 +1069,10 @@ func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalSt
 	for i := range s.ToolsInFlight {
 		s.ToolsInFlight[i].StartedAtMs = clock.Latest(s.ToolsInFlight[i].StartedAtMs)
 	}
+	s.ScheduledWakes = slices.Clone(s.ScheduledWakes)
+	for i := range s.ScheduledWakes {
+		s.ScheduledWakes[i].NextFireAtMs = clock.Latest(s.ScheduledWakes[i].NextFireAtMs)
+	}
 	s.BackgroundCommands = slices.Clone(s.BackgroundCommands)
 	for i := range s.BackgroundCommands {
 		s.BackgroundCommands[i].StartedAtMs = clock.Latest(s.BackgroundCommands[i].StartedAtMs)

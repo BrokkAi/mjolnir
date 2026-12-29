@@ -76,11 +76,11 @@ func TestWorkerFilesOntoAFullForeignLanguageDiskAreRecorded(t *testing.T) {
 			return err
 		}},
 		"mbx policy in a container": {true, func(_ *testing.T, _ *targets.FullDiskHost, locator *core.TargetsTargetLocator, _ string) error {
-			_, err := StageMbxConfiguration(core.ProcessExecutor{}, locator, "policy", nil)
+			_, err := LiveMbx(core.ProcessExecutor{}, locator, containerRoot, nil).StagePolicy("policy")
 			return err
 		}},
 		"mbx policy through the host's script": {true, func(_ *testing.T, _ *targets.FullDiskHost, locator *core.TargetsTargetLocator, root string) error {
-			_, err := StageSSHContainerMbx(core.ProcessExecutor{}, locator, root, "policy", nil, nil)
+			_, err := LiveMbx(core.ProcessExecutor{}, locator, root, nil).StageSSHContainerMbx("policy", nil)
 			return err
 		}},
 	} {
@@ -215,7 +215,7 @@ var containerInstalls = map[string]func(t *testing.T, locator *core.TargetsTarge
 		return err
 	},
 	"mbx": func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
-		_, err := StageSSHContainerMbx(core.ProcessExecutor{}, locator, containerRoot, "policy", nil, &HostMbx{Program: source, Version: "1"})
+		_, err := LiveMbx(core.ProcessExecutor{}, locator, containerRoot, nil).StageSSHContainerMbx("policy", &HostMbx{Program: source, Version: "1"})
 		return err
 	},
 }

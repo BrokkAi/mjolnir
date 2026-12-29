@@ -112,6 +112,7 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 	next.InitialCommandIDs = slices.Clone(snapshot.InitialCommandIDs)
 	next.QueuedPrompts = slices.Clone(snapshot.QueuedPrompts)
 	next.PendingUserShellContexts = slices.Clone(snapshot.PendingUserShellContexts)
+	next.ScheduledWakes = slices.Clone(snapshot.ScheduledWakes)
 	next.PendingMailboxEvents = slices.Clone(snapshot.PendingMailboxEvents)
 	if snapshot.PendingPromptContext != nil {
 		context := *snapshot.PendingPromptContext
@@ -193,7 +194,7 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 		return nil
 	}
 	if parked.DiscardQueuedPrompts {
-		_, refusal, err := r.submitCommandInner("parked-move-discard-"+parked.OperationID, core.RelayCommandClearQueuedPrompts{}, false)
+		_, refusal, err := r.submitCommandInner("parked-move-discard-"+parked.OperationID, core.RelayCommandClearQueuedPrompts{}, false, nil)
 		if err != nil {
 			return err
 		}
@@ -202,7 +203,7 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 		}
 	}
 	if continuation := parked.QuotaContinuation; continuation != nil {
-		_, refusal, err := r.submitCommandInner(continuation.CommandID, continuation.Command, true)
+		_, refusal, err := r.submitCommandInner(continuation.CommandID, continuation.Command, true, nil)
 		if err != nil {
 			return err
 		}
@@ -711,15 +712,15 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 // it arrives at the agent's next tool boundary or turn start and never
 // starts a turn. key must be unique among this session's messages.
 func (r *DurableRelay) DeliverAgentMessage(source, key, text string) error {
-	return r.deliverAgentMailboxEvent(source, key, text, false)
+	return r.deliverAgentMailboxEvent(source, key, text, false, nil)
 }
 
 // DeliverAgentWake is DeliverAgentMessage for an event that wakes the agent.
 func (r *DurableRelay) DeliverAgentWake(source, key, text string) error {
-	return r.deliverAgentMailboxEvent(source, key, text, true)
+	return r.deliverAgentMailboxEvent(source, key, text, true, nil)
 }
 
-func (r *DurableRelay) deliverAgentMailboxEvent(source, key, text string, wake bool) error {
+func (r *DurableRelay) deliverAgentMailboxEvent(source, key, text string, wake bool, stage func(*core.RelaySnapshot)) error {
 	createdAtMs := uint64(0)
 	if now := core.EpochMillis(); now >= 0 {
 		createdAtMs = uint64(now)
@@ -731,7 +732,7 @@ func (r *DurableRelay) deliverAgentMailboxEvent(source, key, text string, wake b
 		CreatedAtMs: createdAtMs,
 		Body:        core.MailboxEventBodyPlainText{Text: text},
 	}
-	_, refusal, err := r.submitCommand("mailbox-"+key, core.RelayCommandDeliverMailboxEvent{Event: event})
+	_, refusal, err := r.submitCommandInner("mailbox-"+key, core.RelayCommandDeliverMailboxEvent{Event: event}, false, stage)
 	if err != nil {
 		return err
 	}
@@ -756,7 +757,7 @@ func (e *mailboxEventRefusal) Error() string {
 // submitCommand accepts a command. The protocol error is the command's
 // refusal (Rust's inner Err); err is a failure to apply it (the outer Err).
 func (r *DurableRelay) submitCommand(commandID string, command core.RelayCommand) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
-	return r.submitCommandInner(commandID, command, false)
+	return r.submitCommandInner(commandID, command, false, nil)
 }
 
 // quiescedRejection is the refusal of a change to a quiesced relay.
@@ -886,7 +887,7 @@ func (r *DurableRelay) submitFrontCommand(operationID, expectedStoreID, commandI
 		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
 			fmt.Sprintf("SubmitFront rejected: dispatch is held by a different in-place move operation %s", hold.OperationID), false), nil
 	}
-	return r.submitCommandInner(commandID, command, true)
+	return r.submitCommandInner(commandID, command, true, nil)
 }
 
 // releaseInPlaceMoveDispatch idempotently releases the hold of operationID
@@ -1145,7 +1146,7 @@ func (r *DurableRelay) submitPeerMailbox(commandID string, event core.MailboxEve
 				"mailbox event requires a newer relay protocol", false), nil
 		}
 	}
-	payload, refusal, err := r.submitCommandInner(commandID, core.RelayCommandDeliverMailboxEvent{Event: event}, false)
+	payload, refusal, err := r.submitCommandInner(commandID, core.RelayCommandDeliverMailboxEvent{Event: event}, false, nil)
 	if err != nil || refusal != nil {
 		return nil, refusal, err
 	}
@@ -1160,7 +1161,7 @@ func (r *DurableRelay) submitPeerMailbox(commandID string, event core.MailboxEve
 	}, nil, nil
 }
 
-func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCommand, insertAtFront bool) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
+func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCommand, insertAtFront bool, stage func(*core.RelaySnapshot)) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 	invalidRequest := func(message string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidRequest, message, false), nil
 	}
@@ -1594,6 +1595,11 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		settle, err = r.stageRelayLocalFinish(&batch, commandID)
 	}
 	if err == nil {
+		// A scheduled delivery consumes its occurrence in the same transaction
+		// as mailbox acceptance, including when the worker dies before dispatch.
+		if stage != nil && len(batch.after) > 0 {
+			stage(&batch.after[len(batch.after)-1])
+		}
 		err = r.commitRelayEventBatch(&batch)
 	}
 	if err != nil {

@@ -630,6 +630,7 @@ func clampMirrorNotificationStack(stack *core.NotificationStack, frontier uint64
 
 func cloneCanonicalMailbox(mailbox core.CanonicalMailbox) core.CanonicalMailbox {
 	cloned := core.CanonicalMailbox{
+		ScheduledWakes:       core.DeepClone(mailbox.ScheduledWakes),
 		PendingEvents:        slices.Clone(mailbox.PendingEvents),
 		DeliveredEventKeys:   maps.Clone(mailbox.DeliveredEventKeys),
 		ReleasedFinishedKeys: slices.Clone(mailbox.ReleasedFinishedKeys),

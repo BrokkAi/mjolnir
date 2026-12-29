@@ -1028,3 +1028,15 @@ func TestGoldenChatTranscriptRendering(t *testing.T) {
 
 	saveChatGolden(t, "chat-transcript-rendering", output.String())
 }
+
+func TestScheduledWakesReadOnlyInTaskDialog(t *testing.T) {
+	chat := newTestChat()
+	chat.setSessionActivity(client.SessionActivity{
+		ScheduledWakes: []core.ScheduledWakeSummary{{ID: "cron", Description: "Check the queue", NextFireAtMs: 60_000}},
+	})
+	chat.openTaskDialog()
+	rendered := goldenRendered(chat, 100, 16)
+	if !strings.Contains(rendered, "Scheduled for 1970-01-01 00:01:00 UTC") || !strings.Contains(rendered, "Check the queue") || strings.Contains(rendered, "[Stop]") || len(chat.taskDialogControlIDs) != 0 {
+		t.Fatalf("expected a read-only scheduled wake:\n%s", rendered)
+	}
+}

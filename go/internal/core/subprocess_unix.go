@@ -72,6 +72,12 @@ type childJob struct{}
 // spawnOwnedChild starts command, whose process group owns its descendants.
 func spawnOwnedChild(command *exec.Cmd) (*childJob, error) { return nil, SpawnChild(command) }
 
+// SpawnChildWithOutput leaves stream copying and the drain deadline to os/exec.
+func SpawnChildWithOutput(command *exec.Cmd) (*childJob, func() error, error) {
+	job, err := spawnOwnedChild(command)
+	return job, command.Wait, err
+}
+
 // close is the job's Drop.
 func (j *childJob) close() {}
 

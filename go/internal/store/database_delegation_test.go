@@ -9,7 +9,9 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -248,6 +250,93 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	}
 	if marker := reportedFinish(); marker == nil || !reflect.DeepEqual(*marker, newer) {
 		t.Fatalf("marker = %+v", marker)
+	}
+}
+
+// A completion notice that was decided before a settlement commits and is
+// written after it keeps the settlement's reported finish. The notice and the
+// settlement are queued behind a held write, so the settlement commits after
+// the notice was requested and before the notice's write runs: a notice
+// writer that reads the record outside the serialized write, or does not
+// read it at all, writes back a record without the reported finish (#1821).
+func TestNoticeQueuedBehindASettlementKeepsTheReportedFinish(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_NOTICE_AFTER_SETTLEMENT", "notice-after-settlement",
+		"TestNoticeQueuedBehindASettlementKeepsTheReportedFinish") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("parent")
+	delegationMust(t, SaveSession(&parent))
+	child := CheckpointTestSession("child")
+	relation := delegationDecode[core.SubagentRecord](t, `{
+            "child_session_id":"child", "parent_session_id":"parent", "task_name":"audit", "profile_id":"profile",
+            "working_directory":"", "initial_prompt":"audit", "request_key":"task", "created_at":"now"
+        }`)
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	report := delegationDecode[core.SubagentFinishedReport](t, `{
+            "child_session_id":"child", "task_name":"audit", "state":"completed", "finished":true,
+            "output":"the report", "report_dir":"/reports/child"
+        }`)
+	identity := delegationDecode[core.SubagentFinishIdentity](t, `{
+            "kind":"turn", "start_position":1, "completed_ordinal":1, "state":"completed"
+        }`)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseWriter()
+	// queued waits until the writer's queue holds writes jobs, and fails at
+	// once when a submission returns before it reached the queue.
+	queued := func(writes int, submissions ...chan error) {
+		t.Helper()
+		for len(writer.Writer().sender) < writes {
+			for _, submission := range submissions {
+				select {
+				case err := <-submission:
+					releaseWriter()
+					t.Fatalf("a write returned before it was queued: %v", err)
+				default:
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	held := make(chan error, 1)
+	go func() {
+		_, err := submitDatabaseWrite("hold the writer", func(*Connection) (struct{}, error) {
+			close(entered)
+			<-release
+			return struct{}{}, nil
+		})
+		held <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-held:
+		t.Fatalf("the held write did not run: %v", err)
+	}
+	settled := make(chan error, 1)
+	go func() {
+		settled <- EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil)
+	}()
+	queued(1, settled)
+	noticed := make(chan error, 1)
+	go func() { noticed <- MarkSubagentTurnNoticed("child", 1) }()
+	queued(2, settled, noticed)
+	releaseWriter()
+	delegationMust(t, <-held)
+	delegationMust(t, <-settled)
+	delegationMust(t, <-noticed)
+	loaded, err := LoadSubagent("child")
+	delegationMust(t, err)
+	if loaded == nil {
+		t.Fatal("the child relation is missing")
+	}
+	if loaded.NoticedTurn == nil || *loaded.NoticedTurn != 1 {
+		t.Fatalf("noticed turn = %v", loaded.NoticedTurn)
+	}
+	if loaded.ReportedFinish == nil || !reflect.DeepEqual(*loaded.ReportedFinish, identity) {
+		t.Fatalf("the notice overwrote the settlement's reported finish: %+v", loaded.ReportedFinish)
 	}
 }
 

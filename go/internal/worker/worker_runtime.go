@@ -600,21 +600,85 @@ func reviewerWorkspaceDirectories(config *core.WorkerLaunchConfig) []string {
 	return directories
 }
 
+// directorySet is the one owner of "is this path a directory already in the
+// set". Equal spellings (workerRuntimePathEqual) always match. With lookup set,
+// two different spellings also match when both exist and pathIdentityOf gives
+// them the same identity, so aliases of one directory (letter case on a
+// case-insensitive folder, 8.3 names, junctions, symbolic links) collapse
+// while case-distinct siblings in a case-sensitive folder stay apart. A path
+// whose identity cannot be read matches by spelling only. Without lookup the
+// set reads nothing from the file system.
+type directorySet struct {
+	lookup     bool
+	paths      []string
+	identities []pathIdentity
+}
+
+func (s *directorySet) match(path string) (found bool, id pathIdentity, known bool) {
+	if slices.ContainsFunc(s.paths, func(member string) bool { return workerRuntimePathEqual(member, path) }) {
+		return true, id, false
+	}
+	if s.lookup {
+		id, known = pathIdentityOf(path)
+	}
+	return known && slices.Contains(s.identities, id), id, known
+}
+
+func (s *directorySet) contains(path string) bool {
+	found, _, _ := s.match(path)
+	return found
+}
+
+func (s *directorySet) add(path string) bool {
+	found, id, known := s.match(path)
+	if found {
+		return false
+	}
+	s.paths = append(s.paths, path)
+	if known {
+		s.identities = append(s.identities, id)
+	}
+	return true
+}
+
+// windowsVolumeGUIDPrefix is the volume part, `\\?\Volume{GUID}\` in lower
+// case, of a path GetFinalPathNameByHandle gives with VOLUME_NAME_GUID; false
+// for any other form, so a path without it gets no identity.
+func windowsVolumeGUIDPrefix(finalPath string) (string, bool) {
+	const head, guidLength = `\\?\Volume{`, 36
+	end := len(head) + guidLength
+	if len(finalPath) < end+2 || !strings.EqualFold(finalPath[:len(head)], head) || finalPath[end:end+2] != `}\` {
+		return "", false
+	}
+	for i, r := range finalPath[len(head):end] {
+		dash := i == 8 || i == 13 || i == 18 || i == 23
+		if dash != (r == '-') || (!dash && !strings.ContainsRune("0123456789abcdefABCDEF", r)) {
+			return "", false
+		}
+	}
+	return strings.ToLower(finalPath[:end+2]), true
+}
+
 // acpAdditionalDirectories is the directories one ACP session may write, as
 // the bridge receives them: the launch's workspace roots, its
 // WritableDirectories (absent for Muse, which takes a single root), and the project-memory replica.
-func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
-	directories := slices.Clone(config.AdditionalDirectories)
+func acpAdditionalDirectories(config *core.WorkerLaunchConfig, seen *directorySet) []string {
+	if config.Cwd != "" {
+		seen.add(config.Cwd)
+	}
+	directories := append([]string{}, config.AdditionalDirectories...)
+	for _, path := range directories {
+		seen.add(path)
+	}
 	if config.Harness != core.HarnessKindMuse {
 		for _, directory := range config.WritableDirectories {
-			if !workerRuntimePathEqual(directory, config.Cwd) &&
-				!slices.ContainsFunc(directories, func(existing string) bool { return workerRuntimePathEqual(existing, directory) }) {
+			if seen.add(directory) {
 				directories = append(directories, directory)
 			}
 		}
 	}
 	if config.Harness != core.HarnessKindClaude && config.Harness != core.HarnessKindMuse &&
-		config.ProjectMemory != nil && !slices.Contains(directories, config.ProjectMemory.Root) {
+		config.ProjectMemory != nil && seen.add(config.ProjectMemory.Root) {
 		directories = append(directories, config.ProjectMemory.Root)
 	}
 	return directories
