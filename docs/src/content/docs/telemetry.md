@@ -3,8 +3,9 @@ title: Error reporting
 description: Learn what Mjolnir collects in error reports and how to control it.
 ---
 
-Mjolnir can collect structured reports about daemon errors and daemon or worker
-crashes. Collection is off by default.
+Mjolnir can collect structured reports about daemon errors and crashes of the
+daemon, session workers, the dashboard, and `mj` commands. Collection is off by
+default.
 Uploading is not enabled yet; a later release will turn it on. Until then,
 events stay on the machine where the daemon runs.
 
@@ -27,6 +28,22 @@ Crashes captured while collection was off or local-only are never uploaded,
 even if you enable uploading later. Turning uploading off and restarting the
 daemon also ends earlier upload consent. A crash from a worker started under
 that earlier consent cannot be uploaded after you turn uploading on again.
+
+Dashboard and command crashes follow the daemon's decision. Each dashboard or
+`mj` process writes its crashes to a file in its own `<data dir>/logs/`. Once
+the process reaches a daemon, it asks the daemon in the background how to
+capture crashes and hands over crash files left by earlier processes that have
+exited. It sends only
+the facts an event contains, with stack frames checked against the `mj`
+executable on that computer, so this also works when the daemon runs over SSH or
+in a container. A crash goes only to the daemon whose decision covered it: after
+you switch to another daemon, earlier crash files wait until you use the first
+one again. When the daemon restarts, an open dashboard captures crashes off
+until the new daemon answers, then follows its decision. `DO_NOT_TRACK` or `CI`
+in the client's environment stops it from sending anything. A process that
+exits normally, even with an error, removes its crash file. A crash
+file stays on disk, marked `.crash.handled` after the daemon has taken or
+declined it.
 
 `mj daemon status` reports the running daemon's decision: whether it collects
 and uploads, why it does not when off, the spool path, and how many events are
@@ -108,8 +125,11 @@ Some failures do not produce an event:
 
 - A daemon crash before it owns its store, or after it releases the store while exiting.
 - A worker crash before it owns its root directory.
+- A dashboard or command crash before the process has the daemon's answer on how to capture crashes, or in a command that never connects. Its crash file stays a local diagnostic.
+- A dashboard or command crash whose file no later connected `mj` process reads, for example because every later command exits before the handover finishes.
+- A dashboard crash after the daemon restarted and before the new daemon answered.
 - A process killed with `SIGKILL`, a power loss, or another death without a Go crash trace.
 - A worker crash when no later worker runs from the same root, such as when the target is gone or the session is destroyed, or when only lifecycle operations attach to it.
 - An error still waiting in memory when the daemon stops or dies, before it is written to a file. The error that ends a daemon run is logged after collection has stopped, so it stays in the daemon's log only.
 
-Worker log errors and terminal or command-line client crashes are not collected.
+Worker log errors are not collected.

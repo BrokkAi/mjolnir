@@ -743,9 +743,13 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	var log *client.ControllerLog
 	if migrate, ok := parsed.command.(commandMigrate); !ok || !migrate.args.dryRun {
 		var err error
-		log, err = client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
+		kind := processKindOf(parsed.command)
+		log, err = client.StartControllerLog(commandName(parsed.command), kind)
 		if err != nil {
 			return err
+		}
+		if kind == client.ProcessKindCli || kind == client.ProcessKindTui {
+			client.StartCrashCapture(kind)
 		}
 	}
 	var logFile *string
@@ -767,6 +771,8 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	} else {
 		slog.Info("Mjolnir stopped")
 	}
+	// Only a normal return reaches here; a panic keeps its crash file.
+	client.FinishCrashCapture()
 	if log != nil {
 		// A forced exit waits for this flush too. The flush is bounded, the
 		// terminal has been restored by now, and the lines being flushed are
@@ -3223,7 +3229,7 @@ func loginInner(ctx context.Context, args loginArgs) error {
 		return err
 	}
 	if status != 0 {
-		os.Exit(status)
+		return &exitStatus{code: status}
 	}
 	return nil
 }
