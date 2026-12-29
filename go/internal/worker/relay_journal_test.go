@@ -569,6 +569,60 @@ func TestRestartInterruptsOwnerlessCheckpointButPreservesAcceptedClose(t *testin
 	if _, closing := claimed[0].Command.(core.RelayCommandClose); !closing {
 		t.Fatalf("claimed command = %#v", claimed[0].Command)
 	}
+
+	// Crash again after claiming the close. Check storage before another
+	// claim can mask a retry restored only in memory.
+	relay.Shutdown()
+	relay = journalTestOpen(t, temp, session, "1.0.0")
+	stored := rtMust(relayDBLoadSnapshot(relay.db.conn))
+	rtEqual(t, stored.Dispatches["accepted-close"].State, core.RelayDispatchStatePending)
+	rtEqual(t, journalTestClaim(t, relay), claimed)
+}
+
+func TestRestartInterruptsPendingBarrierBeforeEarlierInFlightPrompt(t *testing.T) {
+	root := t.TempDir()
+	relay := journalTestOpen(t, root, session, "test")
+	submitRelay(relay, "active-prompt", prompt("working"))
+	rtEqual(t, len(journalTestClaim(t, relay)), 1)
+	submitRelay(relay, "waiting-barrier", core.RelayCommandBeginCheckpoint{})
+	relay.Shutdown()
+
+	relay = journalTestOpen(t, root, session, "test")
+	type interruption struct {
+		id     string
+		reason core.OutcomeReason
+	}
+	var interrupted []interruption
+	for _, event := range retainedEvents(relay) {
+		if obs, ok := event.Observation.(core.RelayObservationCommandInterrupted); ok {
+			if obs.Reason == nil {
+				t.Fatalf("missing interruption reason for %s", obs.CommandID)
+			}
+			interrupted = append(interrupted, interruption{obs.CommandID, *obs.Reason})
+		}
+	}
+	rtEqual(t, interrupted, []interruption{
+		{"waiting-barrier", core.OutcomeReasonOwnerLostOnRestart},
+		{"active-prompt", core.OutcomeReasonWorkerRestarted},
+	})
+}
+
+func TestRestartCompletesOnlyTheRunningShellAsInterrupted(t *testing.T) {
+	root := t.TempDir()
+	relay := journalTestOpen(t, root, session, "test")
+	submitRelay(relay, "running-shell", core.RelayCommandRunUserShell{Command: "printf once"})
+	rtEqual(t, len(rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))), 1)
+	submitRelay(relay, "pending-shell", core.RelayCommandRunUserShell{Command: "printf next"})
+	relay.Shutdown()
+
+	relay = journalTestOpen(t, root, session, "test")
+	outcome, ok := relay.snapshot.HandledCommands["running-shell"].Outcome.(core.RelayCommandOutcomeUserShell)
+	if !ok || outcome.Result.Status != core.UserShellStatusInterrupted || outcome.Result.Command != "printf once" || outcome.Result.Error == nil {
+		t.Fatalf("interrupted shell result = %#v", outcome)
+	}
+	claimed := rtMust(relay.ClaimPendingUserShellCommandsUpTo(2))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "pending-shell")
 }
 
 func TestRelayCommandSubmissionIsIdempotentAcrossRestart(t *testing.T) {

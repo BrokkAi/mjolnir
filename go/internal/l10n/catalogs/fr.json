@@ -3250,6 +3250,7 @@
     "Paste failed: %s": "Échec du collage : %s",
     "Paste failed: %v": "Le collage a échoué : %v",
     "Paste failed: %v; this agent accepts only clipboard text": "Le collage a échoué : %v ; cet agent n'accepte que le texte du presse-papiers",
+    "Path below ~ must not name a drive or alternate stream.": "Le chemin sous ~ ne doit pas désigner un lecteur ni un flux de données alternatif.",
     "Path completion failed: %s": "Échec de la complétion du chemin : %s",
     "Path must not contain '..'.": "Le chemin ne doit pas contenir '..'.",
     "Path to the mj executable on the destination": "Chemin de l'exécutable mj sur la destination",

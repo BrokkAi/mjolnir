@@ -4718,6 +4718,13 @@ func TestRetiredCancelRejectsNewRequestsAndKeepsOldReceipts(t *testing.T) {
 	if receipt.TerminalOrdinal == nil || receipt.Failure == nil {
 		t.Fatalf("outstanding legacy cancel was not interrupted: %#v", receipt)
 	}
+	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
+		obs, ok := observation.(core.RelayObservationCommandInterrupted)
+		return ok && obs.CommandID == "old-cancel" && obs.Reason != nil && *obs.Reason == core.OutcomeReasonWorkerRestarted &&
+			obs.Words != nil && strings.Contains(obs.Words.English(), "retired cancel")
+	}) {
+		t.Fatal("restart did not identify the retired cancel")
+	}
 	rtEqual(t, submitRelay(relay, "old-cancel", core.RelayCommandCancel{}), accepted)
 	rtNoClaims(t, relay)
 }
@@ -10623,4 +10630,23 @@ func TestParkedMoveHistoryAfterReservationDisconnect(t *testing.T) {
 	if unused() {
 		t.Fatal("ignored a queued prompt after disconnect")
 	}
+}
+
+func TestRestartContinuationPrecedesQueuedCheckpoint(t *testing.T) {
+	relay := inPlaceConfigured(t, t.TempDir())
+	submitRelay(relay, "active-prompt", prompt("first"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("next"))
+	submitRelay(relay, "checkpoint", core.RelayCommandBeginCheckpoint{})
+	rtNoClaims(t, relay)
+
+	rtMust(relay.RecordCommandInterrupted("active-prompt", core.OutcomeReasonWorkerRestarted, "worker restarted"))
+	recovery := core.RestartContinuationID("active-prompt")
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, recovery)
+	finishPrompt(relay, recovery)
+	claimed = rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "checkpoint")
 }

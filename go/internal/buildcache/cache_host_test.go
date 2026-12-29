@@ -192,3 +192,43 @@ func TestWindowsHomeIgnoresAutoRunBytesAndDecodesErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A path without `~` never depends on the connection: an identity file this
+// machine cannot expand fails only a path that needs the host's home. `~`
+// follows the host's separators, whatever this controller is.
+func TestInputPathsReadHomeByTheHostBeforePreparingItsConnection(t *testing.T) {
+	identity := "~other/key"
+	unused := &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		t.Fatalf("ran %q", command.Args)
+		return core.CommandOutput{}, nil
+	}}
+	windows := core.SshConnection{Host: "win-identity.test", IdentityFile: &identity, Os: core.SshHostOsWindows}
+	posix := core.SshConnection{Host: "posix-identity.test", IdentityFile: &identity, Os: core.SshHostOsPosix}
+	bare := func(ssh core.SshConnection) core.TargetTemplate {
+		return core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian}
+	}
+	for _, test := range []struct {
+		ssh  core.SshConnection
+		path string
+	}{{windows, `C:\x`}, {posix, "/srv/x"}} {
+		if got, err := ResolveTargetInputPath(bare(test.ssh), test.path, unused); err != nil || got != test.path {
+			t.Errorf("target %q: %q, %v", test.path, got, err)
+		}
+		if got, err := ResolveMachineInputPath(core.MachineSsh{SSH: test.ssh}, test.path, unused); err != nil || got != test.path {
+			t.Errorf("machine %q: %q, %v", test.path, got, err)
+		}
+	}
+	// On a POSIX host `~\repo` names a user; on a Windows host it needs the
+	// home, so the identity file must be read and its error is reported.
+	for _, ssh := range []core.SshConnection{posix, windows} {
+		if _, err := ResolveTargetInputPath(bare(ssh), `~\repo`, unused); err == nil {
+			t.Errorf("%s resolved ~\\repo", ssh.Os)
+		}
+	}
+	plain := core.SshConnection{Host: "win-resolve.test", Os: core.SshHostOsWindows}
+	host := newHomeHost(t, `C:\Users\Jörg`, core.SshHostOsWindows)
+	got, err := ResolveTargetInputPath(bare(plain), `~\dir\repo`, host)
+	if want := `C:\Users\Jörg\dir\repo`; err != nil || got != want {
+		t.Fatalf("resolved = %q, %v; want %q", got, err, want)
+	}
+}

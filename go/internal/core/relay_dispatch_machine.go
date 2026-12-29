@@ -5,10 +5,11 @@
 package core
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -92,9 +93,128 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
 }
 
-// QueuedDispatchHeld reports whether promotion of the durable FIFO must wait.
-func QueuedDispatchHeld(snapshot *RelaySnapshot) bool {
-	return snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending()
+func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []DispatchEffect {
+	if event.ParkedMove || event.LiveBaseline || snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending() {
+		return nil
+	}
+	// Restart recovery precedes previously queued input. Only recovery may
+	// bypass uncertain steering or a pending checkpoint.
+	var recovery *string
+	for _, queued := range snapshot.QueuedPrompts {
+		if IsRestartContinuation(queued.CommandID) {
+			id := queued.CommandID
+			recovery = &id
+			break
+		}
+	}
+	steeringAllows := SteeringOperationAllowsQueuedCommand(snapshot.Steering, recovery)
+	if event.CheckpointOnly ||
+		(recovery != nil && !event.AcpReady) ||
+		snapshot.TurnInProgress() ||
+		// A cancel can outlive its prompt result. Drain it before starting a new turn.
+		snapshot.TurnCancellationPending() ||
+		!steeringAllows ||
+		snapshot.ConfigurationDispatchInProgress() ||
+		snapshot.CheckpointBarrier != nil ||
+		snapshot.Execution == RelayExecutionStateClosing ||
+		snapshot.Execution == RelayExecutionStateClosed ||
+		(recovery == nil && snapshot.PendingCheckpointBarrierOtherThan(nil)) {
+		return nil
+	}
+	if _, closing := snapshot.PendingCloseBarrierID(); closing {
+		return nil
+	}
+	promotion := DispatchEffectQueuePromotion{CommandID: recovery}
+	if recovery == nil && len(snapshot.QueuedPrompts) > 0 {
+		id := snapshot.QueuedPrompts[0].CommandID
+		promotion.CommandID = &id
+	}
+	return []DispatchEffect{promotion}
+}
+
+// TurnInProgress is the relay-owned turn boundary shared by command
+// promotion, checkpoint admission, and background-work accounting. Activity
+// classification also presents an in-progress /clear as a turn, but that
+// command must be allowed to promote itself when the session is otherwise
+// idle.
+func (snapshot *RelaySnapshot) TurnInProgress() bool {
+	return snapshot.ActivePrompt != nil || snapshot.HarnessTurn != nil
+}
+
+func (snapshot *RelaySnapshot) PendingCloseBarrierID() (string, bool) {
+	for _, commandID := range slices.Sorted(maps.Keys(snapshot.Dispatches)) {
+		dispatch := snapshot.Dispatches[commandID]
+		switch dispatch.State {
+		case RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted:
+			continue
+		default:
+		}
+		if closeCommand, ok := dispatch.Command.(RelayCommandClose); ok {
+			return closeCommand.BarrierCommandID, true
+		}
+	}
+	return "", false
+}
+
+func (snapshot *RelaySnapshot) TurnCancellationPending() bool {
+	if snapshot.CancellingPromptID != nil {
+		return true
+	}
+	for _, dispatch := range snapshot.Dispatches {
+		if RelayCommandIsCancellation(dispatch.Command) &&
+			(dispatch.State == RelayDispatchStateQueued ||
+				dispatch.State == RelayDispatchStatePending ||
+				dispatch.State == RelayDispatchStateInFlight) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConfigurationDispatchInProgress: a promoted configuration change leaves
+// execution idle while it reaches ACP, so the queue needs its own guard to
+// stay sequential. Completion, rejection, and interruption all promote the
+// next entry.
+func (snapshot *RelaySnapshot) ConfigurationDispatchInProgress() bool {
+	for _, dispatch := range snapshot.Dispatches {
+		if dispatch.State != RelayDispatchStatePending && dispatch.State != RelayDispatchStateInFlight {
+			continue
+		}
+		if RelayCommandIsConfiguration(dispatch.Command) {
+			return true
+		}
+	}
+	return false
+}
+
+// PendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
+// commandID is queued, pending or in flight.
+func (snapshot *RelaySnapshot) PendingCheckpointBarrierOtherThan(commandID *string) bool {
+	for id, dispatch := range snapshot.Dispatches {
+		if commandID != nil && *commandID == id {
+			continue
+		}
+		if _, checkpoint := dispatch.Command.(RelayCommandBeginCheckpoint); !checkpoint {
+			continue
+		}
+		switch dispatch.State {
+		case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+// Old journal entries still hold the queue until their recorded outcome.
+func RelayCommandIsCancellation(command RelayCommand) bool {
+	switch command.(type) {
+	case RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnFor,
+		RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor:
+		return true
+	default:
+	}
+	return false
 }
 
 // DispatchSnapshot is Rust's Cow<'a, RelaySnapshot>: a snapshot the machine
@@ -209,11 +329,9 @@ type DispatchEventRetryDue struct {
 	Kind  RetryKind
 }
 
-type DispatchEventQueuedDispatchHold struct{}
-
-// DispatchEventSteeringQueueAllowed carries Rust's Option<String> command id:
-// nil for none.
-type DispatchEventSteeringQueueAllowed struct{ CommandID *string }
+type DispatchEventPromoteQueued struct {
+	ParkedMove, LiveBaseline, CheckpointOnly, AcpReady bool
+}
 
 type DispatchEventValidateSteer struct{ Validation SteerValidation }
 
@@ -270,8 +388,7 @@ type DispatchEventJournalCommitted struct{ Durable *RelaySnapshot }
 func (DispatchEventSubmit) isDispatchEvent()                   {}
 func (DispatchEventClaimReady) isDispatchEvent()               {}
 func (DispatchEventRetryDue) isDispatchEvent()                 {}
-func (DispatchEventQueuedDispatchHold) isDispatchEvent()       {}
-func (DispatchEventSteeringQueueAllowed) isDispatchEvent()     {}
+func (DispatchEventPromoteQueued) isDispatchEvent()            {}
 func (DispatchEventValidateSteer) isDispatchEvent()            {}
 func (DispatchEventResolveSteer) isDispatchEvent()             {}
 func (DispatchEventAutomaticSteer) isDispatchEvent()           {}
@@ -326,9 +443,9 @@ type DispatchClaimable struct {
 
 type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
 
-type DispatchEffectQueuedDispatchHeld struct{ Held bool }
-
-type DispatchEffectSteeringQueueAllowed struct{ Allowed bool }
+// DispatchEffectQueuePromotion opens the queue. A nil ID means the queue
+// is empty and the worker may consider a mailbox wake. No effect holds it.
+type DispatchEffectQueuePromotion struct{ CommandID *string }
 
 type DispatchEffectSteerValid struct{ Valid bool }
 
@@ -351,7 +468,10 @@ type DispatchEffectRetryAllowed struct{ Allowed bool }
 
 type DispatchEffectRecoveryCommands struct{ CommandIDs []string }
 
-type DispatchEffectRecoveryCommand struct{ Command RecoveryCommand }
+type DispatchEffectRecoveryCommand struct {
+	Command RecoveryCommand
+	Shell   RelayCommandOutcomeUserShell
+}
 
 type DispatchEffectPersistJournal struct{ Event RelayEvent }
 
@@ -364,8 +484,7 @@ func (DispatchEffectInterrupted) isDispatchEffect()                   {}
 func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
-func (DispatchEffectQueuedDispatchHeld) isDispatchEffect()            {}
-func (DispatchEffectSteeringQueueAllowed) isDispatchEffect()          {}
+func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
 func (DispatchEffectSteerResolution) isDispatchEffect()               {}
 func (DispatchEffectAutomaticSteerAllowed) isDispatchEffect()         {}
@@ -380,41 +499,107 @@ func (DispatchEffectPersistJournal) isDispatchEffect()                {}
 func (DispatchEffectPersist) isDispatchEffect()                       {}
 func (DispatchEffectSendToHarness) isDispatchEffect()                 {}
 
-// RecoveryCommand is how recovery treats an in-flight command.
+// RecoveryCommand is how recovery treats a selected command.
 type RecoveryCommand int
 
 const (
 	RecoveryCommandRetryClose RecoveryCommand = iota
 	RecoveryCommandOther
+	RecoveryCommandRetiredCancel
+	RecoveryCommandInterruptedShell
 )
 
-// DispatchRecover selects in-flight work after relay-local and checkpoint
-// recovery have finished.
-func DispatchRecover(durable *DispatchSnapshot) (DispatchMachine, []DispatchEffect) {
-	var commands []DispatchClaimable
-	for id, dispatch := range durable.snapshot.Dispatches {
-		if dispatch.State != RelayDispatchStateInFlight {
-			continue
-		}
-		if handled, ok := durable.snapshot.HandledCommands[id]; ok {
-			commands = append(commands, DispatchClaimable{Ordinal: handled.AcceptedOrdinal, CommandID: id})
+// AcceptedCommandIDs lists matching dispatches in acceptance order,
+// skipping any without a ledger entry.
+func (snapshot *RelaySnapshot) AcceptedCommandIDs(keep func(RelayDispatchRecord) bool) []string {
+	ids := make([]string, 0)
+	for id, dispatch := range snapshot.Dispatches {
+		if _, ok := snapshot.HandledCommands[id]; ok && keep(dispatch) {
+			ids = append(ids, id)
 		}
 	}
-	slices.SortFunc(commands, func(a, b DispatchClaimable) int {
-		switch {
-		case a.Ordinal != b.Ordinal:
-			if a.Ordinal < b.Ordinal {
-				return -1
-			}
-			return 1
-		default:
-			return strings.Compare(a.CommandID, b.CommandID)
-		}
+	slices.SortFunc(ids, func(a, b string) int {
+		ordinals := cmp.Compare(snapshot.HandledCommands[a].AcceptedOrdinal, snapshot.HandledCommands[b].AcceptedOrdinal)
+		return cmp.Or(ordinals, cmp.Compare(a, b))
 	})
-	ids := make([]string, len(commands))
-	for i, command := range commands {
-		ids[i] = command.CommandID
+	return ids
+}
+
+// The durable target survives until the control completes, even if the
+// worker restarts after the queued prompt was already terminalized.
+func (snapshot *RelaySnapshot) IsQueuedRecoveryCancel(command RelayCommand) bool {
+	if snapshot.ActivePrompt != nil || snapshot.CancellingPromptID == nil ||
+		!IsRestartContinuation(*snapshot.CancellingPromptID) {
+		return false
 	}
+	switch command := command.(type) {
+	case RelayCommandCancelTurn:
+		return true
+	case RelayCommandCancelTurnTarget:
+		target, queuedRestart := command.Target.(TurnInterruptTargetQueuedRestart)
+		return queuedRestart && *snapshot.CancellingPromptID == target.CommandID
+	default:
+	}
+	return false
+}
+
+func (snapshot *RelaySnapshot) IsRelayLocalInterrupt(command RelayCommand) bool {
+	if snapshot.IsQueuedRecoveryCancel(command) {
+		return true
+	}
+	exact, ok := command.(RelayCommandCancelTurnTarget)
+	if !ok {
+		return false
+	}
+	switch target := exact.Target.(type) {
+	case TurnInterruptTargetCapacityRetry:
+		// An armed retry has no accepted prompt receipt. If it promoted
+		// before cancellation, its dispatch is owned by ACP.
+		_, accepted := snapshot.HandledCommands[target.CommandID]
+		return !accepted
+	case TurnInterruptTargetQuotaRecovery:
+		return true
+	default:
+	}
+	return false
+}
+
+func (snapshot *RelaySnapshot) IsRelayLocalCommand(command RelayCommand) bool {
+	return RelayCommandIsRelayLocal(command) || snapshot.IsRelayLocalInterrupt(command)
+}
+
+func relayDispatchSettled(state RelayDispatchState) bool {
+	return state == RelayDispatchStateCompleted ||
+		state == RelayDispatchStateRejected ||
+		state == RelayDispatchStateInterrupted
+}
+
+func (snapshot *RelaySnapshot) RecoverRelayLocalIDs() []string {
+	return snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
+		return !relayDispatchSettled(dispatch.State) && snapshot.IsRelayLocalCommand(dispatch.Command)
+	})
+}
+
+// A restarted relay has no controller to complete a checkpoint barrier,
+// whether it was merely accepted, started, or already ready.
+func (snapshot *RelaySnapshot) OwnerlessCheckpointIDs() []string {
+	return snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
+		_, barrier := dispatch.Command.(RelayCommandBeginCheckpoint)
+		return barrier && !relayDispatchSettled(dispatch.State)
+	})
+}
+
+// DispatchRecover selects work after relay-local and checkpoint recovery.
+func DispatchRecover(durable *DispatchSnapshot) (DispatchMachine, []DispatchEffect) {
+	// Retired Cancel has no turn identity. Even a pending one from an old
+	// worker must never reach the next harness session.
+	ids := durable.snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
+		_, retired := dispatch.Command.(RelayCommandCancel)
+		// Nor is a park question sent late: the session is no longer in the
+		// state it was asked in. The agent is asked again after another wait.
+		_, question := dispatch.Command.(RelayCommandParkQuestion)
+		return dispatch.State == RelayDispatchStateInFlight || ((retired || question) && !relayDispatchSettled(dispatch.State))
+	})
 	return DispatchMachine{committed: durable}, []DispatchEffect{DispatchEffectRecoveryCommands{CommandIDs: ids}}
 }
 
@@ -501,12 +686,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			Command:   RelayCommandKindOf(dispatch.Command),
 			Message:   event.Message,
 		}}}
-	case DispatchEventQueuedDispatchHold:
-		return []DispatchEffect{DispatchEffectQueuedDispatchHeld{Held: QueuedDispatchHeld(machine.snapshot())}}
-	case DispatchEventSteeringQueueAllowed:
-		return []DispatchEffect{DispatchEffectSteeringQueueAllowed{
-			Allowed: SteeringOperationAllowsQueuedCommand(machine.snapshot().Steering, event.CommandID),
-		}}
+	case DispatchEventPromoteQueued:
+		return promoteQueued(machine.snapshot(), event)
 	case DispatchEventValidateSteer:
 		validation := event.Validation
 		var current RelayCommand
@@ -604,11 +785,23 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		if !ok {
 			panic(fmt.Sprintf("dispatch %s is not in the snapshot", event.CommandID))
 		}
-		disposition := RecoveryCommandOther
-		if _, closing := dispatch.Command.(RelayCommandClose); closing {
-			disposition = RecoveryCommandRetryClose
+		effect := DispatchEffectRecoveryCommand{Command: RecoveryCommandOther}
+		switch command := dispatch.Command.(type) {
+		case RelayCommandCancel:
+			effect.Command = RecoveryCommandRetiredCancel
+		case RelayCommandClose:
+			effect.Command = RecoveryCommandRetryClose
+		case RelayCommandRunUserShell:
+			effect.Command = RecoveryCommandInterruptedShell
+			message := "worker restarted while the shell command was running; it was not replayed"
+			effect.Shell = RelayCommandOutcomeUserShell{Result: UserShellResult{
+				Command: command.Command,
+				Status:  UserShellStatusInterrupted,
+				Error:   &message,
+			}}
+		default:
 		}
-		return []DispatchEffect{DispatchEffectRecoveryCommand{Command: disposition}}
+		return []DispatchEffect{effect}
 	case DispatchEventSelectClaims:
 		snapshot := machine.snapshot()
 		barrier := snapshot.CheckpointBarrier

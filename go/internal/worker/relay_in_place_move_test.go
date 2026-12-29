@@ -475,3 +475,28 @@ func TestCheckedReleaseRefusesReloadThatAdvancedSinceCancellationObservedPrecomm
 		}
 	}
 }
+
+func TestPromotionServicesAdoptionCutBetweenParkedAndInPlaceMoveHolds(t *testing.T) {
+	relay := inPlaceConfigured(t, t.TempDir())
+	submitRelay(relay, "active-prompt", prompt("first"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "queued-prompt", prompt("next"))
+	inPlaceOk(t, relay.Handle(relayRequest("hold-request", core.RelayRequestHoldInPlaceMoveDispatch{
+		OperationID: "move-operation", ExpectedStoreID: inPlaceStoreID(t, relay),
+	})))
+	finishPrompt(relay, "active-prompt")
+
+	// Let the native turn drain without servicing the waiter until promotion.
+	relay.airTasks = map[string]*AirTaskEntry{"native": {state: AirTaskState{Kind: AirTaskStateKindHeldTurn}}}
+	cut := relay.ReserveLiveBaseline()
+	rtNoCut(t, cut)
+	clear(relay.airTasks)
+
+	relay.pendingParkedMove = &core.ParkedMoveLaunch{}
+	rtNoErr(relay.resumeAfterAdoptionWait())
+	rtNoCut(t, cut)
+	relay.pendingParkedMove = nil
+	rtNoErr(relay.resumeAfterAdoptionWait())
+	rtEqual(t, rtCut(t, cut).Queue[0].CommandID, "queued-prompt")
+	rtEqual(t, inPlaceQueuedIDs(relay), []string{"queued-prompt"})
+}
