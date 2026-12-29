@@ -866,15 +866,16 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		stoppedChild   = "66666666666666666666666666666666"
-		failedChild    = "88888888888888888888888888888888"
-		cancelledChild = "99999999999999999999999999999999"
-		handedOffChild = "77777777777777777777777777777777"
-		preparingChild = "44444444444444444444444444444444"
-		gateChild      = "33333333333333333333333333333333"
+		unrecordedChild = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		stoppedChild    = "66666666666666666666666666666666"
+		failedChild     = "88888888888888888888888888888888"
+		cancelledChild  = "99999999999999999999999999999999"
+		handedOffChild  = "77777777777777777777777777777777"
+		preparingChild  = "44444444444444444444444444444444"
+		gateChild       = "33333333333333333333333333333333"
 	)
 	// The work below never runs the worker, so the children need no target.
-	children := []string{stoppedChild, failedChild, cancelledChild, handedOffChild, preparingChild, gateChild}
+	children := []string{unrecordedChild, stoppedChild, failedChild, cancelledChild, handedOffChild, preparingChild, gateChild}
 	for _, id := range children {
 		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
 		subagent := runtimeTestSubagent(id, parkTestParent)
@@ -890,6 +891,7 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	pending := fmt.Errorf("check whether the failed unpark worker exited: interrupted: %w", controller.ErrWakeBootPending)
+	unrecorded := fmt.Errorf("%w (could not record failed wake: disk I/O error)", errors.New("the worker exited: startup failed"))
 	// The handoff closes the gate, so it runs last.
 	for _, spec := range []struct {
 		name         string
@@ -904,6 +906,7 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 		{"daemon stop", stoppedChild, pending, false, false, false, false, 0},
 		{"daemon stop before launch", preparingChild, nil, false, false, true, false, 0},
 		{"session gate closed before launch", gateChild, nil, false, false, true, true, 0},
+		{"daemon stop after known unrecorded failure", unrecordedChild, unrecorded, false, false, false, false, 1},
 		{"failure", failedChild, errors.New("worker exited before it was ready"), false, false, false, false, 1},
 		{"owner cancel", cancelledChild, pending, true, false, false, false, 1},
 		{"handoff", handedOffChild, pending, false, true, false, false, 0},

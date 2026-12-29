@@ -256,3 +256,94 @@ BEGIN SELECT abs(-9223372036854775808); END`)
 		t.Errorf("want running with no error and a boot intent, got %v, %v, %+v", saved.State, saved.LastError, intent)
 	}
 }
+
+// A wake whose failure is known ends with it even when its boot cannot be
+// settled. Only one whose failure is still unknown keeps the store failure and
+// the pending marker that lets shutdown hand it off.
+func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !subagentParkInChild(t, parkOnLocalBare) {
+		return
+	}
+	installIsolatedWriter(t)
+	c := wakingController(t, t.TempDir(), 0)
+	id := core.LatchRelaySession
+	backend, root, err := c.workerPlacement(t.Context(), id)
+	requireNoError(t, err)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	unreadable := &store.LocalFailure{Cause: errors.New("disk I/O error")}
+	connection := errors.New("connection failed")
+	const (
+		matching   = `{"launch_id":"this-launch","reason":"startup failed"}`
+		stale      = `{"launch_id":"old","reason":"startup failed"}`
+		missingDir = `{"launch_id":"this-launch","reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`
+		reason     = "the worker exited: startup failed"
+	)
+	for _, tc := range []struct {
+		name, exit          string
+		alive, hideSessions bool
+		observe             error
+		wantCause           string
+	}{
+		{"dead without exit", "", false, true, unreadable, ""},
+		{"dead stale exit", stale, false, true, unreadable, ""},
+		{"dead matching exit", matching, false, true, unreadable, reason},
+		{"dead connection failure", matching, false, true, connection, connection.Error()},
+		{"alive without exit", "", true, false, unreadable, ""},
+		{"alive matching exit", matching, true, false, unreadable, reason},
+		{"alive missing directory", missingDir, true, true, unreadable, "workspace disappeared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, err := store.WorkerTestPermit(t.Context(), id, "unsettled wake")
+			requireNoError(t, err)
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(t.Context())
+			boot := failedWakeBoot{ID: owner.OperationID()}
+			target := c.State.Sessions.Index(id).Target
+			requireNoError(t, store.BeginSessionUnpark(ctx, id, &store.WorkerRestartIntent{OperationID: boot.ID, Target: target}, nil, nil))
+			defer func() {
+				requireNoError(t, store.FailSessionUnpark(ctx, id, boot.ID, store.SessionUnparkFailureRetryable{Detail: "reset fixture"}))
+			}()
+			if tc.exit != "" {
+				defer func() { requireNoError(t, os.Remove(filepath.Join(root, core.FencedWorkerExitFile))) }()
+				exit := strings.ReplaceAll(tc.exit, "this-launch", boot.ID)
+				requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), []byte(exit), 0600))
+			}
+			launch := worker.LaunchRecord{Revision: 1, OperationID: boot.ID, State: worker.LaunchPending}
+			data, err := json.Marshal(launch)
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), data, 0600))
+			executor := newFenceFixtureExecutor(t, fencedWakeExecutor{alive: tc.alive})
+			executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = launch })
+			if tc.hideSessions {
+				_, err = db.Exec("ALTER TABLE sessions RENAME TO hidden_sessions")
+				requireNoError(t, err)
+			}
+			outcome, failure := c.settleFailedUnpark(ctx, owner, id, boot, tc.observe, executor, &backend, root)
+			if tc.hideSessions {
+				_, err = db.Exec("ALTER TABLE hidden_sessions RENAME TO sessions")
+				requireNoError(t, err)
+			}
+			pending := tc.wantCause == ""
+			if outcome != failedWakePending || failure == nil || store.IsLocalFailure(failure) != pending || errors.Is(failure, ErrWakeBootPending) != pending {
+				t.Errorf("outcome %v, error %v, local %v, marker %v, want unsettled with local and marker %v", outcome, failure, store.IsLocalFailure(failure), errors.Is(failure, ErrWakeBootPending), pending)
+			}
+			if pending {
+				if !errors.Is(failure, unreadable) {
+					t.Errorf("lost original store failure: %v", failure)
+				}
+			} else if failure == nil || !strings.Contains(failure.Error(), tc.wantCause) || strings.Contains(failure.Error(), "could not record failed wake") != tc.hideSessions {
+				t.Errorf("want %q with recording failure %v, got %v", tc.wantCause, tc.hideSessions, failure)
+			}
+			saved, err := store.ReadDurableSessionRecord(id)
+			requireNoError(t, err)
+			intent, err := store.LoadWorkerRestart(id)
+			requireNoError(t, err)
+			if saved.State != core.SessionStateRunning || saved.LastError != nil || intent == nil || intent.OperationID != boot.ID {
+				t.Errorf("want running with boot and no last_error, got %v, %+v, %v", saved.State, intent, saved.LastError)
+			}
+		})
+	}
+}

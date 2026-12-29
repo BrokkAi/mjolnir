@@ -33,11 +33,15 @@ func TestWakeExitMatchesLaunch(t *testing.T) {
 
 type fencedWakeExecutor struct {
 	core.ProcessExecutor
-	root string
+	root  string
+	alive bool
 }
 
 func (f fencedWakeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		if f.alive {
+			return core.CommandOutput{Stdout: []byte("alive")}, nil
+		}
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	}
 	if command.Purpose == "inspect stopped worker" {

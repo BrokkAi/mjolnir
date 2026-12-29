@@ -1433,10 +1433,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if observeErr != nil {
 			boot.ProfileID = staging.State.Sessions.Index(sessionID).LastProfile
 			boot.Login = staged.Login
-			outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
-			if outcome == failedWakePending && moveDestination == nil && err != nil {
-				err = &pendingWakeBoot{err}
-			}
+			_, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
 			return struct{}{}, err
 		}
 		return struct{}{}, c.activateWake(ctx, owner, boot, &observed, launch.Harness, executor, &backend, workerRoot)
@@ -1476,26 +1473,28 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 		reads, cancel = parkedMoveReadContext(ctx, executor)
 		defer cancel()
 	}
-	receipt, err := connection.ParkedMoveReceipt(reads, sessionID)
-	if err != nil {
+	// Until activation is saved, a plain wake's ready worker keeps its boot,
+	// and the session's actor activates it on reconnecting.
+	unactivated := func(err error) error {
 		connection.Close()
+		if boot.MoveOperationID == "" {
+			return &pendingWakeBoot{err}
+		}
 		return err
 	}
+	receipt, err := connection.ParkedMoveReceipt(reads, sessionID)
+	if err != nil {
+		return unactivated(err)
+	}
 	if receipt != nil && receipt.MoveID != boot.MoveOperationID {
-		connection.Close()
-		return errors.New("parked Move changed while observing its wake")
+		return unactivated(errors.New("parked Move changed while observing its wake"))
 	}
 	_, err = store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt)
 	if !errors.Is(err, store.ErrParkedMoveUnclaimed) {
-		connection.Close()
-		if err != nil && boot.MoveOperationID == "" {
-			// The ready worker keeps its boot, and the session's actor
-			// activates it on reconnecting.
-			return &pendingWakeBoot{err}
-		}
 		if err != nil {
-			return err
+			return unactivated(err)
 		}
+		connection.Close()
 		return c.reloadSession(sessionID)
 	}
 
@@ -1686,9 +1685,11 @@ func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, ex
 }
 
 // ErrWakeBootPending marks a failed wake whose launched boot is still
-// pending: the session stays Running with its boot intent, and the session
-// actor, in this daemon or the next, settles that boot. When shutdown is what
-// stopped such a wake, the next daemon owns its outcome (#2937).
+// pending and whose failure nothing shows yet: the session stays Running with
+// its boot intent, and the session actor, in this daemon or the next, settles
+// that boot. When shutdown is what stopped such a wake, the next daemon owns
+// its outcome (#2937). A wake whose failure is known never carries it, even
+// when its boot could not be settled.
 var ErrWakeBootPending = errors.New("wake boot pending")
 
 // pendingWakeBoot is a pending wake's error, unchanged in its text and its
@@ -1741,20 +1742,46 @@ const (
 // connection alone cannot authorize a retry. Returns the error the wake
 // ends with. The daemon that began the wake and one that recovers it both
 // settle it here.
+//
+// How a plain wake failed and whether that could be saved are separate facts.
+// The first comes from what the worker of this launch left and from what
+// observing it saw, and needs no store. Once it is known, the wake ends with
+// it, whether or not fencing the worker and undoing the wake could be saved.
+// Only a wake whose failure nothing shows yet ends with ErrWakeBootPending: its
+// boot then belongs to the session's actor, in this daemon or the next.
 func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.WorkerPermit, sessionID string, boot failedWakeBoot, observeErr error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (result failedWakeOutcome, resultErr error) {
+	moving := boot.MoveOperationID != ""
+	// storeStopped: the daemon's own store stopped the wake, which says
+	// nothing about its worker.
+	storeStopped := !moving && store.IsLocalFailure(observeErr)
+	// pending ends a wake whose failure nothing shows yet. One that only the
+	// store stopped keeps that failure, whatever else went wrong looking.
+	pending := func(err error) (failedWakeOutcome, error) {
+		if moving {
+			return failedWakePending, err
+		}
+		if storeStopped && err != observeErr {
+			slog.Warn("could not inspect a wake that the store stopped; the session's actor finishes it", "session_id", sessionID, "error", err.Error())
+			err = observeErr
+		}
+		return failedWakePending, &pendingWakeBoot{err}
+	}
 	probe, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
 	if err != nil {
-		return failedWakePending, fmt.Errorf("check whether the failed unpark worker exited: %w", err)
+		return pending(fmt.Errorf("check whether the failed unpark worker exited: %w", err))
 	}
 	liveness := core.ChildParkLivenessFromProbe(int32(probe.Status), core.LossyUTF8(probe.Stdout))
 	dead := liveness.IsDead()
-	moving := boot.MoveOperationID != ""
+	// The start command returns before its worker takes the root, so a dead
+	// probe alone does not stop that worker from starting later. Once the
+	// launch is fenced, what the journal and the exit record say is final. A
+	// plain wake still reads its exit record when fencing fails, to learn how
+	// it failed, but it is not undone.
+	var fenceErr error
 	if dead {
-		// The start command returns before its worker takes the root, so a dead
-		// probe alone does not stop that worker from starting later. Once the
-		// launch is fenced, what the journal and the exit record say is final.
-		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
-			return failedWakePending, err
+		fenceErr = workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot)
+		if fenceErr != nil && moving {
+			return failedWakePending, fenceErr
 		}
 	}
 	if moving && !dead {
@@ -1784,18 +1811,9 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 	}
 	if readErr != nil {
-		return failedWakePending, readErr
+		return pending(readErr)
 	}
 	missingDirectory := evidence.missingDirectory
-	// When this daemon's store stopped the wake, only the worker's own exit
-	// record shows that the worker failed as well. Without one the boot stays
-	// pending, and the session's actor finishes it once the store answers: the
-	// wake is neither undone nor reported, and a child gets no last_error, which
-	// its parent would read as the child's failure.
-	storeFailed := store.IsLocalFailure(observeErr)
-	if storeFailed && !moving && evidence.exit == nil {
-		return failedWakePending, observeErr
-	}
 	if moving {
 		if evidence.claimed {
 			return failedWakeMoveTookEffect, observeErr
@@ -1813,34 +1831,65 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
 		}
 	}
+	// cause is how the wake failed: what the worker of this launch left, or
+	// what observing it saw unless only the store stopped that. It is nil
+	// when nothing shows that the wake itself failed; a child then gets no
+	// last_error, which its parent would read as the child's failure.
+	var cause error
+	switch {
+	case missingDirectory != nil:
+		cause = *missingDirectory
+	case storeStopped && evidence.exit != nil:
+		detail := "the worker exited"
+		if reason := evidence.exit.ClientCause(); reason != "" {
+			detail += ": " + reason
+		}
+		cause = errors.New(detail)
+	case !storeStopped:
+		cause = observeErr
+	}
 	settlement := core.ChildParkWakeFailureOf(liveness, missingDirectory != nil, moving)
-	if !dead && settlement != core.ChildParkWakeFailureLeaveForActor {
-		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+	if settlement == core.ChildParkWakeFailureLeaveForActor {
+		// A worker that may be alive can still serve the wake, unless it has
+		// already left its exit record.
+		if evidence.exit != nil {
+			return failedWakePending, cause
+		}
+		return pending(observeErr)
+	}
+	if cause == nil {
+		return pending(observeErr)
+	}
+	// unrecorded ends a wake whose failure is known but could not be saved:
+	// the boot stays, and the store's error is text in the wake's failure.
+	unrecorded := func(err error) (failedWakeOutcome, error) {
+		if moving {
 			return failedWakePending, err
+		}
+		return failedWakePending, fmt.Errorf("%w (could not record failed wake: %s)", cause, err.Error())
+	}
+	if fenceErr != nil {
+		return unrecorded(fenceErr)
+	}
+	if !dead {
+		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+			return unrecorded(err)
 		}
 	}
 	switch settlement {
 	case core.ChildParkWakeFailureMarkError:
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
 			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
-			return failedWakePending, unrecordedWakeFailure(*missingDirectory, err)
+			return unrecorded(err)
 		}
 		if !c.State.Subagents.ContainsKey(sessionID) {
 			return failedWakeSettled, *missingDirectory
 		}
 		return failedWakeSettled, fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
-		detail := observeErr.Error()
-		switch {
-		case missingDirectory != nil:
+		detail := cause.Error()
+		if missingDirectory != nil {
 			detail = missingDirectory.Message
-		case storeFailed && evidence.exit != nil:
-			// The worker failed as well, and its reason, not the store's, is
-			// why the wake failed.
-			detail = "the worker exited"
-			if cause := evidence.exit.ClientCause(); cause != "" {
-				detail += ": " + cause
-			}
 		}
 		var failure *core.WakeFailure
 		if boot.Login != nil && core.TextReportsAuthFailure(detail) {
@@ -1852,19 +1901,12 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
 			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: failure}); err != nil {
-			return failedWakePending, unrecordedWakeFailure(errors.New(detail), err)
+			return unrecorded(err)
 		}
 		return failedWakeSettled, errors.New(detail)
 	case core.ChildParkWakeFailureLeaveForActor:
 	}
-	return failedWakePending, observeErr
-}
-
-// unrecordedWakeFailure is a wake's known failure that the store could not
-// save. The store's error is only text in it: the wake failed whatever the
-// store does, so it is reported as the worker's failure, not as an outage.
-func unrecordedWakeFailure(failure, record error) error {
-	return fmt.Errorf("%w (could not record failed wake: %s)", failure, record.Error())
+	return pending(observeErr)
 }
 
 type failedWakeEvidence struct {
