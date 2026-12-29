@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -404,6 +406,8 @@ type DispatchEventSelectClaims struct {
 	SteeringUsesAcp      bool
 }
 
+type DispatchEventLocalLifecycle struct{ CommandID string }
+
 type DispatchEventSelectShellStarts struct {
 	MaximumRuns                  int
 	LiveBaseline, CheckpointOnly bool
@@ -473,6 +477,7 @@ func (DispatchEventCheckControls) isDispatchEvent()            {}
 func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
+func (DispatchEventLocalLifecycle) isDispatchEvent()           {}
 func (DispatchEventSelectShellStarts) isDispatchEvent()        {}
 func (DispatchEventControllerDisconnected) isDispatchEvent()   {}
 func (DispatchEventCheckpointReady) isDispatchEvent()          {}
@@ -530,6 +535,13 @@ type DispatchClaimable struct {
 type DispatchEffectRejections struct{ Rejections []DispatchEventReject }
 
 type DispatchEffectStartCommands struct{ CommandIDs []string }
+
+// A lifecycle pass may reject, wait, or claim after an optional start.
+type DispatchEffectLocalLifecycle struct {
+	Reject *DispatchEventReject
+	Start  bool
+	Claim  *ClaimedRelayCommand
+}
 
 type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
 
@@ -592,6 +604,7 @@ func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
 func (DispatchEffectRejections) isDispatchEffect()                    {}
 func (DispatchEffectStartCommands) isDispatchEffect()                 {}
+func (DispatchEffectLocalLifecycle) isDispatchEffect()                {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
@@ -630,11 +643,66 @@ func (snapshot *RelaySnapshot) AcceptedCommandIDs(keep func(RelayDispatchRecord)
 			ids = append(ids, id)
 		}
 	}
+	snapshot.sortByAcceptance(ids)
+	return ids
+}
+
+func (snapshot *RelaySnapshot) sortByAcceptance(ids []string) {
 	slices.SortFunc(ids, func(a, b string) int {
 		ordinals := cmp.Compare(snapshot.HandledCommands[a].AcceptedOrdinal, snapshot.HandledCommands[b].AcceptedOrdinal)
 		return cmp.Or(ordinals, cmp.Compare(a, b))
 	})
+}
+
+func (d RelayDispatchRecord) localLifecycleCandidate() bool {
+	if d.State != RelayDispatchStateQueued && d.State != RelayDispatchStatePending {
+		return false
+	}
+	switch d.Command.(type) {
+	case RelayCommandBeginCheckpoint, RelayCommandClose:
+		return true
+	default:
+		return false
+	}
+}
+
+// LocalLifecycleIDs fixes the pass before any start or rejection can promote
+// work. A missing receipt retains the local coordinator's zero ordinal.
+func (s *RelaySnapshot) LocalLifecycleIDs() []string {
+	var ids []string
+	for id, d := range s.Dispatches {
+		if d.localLifecycleCandidate() {
+			ids = append(ids, id)
+		}
+	}
+	s.sortByAcceptance(ids)
 	return ids
+}
+
+// Re-read steering and the barrier after each earlier command in this pass.
+func (s *RelaySnapshot) localLifecycle(id string) DispatchEffectLocalLifecycle {
+	d := s.Dispatches[id]
+	if !d.localLifecycleCandidate() {
+		return DispatchEffectLocalLifecycle{}
+	}
+	if checkpoint, ok := d.Command.(RelayCommandBeginCheckpoint); ok {
+		if s.Steering != nil && s.Steering.IsSettling() {
+			return DispatchEffectLocalLifecycle{}
+		}
+		if refusal := s.CheckpointSteeringRefusal(checkpoint); refusal != "" {
+			return DispatchEffectLocalLifecycle{Reject: &DispatchEventReject{
+				CommandID: id, Reason: OutcomeReasonAdmissionRejected, Message: refusal,
+			}}
+		}
+	}
+	// Close seals the cut on acceptance but waits for its release to run.
+	if s.CheckpointBarrier != nil {
+		return DispatchEffectLocalLifecycle{}
+	}
+	return DispatchEffectLocalLifecycle{
+		Start: d.State == RelayDispatchStateQueued,
+		Claim: &ClaimedRelayCommand{CommandID: id, Command: d.Command, AcceptedOrdinal: s.HandledCommands[id].AcceptedOrdinal},
+	}
 }
 
 func (snapshot *RelaySnapshot) EffectfulCommandInProgress() bool {
@@ -851,6 +919,78 @@ func (snapshot *RelaySnapshot) RecoverRelayLocalIDs() []string {
 	return snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
 		return !relayDispatchSettled(dispatch.State) && snapshot.IsRelayLocalCommand(dispatch.Command)
 	})
+}
+
+// WorkerWritesHeld reports whether this ready cut still holds worker output.
+// Ending a hold early only affects the barrier it named.
+func (s *RelaySnapshot) WorkerWritesHeld(endedFor *string) bool {
+	return s.CheckpointReadyThrough != nil && s.CheckpointBarrier != nil &&
+		(endedFor == nil || *endedFor != *s.CheckpointBarrier)
+}
+
+// EndsCheckpointHold applies to a write already selected for publication.
+// Queuing a control introduces its command before a dispatch record exists.
+func (s *RelaySnapshot) EndsCheckpointHold(endedFor, commandID *string, observation RelayObservation) bool {
+	if !s.WorkerWritesHeld(endedFor) {
+		return false
+	}
+	if _, closing := s.PendingCloseBarrierID(); closing {
+		return false
+	}
+	var command RelayCommand
+	if queued, ok := observation.(RelayObservationCommandQueued); ok {
+		command = queued.Command
+	} else if commandID != nil {
+		command = s.Dispatches[*commandID].Command
+	}
+	switch command.(type) {
+	case RelayCommandBeginCheckpoint, RelayCommandCompleteCheckpoint, RelayCommandReleaseCheckpoint, RelayCommandClose:
+		return false
+	default:
+		return true
+	}
+}
+
+type HeldWriteDisposition uint8
+
+const (
+	KeepHeldWrites HeldWriteDisposition = iota
+	DropHeldWrites
+	ReplayHeldWrites
+)
+
+func (s *RelaySnapshot) SettleHeldWrites(endedFor *string) HeldWriteDisposition {
+	if s.WorkerWritesHeld(endedFor) {
+		return KeepHeldWrites
+	}
+	if _, closing := s.PendingCloseBarrierID(); closing {
+		return DropHeldWrites
+	}
+	return ReplayHeldWrites
+}
+
+// Only output known not to change agent work may wait behind a ready cut.
+func ObservationCanWait(observation RelayObservation) bool {
+	switch observed := observation.(type) {
+	case RelayObservationSessionUpdate, RelayObservationNotice, RelayObservationWarning:
+		return true
+	case RelayObservationNativeAgent:
+		_, update := observed.Event.(NativeAgentEventUpdate)
+		return update
+	default:
+		return false
+	}
+}
+
+// SessionUpdateCanWait previews a held update without advancing the goal.
+// Probe the adapter's turn evidence only for an unchanged goal. The worker
+// applies the update afresh after replaying any earlier writes.
+func (s *RelaySnapshot) SessionUpdateCanWait(update *acpschema.SessionUpdate, opensTurn func(*acpschema.SessionUpdate) bool) (bool, error) {
+	goal := s.Goal
+	if _, err := goal.Apply(update); err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(goal, s.Goal) && !opensTurn(update), nil
 }
 
 // A cancellation suppresses its queued run even if the cancellation's
@@ -1878,6 +2018,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		snapshot := machine.snapshot()
 		return []DispatchEffect{DispatchEffectFinalizeSteering{Resolve: steeringEventNeedsFinalization(
 			snapshot.Steering, QueuedRelayPromptIDs(snapshot.QueuedPrompts))}}
+	case DispatchEventLocalLifecycle:
+		return []DispatchEffect{machine.snapshot().localLifecycle(event.CommandID)}
 	case DispatchEventSelectShellStarts:
 		return []DispatchEffect{DispatchEffectClaimable{Claims: machine.snapshot().selectShellStarts(event)}}
 	case DispatchEventCheckpointReady:

@@ -2792,3 +2792,376 @@ func TestOnlyActiveUnstartedShellIsInterrupted(t *testing.T) {
 		t.Error("interrupted running or inactive shell")
 	}
 }
+
+// Vary the facts that can change between two commands in a local pass.
+// A start is durable even when the subsequent claim rolls back.
+type dmLifecycleState struct {
+	steer                      string
+	blocked, pending, rollback bool
+}
+
+func (s dmLifecycleState) Clone() dmLifecycleState { return s }
+func (s dmLifecycleState) Key() string             { return fmt.Sprint(s) }
+
+type dmLifecycleModel struct{ mutant string }
+
+func (dmLifecycleModel) Name() string { return "lifecycle" }
+func (dmLifecycleModel) Moves(s dmLifecycleState) iter.Seq2[string, dmLifecycleState] {
+	return func(yield func(string, dmLifecycleState) bool) {
+		if s.steer == "" {
+			n := s
+			n.steer = "settling"
+			if !yield("steer", n) {
+				return
+			}
+		} else if s.steer == "settling" {
+			n := s
+			n.steer = "uncertain"
+			if !yield("lose reply", n) {
+				return
+			}
+		}
+		if !s.blocked {
+			n := s
+			n.blocked = true
+			if !yield("install barrier", n) {
+				return
+			}
+		}
+		if !s.pending {
+			n := s
+			n.pending = true
+			if !yield("already started", n) {
+				return
+			}
+		}
+		if !s.rollback {
+			s.rollback = true
+			yield("fail claim", s)
+		}
+	}
+}
+
+func (m dmLifecycleModel) check(s dmLifecycleState) error {
+	v := NewRelaySnapshot("local")
+	dmAdd(&v, "prompt", dmPrompt(), 1)
+	dmAdd(&v, "close", dmClose(), 3)
+	dmAdd(&v, "keep", RelayCommandBeginCheckpoint{PreservesUncertainSteering: true}, 2)
+	dmAdd(&v, "cut", RelayCommandBeginCheckpoint{}, 2)
+	dmAdd(&v, "legacy", dmClose(), 4)
+	delete(v.HandledCommands, "legacy")
+	v.Dispatches["done"] = RelayDispatchRecord{Command: dmClose(), State: RelayDispatchStateCompleted}
+	v.Dispatches["busy"] = RelayDispatchRecord{Command: RelayCommandBeginCheckpoint{}, State: RelayDispatchStateInFlight}
+	if s.pending {
+		for _, id := range []string{"close", "keep", "cut"} {
+			d := v.Dispatches[id]
+			d.State = RelayDispatchStatePending
+			v.Dispatches[id] = d
+		}
+	}
+	if s.blocked && m.mutant != "ignore-barrier" {
+		v.CheckpointBarrier = new("busy")
+	}
+	if s.steer == "settling" && m.mutant != "ignore-settling" {
+		v.Steering = &SteeringOperation{Status: SteeringStatusPending}
+	}
+	if s.steer == "uncertain" && m.mutant != "ignore-uncertain" {
+		v.Steering = &SteeringOperation{Status: SteeringStatusUnconfirmed, QueuedPromptID: "prompt"}
+	}
+	ids := v.LocalLifecycleIDs()
+	if m.mutant == "wrong-order" {
+		slices.Reverse(ids)
+	}
+	if !slices.Equal(ids, []string{"legacy", "cut", "keep", "close"}) {
+		return fmt.Errorf("local pass %v", ids)
+	}
+	for _, id := range []string{"prompt", "busy", "done", "absent"} {
+		if got := dsStep(&v, DispatchEventLocalLifecycle{CommandID: id}); got != (DispatchEffectLocalLifecycle{}) {
+			return fmt.Errorf("unexpected local work for %s: %s", id, dmJSON(got))
+		}
+	}
+	for _, id := range ids[1:] {
+		plan := dsStep(&v, DispatchEventLocalLifecycle{CommandID: id}).(DispatchEffectLocalLifecycle)
+		if m.mutant == "barrier-before-refusal" && s.blocked {
+			plan.Reject = nil
+		}
+		if m.mutant == "restart-pending" && plan.Claim != nil {
+			plan.Start = true
+		}
+		if m.mutant == "skip-start" {
+			plan.Start = false
+		}
+		if m.mutant == "stall-close" && s.steer != "" && id == "close" {
+			plan.Claim = nil
+		}
+		if m.mutant == "stall-preserving" && s.steer == "uncertain" && id == "keep" {
+			plan.Claim = nil
+		}
+		want := DispatchEffectLocalLifecycle{}
+		switch {
+		case id == "cut" && s.steer == "uncertain":
+			want.Reject = &DispatchEventReject{CommandID: id, Reason: OutcomeReasonAdmissionRejected, Message: PublicRefusalUncertainSteering}
+		case s.blocked, id != "close" && s.steer == "settling":
+		default:
+			want.Start = !s.pending
+			want.Claim = &ClaimedRelayCommand{CommandID: id, Command: v.Dispatches[id].Command, AcceptedOrdinal: v.HandledCommands[id].AcceptedOrdinal}
+		}
+		if !reflect.DeepEqual(plan, want) {
+			return fmt.Errorf("%s decision %s want %s", id, dmJSON(plan), dmJSON(want))
+		}
+		if plan.Claim == nil {
+			continue
+		}
+		// Probe this candidate in isolation, including its actual start fold.
+		durable := v.Clone()
+		if plan.Start {
+			if err := durable.ApplyCommandStarted(id, 10, 5); err != nil {
+				return err
+			}
+		}
+		machine := DispatchMachineBorrowed(&durable)
+		claims := []ClaimedRelayCommand{*plan.Claim}
+		stage := dsLast(DispatchStep(&machine, DispatchEventClaimReady{Claims: claims})).(DispatchEffectPersist)
+		if durable.Dispatches[id].State != RelayDispatchStatePending || stage.Snapshot.Dispatches[id].State != RelayDispatchStateInFlight {
+			return fmt.Errorf("%s staged outside claim", id)
+		}
+		machine = machine.DetachClaim()
+		success := !s.rollback || m.mutant == "release-on-failure"
+		result := dsLast(DispatchStep(&machine, DispatchEventCommitted{Success: success}))
+		if m.mutant == "drop-release" {
+			result = nil
+		}
+		var expected DispatchEffect
+		if !s.rollback {
+			expected = DispatchEffectSendToHarness{Claims: []ClaimedRelayCommand{*want.Claim}}
+		}
+		if !reflect.DeepEqual(result, expected) {
+			return fmt.Errorf("%s claim reply %s want %s", id, dmJSON(result), dmJSON(expected))
+		}
+	}
+	return nil
+}
+
+func (m dmLifecycleModel) system() *modelcheck.System[dmLifecycleState] {
+	return modelcheck.New(dmLifecycleState{}).Actor(m).Invariant("local_claim", m.check)
+}
+
+func TestLocalLifecycleClaimsFollowPublication(t *testing.T) {
+	t.Parallel()
+	sys := dmLifecycleModel{}.system().Acyclic("settles")
+	sys.Reachable("failed_pending_close", func(s dmLifecycleState) bool { return s.pending && !s.blocked && s.rollback && s.steer == "settling" })
+	dmCheck(t, sys, "failed_pending_close")
+}
+
+func TestLocalLifecycleMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{
+		"wrong-order", "ignore-barrier", "ignore-settling", "ignore-uncertain", "barrier-before-refusal",
+		"restart-pending", "skip-start", "stall-close", "stall-preserving", "release-on-failure", "drop-release",
+	} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmLifecycleModel{mutant}.system(), "local_claim")
+		})
+	}
+}
+
+// Replay, drop and early release are distinct. A sealed cut still holds
+// output until the barrier ends. An old release must never free a new cut.
+type dmHeldState struct{ cut, close string }
+
+func (s dmHeldState) Clone() dmHeldState { return s }
+func (s dmHeldState) Key() string        { return s.cut + "/" + s.close }
+
+type dmHeldModel struct{ mutant string }
+
+func (dmHeldModel) Name() string { return "held" }
+func (dmHeldModel) Moves(s dmHeldState) iter.Seq2[string, dmHeldState] {
+	return func(yield func(string, dmHeldState) bool) {
+		var cuts []string
+		switch s.cut {
+		case "":
+			cuts = []string{"starting", "orphan-ready"}
+		case "starting":
+			cuts = []string{"ready"}
+		case "ready":
+			cuts = []string{"released", "ended"}
+		case "ended":
+			cuts = []string{"next"}
+		}
+		for _, cut := range cuts {
+			if !yield(cut, dmHeldState{cut, s.close}) {
+				return
+			}
+		}
+		if s.close == "" && s.cut == "ready" {
+			yield("seal", dmHeldState{s.cut, "accepted"})
+		} else if s.close == "accepted" && s.cut == "released" {
+			yield("finish", dmHeldState{s.cut, "done"})
+		}
+	}
+}
+
+func (m dmHeldModel) check(s dmHeldState) error {
+	v := NewRelaySnapshot("held")
+	var ended *string
+	switch s.cut {
+	case "starting":
+		v.CheckpointBarrier = new("cut")
+	case "orphan-ready":
+		v.CheckpointReadyThrough = new(uint64(5))
+	case "ready", "ended", "next":
+		v.CheckpointBarrier, v.CheckpointReadyThrough = new("cut"), new(uint64(5))
+		if s.cut != "ready" {
+			ended = new("cut")
+		}
+		if s.cut == "next" {
+			v.CheckpointBarrier = new("next")
+		}
+	}
+	if s.close != "" {
+		dmAdd(&v, "seal", dmClose(), 6)
+		if s.close == "done" {
+			v.Dispatches["seal"] = RelayDispatchRecord{Command: dmClose(), State: RelayDispatchStateCompleted}
+		}
+	}
+	if m.mutant == "forget-release" {
+		ended = nil
+	}
+	if m.mutant == "release-next" && s.cut == "next" {
+		ended = new("next")
+	}
+	if m.mutant == "lose-close" {
+		delete(v.Dispatches, "seal")
+	}
+	if m.mutant == "early-ready" && s.cut == "starting" {
+		v.CheckpointReadyThrough = new(uint64(5))
+	}
+	if m.mutant == "orphan-holds" && s.cut == "orphan-ready" {
+		v.CheckpointBarrier = new("gone")
+	}
+	held, sealed := s.cut == "ready" || s.cut == "next", s.close == "accepted"
+	want := ReplayHeldWrites
+	if held {
+		want = KeepHeldWrites
+	} else if sealed {
+		want = DropHeldWrites
+	}
+	got := v.SettleHeldWrites(ended)
+	if m.mutant == "drop-early" && sealed {
+		got = DropHeldWrites
+	}
+	if m.mutant == "replay-sealed" && got == DropHeldWrites {
+		got = ReplayHeldWrites
+	}
+	if m.mutant == "drop-completed" && s.close == "done" {
+		got = DropHeldWrites
+	}
+	if v.WorkerWritesHeld(ended) != held || got != want {
+		return fmt.Errorf("hold %v disposition %v want %v", held, got, want)
+	}
+
+	end := held && !sealed
+	if v.EndsCheckpointHold(ended, nil, RelayObservationNotice{}) != end ||
+		v.EndsCheckpointHold(ended, new("unknown"), RelayObservationWarning{}) != end {
+		return fmt.Errorf("unowned publication should end hold: %t", end)
+	}
+	for _, c := range []struct {
+		id      string
+		command RelayCommand
+	}{
+		{"begin", RelayCommandBeginCheckpoint{}},
+		{"complete", RelayCommandCompleteCheckpoint{}},
+		{"release", RelayCommandReleaseCheckpoint{}},
+		{"close", dmClose()},
+		{"ordinary", dmPrompt()},
+	} {
+		// A completed control isolates the lookup from the pending-close guard.
+		v.Dispatches[c.id] = RelayDispatchRecord{Command: c.command, State: RelayDispatchStateCompleted}
+		published := v.EndsCheckpointHold(ended, &c.id, RelayObservationCommandCompleted{CommandID: c.id})
+		// Queueing supplies its own command even if a conflicting entry exists.
+		other := RelayCommand(RelayCommandBeginCheckpoint{})
+		if c.id != "ordinary" {
+			other = dmPrompt()
+		}
+		v.Dispatches[c.id] = RelayDispatchRecord{Command: other, State: RelayDispatchStateCompleted}
+		queued := v.EndsCheckpointHold(ended, &c.id, RelayObservationCommandQueued{CommandID: c.id, Command: c.command})
+		if m.mutant == "stored-"+c.id {
+			published = end
+		}
+		if m.mutant == "queue-"+c.id {
+			queued = end
+		}
+		if m.mutant == "guard-ordinary" && c.id == "ordinary" {
+			queued = false
+		}
+		wantEnd := end && c.id == "ordinary"
+		if published != wantEnd || queued != wantEnd {
+			return fmt.Errorf("%s stored=%v queued=%v want %v", c.id, published, queued, wantEnd)
+		}
+	}
+	return nil
+}
+
+func (m dmHeldModel) system() *modelcheck.System[dmHeldState] {
+	return modelcheck.New(dmHeldState{}).Actor(m).Invariant("cut_ownership", m.check)
+}
+
+func TestCheckpointHoldFollowsCutAndSeal(t *testing.T) {
+	t.Parallel()
+	sys := dmHeldModel{}.system().Acyclic("settles")
+	sys.Reachable("sealed_release", func(s dmHeldState) bool { return s.close == "accepted" && s.cut == "released" })
+	sys.Reachable("new_cut", func(s dmHeldState) bool { return s.cut == "next" && s.close == "" })
+	dmCheck(t, sys, "sealed_release", "new_cut")
+}
+
+func TestCheckpointHoldMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{
+		"forget-release", "release-next", "lose-close", "early-ready", "orphan-holds",
+		"drop-early", "replay-sealed", "drop-completed", "guard-ordinary",
+		"queue-begin", "queue-complete", "queue-release", "queue-close",
+		"stored-begin", "stored-complete", "stored-release", "stored-close",
+	} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmHeldModel{mutant}.system(), "cut_ownership")
+		})
+	}
+}
+
+func TestCheckpointDefersOnlyOutput(t *testing.T) {
+	t.Parallel()
+	for _, obs := range []RelayObservation{
+		RelayObservationNotice{}, RelayObservationWarning{}, RelayObservationSessionUpdate{},
+		RelayObservationNativeAgent{Event: NativeAgentEventUpdate{}},
+	} {
+		if !ObservationCanWait(obs) {
+			t.Errorf("unexpected immediate output %T", obs)
+		}
+	}
+	if ObservationCanWait(RelayObservationNativeAgent{Event: NativeAgentEventDisconnected{}}) || ObservationCanWait(RelayObservationCommandStarted{}) {
+		t.Error("deferred a state change")
+	}
+	v := NewRelaySnapshot("hold")
+	update := goalUpdate(t, `{"jetbrains":{"air":{"goal":{"objective":"finish","status":"active","createdAt":12,"tokensUsed":42,"tokenBudget":100}}}}`)
+	noProbe := func(*acpschema.SessionUpdate) bool {
+		t.Fatal("probed turn before validating goal change")
+		return false
+	}
+	if wait, err := v.SessionUpdateCanWait(update, noProbe); err != nil || wait || v.Goal.Active() {
+		t.Fatalf("changed goal: wait %v err %v", wait, err)
+	}
+	if wait, err := v.SessionUpdateCanWait(goalUpdate(t, `{"mjGoalCapability":false}`), noProbe); err == nil || wait {
+		t.Fatal("deferred invalid goal")
+	}
+	if _, err := v.Goal.Apply(update); err != nil {
+		t.Fatal(err)
+	}
+	for _, opens := range []bool{false, true} {
+		wait, err := v.SessionUpdateCanWait(update, func(*acpschema.SessionUpdate) bool { return opens })
+		if err != nil || wait == opens {
+			t.Fatalf("unchanged goal, opens=%v wait=%v err=%v", opens, wait, err)
+		}
+	}
+}
