@@ -56,6 +56,9 @@ func TestAcceptedRetainedResumeOfDisconnectedRunningSession(t *testing.T) {
 func TestAcceptedRetainedResumeAfterCheckoutStagingRemoval(t *testing.T) {
 	exerciseResumeHandoff(t, "published-checkout")
 }
+func TestInitialResumeRecoveryProbeYieldsToHandoff(t *testing.T) {
+	exerciseResumeHandoff(t, "initial-probe")
+}
 func TestPublishedResumeReconnectYieldsToHandoff(t *testing.T) {
 	exerciseResumeHandoff(t, "published-handoff")
 }
@@ -76,6 +79,18 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 	launched := filepath.Join(root, "worker-launched")
 	prepare := ": > " + entered + "; while [ ! -f " + release + " ]; do sleep 0.05; done; "
 	proxy := ""
+	if at == "initial-probe" {
+		// Stall the target's first recovery receipt probe after worker launch.
+		bin := t.TempDir()
+		script := "#!/bin/sh\n" + `case "$*" in *resume-checkout-recovery.json*) ` +
+			"if [ -f " + launched + " ]; then : > " + entered + "; while [ -f " + entered + " ]; do sleep 0.05; done; exit 1; fi;; esac\n" +
+			"PATH=" + core.PosixQuote(os.Getenv("PATH")) + ` exec find "$@"`
+		resumeMust(t, os.WriteFile(filepath.Join(bin, "find"), []byte(script), 0700))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		prepare = ""
+		// The fixture proxy must not report readiness before its detached worker launches.
+		proxy = "[ \"$2\" = proxy ] && [ ! -f " + launched + " ] && exit 1\n"
+	}
 	if at == "published-handoff" {
 		proxy = "[ \"$2\" = proxy ] && { touch " + entered + "; exit 1; }\n"
 	}
@@ -268,6 +283,27 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 			if row == nil || row.OperationID != started.receipt.OperationID {
 				t.Fatalf("accepted operation %s has unexpected intent %+v", started.receipt.OperationID, row)
 			}
+		}
+		if at == "initial-probe" {
+			gate := core.UpgradeGate()
+			gate.BeginDraining()
+			pollDaemonTest(t, 10*time.Second, "handoff while the recovery probe is stalled", func() bool {
+				// This fixture has no daemon event loop to release session update admission.
+				_, pending := channels.Updates.PopPending()
+				return !pending && gate.TryClose()
+			})
+			resumeMust(t, os.Remove(entered))
+			_, err := waitStartedLifecycle(acceptCtx, started)
+			resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
+			if !isUpgradeHandoffRefusal(err) {
+				t.Fatalf("expected handoff refusal, got %v", err)
+			}
+			row, err := store.LoadSessionResumeIntent(session.ID)
+			resumeMust(t, err)
+			if row == nil || row.OperationID != started.receipt.OperationID || row.Phase != store.SessionResumePhasePostRunning || resumeDurableRecord(t, session.ID).State != core.SessionStateRunning {
+				t.Fatalf("handoff lost published Resume: %+v", row)
+			}
+			return
 		}
 		switch at {
 		case "before":

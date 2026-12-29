@@ -644,17 +644,7 @@ func (c *Controller) FinishPublishedResume(ctx context.Context, sessionID string
 		if err != nil {
 			return false, err
 		}
-		if err := c.finishWorkerRestartIntent(ctx, sessionID); err != nil {
-			return false, err
-		}
-		if err := executor.BeginResumableWork(); err != nil {
-			return false, err
-		}
-		notice, noticeErr := c.finishParentRecoveryNotice(ctx, sessionID, &backend, root, discardQueue, executor, nil)
-		if readmitErr := executor.EndResumableWork("finish published resume"); readmitErr != nil {
-			return false, readmitErr
-		}
-		return notice, noticeErr
+		return c.finishPublishedRepair(ctx, sessionID, &backend, root, discardQueue, executor, nil)
 	})
 	return err
 }
@@ -663,7 +653,14 @@ func (c *Controller) finishPublishedRepair(ctx context.Context, sessionID string
 	if err := c.finishWorkerRestartIntent(ctx, sessionID); err != nil {
 		return false, err
 	}
-	return c.finishParentRecoveryNotice(ctx, sessionID, backend, root, discardQueue, executor, relay)
+	if err := executor.BeginResumableWork(); err != nil {
+		return false, err
+	}
+	notice, noticeErr := c.finishParentRecoveryNotice(ctx, sessionID, backend, root, discardQueue, executor, relay)
+	if readmitErr := executor.EndResumableWork("finish published resume"); readmitErr != nil {
+		return false, readmitErr
+	}
+	return notice, noticeErr
 }
 
 func (c *Controller) finishWorkerRestartIntent(ctx context.Context, sessionID string) error {
