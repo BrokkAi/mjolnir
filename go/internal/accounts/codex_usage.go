@@ -52,7 +52,11 @@ type CodexUsageStatus interface{ isCodexUsageStatus() }
 
 type CodexUsageStatusAvailable struct{ Report CodexUsageReport }
 
-type CodexUsageStatusUnavailable struct{ Reason string }
+type CodexUsageStatusUnavailable struct {
+	Reason               string
+	refused              bool
+	suspectCachedRefusal bool
+}
 
 func (CodexUsageStatusAvailable) isCodexUsageStatus()   {}
 func (CodexUsageStatusUnavailable) isCodexUsageStatus() {}
@@ -106,6 +110,8 @@ func (l CodexLauncher) prepare(ctx context.Context, env map[string]string) (*quo
 // CodexUsageClient is a running `codex app-server` the quota poller reuses.
 type CodexUsageClient struct {
 	child *targets.ProxyChild
+	// The grant at startup or after this process last rotated the login.
+	refreshFingerprint *uint64
 	// launcher is which launcher started this client; a poll that asks for
 	// another one replaces it.
 	launcher     CodexLauncher
@@ -473,22 +479,25 @@ func codexUsagePrepare(ctx context.Context, client **CodexUsageClient) (*CodexUs
 // discardFailedClient drops a client the failure says is no longer usable,
 // logging what its app-server wrote to stderr so the cause is not lost with
 // the process.
-func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) {
+func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) []string {
 	stale := *client
 	if !replaceable || stale == nil {
-		return
+		return nil
 	}
 	*client = nil
-	if diagnostics := stale.shutdownWithDiagnostics(ctx, logger); len(diagnostics) > 0 {
+	diagnostics := stale.shutdownWithDiagnostics(ctx, logger)
+	if len(diagnostics) > 0 {
 		logger.Warn("Codex quota process diagnostics before restart", "stderr", strings.Join(diagnostics, "\n"))
 	}
+	return diagnostics
 }
 
-// codexRequestOutcome is how a bounded app-server request ended: err is its
-// failure, timedOut that the deadline passed first.
+// Both a proactive renewal and an ordinary account read can spend a grant.
 type codexRequestOutcome struct {
-	err      error
-	timedOut bool
+	failure              *codexQueryError
+	refused              bool
+	suspectCachedRefusal bool
+	timedOut             bool
 }
 
 // codexBoundedRequest starts the client and runs request on it under the
@@ -497,9 +506,11 @@ type codexRequestOutcome struct {
 // its client, which the caller then discards; the client is stopped before
 // this returns, so the abandoned request ends with its pipes.
 func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
+	previous := *client
 	if err := codexUsageStart(ctx, logger, client, cwd, env, launcher, prepared); err != nil {
-		return codexRequestOutcome{err: err}
+		return codexRequestOutcome{failure: codexAsQueryError(err)}
 	}
+	startedHere := *client != previous
 	// The request works on its own copy of the slot, so discarding the
 	// client at the deadline does not race with it.
 	slot := *client
@@ -515,7 +526,17 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 	defer timer.Stop()
 	select {
 	case err := <-done:
-		return codexRequestOutcome{err: err}
+		if err == nil {
+			return codexRequestOutcome{}
+		}
+		failure := codexAsQueryError(err)
+		diagnostics := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+		evidence := codexGrantRefused(diagnostics)
+		return codexRequestOutcome{
+			failure:              failure,
+			refused:              startedHere && evidence,
+			suspectCachedRefusal: !startedHere && evidence,
+		}
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -539,28 +560,32 @@ func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **Cod
 		logger.Warn("codex quota query timed out")
 		return CodexUsageStatusUnavailable{Reason: "request timed out"}
 	}
-	if outcome.err != nil {
-		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+	if failure := outcome.failure; failure != nil {
 		logger.Warn("codex quota query failed", "error", failure)
-		return CodexUsageStatusUnavailable{Reason: failure.unavailableReason()}
+		return CodexUsageStatusUnavailable{
+			Reason:               failure.unavailableReason(),
+			refused:              outcome.refused,
+			suspectCachedRefusal: outcome.suspectCachedRefusal,
+		}
 	}
 	return CodexUsageStatusAvailable{Report: report}
 }
 
 // codexAsQueryError is err as the QueryError every client step returns.
-func codexAsQueryError(err error) codexQueryError {
+func codexAsQueryError(err error) *codexQueryError {
 	var failure codexQueryError
 	if errors.As(err, &failure) {
-		return failure
+		return &failure
 	}
 	detail := err.Error()
-	return codexQueryError{kind: codexQueryLaunch, detail: &detail}
+	return &codexQueryError{kind: codexQueryLaunch, detail: &detail}
 }
 
 // LoginRefreshFailure is why refreshLoginWithCacheRoot could not rotate the
 // login.
 type LoginRefreshFailure struct {
+	refused              bool
+	suspectCachedRefusal bool
 	// Detail is the failure in full, for the log.
 	Detail string
 	// Reason is the failure as refreshWithCacheRoot would report it to the
@@ -584,12 +609,56 @@ func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client 
 	if outcome.timedOut {
 		return &LoginRefreshFailure{Detail: "request timed out", Reason: "request timed out"}
 	}
-	if outcome.err != nil {
-		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		return &LoginRefreshFailure{Detail: failure.Error(), Reason: failure.unavailableReason()}
+	if failure := outcome.failure; failure != nil {
+		return &LoginRefreshFailure{
+			Detail: failure.Error(), Reason: failure.unavailableReason(),
+			refused:              outcome.refused,
+			suspectCachedRefusal: outcome.suspectCachedRefusal,
+		}
 	}
 	return nil
+}
+
+// In Codex 0.177.1 a recognized OAuth grant refusal logs either a
+// grant-specific reason sentence (during implicit refreshes) or a
+// `status=400 Bad Request` / `status=401 Unauthorized` line without a
+// `Encountered unknown response while refreshing token` warning. Gateway
+// 401s, non-OAuth 400s, and 5xx responses all log that warning under
+// `codex_login::auth::manager=warn`. The caller requires a fresh process
+// (`startedHere`) before making any refusal sticky, because a cached
+// app-server's stderr tail spans earlier requests.
+func codexGrantRefused(diagnostics []string) bool {
+	const manager = "codex_login::auth::manager: "
+	const failed = manager + "Failed to refresh token"
+	const unknown = manager + "Encountered unknown response while refreshing token"
+	const reason = ": Your access token could not be refreshed because your refresh token "
+	const generic = ": Your access token could not be refreshed"
+	const signIn = ". Please log out and sign in again."
+	var reasonRefusal, statusRefusal, ambiguous bool
+	for _, line := range diagnostics {
+		if strings.Contains(line, unknown) {
+			ambiguous = true
+			continue
+		}
+		_, detail, ok := strings.Cut(line, failed)
+		if !ok {
+			continue
+		}
+		switch detail {
+		case " status=400 Bad Request", " status=401 Unauthorized":
+			statusRefusal = true
+		case reason + "has expired" + signIn,
+			reason + "was revoked" + signIn,
+			reason + "was already used" + signIn:
+			reasonRefusal = true
+		case generic + signIn:
+			// Emitted alongside a status line on some implicit failures;
+			// neutral on its own and must not veto a clean status line.
+		default:
+			ambiguous = true
+		}
+	}
+	return reasonRefusal || (statusRefusal && !ambiguous)
 }
 
 // spawnAppServer starts `codex app-server` from launcher, with the
@@ -602,10 +671,11 @@ func spawnAppServer(launcher, cwd string, env map[string]string) (*targets.Proxy
 	// login. An API key from the profile's environment or the daemon's own
 	// would let Codex use the key instead (#1160).
 	spec.EnvRemove = append([]string(nil), core.CodexCredentialEnvironment[:]...)
-	// Its stderr is kept for diagnostics. At error level app-server reports
-	// a rejected token refresh; a broader level inherited from the daemon
-	// would add HTTP request bodies that carry the refresh token.
-	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error", core.ThisMachineOS())
+	// Its stderr is kept for diagnostics. `codex_login::auth::manager=warn`
+	// adds "Encountered unknown response while refreshing token" when a 400
+	// or 401 was not a recognized OAuth refusal code, without logging HTTP
+	// request bodies or tokens.
+	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error,codex_login::auth::manager=warn", core.ThisMachineOS())
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
 		if core.IsProgramNotFound(err) {
