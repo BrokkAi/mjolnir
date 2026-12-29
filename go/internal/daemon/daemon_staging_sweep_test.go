@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -28,7 +27,7 @@ func TestStagingLogsInspectionChangesBehindTheSameWarning(t *testing.T) {
 	sweep := stagingSweep{unremoved: map[string]bool{path: true}}
 	state := RuntimeState{revisions: newRuntimeRevisions(0)}
 	logs := captureLifecycleLogs(t)
-	state.publishStagingWarning(sweep.scan(statusExecutor{}))
+	state.publishStagingWarning(sweep.scan(t.Context(), statusExecutor{}))
 	warning := state.stagingWarning.Load()
 	if warning == nil || !strings.Contains(warning.English(), path) {
 		t.Fatalf("expected a warning for %s", path)
@@ -37,7 +36,7 @@ func TestStagingLogsInspectionChangesBehindTheSameWarning(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(filepath.Dir(path), name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		state.publishStagingWarning(sweep.scan(statusExecutor{}))
+		state.publishStagingWarning(sweep.scan(t.Context(), statusExecutor{}))
 		if state.stagingWarning.Load() != warning || !strings.Contains(logs.String(), name) {
 			t.Fatalf("expected the same banner and an immediate log for %s, got %s", name, logs)
 		}
@@ -85,11 +84,10 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	executor := core.NewBoundedProcessExecutor(15 * time.Second)
 	var sweep stagingSweep
 	t.Setenv("MJ_INSTANCE", "other")
 	checkInventory(nil, nil)
-	if path, err := sweep.scan(executor); err != nil || path != "" {
+	if path, err := sweep.scan(t.Context(), nil); err != nil || path != "" {
 		t.Fatalf("unexpected warning for named instance: %q, %v", path, err)
 	}
 	t.Setenv("MJ_INSTANCE", "")
@@ -111,7 +109,7 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if path, err := sweep.scan(executor); err == nil || path != "" {
+	if path, err := sweep.scan(t.Context(), nil); err == nil || path != "" {
 		t.Fatalf("expected inspection error for unknown entries, got %q, %v", path, err)
 	}
 	checkAbsent(unused...)
