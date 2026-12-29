@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -160,6 +161,42 @@ func TestExistingRepositoryIsRefusedWhenUpgradeDrainsBeforeSave(t *testing.T) {
 	if !reflect.DeepEqual(beforeCatalog.Projects, afterCatalog.Projects) {
 		t.Fatalf("refused save changed the catalog: before %#v, after %#v", beforeCatalog.Projects, afterCatalog.Projects)
 	}
+}
+
+func TestExistingRepositoryImportDisconnectStopsConfiguredCheckoutRead(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installProjectCreationGH(t, "view", "me/fresh")
+	checkout, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, state := restoreFixture(t, func(config *core.Config, _ string) {
+		config.ReplaceBundle("saved", store.LocalBundle(checkout))
+	})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	before := restoreConfigContents(t)
+	admission, err := core.UpgradeActivity("project creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	err = interruptBlockedGit(t, checkout, func() error {
+		result, err := backend.CreateProject(ctx, core.CreateProjectRequest{Repository: "fresh", UseExisting: true}, admission)
+		if err == nil && result.Failed {
+			return result.Err
+		}
+		return err
+	}, disconnect)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the import ended with %v, want the caller's cancellation", err)
+	}
+	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+		t.Fatalf("the disconnected import still holds upgrade admission: %v", labels)
+	}
+	assertNoRestoreRegistration(t, before)
 }
 
 // When the repository is on GitHub but the project save fails, the refusal

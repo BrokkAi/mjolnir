@@ -5525,35 +5525,40 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 }
 
 // Rust: `SubagentBackend::create_bundle`.
-// Rust: `SubagentBackend::create_bundle`.
 func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
-	exports := a.exports
-	slots := a.bundleSlots
-	// Once accepted, publication finishes even if the HTTP client disconnects.
-	detached := context.WithoutCancel(ctx)
-	joined, joinErr := core.Spawn(func() server.InnerResult[server.CreateBundleResponse, server.BundleFailure] {
-		defer admission.Release()
-		slot, err := slots.Acquire(detached)
-		if err != nil {
-			panic(fmt.Sprintf("bundle semaphore stays open: %v", err))
+	type result = server.InnerResult[server.CreateBundleResponse, server.BundleFailure]
+	defer admission.Release()
+	failed := func(err error) (result, error) {
+		err = creationPreparationError(err)
+		if ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
+			return result{}, ctx.Err()
 		}
-		defer slot.Release()
-		sources := []string{source}
-		if exactSources != nil {
-			sources = *exactSources
-		}
-		created, err := exports.CreateBundleFromSources(detached, sources, false, nil)
-		if err != nil {
-			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
-		}
-		var project *core.SavedProject
-		if includeProject {
-			shown := mjimport.ShownProject(created.BundleID, created.Project)
-			project = &shown
-		}
-		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices})
-	}).Join(ctx)
-	return joinViewerTask(async.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
+		return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err)), nil
+	}
+	slot, err := a.bundleSlots.Acquire(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer slot.Release()
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	sources := []string{source}
+	if exactSources != nil {
+		sources = *exactSources
+	}
+	// Only inspection uses ctx. A started save finishes before we release
+	// the slot and the request's upgrade admission.
+	created, err := a.exports.CreateBundleFromSources(ctx, sources, false, nil)
+	if err != nil {
+		return failed(err)
+	}
+	var project *core.SavedProject
+	if includeProject {
+		shown := mjimport.ShownProject(created.BundleID, created.Project)
+		project = &shown
+	}
+	return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices}), nil
 }
 
 // projectCreationTimeout covers a few GitHub requests and the clone of a
@@ -5568,13 +5573,8 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		admission.Release()
 		return result{}, err
 	}
-	config := projection.Metadata.InstalledConfig()
-	// A created repository cannot be taken back, so the work finishes even if
-	// the HTTP client disconnects.
-	detached := context.WithoutCancel(ctx)
-	joined, joinErr := core.Spawn(func() result {
-		defer admission.Release()
-		created, err := a.createProject(detached, controller.ConfigOnlyController(config), request, admission)
+	configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
+	answer := func(created core.CreatedProject, err error) result {
 		if err == nil {
 			return server.InnerOk[core.CreatedProject, core.Refusal](created)
 		}
@@ -5584,6 +5584,21 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		}
 		slog.Warn("project creation failed", "error", err.Error())
 		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
+	}
+	if request.UseExisting {
+		defer admission.Release()
+		created, err := a.createProject(ctx, configured, request, admission)
+		if err != nil && ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
+			return result{}, ctx.Err()
+		}
+		return answer(created, err), nil
+	}
+	// A created repository cannot be taken back, so the work finishes even if
+	// the HTTP client disconnects.
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() result {
+		defer admission.Release()
+		return answer(a.createProject(detached, configured, request, admission))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
@@ -5591,7 +5606,7 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 // createProject creates the repository and, unless it was cloned into a
 // folder, saves it as a project for isolated sessions.
 func (a *ApiBackend) createProject(ctx context.Context, configured controller.Controller, request core.CreateProjectRequest, admission *core.UpgradeWork) (core.CreatedProject, error) {
-	executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout)
+	executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout).WithCancellation(ctx)
 	created, err := configured.CreateProjectRepository(request, &executor)
 	if err != nil || created.Directory != nil {
 		return created, err
@@ -5605,7 +5620,7 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	// relative path as `owner/name`.
 	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true, creation)
 	if err != nil {
-		if request.UseExisting && isUpgradeHandoffRefusal(err) {
+		if request.UseExisting && (isUpgradeHandoffRefusal(err) || ctx.Err() != nil) {
 			return core.CreatedProject{}, err
 		}
 		// bundleFailure logs the save's own error, which can name host paths.

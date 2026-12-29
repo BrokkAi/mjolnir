@@ -87,7 +87,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		placement.alternatives = request.ProviderOfProfile != nil || request.ProfileID == ""
 		config, err := blocking(ctx, store.LoadConfig)
 		if err != nil {
-			return client.RegisteredSession{}, err
+			return client.RegisteredSession{}, creationPreparationError(err)
 		}
 		placement.config = &config
 		apiBackend := r.quotaReportBackend()
@@ -96,7 +96,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		}
 		backend, err := subagentBackendOf(apiBackend.forLaunch(r, &config))
 		if err != nil {
-			return client.RegisteredSession{}, err
+			return client.RegisteredSession{}, creationPreparationError(err)
 		}
 		defaultEmptyTitle := core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, "")
 		// A drawn placement may land on a harness without native sub-agents,
@@ -122,7 +122,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			drawPolicy := copiedDrawPolicy(&config, request.Subagents)
 			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, drawPolicy, host)
 			if err != nil {
-				return client.RegisteredSession{}, err
+				return client.RegisteredSession{}, creationPreparationError(err)
 			}
 			providerReservation = selected.Reservation
 			if notice != nil {
@@ -136,7 +136,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			// against the final target and current quota without reselecting it.
 			selected, err := server.ResolvePinnedProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents, host, request.ProfileID)
 			if err != nil {
-				return client.RegisteredSession{}, err
+				return client.RegisteredSession{}, creationPreparationError(err)
 			}
 			providerReservation = selected.Reservation
 			applyChosenProfile(&request, selected.ProfileID)
@@ -147,7 +147,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			}
 			selected, err := server.ResolvePrimarySessionSelection(ctx, host, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
 			if err != nil {
-				return client.RegisteredSession{}, err
+				return client.RegisteredSession{}, creationPreparationError(err)
 			}
 			primary = &primarySelection{selected: selected, backend: backend}
 			applyChosenProfile(&request, selected.ProfileID)
@@ -971,6 +971,15 @@ func launchTargetRepointed(ctx context.Context, config *core.Config, targetID st
 	return err == nil && !reflect.DeepEqual(target, config.Targets[targetID])
 }
 
+// A handoff can close the gate and cancel preparation before admission.
+// Only work that has not reached its writer can be retried on the new daemon.
+func creationPreparationError(err error) error {
+	if core.CancellationOnlyError(err) && !core.UpgradeGate().IsOpen() {
+		return core.UpgradeHandoffWaitingRefusal()
+	}
+	return err
+}
+
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, placement *createPlacement, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
@@ -1029,7 +1038,7 @@ restart:
 		return createLaunchInputs{config: loaded.Config, kind: kind, providerKey: providerKey, remembered: remembered}, nil
 	})
 	if err != nil {
-		return client.RegisteredSession{}, nil, nil, err
+		return client.RegisteredSession{}, nil, nil, creationPreparationError(err)
 	}
 	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
 	var launchProject *controller.LaunchProject
@@ -1243,23 +1252,19 @@ prepareDestination:
 	}
 	if core.TestHooksEnabled() {
 		if err = core.ReachTestHook("fresh_create_after_capacity"); err != nil {
-			capacity.Drop()
 			goto failed
 		}
 	}
 	if err = ctx.Err(); err != nil {
-		capacity.Drop()
 		goto failed
 	}
 	if control.Cancelled.Load() || (r.shutdown != nil && r.shutdown.Err() != nil) {
 		err = core.ErrOperationCancelled
-		capacity.Drop()
 		goto failed
 	}
 	// Discovery is restartable preparation, not admitted lifecycle work.
 	upgradeWork, err = core.UpgradeActivityUnlessDraining("session admission")
 	if err != nil {
-		capacity.Drop()
 		goto failed
 	}
 
@@ -1327,8 +1332,7 @@ prepareDestination:
 	})
 	if err != nil {
 		upgradeWork.Release()
-		capacity.Drop()
-		goto failed
+		goto checkRetry
 	}
 	{
 		defer capacity.Drop()
@@ -1368,6 +1372,9 @@ prepareDestination:
 		return registered, registration.reviewNotice, notices, nil
 	}
 failed:
+	err = creationPreparationError(err)
+checkRetry:
+	capacity.Drop()
 	if control.Cancelled.Load() || isUpgradeHandoffRefusal(err) || (r.shutdown != nil && r.shutdown.Err() != nil) {
 		return client.RegisteredSession{}, nil, nil, err
 	}

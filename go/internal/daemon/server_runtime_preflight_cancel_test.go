@@ -394,3 +394,120 @@ func TestCreateBundleFromSourcesBlockedInGitLetsConfigChangeFinishAndStopsOnHand
 	}
 	assertNoRestoreRegistration(t, afterSave)
 }
+
+type bundleExportsRefusingCreation struct {
+	ExportRuntime
+	calls atomic.Int32
+}
+
+func (e *bundleExportsRefusingCreation) CreateBundleFromSources(context.Context, []string, bool, *core.UpgradeWork) (controller.QuickBundleCreation, error) {
+	e.calls.Add(1)
+	return controller.QuickBundleCreation{}, errors.New("the bundle creation should not have started")
+}
+
+func TestCreateBundleClientDisconnectWhileQueuedForSlot(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		gate := core.UpgradeGate()
+		gate.ExpireDrainForTest() // create the notification channel inside the bubble
+		exports := &bundleExportsRefusingCreation{}
+		backend := &ApiBackend{exports: exports, bundleSlots: async.NewSemaphore(1)}
+		held, err := backend.bundleSlots.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Frees the slot if an assertion below stops the test early, so a
+		// task that stayed queued ends before the bubble does.
+		defer held.Release()
+		admission, err := gate.EnterUnlessDraining("bundle creation")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admission.Release()
+
+		ctx, disconnect := context.WithCancel(context.Background())
+		defer disconnect()
+		done := make(chan error, 1)
+		go func() {
+			_, err := backend.CreateBundle(ctx, "source", nil, false, admission)
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("CreateBundle returned before the disconnect with no slot free: %v", err)
+		default:
+		}
+		if labels := gate.ActiveLabels(); !slices.Equal(labels, []string{"bundle creation"}) {
+			t.Fatalf("admissions while queued = %v, want only the request's", labels)
+		}
+
+		disconnect()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("CreateBundle outer error = %v, want context.Canceled", err)
+			}
+		default:
+			t.Fatal("queued CreateBundle did not return after the client disconnected")
+		}
+		if labels := gate.ActiveLabels(); len(labels) != 0 {
+			t.Fatalf("the disconnected request still holds upgrade admission: %v", labels)
+		}
+		if !gate.IsOpen() || gate.IsDraining() {
+			t.Fatal("the disconnect closed or drained the upgrade gate")
+		}
+
+		// A queued creation that outlived the disconnect would take this slot.
+		held.Release()
+		synctest.Wait()
+		if exports.calls.Load() != 0 {
+			t.Fatal("the disconnected request started its bundle creation when a slot freed")
+		}
+		if got := backend.bundleSlots.AvailablePermits(); got != 1 {
+			t.Fatalf("available bundle slots = %d, want 1", got)
+		}
+	})
+}
+
+func TestCreateBundleClientDisconnectStopsBlockedGitInspection(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	checkout, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, state := restoreFixture(t, func(*core.Config, string) {})
+	before := restoreConfigContents(t)
+	gate := core.UpgradeGate()
+	admission, err := gate.EnterUnlessDraining("bundle creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	backend := &ApiBackend{exports: delegationExports{state}, bundleSlots: async.NewSemaphore(1)}
+
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	err = interruptBlockedGit(t, checkout, func() error {
+		_, err := backend.CreateBundle(ctx, checkout, nil, false, admission)
+		return err
+	}, disconnect)
+	if labels := gate.ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("the disconnected request still holds upgrade admission: %v", labels)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CreateBundle outer error = %v, want context.Canceled", err)
+	}
+	if !gate.IsOpen() || gate.IsDraining() {
+		t.Fatal("the disconnect closed or drained the upgrade gate")
+	}
+	if got := backend.bundleSlots.AvailablePermits(); got != 1 {
+		t.Fatalf("available bundle slots = %d, want 1", got)
+	}
+	assertNoRestoreRegistration(t, before)
+}
