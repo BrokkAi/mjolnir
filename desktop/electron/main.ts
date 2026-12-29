@@ -20,6 +20,7 @@ import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
+import { HangRecovery } from './hangRecovery.ts';
 import { actionScope, documentScope, stillOffered, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
 import { PendingOpen } from './pendingOpen.ts';
 import { probeLinuxTrayHost } from './linuxTray.ts';
@@ -36,11 +37,14 @@ const windowState = new WindowStateStore(join(app.getPath('userData'), 'window-s
 const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'desktop-prefs.json'));
 const crashRecovery = new CrashRecoveryTracker();
 let quitting = false;
+/** The open window's hang recovery; null while no window is open. */
+let windowHang: HangRecovery | null = null;
 let flushedBeforeQuit = false;
 let skipUpdatePrompt = false;
 let quitPromptOpen = false;
 function beginQuit(): void {
   quitting = true;
+  windowHang?.stop();
   invalidateDocument();
 }
 // An update can fail before quitting. On success the native updater closes
@@ -496,7 +500,8 @@ function buildMenu(): Menu {
         { label: t('Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() - ZOOM_STEP); } },
         { role: 'togglefullscreen', label: t('Toggle Full Screen') },
         { type: 'separator' },
-        { role: 'reload', label: t('Reload') },
+        // Not role 'reload': a window that has stopped answering needs hang recovery, not a reload that waits on it.
+        { label: t('Reload'), accelerator: 'CmdOrCtrl+R', click: () => windowHang?.reloadRequested() },
         { role: 'toggleDevTools', label: t('Toggle Developer Tools') },
       ],
     },
@@ -570,6 +575,29 @@ function createWindow(): void {
     if (created.webContents.getURL()) created.webContents.reload();
     else void created.loadURL(APP_URL);
   };
+  const hang = new HangRecovery({
+    ask: signal => dialog.showMessageBox(created, {
+      type: 'warning',
+      title: t('Mjolnir is not responding'),
+      message: t('The Mjolnir window is not responding.'),
+      detail: t('You can wait for it to respond or reload it. Reloading discards anything that is not saved yet, such as settings you changed but did not save, or the newest text in a message draft.'),
+      buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0, signal,
+    }).then(({ response }) => response === 1),
+    // The exit reaches render-process-gone, which loads the same address in a new renderer.
+    terminate: () => created.webContents.forcefullyCrashRenderer(),
+    reload: reloadRenderer,
+    setTimer: (run, ms) => setTimeout(run, ms),
+    clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    reportError: error => console.warn('Could not ask about the unresponsive window:', error),
+  }, { visible: created.isVisible() && !created.isMinimized() });
+  windowHang = hang;
+  const visibilityChanged = () => { if (!created.isDestroyed()) hang.setVisible(created.isVisible() && !created.isMinimized()); };
+  created.on('show', visibilityChanged);
+  created.on('hide', visibilityChanged);
+  created.on('minimize', visibilityChanged);
+  created.on('restore', visibilityChanged);
+  created.on('unresponsive', () => hang.unresponsive());
+  created.on('responsive', () => hang.responsive());
   const recordBounds = () => {
     if (!created.isDestroyed() && !created.isMinimized() && !created.isMaximized() && !created.isFullScreen()) {
       windowState.update({ bounds: created.getNormalBounds() });
@@ -639,6 +667,8 @@ function createWindow(): void {
   created.on('closed', () => {
     invalidateSelection();
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
+    hang.stop();
+    if (windowHang === hang) windowHang = null;
     window = null;
     rendererReady = false;
   });
@@ -659,11 +689,13 @@ function createWindow(): void {
   });
   created.webContents.on('render-process-gone', (_event, details) => {
     if (quitting || created.isDestroyed() || window !== created) return;
+    const exit = hang.exited();
+    if (exit === null) return;
     invalidateDocument();
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
-    const decision = crashRecovery.record(details.reason);
+    const decision = crashRecovery.record(details.reason, exit);
     if (decision.action === 'ignore') return;
-    console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
+    if (exit === 'unexpected') console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
     if (decision.action === 'reload') {
       crashReloadTimer = setTimeout(() => {
         crashReloadTimer = undefined;
