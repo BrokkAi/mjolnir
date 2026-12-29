@@ -707,9 +707,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if err := loaded.FinishPublishedResume(ctx, sessionID, request.DiscardQueue, &executor); err != nil {
 					return nil, err
 				}
-				if !fanOut {
-					return daemonLifecycleResultDone{}, nil
-				}
 				return state.finishResume(ctx, sessionID, &control, fanOut)
 			}
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })

@@ -328,6 +328,14 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 }
 
 func TestAcceptedRetainedResumeAfterRunningOnlyContinuesChildren(t *testing.T) {
+	exercisePostRunning(t, store.SessionResumeOriginOrdinary)
+}
+
+func TestAcceptedChildResumeAfterRunningFinishesWithoutFanOut(t *testing.T) {
+	exercisePostRunning(t, store.SessionResumeOriginParent)
+}
+
+func exercisePostRunning(t *testing.T, origin store.SessionResumeOrigin) {
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -336,20 +344,33 @@ func TestAcceptedRetainedResumeAfterRunningOnlyContinuesChildren(t *testing.T) {
 	resumeMust(t, err)
 	parent := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateRunning)
 	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
-	resumeSaveSession(t, &parent)
+	if origin == store.SessionResumeOriginParent {
+		owner := runtimeTestSession("33333333333333333333333333333333", workspace.ID, core.SessionStateRunning)
+		resumeSaveSession(t, &owner)
+		rel := runtimeTestSubagent(parent.ID, owner.ID)
+		rel.Orchestrator = true
+		resumeRegisterSubagent(t, &parent, rel, true)
+		resumeMust(t, store.SetSubagentResumeWithParent(parent.ID, true))
+		move := retainedStartupTestMove(&parent)
+		move.Phase = core.MovePhaseFailed
+		move.QueueAdmissionStarted = false
+		resumeMust(t, store.SaveMoveOperation(&move))
+	} else {
+		resumeSaveSession(t, &parent)
+	}
 	child := runtimeTestSession("22222222222222222222222222222222", workspace.ID, core.SessionStateStopped)
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
 	resumeMust(t, store.SetSubagentResumeWithParent(child.ID, true))
 	env, err := store.SessionEnvironment(parent.ID)
 	resumeMust(t, err)
 	// Neither revalidating this old destination nor clearing the parent's
-	// queue is allowed after publication. The child still needs an attempt.
+	// queue is allowed after publication. Only ordinary Resume attempts the child.
 	request := resumeRequest(parent.ID, workspace.ID, parent.LastProfile, "retired-target")
 	request.DiscardQueue = true
 	requestJSON, err := json.Marshal(request)
 	resumeMust(t, err)
 	resumeMust(t, store.AcceptSessionResumeIntent(store.SessionResumeIntent{
-		SessionID: parent.ID, OperationID: "post-running", Origin: store.SessionResumeOriginOrdinary,
+		SessionID: parent.ID, OperationID: "post-running", Origin: origin,
 		Phase: store.SessionResumePhasePostRunning, RequestJSON: requestJSON, BindingEnvironmentID: env.ID}, nil))
 	state := testRuntimeStateLoadingTheStore(t)
 	attempted := make(chan struct{}, 1)
@@ -364,9 +385,22 @@ func TestAcceptedRetainedResumeAfterRunningOnlyContinuesChildren(t *testing.T) {
 	t.Cleanup(func() { lifecycleCommitDecided = nil })
 	_, _, err = state.recoverResumes(t.Context(), nil, nil)
 	resumeMust(t, err)
-	pollDaemonTest(t, 10*time.Second, "child attempt and parent retirement", func() bool {
+	pollDaemonTest(t, 10*time.Second, "parent retirement", func() bool {
 		row, err := store.LoadSessionResumeIntent(parent.ID)
 		resumeMust(t, err)
-		return row == nil && len(attempted) > 0
+		return row == nil
+	})
+	if origin == store.SessionResumeOriginParent {
+		relation, err := store.LoadSubagent(parent.ID)
+		resumeMust(t, err)
+		move, err := store.LoadMoveOperation(parent.ID)
+		resumeMust(t, err)
+		if relation.ResumeWithParent || !move.IsResolved() || len(attempted) != 0 || resumeDurableRecord(t, child.ID).State != core.SessionStateStopped {
+			t.Fatalf("resume with parent=%v move=%v descendant attempts=%d", relation.ResumeWithParent, move.Phase, len(attempted))
+		}
+		return
+	}
+	pollDaemonTest(t, 10*time.Second, "child attempt", func() bool {
+		return len(attempted) > 0
 	})
 }

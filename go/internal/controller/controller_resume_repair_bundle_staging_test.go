@@ -4,10 +4,12 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,19 +22,25 @@ import (
 
 // bundleRecoveryExecutor runs an SSH-bare target's commands on this
 // computer, except that the worker's restore-checkpoint step runs in this
-// process and the liveness probe that follows it ends the recovery.
+// process. Durable cases connect to a seeded relay and interrupt one pass.
 type bundleRecoveryExecutor struct {
 	core.ProcessExecutor
 	workerRan bool
 	workerErr error
-	// liveBoot, when set, is the launch of a live parent that predates the
-	// recovery. The executor then notes the boot the Resume's row owed at the
-	// moment the checkout was published, and reports the parent not running
-	// once that is done.
-	liveBoot      string
-	sessionID     string
-	owedAtPublish *string
-	probedLive    bool
+	boot      string
+	interrupt string
+	swapped   bool
+	publishes int
+}
+
+var errCheckoutInterrupted = errors.New("checkout recovery interrupted")
+
+func (e *bundleRecoveryExecutor) ShutdownInterrupted() bool { return e.interrupt != "" }
+func (e *bundleRecoveryExecutor) EndResumableWork(label string) error {
+	if e.interrupt == "after command" && e.workerRan {
+		return errCheckoutInterrupted
+	}
+	return e.ProcessExecutor.EndResumableWork(label)
 }
 
 func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -42,29 +50,41 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 	}
 	if spec := regexp.MustCompile(`'restore-checkpoint' '--spec' '([^']+)' '--missing-checkout'`).FindStringSubmatch(script); spec != nil {
 		// ssh starts the command in the remote home directory.
-		e.workerRan = true
-		if e.liveBoot != "" {
-			row, err := store.LoadSessionResumeIntent(e.sessionID)
-			if err == nil && row != nil {
-				e.owedAtPublish = row.CheckoutSwapBootID
-			}
+		if e.interrupt == "before command" {
+			return core.CommandOutput{}, errCheckoutInterrupted
 		}
+		e.workerRan = true
 		e.workerErr = worker.RestoreCheckoutFromSpecFile(filepath.Join(os.Getenv("HOME"), spec[1]))
 		if e.workerErr != nil {
 			return core.CommandOutput{Status: 1, Stderr: []byte(e.workerErr.Error())}, nil
 		}
+		e.publishes++
 		return core.CommandOutput{}, nil
 	}
-	if e.liveBoot != "" && !e.workerRan {
+	if command.Purpose == "start detached Mjolnir worker" {
+		if e.swapped || e.publishes == 0 || e.boot != "old" || !slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel) {
+			return core.CommandOutput{}, errors.New("unexpected swap")
+		}
+		e.swapped = true
+	}
+	if e.boot != "" {
 		switch command.Purpose {
 		case "probe Mjolnir worker daemon liveness":
-			e.probedLive = true
+			if e.workerRan && e.interrupt == "published" {
+				return core.CommandOutput{}, errCheckoutInterrupted
+			}
+			if e.boot == "dead" {
+				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+			}
 			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 		case "probe worker state":
-			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"startup":{"launch_id":%q,"step":"ready","steps":[]},"exit":null,"pids":[1]}`, e.liveBoot))}, nil
+			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"startup":{"launch_id":%q,"step":"ready","steps":[]},"exit":null,"pids":[1]}`, e.boot))}, nil
 		}
 	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		if !e.workerRan {
+			return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+		}
 		return core.CommandOutput{Status: 1, Stderr: []byte("liveness is not part of this test")}, nil
 	}
 	return e.ProcessExecutor.Execute(command)
@@ -74,10 +94,30 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 // names the worker's ready marker in the staging directory must still be
 // recovered, not mistaken for the marker (#2795).
 func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMarker(t *testing.T) {
+	exerciseBundleCheckout(t, "", "", false)
+}
+
+func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
+	for _, tc := range []struct {
+		at, boot    string
+		replacement bool
+	}{
+		{"before command", "old", false},
+		{"after command", "old", false},
+		{"published", "old", false},
+		{"published", "old", true},
+		{"published", "dead", true},
+	} {
+		t.Run(fmt.Sprintf("%s-%s-replaced-%t", tc.at, tc.boot, tc.replacement), func(t *testing.T) { exerciseBundleCheckout(t, tc.at, tc.boot, tc.replacement) })
+	}
+}
+
+func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 	const child = "MJ_BUNDLE_MARKER_DESTINATION_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::repair::bundle_staging_tests", t.Name())).
 			Env(child, "1").
+			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
 			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
 			IsolatedStore(t.TempDir()))
 		return
@@ -94,17 +134,23 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 	for index, test := range []struct {
 		name, primary, second string
 		legacy, otherCopy     bool
-		liveParent            bool
+		durable               bool
 	}{
 		{"under the marker for another repository", "project", ".mj-checkouts-restored/sub", false, false, false},
 		{"the marker for the primary repository", ".mj-checkouts-restored", "second", false, false, false},
 		{"under the marker for another repository, after a recovery from before #2795", "project", ".mj-checkouts-restored/sub", true, false, false},
 		{"the marker for the primary repository, after a recovery from before #2795", ".mj-checkouts-restored", "second", true, false, false},
 		{"the marker for the primary repository, after a recovery from before #2795 from another copy", ".mj-checkouts-restored", "second", true, true, false},
-		{"a durable Resume under a live parent records its boot before publishing", "project", ".mj-checkouts-restored/sub", false, false, true},
+		{"durable checkout recovery", "project", ".mj-checkouts-restored/sub", false, false, true},
 	} {
+		if test.durable != (at != "") {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			sessionID := strings.Repeat(string("abcdef"[index]), 32)
+			if test.durable {
+				sessionID = core.LatchRelaySession
+			}
 			temp := t.TempDir()
 			type repository struct {
 				id, destination, origin, source, head string
@@ -165,6 +211,8 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 			config := core.DefaultConfig()
 			config.Profiles[session.LastProfile] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 			config.Targets["ssh-bare"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder.invalid"}}
+			runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+			session.TargetRuntime = &runtime
 			config.Bundles[session.BundleID] = bundle
 			requireNoError(t, store.SaveSession(&session))
 
@@ -250,7 +298,7 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 
 			executor := &bundleRecoveryExecutor{}
 			repair := resumeRepair{}
-			if test.liveParent {
+			if test.durable {
 				environment, err := store.SessionEnvironment(sessionID)
 				requireNoError(t, err)
 				intent := store.SessionResumeIntent{
@@ -259,10 +307,13 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 				}
 				requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
 				repair.durable = &durableRepair{intent: intent}
-				executor.liveBoot, executor.sessionID = "boot-before-checkout", sessionID
+				executor.boot, executor.interrupt = boot, at
+				enableFencedWorkerFixture(t)
+				relay := worker.SeedSourceRelay(workerRoot)
+				requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "hel.script"), []byte("if [ \"$2\" = proxy ]; then "+LatchRelayProxyCommand(relay)+"; fi\n"), 0600))
 			}
 			err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
-				_, err := controller.recoverMissingCheckout(ctx, sessionID, repair, executor, &selection, LifecycleWorker{})
+				_, err := controller.recoverMissingCheckout(ctx, sessionID, repair, executor, &selection, LifecycleWorker{}, nil)
 				return err
 			})
 			if test.otherCopy {
@@ -279,10 +330,52 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 				}
 				return
 			}
-			if test.liveParent && (!executor.probedLive || executor.owedAtPublish == nil || *executor.owedAtPublish != executor.liveBoot) {
-				t.Fatalf("the Resume owed %v when the checkout was published (live parent probed: %v), want %q", executor.owedAtPublish, executor.probedLive, executor.liveBoot)
+			if test.durable {
+				if !errors.Is(err, errCheckoutInterrupted) {
+					t.Fatalf("interruption: %v", err)
+				}
+				receipt := filepath.Join(workerRoot, "resume-checkout-recovery.json")
+				_, err = os.Stat(receipt)
+				requireNoError(t, err)
+				executor.interrupt = ""
+				if replacement {
+					executor.boot = "new"
+				}
+				stored, err := store.LoadSessionResumeIntent(sessionID)
+				requireNoError(t, err)
+				if at == "published" {
+					if stored.Phase != store.SessionResumePhaseCheckoutPublished || (boot == "dead") != (stored.CheckoutSwapBootID == nil) || (stored.CheckoutSwapBootID != nil && *stored.CheckoutSwapBootID != boot) {
+						t.Fatalf("publication: %+v", stored)
+					}
+				} else if stored.Phase != store.SessionResumePhaseRepairing || stored.CheckoutSwapBootID != nil {
+					t.Fatalf("premature publication: %+v", stored)
+				}
+
+				options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: repair.durable.intent.OperationID, Origin: repair.durable.intent.Origin}}
+				err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
+					_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, "", "", options, nil, nil, executor, func() {}, nil, LifecycleWorker{}, nil)
+					return err
+				})
+				requireNoError(t, err)
+				row, err := store.LoadSessionResumeIntent(sessionID)
+				requireNoError(t, err)
+				wantPublishes := 1
+				if at == "after command" {
+					wantPublishes++
+				}
+				state, found, err := store.LoadSessionState(sessionID)
+				requireNoError(t, err)
+				if !found || state != core.SessionStateRunning || executor.publishes != wantPublishes {
+					t.Fatalf("state=%v restore commands=%d want %d", state, executor.publishes, wantPublishes)
+				}
+				if row == nil || row.Phase != store.SessionResumePhasePostRunning || executor.swapped == replacement {
+					t.Fatalf("row=%+v swapped=%v", row, executor.swapped)
+				}
+				if _, err := os.Stat(receipt); !os.IsNotExist(err) {
+					t.Fatalf("receipt: %v", err)
+				}
 			}
-			// The recovery ends at the liveness probe that follows the worker.
+			// Non-durable cases stop at the first liveness probe after publication.
 			if !executor.workerRan {
 				t.Fatalf("the worker's recovery step never ran; the recovery ended with: %v", err)
 			}

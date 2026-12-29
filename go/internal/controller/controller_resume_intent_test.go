@@ -5,7 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +16,6 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
-	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -63,7 +62,7 @@ func exerciseCheckoutDrain(t *testing.T, end string) {
 	if end == "close" {
 		env, err := store.SessionEnvironment(id)
 		requireNoError(t, err)
-		intent := store.SessionResumeIntent{SessionID: id, OperationID: "swap-handoff", Phase: store.SessionResumePhaseRepairing, BindingEnvironmentID: env.ID, Origin: store.SessionResumeOriginOrdinary, CheckoutSwapBootID: ctlStr("old-boot")}
+		intent := store.SessionResumeIntent{SessionID: id, OperationID: "swap-handoff", Phase: store.SessionResumePhaseCheckoutPublished, BindingEnvironmentID: env.ID, Origin: store.SessionResumeOriginOrdinary, CheckoutSwapBootID: ctlStr("old-boot")}
 		requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
 		repair.durable = &durableRepair{intent: intent, replay: true}
 	}
@@ -195,86 +194,6 @@ func TestReplayedResumeKeepsPromptsQueuedAfterItsQueueClear(t *testing.T) {
 	}
 }
 
-// bootReportingExecutor answers the probe of the live parent worker with the
-// launch that wrote its startup record.
-type bootReportingExecutor struct {
-	*swapObservingExecutor
-	boot atomic.Value
-}
-
-func (e *bootReportingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	if command.Purpose == "probe worker state" {
-		record := fmt.Sprintf(`{"startup":{"launch_id":%q,"step":"ready","steps":[]},"exit":null,"pids":[1]}`, e.boot.Load())
-		return core.CommandOutput{Stdout: []byte(record)}, nil
-	}
-	return e.swapObservingExecutor.Execute(command)
-}
-
-// Checkout recovery that published a checkout under a busy parent left that
-// parent owing a swap. A Resume replayed after a handoff finds the parent
-// healthy; it still swaps the boot that predates the checkout, and treats any
-// other boot as the replacement already launched.
-func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
-	for _, replacementLaunched := range []bool{false, true} {
-		name := "old boot still live"
-		if replacementLaunched {
-			name = "replacement already launched"
-		}
-		t.Run(name, func(t *testing.T) {
-			if !stagedIsolated(t) {
-				return
-			}
-			installIsolatedWriter(t)
-			fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
-			defer fixture.Drop()
-			c := &fixture.Controller
-			const id = core.LatchRelaySession
-			stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, worker.SeedSourceRelay(fixture.WorkerRoot))
-			environment, err := store.SessionEnvironment(id)
-			requireNoError(t, err)
-			intent := store.SessionResumeIntent{
-				SessionID: id, OperationID: "resume-operation", Phase: store.SessionResumePhaseRepairing,
-				BindingEnvironmentID: environment.ID, Origin: store.SessionResumeOriginOrdinary,
-				CheckoutSwapBootID: ctlStr("old-boot"),
-			}
-			requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
-			executor := &bootReportingExecutor{swapObservingExecutor: &swapObservingExecutor{RecordingProcessExecutor: stagedMoveExecutor()}}
-			executor.boot.Store("old-boot")
-			if replacementLaunched {
-				executor.boot.Store("replacement-boot")
-			}
-			durable := &durableRepair{intent: intent, replay: true}
-			var owed bool
-			prepare := errors.New("the daemon prepares the replacement worker first")
-			err = store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
-				var err error
-				if !replacementLaunched {
-					options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: intent.OperationID, Origin: intent.Origin}}
-					receipt := checkoutArchivePreflight(t, c, id)
-					_, err = c.ResumeSessionWithConfirmedLoss(ctx, id, "", "", options, receipt, nil, executor, func() {}, nil, LifecycleWorker{Request: prepare}, nil)
-					return err
-				}
-				_, owed, err = c.owedCheckoutSwap(ctx, id, resumeRepair{durable: durable}, LifecycleWorker{Request: prepare}, executor)
-				return err
-			})
-			stored, loadErr := store.LoadSessionResumeIntent(id)
-			requireNoError(t, loadErr)
-			if replacementLaunched {
-				requireNoError(t, err)
-				if owed || stored.CheckoutSwapBootID != nil || durable.swapBoot() != nil {
-					t.Fatalf("a replacement boot still owes a swap: owed=%v stored=%v", owed, stored.CheckoutSwapBootID)
-				}
-				return
-			}
-			// The old boot is not healthy: the swap goes on, here as far as asking
-			// for the replacement worker, and stays owed.
-			if !errors.Is(err, prepare) || stored.CheckoutSwapBootID == nil || *stored.CheckoutSwapBootID != "old-boot" {
-				t.Fatalf("swap preparation was not requested: stored=%+v err=%v", stored.CheckoutSwapBootID, err)
-			}
-		})
-	}
-}
-
 // shutdownExecutor is an executor whose daemon is handing off.
 type shutdownExecutor struct {
 	*ctlTestExecutor
@@ -392,29 +311,4 @@ func TestReplayedResumeAfterInPlaceMoveAdoption(t *testing.T) {
 	if after := tbLoadSession(t); after.State != core.SessionStateRunning || after.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("after replay state=%v profile=%q", after.State, after.LastProfile)
 	}
-}
-
-func checkoutArchivePreflight(t *testing.T, c *Controller, id string) *core.ResumeRepositorySourceReceipt {
-	t.Helper()
-	session := c.State.Sessions.GetMut(id)
-	input := CheckpointArchiveInput(id, 10, []checkpoint.RepositorySnapshot{NetworkCheckpointRepository(id)}, nil)
-	archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
-	archive.CreatedAt = "2000-01-01T00:00:00Z"
-	session.Checkpoint = &archive
-	requireNoError(t, store.SaveSession(session))
-	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
-	requireNoError(t, os.MkdirAll(root, 0700))
-	fields, err := core.SerdeJSON(core.SyncWorkerFields{})
-	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(root, "fields"), fields, 0600))
-	manifest := checkpoint.Manifest{Files: []checkpoint.ManifestFile{wholeFileManifestEntry("fields.json", "fields", fields)}, HistoryOnly: true, Git: core.GitCaptureBorrowed{}, Trigger: "test"}
-	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
-	git, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil)
-	requireNoError(t, err)
-	full, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
-	requireNoError(t, err)
-	if !git.HistoryOnlyFallback || full.Mirror == nil {
-		t.Fatalf("want archive for checkout and mirror for history: git=%+v full=%+v", git, full)
-	}
-	return &core.ResumeRepositorySourceReceipt{CheckpointSha256: restoreSourceIdReceiptKey(resumeRestoreSourceId(git.Source))}
 }

@@ -1658,7 +1658,7 @@ func checkoutUnrestorableRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
 }
 
-func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, selection *restoreSelection, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, selection *restoreSelection, prep LifecycleWorker, holds AccountHolds) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
@@ -2126,13 +2126,13 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			return core.MaterializedSession{}, err
 		}
 	}
-	// Publishing the checkout makes a live parent that predates it look healthy
-	// to every later classification. Record which boot owes a swap first, so a
-	// Resume replayed after a handoff still finishes it.
-	if resume.durable != nil {
-		if err := c.recordCheckoutSwapOwed(sessionID, resume, &backend, root, executor); err != nil {
-			return core.MaterializedSession{}, err
-		}
+	boot, err := liveParentBoot(executor, &backend, sessionID, root)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
+	var before *string
+	if boot != "" {
+		before = &boot
 	}
 	restore, err := core.CommandOnLocator(
 		core.SshTrafficClassBulk,
@@ -2157,25 +2157,12 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if err := executor.EndResumableWork("resume recovered checkout"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root)
-	if err != nil {
-		return core.MaterializedSession{}, err
-	}
-	if liveness.Status != 0 {
-		return core.MaterializedSession{}, errors.New("cannot establish parent worker state after checkout recovery; everything was kept, retry Resume")
-	}
-	switch strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) {
-	case "alive", "starting":
-		result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
-		if err != nil {
-			return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
+	if d := resume.durable; d != nil {
+		if err := store.PublishSessionResumeCheckout(sessionID, d.intent.OperationID, before); err != nil {
+			return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, d.refusal(err))
 		}
-		return result, nil
-	case "dead":
-		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
-	default:
-		return core.MaterializedSession{}, errors.New("cannot establish parent worker state after checkout recovery; everything was kept, retry Resume")
 	}
+	return c.continuePublishedCheckout(ctx, sessionID, resume, before, staged, prep, executor, holds)
 }
 
 // stagesAtReadyMarker reports whether a checkout recovery stages a checkout at

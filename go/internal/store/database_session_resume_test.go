@@ -47,7 +47,10 @@ func TestSessionResumeIntentAcceptanceIsIdempotentAndExclusive(t *testing.T) {
 	}
 	mailboxTestMust(t, AcceptSessionResumeIntent(intent, nil))
 	boot := "boot-1"
-	mailboxTestMust(t, RecordSessionResumeCheckoutSwapBoot(intent.SessionID, intent.OperationID, &boot))
+	mailboxTestMust(t, PublishSessionResumeCheckout(intent.SessionID, intent.OperationID, &boot))
+	if err := PublishSessionResumeCheckout(intent.SessionID, intent.OperationID, nil); !errors.Is(err, ErrSessionResumeIntentStale) {
+		t.Fatalf("repeated publication: %v", err)
+	}
 
 	// The same operation again keeps what the first pass recorded, and is not
 	// asked for a grant: its row already exists.
@@ -55,7 +58,7 @@ func TestSessionResumeIntentAcceptanceIsIdempotentAndExclusive(t *testing.T) {
 	again.ReopenedKept, again.CheckoutSwapBootID = true, nil
 	mailboxTestMust(t, AcceptSessionResumeIntent(again, func() bool { t.Fatal("re-acceptance asked for a grant"); return false }))
 	stored := resumeIntentOf(t, intent.SessionID)
-	if stored.ReopenedKept || stored.CheckoutSwapBootID == nil || *stored.CheckoutSwapBootID != boot ||
+	if stored.Phase != SessionResumePhaseCheckoutPublished || stored.ReopenedKept || stored.CheckoutSwapBootID == nil || *stored.CheckoutSwapBootID != boot ||
 		!reflect.DeepEqual(stored.RequestJSON, intent.RequestJSON) || stored.Origin != SessionResumeOriginParent {
 		t.Fatalf("re-acceptance changed the row: %+v", stored)
 	}
@@ -66,7 +69,7 @@ func TestSessionResumeIntentAcceptanceIsIdempotentAndExclusive(t *testing.T) {
 		t.Fatalf("a second operation: %v, want ErrSessionResumeIntentConflict", err)
 	}
 	// Only the owning operation edits or retires the row.
-	if err := RecordSessionResumeCheckoutSwapBoot(intent.SessionID, other.OperationID, nil); !errors.Is(err, ErrSessionResumeIntentStale) {
+	if err := PublishSessionResumeCheckout(intent.SessionID, other.OperationID, nil); !errors.Is(err, ErrSessionResumeIntentStale) {
 		t.Fatalf("a stale operation recorded a boot: %v", err)
 	}
 	mailboxTestMust(t, DeleteSessionResumeIntent(intent.SessionID, other.OperationID))
@@ -160,7 +163,7 @@ func TestSessionResumeIntentIsRetiredByTheWriteThatEndsTheRepair(t *testing.T) {
 		t.Fatalf("publishing Running for a parent left %+v, want post_running", stored)
 	}
 	boot := "boot-1"
-	if err := RecordSessionResumeCheckoutSwapBoot(fanOut.SessionID, fanOut.OperationID, &boot); !errors.Is(err, ErrSessionResumeIntentStale) {
+	if err := PublishSessionResumeCheckout(fanOut.SessionID, fanOut.OperationID, &boot); !errors.Is(err, ErrSessionResumeIntentStale) {
 		t.Fatalf("a post_running row took a checkout swap boot: %v", err)
 	}
 

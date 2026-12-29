@@ -26,6 +26,8 @@ type SessionResumePhase string
 const (
 	// SessionResumePhaseRepairing: the repair has not published Running.
 	SessionResumePhaseRepairing SessionResumePhase = "repairing"
+	// SessionResumePhaseCheckoutPublished records successful checkout restoration.
+	SessionResumePhaseCheckoutPublished SessionResumePhase = "checkout_published"
 	// SessionResumePhasePostRunning: Running is published; only the work
 	// after it (recovery receipts and any child resumes) remains.
 	SessionResumePhasePostRunning SessionResumePhase = "post_running"
@@ -78,7 +80,7 @@ type SessionResumeDurable struct {
 
 func validSessionResumeIntentKinds(intent *SessionResumeIntent) error {
 	switch intent.Phase {
-	case SessionResumePhaseRepairing, SessionResumePhasePostRunning:
+	case SessionResumePhaseRepairing, SessionResumePhaseCheckoutPublished, SessionResumePhasePostRunning:
 	default:
 		return fmt.Errorf("unknown Resume intent phase %q", intent.Phase)
 	}
@@ -219,13 +221,11 @@ func LoadSessionResumeIntent(sessionID string) (*SessionResumeIntent, error) {
 	return &intent, nil
 }
 
-// RecordSessionResumeCheckoutSwapBoot records (or with nil clears) the busy
-// parent boot checkout recovery still has to swap. It changes only the
-// operation's own repairing row; any other is ErrSessionResumeIntentStale.
-func RecordSessionResumeCheckoutSwapBoot(sessionID, operationID string, bootID *string) error {
-	_, err := submitDatabaseWrite("record session resume checkout swap boot", func(connection *Connection) (unitResult, error) {
+// PublishSessionResumeCheckout records successful publication and its pre-restore boot once.
+func PublishSessionResumeCheckout(sessionID, operationID string, bootID *string) error {
+	_, err := submitDatabaseWrite("publish session resume checkout", func(connection *Connection) (unitResult, error) {
 		changed, err := sessionRestartRowsAffected(connection.Exec(`UPDATE session_resume_intents
-             SET checkout_swap_boot_id=?3, updated_at=?4
+             SET phase='checkout_published', checkout_swap_boot_id=?3, updated_at=?4
              WHERE session_id=?1 AND operation_id=?2 AND phase='repairing'`,
 			sessionID, operationID, bootID, core.FormatChronoRFC3339(time.Now())))
 		if err != nil {
@@ -243,7 +243,7 @@ func RecordSessionResumeCheckoutSwapBoot(sessionID, operationID string, bootID *
 // post_running inside tx. A row another operation owns, or none, is left as
 // it is: the publication that calls this must not fail on a retired intent.
 func AdvanceSessionResumeIntentPostRunning(tx *Transaction, sessionID, operationID string) error {
-	_, err := tx.Exec(`UPDATE session_resume_intents SET phase='post_running', updated_at=?3
+	_, err := tx.Exec(`UPDATE session_resume_intents SET phase='post_running', checkout_swap_boot_id=NULL, updated_at=?3
          WHERE session_id=?1 AND operation_id=?2`,
 		sessionID, operationID, core.FormatChronoRFC3339(time.Now()))
 	return err

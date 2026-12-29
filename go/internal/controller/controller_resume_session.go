@@ -368,19 +368,18 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable}
-	// The checkout is already published. A live parent still owes its swap
-	// even if full recovery would now choose a different history source.
-	if durable.replaying() && durable.swapBoot() != nil {
+	if durable.replaying() && durable.intent.Phase == store.SessionResumePhaseCheckoutPublished {
+		switch environment := condition.(type) {
+		case resumeEnvironmentUnknown:
+			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
+		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentCheckoutMissing:
+		default:
+			return none, changedRetainedEnvironment()
+		}
 		if err := acceptRepair(); err != nil {
 			return none, err
 		}
-		result, owed, err := c.owedCheckoutSwap(ctx, sessionID, resume, prep, executor)
-		if err != nil && err != prep.Request {
-			return none, c.settleRepairFailure(sessionID, executor, err)
-		}
-		if owed || err != nil {
-			return result, err
-		}
+		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, nil, prep, executor, accountHolds)
 	}
 	var pinnedGeneration *int64
 	if moveOperation != nil && moveOperation.SourceSnapshot == nil && moveOperation.Checkpoint == nil {
@@ -559,7 +558,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := acceptRepair(); err != nil {
 				return none, err
 			}
-			return c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, prep)
+			return c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, prep, accountHolds)
 		case resumeEnvironmentUnknown:
 			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
 		case resumeEnvironmentAbsent:

@@ -25,7 +25,8 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   - [x] (2026-12-29) Audit fixes applied and validated; parent delta check clean. #3256 has not landed, so this slice keeps revision 251.
   - [x] (2026-12-29) Applied onto `origin/master` d76d760615 (still at revision 250). Startup recovery also excludes sessions owned by Resume recovery from Create recovery, and `TestSchemaResumeIntentMigration` compares against `schemaVersion` and `minimumCompatibleVersion` so later revisions do not break it.
   - [x] (2026-12-29) Committed as 200148b3e3. Review round 1 found four defects introduced by the slice: an owed checkout swap ran after recovery-source selection; an identical retry was refused by a restored Move queue hold; the checkout-swap admission wait ignored cancellation; the intent was retired before the work after Running publication finished. All four are being fixed (Decision Log).
-  - [ ] Round 2 fixes, review, full non-race suites, merge and push (remaining).
+  - [x] (2026-12-29) Round 2 fixes committed as 3e600ab07d. Review round 2 found that the swap boot was written before checkout publication but read as proof of it, and that a post_running child replay skipped finishResume.
+  - [ ] Round 3 fixes (checkout_published transition, finishResume on every post_running replay), review, full non-race suites, merge and push (remaining).
 
 ## Surprises & Discoveries
 
@@ -33,8 +34,8 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   Evidence: Read-only audit of `go/internal/controller/controller_resume_session.go:287-495` and `controller_container_upgrade.go:475-489` on `origin/master` `d1c8a91598`.
 - Observation: `restartWorkerAfterCheckoutRecovery` (`go/internal/controller/controller_worker_restart.go:348-433`) can wait indefinitely in a 1-second loop for a live parent turn to finish, and calls `UpgradeActivityUnlessDraining` at line 384 which refuses during a transient drain that may lapse without restarting the daemon.
   Evidence: `go/internal/controller/controller_worker_restart.go:348-390` and `go/internal/core/upgrade.go:565-587`.
-- Observation: After checkout recovery publishes the restored checkout on disk while the old live parent is still busy, a fresh environment probe classifies the session as `LiveWorker` even if a partial recovery receipt exists, so a naive replay after handoff would accept the old pre-recovery boot and clear the receipt without performing the required idle worker swap.
-  Evidence: `go/internal/controller/controller_resume_repair.go:2083-2117` and `go/internal/controller/controller_environment.go:1875-1887`.
+- Observation (corrected after review round 2): While `resume-checkout-recovery.json` exists in the worker root, `probeResumeCheckout` reports `present=false`, so throughout the `repairing` phase a checkout recovery classifies as `CheckoutMissing`, whether the old parent or a replacement is live. Directory presence is no proof of publication either, because the worker renames checkouts one at a time and then relinks them. Only success of `restore-checkpoint --missing-checkout` proves publication, so the intent records it in a guarded transition from `repairing` to `checkout_published` once that command and `EndResumableWork` succeed. (The original observation, that a probe classifies the session as `LiveWorker` despite a partial receipt, was wrong.)
+  Evidence: `go/internal/controller/controller_environment.go:1148-1152,1876-1880`, `go/internal/worker/checkpoint.go:160-227`, and `go/internal/controller/controller_resume_repair.go:1273-1290` (receipt removed only after Running).
 - Observation: A simple `UpdatedAt` equality guard cannot protect against stale intents because the repair itself updates session rows; similarly, `StoppedForShutdown()` alone conflates shutdown cleanup of a user's cancellation with genuine shutdown interruption, whereas `cancelledForShutdown()` alone misses a committed kept-target reopen.
   Evidence: `go/internal/daemon/daemon.go:148-175,961-984` and `go/internal/daemon/daemon_lifecycle.go:1365-1435`.
 
@@ -76,6 +77,11 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
 - Running publication now advances session_resume_intents to post_running for every origin (instead of deleting on parent/auto_suspended or skipping post-publication repair on replay), so FinishWorkerRestart and finishParentRecoveryNotice survive a crash between Running publication and outer lifecycle retirement.
   Date/Author: 2026-12-29 / Parent orchestrator (review round 1 of commit 200148b3e3).
 
+- Record checkout publication in a single guarded transition from repairing to checkout_published (with the pre-command parent boot ID, or NULL if no live parent) only after restore-checkpoint --missing-checkout and EndResumableWork succeed, rather than writing CheckoutSwapBootID before publication. Both the live path and checkout_published replays share one continuation before source selection.
+  Date/Author: 2026-12-29 / Parent orchestrator (review round 2 of commit 3e600ab07d, after a blind oracle consult).
+- Replay of a post_running intent always runs finishResume; fanOut gates only the resumption of descendants.
+  Date/Author: 2026-12-29 / Parent orchestrator (review round 2).
+
 ## Outcomes & Retrospective
 
 Phase 1 (2026-12-29): all four milestones are implemented as an unstaged prototype on `d1c8a91598`. The reproduction test fails on the unmodified base and passes after the change. Schema revision is 251 with a breaking floor of 251. Remaining: parent audit, before-push review and full non-race suites. To be completed again once Slice 4 lands on `origin/master`.
@@ -116,7 +122,7 @@ In `go/internal/store/database_schema.go`, add the migration block for `version 
 - Records `resumeIntentRevision` in `schema_migrations` and sets `PRAGMA user_version = 251`.
 
 Create `go/internal/store/database_session_resume.go` (matching the structure of `database_session_create.go` and `database_session_restart.go`) providing:
-- Typed constants and structs: `SessionResumePhase` (`repairing`, `post_running`), `SessionResumeOrigin` (`ordinary`, `parent`, `auto_suspended`), and `SessionResumeIntent` carrying `SessionID`, `OperationID`, `Phase`, `BindingEnvironmentID`, `Origin`, `ReopenedKept`, `Request` (`core.ResumeSessionRequest`), and `CheckoutSwapBootID` (`*string`).
+- Typed constants and structs: `SessionResumePhase` (`repairing`, `checkout_published`, `post_running`), `SessionResumeOrigin` (`ordinary`, `parent`, `auto_suspended`), and `SessionResumeIntent` carrying `SessionID`, `OperationID`, `Phase`, `BindingEnvironmentID`, `Origin`, `ReopenedKept`, `Request` (`core.ResumeSessionRequest`), and `CheckoutSwapBootID` (`*string`).
 - `AcceptSessionResumeIntent(intent SessionResumeIntent, grant func() bool) error`: runs in `TransactionImmediate` on the serialized database writer. Verifies the session still exists, is not archived or `Destroying`, and its current `environment_bindings.environment_id` equals `intent.BindingEnvironmentID`. If no row exists for `session_id`, checks `grant()` (rolling back with `core.OperationCancelled` if false) and inserts the row. If a row already exists with the exact same `operation_id` and `binding_environment_id`, verifies idempotently and succeeds without overwriting `phase`, `reopened_kept`, or `checkout_swap_boot_id`. If a row exists with a different `operation_id`, returns a conflict error.
 - `LoadSessionResumeIntents() ([]SessionResumeIntent, error)` and `LoadSessionResumeIntent(sessionID string) (*SessionResumeIntent, error)` for bootstrap and per-pass verification.
 - `RecordSessionResumeCheckoutSwapBoot(sessionID, operationID string, bootID *string) error`: updates `checkout_swap_boot_id` only for matching `(session_id, operation_id)` in phase `repairing`.
@@ -242,6 +248,7 @@ In `go/internal/store/database_session_resume.go`:
 
     const (
         SessionResumePhaseRepairing   SessionResumePhase = "repairing"
+        SessionResumePhaseCheckoutPublished SessionResumePhase = "checkout_published"
         SessionResumePhasePostRunning SessionResumePhase = "post_running"
     )
 

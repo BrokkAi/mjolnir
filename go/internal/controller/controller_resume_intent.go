@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -103,14 +104,6 @@ func (d *durableRepair) replaying() bool { return d != nil && d.replay }
 // session's kept target, which a replay finds already in Error.
 func (d *durableRepair) reopenedKept() bool { return d != nil && d.intent.ReopenedKept }
 
-// swapBoot is the parent boot checkout recovery still owes a swap, or nil.
-func (d *durableRepair) swapBoot() *string {
-	if d == nil {
-		return nil
-	}
-	return d.intent.CheckoutSwapBootID
-}
-
 // bind names the environment the session is bound to now as the one this
 // operation repairs. A replay keeps the environment its row names, and the
 // store refuses acceptance if the session is bound to another.
@@ -157,17 +150,6 @@ func (d *durableRepair) reopened() {
 	if d != nil {
 		d.intent.ReopenedKept = true
 	}
-}
-
-// recordSwapBoot persists the parent boot that checkout recovery must still
-// swap (nil: none owed) before the recovery changes what a later classification
-// of that boot sees.
-func (d *durableRepair) recordSwapBoot(sessionID string, boot *string) error {
-	if err := store.RecordSessionResumeCheckoutSwapBoot(sessionID, d.intent.OperationID, boot); err != nil {
-		return d.refusal(err)
-	}
-	d.intent.CheckoutSwapBootID = boot
-	return nil
 }
 
 // changedRetainedEnvironment is the refusal of a Resume whose recorded environment is gone or
@@ -218,51 +200,47 @@ func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLo
 	return unidentifiedParentBoot, nil
 }
 
-// owedCheckoutSwap finishes the swap checkout recovery recorded before it
-// published the restored checkout, and reports whether it did. A live worker
-// that is still the recorded boot predates the checkout and must be replaced
-// once idle, even though a fresh classification now finds it healthy. Any
-// other live boot already is the replacement.
-func (c *Controller) owedCheckoutSwap(ctx context.Context, sessionID string, resume resumeRepair, prep LifecycleWorker, executor core.CommandExecutor) (core.MaterializedSession, bool, error) {
-	owed := resume.durable.swapBoot()
-	if owed == nil {
-		return core.MaterializedSession{}, false, nil
+// continuePublishedCheckout never selects a recovery source again. Only the
+// boot observed before publication can still need a swap.
+func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID string, resume resumeRepair, before *string, staged *workerlaunch.StagedWorkerProfile, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+	fail := func(err error) (core.MaterializedSession, error) {
+		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
 	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
-		return core.MaterializedSession{}, false, err
+		return fail(err)
 	}
 	boot, err := liveParentBoot(executor, &backend, sessionID, root)
 	if err != nil {
-		return core.MaterializedSession{}, false, err
+		return fail(err)
 	}
-	if boot != *owed {
-		return core.MaterializedSession{}, false, resume.durable.recordSwapBoot(sessionID, nil)
+	if boot != "" && (before == nil || boot != *before) {
+		return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerLive{}, resume, executor, LifecycleWorker{}, holds)
 	}
-	if prep.Request != nil {
-		return core.MaterializedSession{}, true, prep.Request
-	}
-	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
-	if err != nil {
-		return core.MaterializedSession{}, true, fmt.Errorf("stage the worker that replaces the parent after checkout recovery: %w", err)
-	}
-	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
-	return result, true, err
-}
-
-// recordCheckoutSwapOwed records, before checkout recovery publishes the
-// restored checkout, the live parent boot that predates it. A parent that is
-// not running owes nothing: its repair starts a worker on the new checkout.
-func (c *Controller) recordCheckoutSwapOwed(sessionID string, resume resumeRepair, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) error {
-	boot, err := liveParentBoot(executor, backend, sessionID, root)
-	if err != nil {
-		return err
+	if err := holds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
+		return fail(err)
 	}
 	if boot == "" {
-		if resume.durable.swapBoot() == nil {
-			return nil
-		}
-		return resume.durable.recordSwapBoot(sessionID, nil)
+		return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, resume, executor, prep, holds)
 	}
-	return resume.durable.recordSwapBoot(sessionID, &boot)
+	if staged == nil {
+		if prep.Request != nil {
+			return core.MaterializedSession{}, prep.Request
+		}
+		if err := executor.BeginResumableWork(); err != nil {
+			return fail(err)
+		}
+		staged, err = prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
+		if err != nil {
+			return fail(fmt.Errorf("stage the worker that replaces the parent after checkout recovery: %w", err))
+		}
+		if err := executor.EndResumableWork("resume recovered checkout"); err != nil {
+			return fail(err)
+		}
+	}
+	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
+	if err != nil {
+		return fail(err)
+	}
+	return result, nil
 }
