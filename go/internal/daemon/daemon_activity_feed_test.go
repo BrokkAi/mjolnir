@@ -1485,7 +1485,7 @@ func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
 	} {
 		q := p
 		change(&q)
-		if c.unchanged(r.activity.current.Load(), &q, liveActivity(&q)) {
+		if c.unchanged(r.activity.current.Load(), &q, 0, liveActivity(&q)) {
 			t.Errorf("skipped %s change", name)
 		}
 	}
