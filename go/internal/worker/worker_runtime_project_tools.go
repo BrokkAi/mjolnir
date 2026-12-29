@@ -878,7 +878,11 @@ func (b *backgroundInstall) Release() {
 // the session continues, except when a checkout does not answer: that refuses
 // the launch, before a reload commits.
 func prepareProjectTools(ctx context.Context, root string, roots []string, config *core.WorkerLaunchConfig, baseEnvironment map[string]string, status *async.WatchCell[preparationSnapshot], relay *RelayCell, reads harnessPreparationReads) (bool, *projectToolsInstall, error) {
-	environment := core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), baseEnvironment, config.Environment)
+	spec := AcpSupervisorSpec{
+		Environment:         config.Environment,
+		ExcludedEnvironment: launchExcludedEnvironment(config, baseEnvironment),
+	}
+	environment := supervisorEnvironment(&spec, baseEnvironment)
 	removeEnvKey(environment, core.SessionProjectToolsRoots)
 	applied := false
 	install, err := func() (*projectToolsInstall, error) {

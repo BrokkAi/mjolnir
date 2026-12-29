@@ -137,6 +137,8 @@ func TestProjectToolsBackgroundInstall(t *testing.T) {
 		delete(config.Environment, "MISE_DATA_DIR")
 		base["LocalAppData"] = root
 		base["Mise_Trusted_Config_Paths"] = bin
+		config.NoGithubCredentials = true
+		base["Gh_Enterprise_Token"] = "host"
 		data = filepath.Join(root, "mise")
 	}
 	applied, install, err := prepareProjectTools(t.Context(), root, *roots, &config, base, status, relay, launchPreparationReads())
@@ -148,6 +150,11 @@ func TestProjectToolsBackgroundInstall(t *testing.T) {
 		t.Fatalf("missing: %+v", install.missing)
 	}
 	if runtime.GOOS == "windows" {
+		for _, env := range []map[string]string{config.Environment, install.environment} {
+			if _, ok := core.LookupEnvironment(env, "GH_ENTERPRISE_TOKEN"); ok {
+				t.Fatal("project tools restored a mixed-case GitHub token")
+			}
+		}
 		trusted, _ := core.LookupEnvironment(config.Environment, "MISE_TRUSTED_CONFIG_PATHS")
 		if !slices.Equal(filepath.SplitList(trusted), []string{bin, checkout}) {
 			t.Fatalf("trusted paths %q", trusted)

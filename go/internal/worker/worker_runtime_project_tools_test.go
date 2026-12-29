@@ -288,6 +288,54 @@ func newProjectToolsStart(t *testing.T, script string) *projectToolsStart {
 	return start
 }
 
+func TestProjectToolsRespectLaunchExclusions(t *testing.T) {
+	start := newProjectToolsStart(t, `
+if [ "$2" = install ] && [ "$#" = 2 ]; then
+    env > "${1#--cd=}/postinstall.env"
+fi
+echo '{}'`)
+	start.config.NoGithubCredentials = true
+	start.config.ExcludedEnvironment = []string{"PRIVATE_SETTING"}
+	base := map[string]string{
+		"PRIVATE_SETTING": "private", "GH_TOKEN": "host", "GITHUB_TOKEN": "host",
+		"GH_ENTERPRISE_TOKEN": "host", "GITHUB_ENTERPRISE_TOKEN": "host", "GIT_SSH_COMMAND": "host",
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "host",
+	}
+	session := map[string]string{
+		"GIT_CONFIG_GLOBAL":     filepath.Join(start.root, "gitconfig"),
+		"GIT_CONFIG_PARAMETERS": sessionGitConfigParameters(start.root),
+	}
+	maps.Copy(start.config.Environment, session)
+	_, install, err := prepareProjectTools(t.Context(), start.root, []string{start.checkout}, &start.config, base,
+		async.NewWatchCell(preparationSnapshot{}), start.relay, start.reads)
+	if err != nil || install == nil {
+		t.Fatalf("expected postinstall, planned=%v err=%v", install != nil, err)
+	}
+	install.run(t.Context(), start.root, start.relay)
+	data, err := os.ReadFile(filepath.Join(start.checkout, "postinstall.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			hook[key] = value
+		}
+	}
+	for name, environment := range map[string]map[string]string{"postinstall": hook, "launch": start.config.Environment} {
+		for key := range base {
+			if _, ok := environment[key]; ok {
+				t.Errorf("%s restored %s", name, key)
+			}
+		}
+		for key, want := range session {
+			if environment[key] != want {
+				t.Errorf("%s lost session %s", name, key)
+			}
+		}
+	}
+}
+
 // stuckMise is the script of a mise that outlives its kill.
 func stuckMise(t *testing.T) string {
 	t.Helper()
