@@ -569,3 +569,48 @@ func TestReportReconcileChecksSuppressedParkedHostLoss(t *testing.T) {
 		t.Fatalf("after recovery loaded %v reports %v", got, reportsByChild(t))
 	}
 }
+
+type racingReviewExports struct {
+	*checkedChildrenExports
+	opened, closed bool
+}
+
+func (e *racingReviewExports) ChildReview(_ context.Context, stringID string) childReview {
+	if stringID == "child-1" && !e.closed {
+		if e.opened {
+			return childReviewOpen
+		}
+		e.opened = true
+	}
+	return childReviewClosed
+}
+func (e *racingReviewExports) holdChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
+}
+func TestReviewStartsBeforeFinishEnqueue(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1", "child-2")
+	race := &racingReviewExports{checkedChildrenExports: exports}
+	backend.exports = race
+	reconcile := func() {
+		if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	relation, err := store.LoadSubagent("child-1")
+	if err != nil || relation == nil {
+		t.Fatal(err)
+	}
+	if got := reportsByChild(t); got["child-1"] != 0 || got["child-2"] != 1 || relation.ReportedFinish != nil {
+		t.Fatalf("during review reports=%v reported finish=%v", got, relation.ReportedFinish)
+	}
+	race.closed = true
+	reconcile()
+	reconcile()
+	if got := reportsByChild(t); got["child-1"] != 1 || got["child-2"] != 1 {
+		t.Fatal(got)
+	}
+}

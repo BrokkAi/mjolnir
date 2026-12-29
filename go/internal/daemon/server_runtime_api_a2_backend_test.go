@@ -760,3 +760,7 @@ func TestSubagentMessageResultReadsTheMailboxReceiptInEveryOrder(t *testing.T) {
 }
 
 func apiTextPtr(text string) *string { return &text }
+
+func (e listingExports) holdChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
+}

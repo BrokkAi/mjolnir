@@ -384,11 +384,24 @@ func (r *RuntimeState) ReviewHost() *reviewhost.TurnReviewHost {
 // review counts as closed.
 func (r *RuntimeState) childReview(ctx context.Context, childID string) childReview {
 	open, err := r.ReviewHost().HasOpenReview(ctx, childID)
+	return childReviewResult(childID, open, err)
+}
+
+func (r *RuntimeState) holdChildSettlement(ctx context.Context, childID string) (childReview, func()) {
+	open, release, err := r.ReviewHost().HoldSettlement(ctx, childID)
+	return childReviewResult(childID, open, err), release
+}
+
+func childReviewResult(childID string, open bool, err error) childReview {
 	if err == nil {
 		if open {
 			return childReviewOpen
 		}
 		return childReviewClosed
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		slog.Debug("child review query interrupted", "child_session_id", childID, "error", err)
+		return childReviewUnknown
 	}
 	var unknown reviewhost.OpenReviewUnknown
 	if !errors.As(err, &unknown) {

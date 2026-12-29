@@ -174,6 +174,7 @@ type ExportRuntime interface {
 	// handback or ended turn is not final while it is.
 	// (Rust provides a default body.)
 	ChildReview(ctx context.Context, childSessionID string) childReview
+	holdChildSettlement(context.Context, string) (childReview, func())
 	// (Rust provides a default body.)
 	QueueStartup(ctx context.Context, sessionID string, groupID string, followup store.StartFollowup) error
 	// Hold one peer message until `session_id` finishes starting. The default
@@ -2866,6 +2867,7 @@ func (a *ApiBackend) reconcileChildrenScope(ctx context.Context, parentID string
 // The decision for the named children. `memory` of the result holds each
 // child whose disposition read what the store cannot say has changed.
 func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, among []string) (reconciled, error) {
+	awaitingReview := childDispositionNotNews{value: "the child awaits its review's verdict"}
 	reconciledChildren := reconciled{children: map[string]childDisposition{}, memory: map[string]struct{}{}}
 	inputs, children, err := a.notificationChildren(ctx, parentID, among)
 	if err != nil {
@@ -2922,7 +2924,7 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			// A child whose review is open is still pending: it may end
 			// turns while it waits, and handback refuses until the verdict.
 			reconciledChildren.memory[id] = struct{}{}
-			disposition = childDispositionNotNews{value: "the child awaits its review's verdict"}
+			disposition = awaitingReview
 		default:
 			if child.relation.Orchestrator {
 				_, handedBack := child.progress.Report.(core.ReportStateDelivered)
@@ -3104,11 +3106,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		}
 	}
 	notifications := make([]store.SubagentFinishReport, 0, len(ready))
-	enqueued := make([]string, 0, len(ready))
 	for index := range ready {
 		child := &ready[index]
 		id := child.relation.ChildSessionID
-		enqueued = append(enqueued, id)
 		var output *string
 		if child.state == "completed" {
 			if delivered, ok := child.progress.Report.(core.ReportStateDelivered); ok {
@@ -3198,12 +3198,28 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 	}
 	pendingFailures := failures
 	if _, err := apiBlocking(ctx, "enqueue finished child reports", func() (struct{}, error) {
-		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, notifications, pendingFailures, localFinishes)
+		// Join may return on cancellation while this job still owns the write.
+		admitted := notifications[:0]
+		for _, finish := range notifications {
+			id := finish.Report.ChildSessionID
+			review, release := a.exports.holdChildSettlement(ctx, id)
+			defer release()
+			if review.holds() {
+				delete(localFinishes.Confirmed, id)
+				delete(localFinishes.PeerDeliveryPossible, id)
+				reconciledChildren.memory[id] = struct{}{}
+				reconciledChildren.children[id] = awaitingReview
+				continue
+			}
+			admitted = append(admitted, finish)
+			reconciledChildren.children[id] = childDispositionReported{}
+		}
+		if len(admitted) == 0 && len(pendingFailures) == 0 {
+			return struct{}{}, nil
+		}
+		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, admitted, pendingFailures, localFinishes)
 	}); err != nil {
 		return reconciled{}, err
-	}
-	for _, id := range enqueued {
-		reconciledChildren.children[id] = childDispositionReported{}
 	}
 	return reconciledChildren, nil
 }

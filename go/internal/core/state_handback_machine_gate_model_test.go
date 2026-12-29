@@ -118,6 +118,7 @@ type gateMutant int
 const (
 	gateMutantNone gateMutant = iota
 	gateMutantIgnoreReview
+	gateMutantStaleReview
 	gateMutantIgnoreQueue
 	gateMutantReviewerIgnoresQueue
 	gateMutantLocalIgnoresReview
@@ -127,9 +128,8 @@ const (
 )
 
 type gateModel struct {
-	mutant             gateMutant
-	inspectStaleReview bool
-	local              bool
+	mutant gateMutant
+	local  bool
 }
 
 func (m gateModel) enabledAction(a gateAction) bool {
@@ -366,7 +366,9 @@ func (m gateModel) NextState(s gateState, action gateAction) (gateState, bool) {
 		if s.reviewer {
 			blocked = ReviewerWaitsForHandback(false, s.observedQueue && m.mutant != gateMutantReviewerIgnoresQueue)
 		} else {
-			blocked = s.recoveryWaits
+			// Settlement and the host's grant are atomic. If a review opened
+			// after reconciliation, retry once the host can grant the hold.
+			blocked = s.recoveryWaits || (m.mutant != gateMutantStaleReview && (s.reviewOpen || s.reviewUnknown))
 		}
 		if blocked || m.mutant == gateMutantJudgeStalls {
 			return gateState{}, false
@@ -467,15 +469,13 @@ func (m gateModel) system() (*modelcheck.System[gateState], []string) {
 	if !m.local {
 		hbInvariant(sys, "queue_owns_handback", func(s gateState) bool { return !s.judgedDuringQueue })
 		hbInvariant(sys, "review_holds_plain_child", func(s gateState) bool { return !s.judgedDuringObservedReview })
+		hbInvariant(sys, "review_holds_current_child", func(s gateState) bool { return !s.judgedDuringReview })
+		hbInvariant(sys, "review_holds_person_child", func(s gateState) bool { return !(!s.legacy && s.judgedDuringReview) })
+		hbInvariant(sys, "review_holds_legacy_child", func(s gateState) bool { return !(s.legacy && s.successorActive && s.judgedDuringReview) })
 		hbInvariant(sys, "gate_settled", func(s gateState) bool { return !m.terminal(s) || s.judged })
 	} else {
 		hbInvariant(sys, "review_refuses_local_handback", func(s gateState) bool { return !s.acceptedDuringReview })
 		hbInvariant(sys, "local_finish_defers_to_review", func(s gateState) bool { return !s.localReportedWhileBlocked })
-	}
-	if m.inspectStaleReview {
-		hbInvariant(sys, "review_holds_current_child", func(s gateState) bool { return !s.judgedDuringReview })
-		hbInvariant(sys, "review_holds_person_child", func(s gateState) bool { return !(!s.legacy && s.judgedDuringReview) })
-		hbInvariant(sys, "review_holds_legacy_child", func(s gateState) bool { return !(s.legacy && s.successorActive && s.judgedDuringReview) })
 	}
 	var names []string
 	for _, entry := range gateActions {
@@ -509,7 +509,7 @@ func (m gateModel) system() (*modelcheck.System[gateState], []string) {
 
 func TestReviewAndHandbackQueueProperties(t *testing.T) {
 	t.Parallel()
-	model := gateModel{inspectStaleReview: false, local: false, mutant: gateMutantNone}
+	model := gateModel{local: false, mutant: gateMutantNone}
 	sys, _ := model.system()
 	checker := sys.Check(t, modelcheck.Options{})
 	if checker.Truncated {
@@ -535,9 +535,8 @@ func gateAssertAllDiscovered(t *testing.T, model gateModel, defect string) {
 
 func gateMutantModel(mutant gateMutant) gateModel {
 	return gateModel{
-		inspectStaleReview: false,
-		local:              mutant == gateMutantLocalIgnoresReview || mutant == gateMutantFinishIgnoresReview,
-		mutant:             mutant,
+		local:  mutant == gateMutantLocalIgnoresReview || mutant == gateMutantFinishIgnoresReview,
+		mutant: mutant,
 	}
 }
 
@@ -576,17 +575,16 @@ func TestJudgeStallsMutant(t *testing.T) {
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantJudgeStalls), "gate_settled")
 }
 
-// Conditional known defect (#1820): a person's StartReview can open a review
-// after the completion's and reconciliation's closed-review reads.
+// The stale-review mutant misses a person's review opened after reconciliation.
 func TestStaleReviewObservationAfterPersonOpensReview(t *testing.T) {
 	t.Parallel()
-	gateAssertAllDiscovered(t, gateModel{mutant: gateMutantNone, inspectStaleReview: true, local: false},
+	gateAssertAllDiscovered(t, gateMutantModel(gateMutantStaleReview),
 		"review_holds_person_child")
 }
 
 func TestLocalReviewAdmissionProperties(t *testing.T) {
 	t.Parallel()
-	model := gateModel{mutant: gateMutantNone, inspectStaleReview: false, local: true}
+	model := gateModel{mutant: gateMutantNone, local: true}
 	sys, _ := model.system()
 	checker := sys.Check(t, modelcheck.Options{})
 	if checker.Truncated {
@@ -594,10 +592,10 @@ func TestLocalReviewAdmissionProperties(t *testing.T) {
 	}
 }
 
-// Conditional known defect (#1820): a legacy child opens a review in its
-// successor turn while the noticed snapshot and projection still lag.
+// The stale-review mutant misses a legacy successor's review while
+// its noticed turn and projection still lag.
 func TestStaleReviewObservationAfterLegacySuccessorStarts(t *testing.T) {
 	t.Parallel()
-	gateAssertAllDiscovered(t, gateModel{mutant: gateMutantNone, inspectStaleReview: true, local: false},
+	gateAssertAllDiscovered(t, gateMutantModel(gateMutantStaleReview),
 		"review_holds_legacy_child")
 }
