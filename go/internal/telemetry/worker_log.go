@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -104,7 +106,11 @@ func QueueWorkerLog(e Event) {
 	}
 }
 
-// StartWorkerLogs binds the writer to this process's single root ownership.
+// StartWorkerLogs starts the writer while this process owns root; the
+// returned function stops it. Like StartSpool, stopping never waits for the
+// writer, so a stalled `worker-errors` cannot hold the worker's stop,
+// suspend or replacement. A write still in the kernel can only add one
+// uniquely named report inside an existing root.
 func StartWorkerLogs(root, capture, consent string) func() {
 	capture, consent = NormalizeCapture(capture, consent)
 	if !workerLogsStarted.CompareAndSwap(false, true) || capture == CaptureOff {
@@ -113,18 +119,19 @@ func StartWorkerLogs(root, capture, consent string) func() {
 	q := async.NewUnbounded[Event]()
 	ctx, cancel := context.WithCancel(context.Background())
 	workerLogs.Store(q)
-	task := core.SpawnBlocking(func() struct{} {
+	go func() {
 		defer func() {
-			workerLogs.Store(nil)
+			workerLogs.CompareAndSwap(q, nil)
+			cancel()
 			if p := async.CapturePanic(recover()); p != nil {
 				slog.Error("worker telemetry writer panicked", slog.String("panic", p.Error()), slog.Any("stack", p.Stack), DoNotReport())
 			}
 		}()
 		failures := map[spoolFailure]bool{}
-		for ctx.Err() == nil {
+		for {
 			e, ok := q.Recv(ctx)
 			if !ok || ctx.Err() != nil {
-				break
+				return
 			}
 			if err := publishWorkerLog(root, WorkerLogReport(e, capture, consent)); err != nil {
 				cause := classifySpoolFailure(err)
@@ -136,20 +143,14 @@ func StartWorkerLogs(root, capture, consent string) func() {
 				clear(failures)
 			}
 		}
-		return struct{}{}
-	})
-	return func() {
-		workerLogs.Store(nil)
-		cancel()
-		if _, err := task.Join(context.Background()); err != nil {
-			slog.Error("worker telemetry writer failed", slog.Any("error", err), DoNotReport())
-		}
-	}
+	}()
+	return func() { workerLogs.CompareAndSwap(q, nil); cancel() }
 }
 
 func publishWorkerLog(root string, r core.RelayWorkerLogReport) error {
 	path := filepath.Join(root, "worker-errors")
-	if err := core.CreateOwnerOnlyDirectory(path); err != nil {
+	// One level only, so a write that outlives the root never recreates it.
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	dir, err := core.ConfinedDirOpenRoot(path)

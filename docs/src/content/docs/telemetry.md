@@ -57,7 +57,9 @@ Session workers use the same log event format as the daemon, with `process` set
 to `worker`. Each worker records the daemon's capture setting and consent at
 launch and stages reports under `<worker root>/worker-errors/` on its target.
 The next time the daemon attaches to manage the session, a background task
-collects them over its own connection.
+collects them over its own connection. A worker never waits for this staging
+when it stops, so a stalled file system there cannot delay stopping, suspending
+or replacing it.
 Both the launch setting and the current daemon policy must allow collection.
 
 A log event identifies the source code location and may include fixed error

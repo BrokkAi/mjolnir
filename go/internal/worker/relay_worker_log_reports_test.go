@@ -47,8 +47,8 @@ func TestWorkerLogRelayPaging(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	hook := sync.OnceFunc(func() { close(entered); <-release })
-	workerLogReadHook.Store(&hook)
-	defer workerLogReadHook.Store(nil)
+	workerLogIOHook.Store(&hook)
+	defer workerLogIOHook.Store(nil)
 	runtimeRelaySend(t, client, request(core.RelayRequestWorkerLogReports{Acknowledge: []string{}}))
 	select {
 	case <-entered:

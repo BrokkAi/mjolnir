@@ -80,14 +80,16 @@ func TestWorkerLogPrivacy(t *testing.T) {
 	}
 }
 
+// Stopping never waits for a stalled publication: it drops what is still
+// queued, and the write in flight cannot recreate a removed root.
 func TestWorkerLogWriterShutdown(t *testing.T) {
 	root := t.TempDir()
-	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	entered, release, written := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	stall := sync.OnceFunc(func() { close(entered); <-release })
-	defer SetPublishHookForTest(func() func() { stall(); return nil })()
+	defer SetPublishHookForTest(func() func() { stall(); return sync.OnceFunc(func() { close(written) }) })()
 	defer workerLogsStarted.Store(false)
-	stop := sync.OnceFunc(StartWorkerLogs(root, CaptureLocal, ""))
+	stop := StartWorkerLogs(root, CaptureLocal, "")
 	defer stop()
 	defer unblock()
 	logger := slog.New(NewHandler(slog.NewTextHandler(&bytes.Buffer{}, nil), QueueWorkerLog, core.BuildIdentity{BuildID: "1.2.3+abcdef0"}, "worker"))
@@ -97,23 +99,25 @@ func TestWorkerLogWriterShutdown(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no publication")
 	}
-	go func() { logger.Error("second error"); stop(); close(done) }()
-	deadline := time.After(5 * time.Second)
-	for workerLogs.Load() != nil {
-		select {
-		case <-deadline:
-			t.Fatal("slog blocked behind publication")
-		default:
-			runtime.Gosched()
-		}
-	}
+	logged := make(chan struct{})
+	go func() { logger.Error("second error"); stop(); logger.Error("third error"); close(logged) }()
 	select {
-	case <-done:
-		t.Fatal("stop returned before publication")
-	case <-time.After(20 * time.Millisecond):
+	case <-logged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slog or stop waited for a stalled publication")
+	}
+	if workerLogs.Load() != nil {
+		t.Fatal("stop left the sink active")
 	}
 	unblock()
-	<-done
+	<-written
+	gone := filepath.Join(root, "gone")
+	if err := publishWorkerLog(gone, core.RelayWorkerLogReport{Nonce: strings.Repeat("c", 32)}); err == nil {
+		t.Fatal("published into a removed root")
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Fatalf("a late write recreated the root: %v", err)
+	}
 	dir := filepath.Join(root, "worker-errors")
 	files, err := os.ReadDir(dir)
 	if err != nil || len(files) != 1 {
