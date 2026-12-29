@@ -2248,6 +2248,14 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			return guard.OperationalState().Execution == core.RelayExecutionStateClosed
 		})
 	}
+	// On Windows a graceful stop sets the worker's stop event, which arrives
+	// here as SIGTERM, sealed relay or not.
+	stopSignals := make(chan os.Signal, 2)
+	stopExternalStop, err := notifyExternalStop(stopSignals)
+	if err != nil {
+		return err
+	}
+	defer stopExternalStop()
 	if checkpointOnly || executionClosed() {
 		// A durable close is a seal, including across target or daemon
 		// restarts. Keep the relay attachable so the controller can catch up
@@ -2285,11 +2293,15 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			served <- serveTerminalRelay(serveContext, listener, relay, wakes, credentials, runtime, fatal, fatal)
 		}()
 		// No signal handler is installed for a sealed relay, as in Rust: a
-		// signal ends the process. The caller's context still stops it.
+		// signal ends the process. The caller's context and the Windows stop
+		// event still stop it.
 		select {
 		case err := <-served:
 			return err
 		case <-ctx.Done():
+			stopServing()
+			return nil
+		case <-stopSignals:
 			stopServing()
 			return nil
 		}
@@ -2324,15 +2336,8 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
 	dispatchWake := newDispatchWakeChannel()
-	stopSignals := make(chan os.Signal, 2)
 	signal.Notify(stopSignals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stopSignals)
-	// On Windows a graceful stop sets the worker's stop event instead.
-	stopExternalStop, err := notifyExternalStop(stopSignals)
-	if err != nil {
-		return err
-	}
-	defer stopExternalStop()
 	// Interrupt and terminate stop the worker gracefully; so does the
 	// caller's context.
 	stopping := func() <-chan struct{} {
