@@ -281,6 +281,12 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 			spool = opened
 		}
 	}
+	// Clients bind their crash files to this daemon's stable identity.
+	if storeInstanceID, err := store.DaemonInstanceID(); err != nil {
+		slog.Warn("could not read the daemon instance ID; not taking client crashes this run", "error", err)
+	} else {
+		decision.InstanceID = telemetry.ClientCrashInstanceID(storeInstanceID)
+	}
 	telemetry.SetStartDecision(decision)
 	slog.Info("telemetry decided", "collect", decision.Collect, "upload", decision.Upload, "reason", decision.Reason)
 	if spool != nil {
@@ -520,7 +526,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			}
 		}
 		if len(outstanding) > 0 {
-			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
+			slog.Warn("retired-harness sessions still own environments",
+				"details_command", core.MjCommand("doctor"), "remove_command", core.MjCommand("destroy --session <id>"),
 				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
 		}
 		for index := range retired {

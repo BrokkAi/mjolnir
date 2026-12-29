@@ -360,7 +360,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 			destination.OracleChoice = operation.Selection.OracleChoice
 		}
 		if workerstaging.OracleLaunchEnabled(&destination, ownsEnvironmentKnown(&c.State, id), &c.Config.Subagents) {
-			return fmt.Errorf("this worker cannot offer Oracle alongside handback without Workers. Let the idle worker update, then retry Move, or use Restart agent (mj restart --session %s) first", id)
+			return fmt.Errorf("this worker cannot offer Oracle alongside handback without Workers. Let the idle worker update, then retry Move, or use Restart agent (%s) first", core.MjCommand("restart --session "+id))
 		}
 	}
 

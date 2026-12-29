@@ -868,6 +868,11 @@ func TestSSHDoctorAdviceNamesInstance(t *testing.T) {
 		t.Run(tc.language+tc.instance, func(t *testing.T) {
 			t.Setenv("MJ_INSTANCE", tc.instance)
 			l10n.Configure(tc.language)
+			probe := MachineProbe{MachineID: "remote", Machine: core.MachineSsh{SSH: sshConnection()},
+				Outcome: MachineProbeOutcomeAnswered{Value: []RuntimeProbe{{Kind: RuntimeKindBare, Status: CheckStatusReady}}}}
+			if advice := f3Remediation(t, machineRuntimeCheck(probe)); !strings.Contains(advice, "`"+tc.command+"`") {
+				t.Errorf("missing dashboard command in %q", advice)
+			}
 			want := func(text, args string) {
 				t.Helper()
 				command := "`" + tc.command + " " + args + "`"

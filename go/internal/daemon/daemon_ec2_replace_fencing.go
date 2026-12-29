@@ -58,9 +58,9 @@ func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row cor
 		now = deps.nowFunc
 	}
 	exceeded, timestamps := core.Ec2SpendCapDecision(row.ReapTimestamps, now().UTC().Format(time.RFC3339Nano))
-	message := l10n.F("EC2 replacement for %s paused: limit of 2 replacements per hour reached; run mj ec2 destroy %s to clean up the old host", row.TargetName, row.TargetName)
+	message := l10n.F("EC2 replacement for %s paused: limit of 2 replacements per hour reached; run %s to clean up the old host", row.TargetName, core.MjCommand("ec2 destroy "+row.TargetName))
 	if op := ec2ReplacementAttempt(row); op != nil {
-		message += l10n.F(". Clean up the replacement with mj ec2 destroy %s --region %s", *op, row.Region)
+		message += l10n.F(". Clean up the replacement with %s", ec2DestroyCommand(*op, row.Region))
 	}
 	updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseFencing, func(current *core.Ec2HostReplacementRecord) error {
 		current.ReapTimestamps = timestamps

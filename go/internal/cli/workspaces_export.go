@@ -64,7 +64,7 @@ func workspacesExport(ctx context.Context, args workspaceExportArgs, requestedWo
 	if result.DestInstance != nil {
 		printReportLine(l10n.F("Destination instance: %s", *result.DestInstance))
 		if result.DataDirOverrideActive {
-			printReportLine(l10n.F("MJ_DATA_DIR is set. Open the destination with env -u MJ_DATA_DIR -u MJ_CONFIG_DIR mj --instance %s", *result.DestInstance))
+			printReportLine(l10n.F("MJ_DATA_DIR is set. Open the destination with env -u MJ_DATA_DIR -u MJ_CONFIG_DIR %s", core.MjCommandForInstance(*result.DestInstance, "")))
 		}
 	}
 	printReportLine(l10n.F("Database: %s", result.DestDatabasePath))

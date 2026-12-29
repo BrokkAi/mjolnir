@@ -986,7 +986,7 @@ func machineRuntimeCheck(probe MachineProbe) DoctorCheck {
 			checkID,
 			title,
 			l10n.F("Machine %s has no runtime, so no session can run there. It can run these runtimes: %s.", id, strings.Join(kinds, ", ")),
-			l10n.T("Start `mj` to add them."),
+			l10n.F("Start `%s` to add them.", core.MjCommand("")),
 		)
 	default:
 		panic(fmt.Sprintf("unknown MachineProbeOutcome %T", outcome))
