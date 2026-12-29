@@ -2491,3 +2491,304 @@ func TestDispatchSubmissionBoundaries(t *testing.T) {
 	complete := RelayCommandCompleteCheckpoint{BarrierCommandID: "barrier"}
 	want(inspect(complete, complete, facts), SubmitResultNew{Command: complete})
 }
+
+// Probe both live decisions at each point where the controller could leave.
+// The final branches isolate inconsistent inputs to the ready decision.
+type dmCutState struct {
+	phase    string
+	quiesced bool
+}
+
+func (s dmCutState) Clone() dmCutState { return s }
+
+func (s dmCutState) Key() string { return fmt.Sprint(s.phase, s.quiesced) }
+
+type dmCutModel struct{ mutant string }
+
+func (dmCutModel) Name() string { return "checkpoint" }
+
+func (dmCutModel) Moves(s dmCutState) iter.Seq2[string, dmCutState] {
+	return func(yield func(string, dmCutState) bool) {
+		if s.quiesced {
+			return
+		}
+		var phases []string
+		switch s.phase {
+		case "missing":
+			phases = []string{"queued"}
+		case "queued":
+			phases = []string{"pending"}
+		case "pending":
+			phases = []string{"active"}
+		case "active":
+			phases = []string{"ready", "other-owner", "no-owner", "wrong-kind", "exhausted", "not-started"}
+		case "ready":
+			phases = []string{"completed"}
+		}
+		for _, p := range phases {
+			if !yield(p, dmCutState{phase: p}) {
+				return
+			}
+		}
+		s.quiesced = true
+		yield("quiesce", s)
+	}
+}
+
+func (m dmCutModel) check(s dmCutState) error {
+	const id = "cut"
+	v := NewRelaySnapshot("cut")
+	v.LatestOrdinal = 17
+	v.CheckpointBarrier = new(id)
+	d := RelayDispatchRecord{Command: RelayCommandBeginCheckpoint{}, State: RelayDispatchStateInFlight}
+	switch s.phase {
+	case "missing", "queued":
+		d.State = RelayDispatchStateQueued
+		v.CheckpointBarrier = nil
+	case "pending":
+		d.State = RelayDispatchStatePending
+		v.CheckpointBarrier = nil
+	case "not-started":
+		d.State = RelayDispatchStatePending
+	case "ready":
+		v.CheckpointReadyThrough = new(uint64(15))
+	case "completed":
+		d.State = RelayDispatchStateCompleted
+		v.CheckpointBarrier = nil
+	case "other-owner":
+		v.CheckpointBarrier = new("other")
+	case "no-owner":
+		v.CheckpointBarrier = nil
+	case "wrong-kind":
+		d.Command = dmClose()
+	case "exhausted":
+		v.LatestOrdinal = math.MaxUint64
+	}
+	if s.phase != "missing" {
+		dmAdd(&v, id, d.Command, 7)
+		v.Dispatches[id] = d
+	}
+	// Remove one disqualifier without changing the oracle's phase.
+	if m.mutant == "allow-"+s.phase {
+		v.CheckpointBarrier = new(id)
+		v.CheckpointReadyThrough = nil
+		v.LatestOrdinal = 17
+		v.Dispatches[id] = RelayDispatchRecord{Command: RelayCommandBeginCheckpoint{}, State: RelayDispatchStateInFlight}
+	}
+	ready := dsStep(&v, DispatchEventCheckpointReady{CommandID: id}).(DispatchEffectOutcome)
+	if s.phase == "active" {
+		if ready.Err != nil || ready.Observation != (RelayObservationCheckpointReady{CommandID: id, Through: 18}) {
+			return fmt.Errorf("ready: %+v", ready)
+		}
+	} else if ready.Err == nil || ready.Observation != nil {
+		return fmt.Errorf("invalid ready: %+v", ready)
+	}
+
+	if m.mutant == "disconnect-"+s.phase {
+		v.Dispatches[id] = RelayDispatchRecord{Command: RelayCommandBeginCheckpoint{}, State: RelayDispatchStateQueued}
+	}
+	if m.mutant == "miss-"+s.phase {
+		delete(v.Dispatches, id)
+	}
+	got := dsStep(&v, DispatchEventControllerDisconnected{CommandID: id, Quiesced: s.quiesced && m.mutant != "ignore-quiesce"}).(DispatchEffectOutcome)
+	var want RelayObservation
+	if !s.quiesced && s.phase != "missing" && s.phase != "completed" && s.phase != "wrong-kind" {
+		want = RelayObservationCommandInterrupted{CommandID: id, Command: RelayCommandKindBeginCheckpoint, Reason: new(OutcomeReasonControllerDisconnected), Message: "checkpoint barrier cancelled because its controller disconnected"}
+	}
+	if got.Err != nil || !reflect.DeepEqual(got.Observation, want) {
+		return fmt.Errorf("disconnect: %+v want %+v", got, want)
+	}
+	return nil
+}
+
+func (m dmCutModel) system() *modelcheck.System[dmCutState] {
+	return modelcheck.New(dmCutState{phase: "missing"}).Actor(m).Invariant("checkpoint_outcomes", m.check)
+}
+
+func TestLiveCheckpointDecisionsAcrossQuiesce(t *testing.T) {
+	t.Parallel()
+	sys := dmCutModel{}.system().Acyclic("settles")
+	sys.Reachable("quiesced_ready", func(s dmCutState) bool { return s.phase == "ready" && s.quiesced })
+	dmCheck(t, sys, "quiesced_ready")
+}
+
+func TestLiveCheckpointMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{
+		"allow-ready", "allow-other-owner", "allow-no-owner", "allow-wrong-kind", "allow-exhausted", "allow-not-started",
+		"disconnect-missing", "disconnect-completed", "disconnect-wrong-kind",
+		"miss-queued", "miss-pending", "miss-active", "miss-ready", "ignore-quiesce",
+	} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmCutModel{mutant}.system(), "checkpoint_outcomes")
+		})
+	}
+}
+
+// Vary capacity, cancellation and checkpoint progress independently. Holds
+// are alternatives because each alone must suppress all runs.
+type dmShellState struct {
+	slots, cancel, cut int
+	hold               string
+}
+
+func (s dmShellState) Clone() dmShellState { return s }
+
+func (s dmShellState) Key() string { return fmt.Sprintf("%v", s) }
+
+type dmShellModel struct{ mutant string }
+
+func (dmShellModel) Name() string { return "shell" }
+
+func (dmShellModel) Moves(s dmShellState) iter.Seq2[string, dmShellState] {
+	return func(yield func(string, dmShellState) bool) {
+		if s.slots < 4 {
+			n := s
+			n.slots++
+			if !yield("free slot", n) {
+				return
+			}
+		}
+		if s.cancel < 3 {
+			n := s
+			n.cancel++
+			if !yield([]string{"queue cancel", "lose cancel receipt", "start cancel"}[s.cancel], n) {
+				return
+			}
+		}
+		if s.cut < 2 {
+			n := s
+			n.cut++
+			if !yield([]string{"queue checkpoint", "take barrier"}[s.cut], n) {
+				return
+			}
+		}
+		if s.hold == "" {
+			for _, hold := range []string{"move", "baseline", "checkpoint-only"} {
+				s.hold = hold
+				if !yield(hold, s) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmShellModel) check(s dmShellState) error {
+	v := NewRelaySnapshot("shell")
+	run := RelayCommandRunUserShell{Command: "pwd"}
+	dmAdd(&v, "target", run, 1)
+	dmAdd(&v, "b", run, 2)
+	dmAdd(&v, "a", run, 2)
+	dmAdd(&v, "late", run, 7)
+	dmAdd(&v, "missing", run, 3)
+	if m.mutant != "invent-receipt" {
+		delete(v.HandledCommands, "missing")
+	}
+	dmAdd(&v, "started", run, 3)
+	if m.mutant != "restart" {
+		v.Dispatches["started"] = RelayDispatchRecord{Command: run, State: RelayDispatchStateInFlight}
+	}
+	if s.cancel > 0 {
+		dmAdd(&v, "cancel", RelayCommandCancelUserShell{ShellCommandID: "target"}, 6)
+		if s.cancel == 2 && m.mutant != "invent-cancel" {
+			delete(v.HandledCommands, "cancel")
+		}
+		if s.cancel == 3 && m.mutant != "requeue" {
+			d := v.Dispatches["cancel"]
+			d.State = RelayDispatchStateInFlight
+			v.Dispatches["cancel"] = d
+		}
+		if m.mutant == "forget-target" && s.cancel == 2 {
+			delete(v.Dispatches, "cancel")
+		}
+	}
+	if s.cut == 1 && m.mutant != "ignore-cut" {
+		dmAdd(&v, "cut", RelayCommandBeginCheckpoint{}, 4)
+		dmAdd(&v, "at-cut", run, 4)
+	}
+	if s.cut == 2 && m.mutant != "ignore-barrier" {
+		v.CheckpointBarrier = new("cut")
+	}
+	if s.hold == "move" && m.mutant != "ignore-move" {
+		v.InPlaceMoveHold = &InPlaceMoveHold{OperationID: "move"}
+	}
+	event := DispatchEventSelectShellStarts{
+		MaximumRuns:    s.slots,
+		LiveBaseline:   s.hold == "baseline" && m.mutant != "ignore-baseline",
+		CheckpointOnly: s.hold == "checkpoint-only" && m.mutant != "ignore-only",
+	}
+	if m.mutant == "extra-slot" {
+		event.MaximumRuns++
+	}
+	got := dsStep(&v, event).(DispatchEffectClaimable).Claims
+	if m.mutant == "cap-cancel" && len(got) > s.slots {
+		got = got[:s.slots]
+	}
+	if m.mutant == "reverse" {
+		slices.Reverse(got)
+	}
+	var want []DispatchClaimable
+	if s.cut != 2 && s.hold != "checkpoint-only" {
+		if s.hold == "" {
+			if s.cancel == 0 || s.cancel == 3 {
+				want = append(want, DispatchClaimable{Ordinal: 1, CommandID: "target"})
+			}
+			want = append(want, DispatchClaimable{Ordinal: 2, CommandID: "a"}, DispatchClaimable{Ordinal: 2, CommandID: "b"})
+			if s.cut == 0 {
+				want = append(want, DispatchClaimable{Ordinal: 7, CommandID: "late"})
+			}
+			want = want[:min(s.slots, len(want))]
+		}
+		if s.cancel == 1 {
+			at := len(want)
+			if at > 0 && want[at-1].CommandID == "late" {
+				at--
+			}
+			want = slices.Insert(want, at, DispatchClaimable{Ordinal: 6, CommandID: "cancel"})
+		}
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("claims %v want %v", got, want)
+	}
+	return nil
+}
+
+func (m dmShellModel) system() *modelcheck.System[dmShellState] {
+	return modelcheck.New(dmShellState{}).Actor(m).Invariant("shell_starts", m.check)
+}
+
+func TestShellStartsAcrossCheckpointAndCancellation(t *testing.T) {
+	t.Parallel()
+	sys := dmShellModel{}.system().Acyclic("settles")
+	sys.Reachable("cancel_without_capacity", func(s dmShellState) bool { return s.cancel == 1 && s.slots == 0 && s.cut == 1 && s.hold == "move" })
+	sys.Reachable("missing_cancel_receipt", func(s dmShellState) bool { return s.cancel == 2 && s.slots == 4 && s.cut == 0 && s.hold == "" })
+	dmCheck(t, sys, "cancel_without_capacity", "missing_cancel_receipt")
+}
+
+func TestShellStartMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{
+		"invent-receipt", "restart", "invent-cancel", "requeue", "forget-target", "ignore-cut", "ignore-barrier",
+		"ignore-move", "ignore-baseline", "ignore-only", "extra-slot", "cap-cancel", "reverse",
+	} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmShellModel{mutant}.system(), "shell_starts")
+		})
+	}
+}
+
+func TestOnlyActiveUnstartedShellIsInterrupted(t *testing.T) {
+	v := NewRelaySnapshot("shell")
+	v.ActiveUserShells = map[string]ActiveUserShell{"shell": {CommandID: "shell"}}
+	words := l10n.Msg("shell command was cancelled before it started")
+	want := &DispatchEventInterrupt{CommandID: "shell", Reason: OutcomeReasonRequestedCancellation, Message: words.English(), Words: &words}
+	if got := v.UnstartedShellInterruption("shell", true); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v want %+v", got, want)
+	}
+	if v.UnstartedShellInterruption("shell", false) != nil || v.UnstartedShellInterruption("other", true) != nil {
+		t.Error("interrupted running or inactive shell")
+	}
+}

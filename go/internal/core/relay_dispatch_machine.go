@@ -197,16 +197,16 @@ func (snapshot *RelaySnapshot) PendingCheckpointBarrierOtherThan(commandID *stri
 		if commandID != nil && *commandID == id {
 			continue
 		}
-		if _, checkpoint := dispatch.Command.(RelayCommandBeginCheckpoint); !checkpoint {
-			continue
-		}
-		switch dispatch.State {
-		case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
+		if dispatch.liveCheckpoint() {
 			return true
-		default:
 		}
 	}
 	return false
+}
+
+func (d RelayDispatchRecord) liveCheckpoint() bool {
+	_, checkpoint := d.Command.(RelayCommandBeginCheckpoint)
+	return checkpoint && (d.State == RelayDispatchStateQueued || d.State == RelayDispatchStatePending || d.State == RelayDispatchStateInFlight)
 }
 
 // Old journal entries still hold the queue until their recorded outcome.
@@ -404,6 +404,18 @@ type DispatchEventSelectClaims struct {
 	SteeringUsesAcp      bool
 }
 
+type DispatchEventSelectShellStarts struct {
+	MaximumRuns                  int
+	LiveBaseline, CheckpointOnly bool
+}
+
+type DispatchEventControllerDisconnected struct {
+	CommandID string
+	Quiesced  bool
+}
+
+type DispatchEventCheckpointReady struct{ CommandID string }
+
 type DispatchEventInterrupt struct {
 	CommandID string
 	Reason    OutcomeReason
@@ -461,6 +473,9 @@ func (DispatchEventCheckControls) isDispatchEvent()            {}
 func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
+func (DispatchEventSelectShellStarts) isDispatchEvent()        {}
+func (DispatchEventControllerDisconnected) isDispatchEvent()   {}
+func (DispatchEventCheckpointReady) isDispatchEvent()          {}
 func (DispatchEventInterrupt) isDispatchEvent()                {}
 func (DispatchEventValidateCompletion) isDispatchEvent()       {}
 func (DispatchEventComplete) isDispatchEvent()                 {}
@@ -836,6 +851,86 @@ func (snapshot *RelaySnapshot) RecoverRelayLocalIDs() []string {
 	return snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
 		return !relayDispatchSettled(dispatch.State) && snapshot.IsRelayLocalCommand(dispatch.Command)
 	})
+}
+
+// A cancellation suppresses its queued run even if the cancellation's
+// receipt is missing. Only accepted commands can themselves start.
+func (s *RelaySnapshot) selectShellStarts(event DispatchEventSelectShellStarts) []DispatchClaimable {
+	if event.CheckpointOnly || s.CheckpointBarrier != nil {
+		return nil
+	}
+	slots := event.MaximumRuns
+	if event.LiveBaseline || s.InPlaceMoveHold != nil {
+		slots = 0
+	}
+	cutoff := uint64(math.MaxUint64)
+	if _, ordinal, ok := s.NextQueuedCheckpoint(); ok {
+		cutoff = ordinal
+	}
+	cancelled := map[string]bool{}
+	for _, d := range s.Dispatches {
+		if cancel, ok := d.Command.(RelayCommandCancelUserShell); ok && d.State == RelayDispatchStateQueued {
+			cancelled[cancel.ShellCommandID] = true
+		}
+	}
+	ids := s.AcceptedCommandIDs(func(d RelayDispatchRecord) bool {
+		return d.State == RelayDispatchStateQueued && RelayCommandIsEffectfulUserShell(d.Command)
+	})
+	// Walk acceptance order once. Only runs consume slots or wait behind
+	// a queued checkpoint. A full pool must still admit a cancellation.
+	selected := make([]DispatchClaimable, 0, len(ids))
+	for _, id := range ids {
+		accepted := s.HandledCommands[id].AcceptedOrdinal
+		if _, run := s.Dispatches[id].Command.(RelayCommandRunUserShell); run {
+			if slots <= 0 || accepted >= cutoff || cancelled[id] {
+				continue
+			}
+			slots--
+		}
+		selected = append(selected, DispatchClaimable{CommandID: id, Ordinal: accepted})
+	}
+	return selected
+}
+
+// UnstartedShellInterruption handles a cancellation that found no process.
+// A registered shell, even one whose exit awaits folding, owns its result.
+func (s *RelaySnapshot) UnstartedShellInterruption(id string, notRunning bool) *DispatchEventInterrupt {
+	if _, active := s.ActiveUserShells[id]; !notRunning || !active {
+		return nil
+	}
+	words := l10n.Msg("shell command was cancelled before it started")
+	return &DispatchEventInterrupt{CommandID: id, Reason: OutcomeReasonRequestedCancellation, Message: words.English(), Words: &words}
+}
+
+func (s *RelaySnapshot) inFlightCommand(id string) (RelayCommand, error) {
+	dispatch, ok := s.Dispatches[id]
+	if !ok {
+		return nil, fmt.Errorf("unknown relay command %s", id)
+	}
+	if dispatch.State != RelayDispatchStateInFlight {
+		return nil, fmt.Errorf("relay command %s is not in flight", id)
+	}
+	return dispatch.Command, nil
+}
+
+func (s *RelaySnapshot) checkpointReady(id string) DispatchEffectOutcome {
+	command, err := s.inFlightCommand(id)
+	if err != nil {
+		return DispatchEffectOutcome{Err: err}
+	}
+	if s.CheckpointBarrier == nil || *s.CheckpointBarrier != id {
+		return DispatchEffectOutcome{Err: fmt.Errorf("checkpoint barrier %s is not active", id)}
+	}
+	if s.CheckpointReadyThrough != nil {
+		return DispatchEffectOutcome{Err: fmt.Errorf("checkpoint barrier %s is already ready", id)}
+	}
+	if _, checkpoint := command.(RelayCommandBeginCheckpoint); !checkpoint {
+		return DispatchEffectOutcome{Err: fmt.Errorf("command %s is not a checkpoint barrier", id)}
+	}
+	if s.LatestOrdinal == math.MaxUint64 {
+		return DispatchEffectOutcome{Err: errors.New("relay event ordinal exhausted")}
+	}
+	return DispatchEffectOutcome{Observation: RelayObservationCheckpointReady{CommandID: id, Through: s.LatestOrdinal + 1}}
 }
 
 // A restarted relay has no controller to complete a checkpoint barrier,
@@ -1783,23 +1878,29 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		snapshot := machine.snapshot()
 		return []DispatchEffect{DispatchEffectFinalizeSteering{Resolve: steeringEventNeedsFinalization(
 			snapshot.Steering, QueuedRelayPromptIDs(snapshot.QueuedPrompts))}}
+	case DispatchEventSelectShellStarts:
+		return []DispatchEffect{DispatchEffectClaimable{Claims: machine.snapshot().selectShellStarts(event)}}
+	case DispatchEventCheckpointReady:
+		return []DispatchEffect{machine.snapshot().checkpointReady(event.CommandID)}
+	case DispatchEventControllerDisconnected:
+		if event.Quiesced || !machine.snapshot().Dispatches[event.CommandID].liveCheckpoint() {
+			return []DispatchEffect{DispatchEffectOutcome{}}
+		}
+		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandInterrupted{
+			Reason:    ptrTo(OutcomeReasonControllerDisconnected),
+			CommandID: event.CommandID,
+			Command:   RelayCommandKindBeginCheckpoint,
+			Message:   "checkpoint barrier cancelled because its controller disconnected",
+		}}}
 	case DispatchEventValidateCompletion:
-		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
-		var err error
-		switch {
-		case !ok:
-			err = fmt.Errorf("unknown relay command %s", event.CommandID)
-		case dispatch.State != RelayDispatchStateInFlight:
-			err = fmt.Errorf("relay command %s is not in flight", event.CommandID)
-		default:
-			if _, barrier := dispatch.Command.(RelayCommandBeginCheckpoint); barrier {
-				err = errors.New("checkpoint barriers complete through record_checkpoint_ready")
-			}
+		command, err := machine.snapshot().inFlightCommand(event.CommandID)
+		if _, barrier := command.(RelayCommandBeginCheckpoint); barrier {
+			err = errors.New("checkpoint barriers complete through record_checkpoint_ready")
 		}
 		if err != nil {
 			return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
 		}
-		validation := DispatchEffectCompletionValidation{Notice: machine.snapshot().completionNotice(dispatch.Command, event.Outcome)}
+		validation := DispatchEffectCompletionValidation{Notice: machine.snapshot().completionNotice(command, event.Outcome)}
 		if prompt, ok := event.Outcome.(RelayCommandOutcomePrompt); ok {
 			prompt.WorkFacts = DeepClone(prompt.WorkFacts)
 			validation.Prompt = &prompt

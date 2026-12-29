@@ -49,11 +49,14 @@ func readRestoredRelaySeed(root string) (*core.RestoredRelaySeed, error) {
 	return &seed, nil
 }
 
+// appendRelayEvent journals one event. Budget failures here precede journal
+// commit. A submit ends any hold separately so deferred writes cannot be
+// mistaken for its own rejection.
 func (r *DurableRelay) appendRelayEvent(commandID *string, observation core.RelayObservation) (uint64, error) {
 	if err := r.prepareJournalAppend(commandID, observation); err != nil {
 		return 0, err
 	}
-	return r.appendRelayEventAfterCheckpointHold(commandID, observation)
+	return r.appendRelayEventInner(commandID, observation, leaseAckNone)
 }
 
 func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.RelayObservation) error {
@@ -69,13 +72,6 @@ func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.
 	}
 	// Releasing a hold can replay a final buffered text chunk.
 	return r.flushPendingTextChunk()
-}
-
-// appendRelayEventAfterCheckpointHold journals one event. Budget failures
-// here precede journal commit. A submit ends any hold separately so deferred
-// writes cannot be mistaken for its own rejection.
-func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, observation core.RelayObservation) (uint64, error) {
-	return r.appendRelayEventInner(commandID, observation, leaseAckNone)
 }
 
 type leaseAck int
@@ -99,30 +95,8 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 	if err != nil {
 		return 0, err
 	}
-	// A single command outcome uses the same write/result handshake whether
-	// it completed, was rejected before a claim, or was interrupted.
-	switch observation.(type) {
-	case core.RelayObservationCommandCompleted, core.RelayObservationCommandRejected, core.RelayObservationCommandInterrupted:
-		machine := core.DispatchMachineBorrowed(&r.snapshot)
-		return r.commitCommandOutcome(&machine, event, ack)
-	default:
-		return r.commitPreparedRelayEvent(event, ack)
-	}
-}
-
-// Settlement may journal more work or fail after the receipt is durable.
-// Report the outcome's own publication before either can happen.
-func (r *DurableRelay) commitCommandOutcome(machine *core.DispatchMachine, event core.RelayEvent, ack leaseAck) (uint64, error) {
-	persist := dispatchLastEffect(core.DispatchStep(machine, core.DispatchEventPreparedJournal{Event: event})).(core.DispatchEffectPersistJournal)
-	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(persist.Event, ack)
-	r.reportJournalPublication(machine, err)
-	if err != nil {
-		return 0, err
-	}
-	if err := r.settleCommittedEvents(recordedAtMs); err != nil {
-		return 0, err
-	}
-	return ordinal, nil
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	return r.commitPreparedRelayEvent(&machine, event, ack)
 }
 
 func (r *DurableRelay) reportJournalPublication(machine *core.DispatchMachine, err error) core.DispatchEffect {
@@ -258,8 +232,14 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 	return event, nil
 }
 
-func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack leaseAck) (uint64, error) {
-	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(event, ack)
+// commitPreparedRelayEvent journals one prepared event through the dispatch
+// machine's write/result handshake. Settlement may journal more work or fail
+// after the event is durable, so the machine hears the event's own
+// publication before either can happen.
+func (r *DurableRelay) commitPreparedRelayEvent(machine *core.DispatchMachine, event core.RelayEvent, ack leaseAck) (uint64, error) {
+	persist := dispatchLastEffect(core.DispatchStep(machine, core.DispatchEventPreparedJournal{Event: event})).(core.DispatchEffectPersistJournal)
+	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(persist.Event, ack)
+	r.reportJournalPublication(machine, err)
 	if err != nil {
 		return 0, err
 	}
@@ -419,9 +399,9 @@ func (r *DurableRelay) stageModeRestatements(batch *relayEventBatch, restated []
 	return nil
 }
 
-// commitCommandBatch publishes an acceptance or legacy finish as one write.
-// Only return the interruption callback once ordinary settlement succeeds.
-func (r *DurableRelay) commitCommandBatch(machine *core.DispatchMachine, batch *relayEventBatch) (func() error, error) {
+// commitRelayEventBatch publishes a staged batch as one write. Only return
+// the interruption callback once ordinary settlement succeeds.
+func (r *DurableRelay) commitRelayEventBatch(machine *core.DispatchMachine, batch *relayEventBatch) (func() error, error) {
 	if len(batch.events) == 0 {
 		return nil, nil
 	}
@@ -444,17 +424,6 @@ func (r *DurableRelay) commitCommandBatch(machine *core.DispatchMachine, batch *
 	return func() error {
 		return r.settleInterruption(interrupted.CommandID, interrupted.Command, interrupted.Reason, interrupted.Message)
 	}, nil
-}
-
-func (r *DurableRelay) commitRelayEventBatch(batch *relayEventBatch) error {
-	if len(batch.events) == 0 {
-		return nil
-	}
-	recordedAtMs, err := r.publishRelayEventBatch(batch)
-	if err != nil {
-		return err
-	}
-	return r.settleCommittedEvents(recordedAtMs)
 }
 
 // publishRelayEventBatch commits a nonempty batch in one transaction and

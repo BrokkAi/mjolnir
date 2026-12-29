@@ -666,7 +666,7 @@ func TestLocalBatchPublicationGatesInterruptionSettlement(t *testing.T) {
 			case "idle clock":
 				relay.injectCommitWriteFaultAfter(1)
 			}
-			settle, err := relay.commitCommandBatch(&machine, &batch)
+			settle, err := relay.commitRelayEventBatch(&machine, &batch)
 			if (err == nil) != (fault == "none") || (settle != nil) != (fault == "none") || relay.db.fault != nil {
 				t.Fatalf("settle returned %t, err %v, pending fault %v", settle != nil, err, relay.db.fault)
 			}

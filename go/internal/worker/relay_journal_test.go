@@ -2261,7 +2261,8 @@ func (w commitWriter) replay(steps []string) error {
 		} else {
 			event := dbMust(r.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
 			next.AdvanceFrontier(live.LatestOrdinal+1, event.Digest)
-			_, err = r.commitPreparedRelayEvent(event, leaseAckNone)
+			machine := core.DispatchMachineBorrowed(&r.snapshot)
+			_, err = r.commitPreparedRelayEvent(&machine, event, leaseAckNone)
 		}
 		if (err == nil) != (outcome == "success") || r.db.fault != nil {
 			return fmt.Errorf("%s %s returned %v", kind, outcome, err)
@@ -2854,9 +2855,9 @@ func TestTerminalPublicationPrecedesSettlementFailure(t *testing.T) {
 			event := dbMust(relay.prepareRelayEvent(&commandID, outcome, leaseAckNone))
 
 			relay.injectCommitWriteFaultAfter(tc.commitsToAllow)
-			ordinal, err := relay.commitCommandOutcome(&machine, event, leaseAckNone)
+			ordinal, err := relay.commitPreparedRelayEvent(&machine, event, leaseAckNone)
 			if err == nil || ordinal != 0 {
-				t.Fatalf("commitCommandOutcome returned ordinal %d, error %v", ordinal, err)
+				t.Fatalf("commitPreparedRelayEvent returned ordinal %d, error %v", ordinal, err)
 			}
 			if relay.db.fault != nil {
 				t.Fatal("the injected write fault did not fire")
@@ -2891,6 +2892,56 @@ func TestTerminalPublicationPrecedesSettlementFailure(t *testing.T) {
 				t.Fatalf("outcome event durable after reopen: %v, want %v", durable, tc.wantPublication)
 			}
 		})
+	}
+}
+
+// Every prepared event, single or batched, reports its journal result to the
+// dispatch machine whether the write succeeds or rolls back. A machine left
+// with a pending commit panics on its next step.
+func TestPreparedEventsReportTheJournalResultToTheMachine(t *testing.T) {
+	for _, kind := range []string{"frontier notice", "session opened", "retirement batch"} {
+		for _, rollback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s rollback=%t", kind, rollback), func(t *testing.T) {
+				relay := journalTestOpen(t, t.TempDir(), session, "1.0.0")
+				journalTestSessionConfigured(t, relay)
+				machine := core.NewDispatchMachine(relay.snapshot.Clone())
+				before := relay.snapshot.LatestOrdinal
+				batch := relay.newRelayEventBatch()
+				var event core.RelayEvent
+				switch kind {
+				case "frontier notice":
+					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
+				case "session opened":
+					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationSessionOpened{NativeSessionID: "native"}, leaseAckNone))
+				default:
+					rtMust(relay.stageRelayEvent(&batch, nil, core.RelayObservationConfigurationRetired{Keys: []string{"model"}}))
+				}
+				if rollback {
+					relay.injectCommitWriteFault()
+				}
+				var err error
+				if kind == "retirement batch" {
+					_, err = relay.commitRelayEventBatch(&machine, &batch)
+				} else {
+					_, err = relay.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+				}
+				if (err != nil) != rollback || relay.db.fault != nil {
+					t.Fatalf("commit returned %v, pending fault %v", err, relay.db.fault)
+				}
+				want := before + 1
+				if rollback {
+					want = before
+					rtEqual(t, relay.snapshot.LatestOrdinal, before)
+				}
+				rtEqual(t, machine.Snapshot().LatestOrdinal, want)
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						t.Fatalf("the machine never heard the journal result: %v", recovered)
+					}
+				}()
+				core.DispatchStep(&machine, core.DispatchEventSelectShellStarts{})
+			})
+		}
 	}
 }
 

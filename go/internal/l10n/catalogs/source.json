@@ -30162,7 +30162,7 @@
     },
     "shell command was cancelled before it started": {
       "in": [
-        "internal/worker/worker_runtime_unix_dispatch.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "show available Mjolnir and agent commands": {

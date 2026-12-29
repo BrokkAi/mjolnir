@@ -334,7 +334,7 @@ func (r *DurableRelay) commitWithRetirement(selectors []string, apply func(*core
 					return err
 				}
 			}
-			return r.commitRelayEventBatch(&batch)
+			return r.commitAndSettleBatch(&batch)
 		}
 	}
 	if apply == nil {
@@ -1150,7 +1150,7 @@ func (r *DurableRelay) acceptCommand(commandID string, command core.RelayCommand
 			stage(&batch.after[len(batch.after)-1])
 		}
 		machine := core.DispatchMachineBorrowed(&r.snapshot)
-		settle, err = r.commitCommandBatch(&machine, &batch)
+		settle, err = r.commitRelayEventBatch(&machine, &batch)
 	}
 	if err != nil {
 		if refusal := core.CommandAcceptanceRefusal(err); refusal != nil {
@@ -1188,8 +1188,12 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	if err := r.stageRelayLocalFinish(&batch, commandID); err != nil {
 		return err
 	}
+	return r.commitAndSettleBatch(&batch)
+}
+
+func (r *DurableRelay) commitAndSettleBatch(batch *relayEventBatch) error {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	settle, err := r.commitCommandBatch(&machine, &batch)
+	settle, err := r.commitRelayEventBatch(&machine, batch)
 	if err != nil || settle == nil {
 		return err
 	}
@@ -1416,31 +1420,25 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 			SteeringPrompt:        steeringPrompt,
 		})
 	}
-	machine = core.DispatchMachineBorrowed(&r.snapshot)
+	return r.commitClaims(claimed)
+}
+
+// Neither the harness nor the shell registry may see work until its
+// in-flight snapshot is durable.
+func (r *DurableRelay) commitClaims(claimed []core.ClaimedRelayCommand) ([]core.ClaimedRelayCommand, error) {
+	if len(claimed) == 0 {
+		return claimed, nil
+	}
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	effects := core.DispatchStep(&machine, core.DispatchEventClaimReady{Claims: claimed})
-	if len(effects) == 0 {
-		return []core.ClaimedRelayCommand{}, nil
-	}
+	persist := dispatchLastEffect(effects).(core.DispatchEffectPersist)
 	machine = machine.DetachClaim()
-	for _, effect := range effects {
-		persist, ok := effect.(core.DispatchEffectPersist)
-		if !ok {
-			continue
-		}
-		// An in-flight claim is not in the journal, so it is only durable
-		// once the snapshot itself is.
-		err := r.commitSnapshot(*persist.Snapshot)
-		committed := core.DispatchStep(&machine, core.DispatchEventCommitted{Success: err == nil})
-		if err != nil {
-			return nil, err
-		}
-		for _, effect := range committed {
-			if send, ok := effect.(core.DispatchEffectSendToHarness); ok {
-				return send.Claims, nil
-			}
-		}
+	err := r.commitSnapshot(*persist.Snapshot)
+	committed := core.DispatchStep(&machine, core.DispatchEventCommitted{Success: err == nil})
+	if err != nil {
+		return nil, err
 	}
-	return []core.ClaimedRelayCommand{}, nil
+	return dispatchLastEffect(committed).(core.DispatchEffectSendToHarness).Claims, nil
 }
 
 // submitAutomaticSteer steers the head of the queue into the running prompt
@@ -1709,88 +1707,29 @@ func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
 // ACP turns. Run commands honor the caller's concurrency limit; cancellation
 // controls bypass it so a full shell pool can always be stopped.
 func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]core.ClaimedRelayCommand, error) {
-	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
-		maximumRuns = 0
+	event := core.DispatchEventSelectShellStarts{
+		MaximumRuns: maximumRuns, LiveBaseline: r.liveBaselinePending(), CheckpointOnly: r.checkpointOnly,
 	}
-	if r.checkpointOnly || r.snapshot.CheckpointBarrier != nil {
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	selected := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectClaimable).Claims
+	if selected == nil {
 		return nil, nil
 	}
-	barrierOrdinal := uint64(math.MaxUint64)
-	if _, ordinal, ok := r.snapshot.NextQueuedCheckpoint(); ok {
-		barrierOrdinal = ordinal
-	}
-	cancelledShells := map[string]struct{}{}
-	for _, dispatch := range r.snapshot.Dispatches {
-		if cancel, ok := dispatch.Command.(core.RelayCommandCancelUserShell); ok && dispatch.State == core.RelayDispatchStateQueued {
-			cancelledShells[cancel.ShellCommandID] = struct{}{}
-		}
-	}
-	type shellCommand struct {
-		accepted  uint64
-		commandID string
-	}
-	compare := func(a, b shellCommand) int {
-		if order := cmp.Compare(a.accepted, b.accepted); order != 0 {
-			return order
-		}
-		return strings.Compare(a.commandID, b.commandID)
-	}
-	var cancels, runs []shellCommand
-	for commandID, dispatch := range r.snapshot.Dispatches {
-		if dispatch.State != core.RelayDispatchStateQueued {
-			continue
-		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
-		if !ok {
-			continue
-		}
-		switch dispatch.Command.(type) {
-		case core.RelayCommandCancelUserShell:
-			cancels = append(cancels, shellCommand{accepted: handled.AcceptedOrdinal, commandID: commandID})
-		case core.RelayCommandRunUserShell:
-			if _, cancelled := cancelledShells[commandID]; handled.AcceptedOrdinal < barrierOrdinal && !cancelled {
-				runs = append(runs, shellCommand{accepted: handled.AcceptedOrdinal, commandID: commandID})
-			}
-		default:
-		}
-	}
-	slices.SortFunc(cancels, compare)
-	slices.SortFunc(runs, compare)
-	if len(runs) > maximumRuns {
-		runs = runs[:maximumRuns]
-	}
-	selected := append(cancels, runs...)
-	slices.SortFunc(selected, compare)
 	for _, entry := range selected {
-		commandID := entry.commandID
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
+		if _, err := r.appendRelayEvent(&entry.CommandID, core.RelayObservationCommandStarted{
+			CommandID: entry.CommandID, StartedAtMs: core.EpochMillis(),
 		}); err != nil {
 			return nil, err
 		}
 	}
-	next := relayStagedSnapshot(&r.snapshot)
 	claimed := make([]core.ClaimedRelayCommand, 0, len(selected))
 	for _, entry := range selected {
-		dispatch, ok := next.Dispatches[entry.commandID]
-		if !ok {
-			panic("claimed shell command disappeared")
-		}
-		dispatch.State = core.RelayDispatchStateInFlight
-		next.Dispatches[entry.commandID] = dispatch
 		claimed = append(claimed, core.ClaimedRelayCommand{
-			CommandID:       entry.commandID,
-			AcceptedOrdinal: entry.accepted,
-			Command:         dispatch.Command,
+			CommandID: entry.CommandID, AcceptedOrdinal: entry.Ordinal,
+			Command: r.snapshot.Dispatches[entry.CommandID].Command,
 		})
 	}
-	if len(claimed) > 0 {
-		if err := r.commitSnapshot(next); err != nil {
-			return nil, err
-		}
-	}
-	return claimed, nil
+	return r.commitClaims(claimed)
 }
 
 // authenticationRetryIntent is the accepted ordinal and the rejected login
@@ -2045,13 +1984,13 @@ func (r *DurableRelay) recordCommandRejected(commandID string, reason core.Outco
 // RecordCommandInterrupted records an interruption whose message stays as it
 // is for every reader, such as an error's text.
 func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.OutcomeReason, message string) (uint64, error) {
-	return r.recordInterruption(commandID, reason, message, nil)
+	return r.recordInterruption(core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message})
 }
 
 // recordWordedInterruption records an interruption that words says, which each
 // reader words in its own language.
 func (r *DurableRelay) recordWordedInterruption(commandID string, reason core.OutcomeReason, words l10n.Message) (uint64, error) {
-	return r.recordInterruption(commandID, reason, words.English(), &words)
+	return r.recordInterruption(core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: words.English(), Words: &words})
 }
 
 // interruptionDecision is what interrupting a command records against
@@ -2078,8 +2017,9 @@ func interruptionDecision(snapshot *core.RelaySnapshot, event core.DispatchEvent
 	return recorded, nil, nil
 }
 
-func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeReason, message string, words *l10n.Message) (uint64, error) {
-	recorded, terminal, err := interruptionDecision(&r.snapshot, core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message, Words: words})
+func (r *DurableRelay) recordInterruption(event core.DispatchEventInterrupt) (uint64, error) {
+	commandID := event.CommandID
+	recorded, terminal, err := interruptionDecision(&r.snapshot, event)
 	if err != nil {
 		return 0, err
 	}
@@ -2110,7 +2050,7 @@ func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeR
 			return 0, err
 		}
 	}
-	if err := r.settleInterruption(commandID, command, reason, message); err != nil {
+	if err := r.settleInterruption(commandID, command, event.Reason, event.Message); err != nil {
 		return 0, err
 	}
 	return ordinal, nil
@@ -2168,27 +2108,13 @@ func (r *DurableRelay) settleFailedCommand(commandID string, command core.RelayC
 }
 
 func (r *DurableRelay) RecordCheckpointReady(commandID string) (uint64, error) {
-	if err := r.requireInFlight(commandID); err != nil {
-		return 0, err
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	outcome := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventCheckpointReady{CommandID: commandID})).(core.DispatchEffectOutcome)
+	if outcome.Err != nil {
+		return 0, outcome.Err
 	}
-	if r.snapshot.CheckpointBarrier == nil || *r.snapshot.CheckpointBarrier != commandID {
-		return 0, fmt.Errorf("checkpoint barrier %s is not active", commandID)
-	}
-	if r.snapshot.CheckpointReadyThrough != nil {
-		return 0, fmt.Errorf("checkpoint barrier %s is already ready", commandID)
-	}
-	if _, checkpoint := r.snapshot.Dispatches[commandID].Command.(core.RelayCommandBeginCheckpoint); !checkpoint {
-		return 0, fmt.Errorf("command %s is not a checkpoint barrier", commandID)
-	}
-	if r.snapshot.LatestOrdinal == math.MaxUint64 {
-		return 0, errors.New("relay event ordinal exhausted")
-	}
-	through := r.snapshot.LatestOrdinal + 1
 	r.baselineBackgroundWorkAtCut()
-	return r.appendRelayEvent(&commandID, core.RelayObservationCheckpointReady{
-		CommandID: commandID,
-		Through:   through,
-	})
+	return r.appendRelayEvent(&commandID, outcome.Observation)
 }
 
 // CancelCheckpointBarrierOnDisconnect releases checkpoint barriers owned by
@@ -2197,28 +2123,13 @@ func (r *DurableRelay) RecordCheckpointReady(commandID string) (uint64, error) {
 // indefinitely. It returns the ordinal of the event that cancelled the
 // barrier, if one was recorded.
 func (r *DurableRelay) CancelCheckpointBarrierOnDisconnect(commandID string) (uint64, bool, error) {
-	if r.isQuiesced() {
-		return 0, false, nil
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	event := core.DispatchEventControllerDisconnected{CommandID: commandID, Quiesced: r.isQuiesced()}
+	outcome := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectOutcome)
+	if outcome.Err != nil || outcome.Observation == nil {
+		return 0, false, outcome.Err
 	}
-	dispatch, ok := r.snapshot.Dispatches[commandID]
-	if !ok {
-		return 0, false, nil
-	}
-	if _, checkpoint := dispatch.Command.(core.RelayCommandBeginCheckpoint); !checkpoint {
-		return 0, false, nil
-	}
-	switch dispatch.State {
-	case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
-	default:
-		return 0, false, nil
-	}
-	reason := core.OutcomeReasonControllerDisconnected
-	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandInterrupted{
-		Reason:    &reason,
-		CommandID: commandID,
-		Command:   core.RelayCommandKindBeginCheckpoint,
-		Message:   "checkpoint barrier cancelled because its controller disconnected",
-	})
+	ordinal, err := r.appendRelayEvent(&commandID, outcome.Observation)
 	if err != nil {
 		return 0, false, err
 	}
@@ -2229,17 +2140,6 @@ func (r *DurableRelay) CancelCheckpointBarrierOnDisconnect(commandID string) (ui
 		return 0, false, err
 	}
 	return ordinal, true, nil
-}
-
-func (r *DurableRelay) requireInFlight(commandID string) error {
-	dispatch, ok := r.snapshot.Dispatches[commandID]
-	if !ok {
-		return fmt.Errorf("unknown relay command %s", commandID)
-	}
-	if dispatch.State != core.RelayDispatchStateInFlight {
-		return fmt.Errorf("relay command %s is not in flight", commandID)
-	}
-	return nil
 }
 
 func (r *DurableRelay) closeRequested() bool {
