@@ -1635,7 +1635,7 @@ func (m dmBatchModel) Moves(s dmBatchState) iter.Seq2[string, dmBatchState] {
 		if m.faults && !yield("crash", m.restart(s.Clone(), "crash")) {
 			return
 		}
-		if !m.faults && len(s.sends) > 0 {
+		if !m.faults && len(s.sends) > 0 && s.validPayload(s.sends[0]) {
 			id := s.sends[0].CommandID
 			results := []string{"cancelled"}
 			if id == "steer" {
@@ -1665,7 +1665,12 @@ func (m dmBatchModel) claim(s dmBatchState, yield func(string, dmBatchState) boo
 	selected := dsStep(&s.snapshot, DispatchEventSelectClaims{Maximum: 2, SteeringUsesAcp: true}).(DispatchEffectClaimable)
 	var claims []ClaimedRelayCommand
 	for _, c := range selected.Claims {
-		claims = append(claims, ClaimedRelayCommand{CommandID: c.CommandID, AcceptedOrdinal: c.Ordinal, Command: s.snapshot.Dispatches[c.CommandID].Command})
+		claim := ClaimedRelayCommand{CommandID: c.CommandID, AcceptedOrdinal: c.Ordinal, Command: s.snapshot.Dispatches[c.CommandID].Command}
+		if steer, ok := claim.Command.(RelayCommandSteer); ok {
+			prompt := s.snapshot.Dispatches[steer.QueuedPromptID].Command.(RelayCommandPrompt)
+			claim.SteeringPrompt = &ClaimedSteeringPrompt{QueuedCommandID: steer.QueuedPromptID, Prompt: slices.Clone(prompt.Prompt)}
+		}
+		claims = append(claims, claim)
 	}
 	machine := dsMachine(&s.snapshot)
 	persist := dsLast(DispatchStep(&machine, DispatchEventClaimReady{Claims: claims})).(DispatchEffectPersist)
@@ -1690,6 +1695,8 @@ func (m dmBatchModel) claim(s dmBatchState, yield func(string, dmBatchState) boo
 			switch m.mutant {
 			case "drop-send":
 				next.sends = next.sends[:1]
+			case "drop-steering-prompt":
+				next.sends[0].SteeringPrompt = nil
 			case "reverse":
 				slices.Reverse(next.sends)
 			case "duplicate":
@@ -1781,6 +1788,15 @@ func (m dmBatchModel) restart(s dmBatchState, fault string) dmBatchState {
 	return s
 }
 
+func (s dmBatchState) validPayload(send ClaimedRelayCommand) bool {
+	if send.CommandID != "steer" {
+		return send.SteeringPrompt == nil
+	}
+	prompt, ok := s.snapshot.Dispatches["prompt"].Command.(RelayCommandPrompt)
+	return ok && send.SteeringPrompt != nil && send.SteeringPrompt.QueuedCommandID == "prompt" &&
+		ValueEqual(send.SteeringPrompt.Prompt, prompt.Prompt)
+}
+
 func (m dmBatchModel) check(s dmBatchState) error {
 	snapshot := &s.snapshot
 	if snapshot.LatestOrdinal != m.base+uint64(len(s.terminal)) {
@@ -1793,6 +1809,9 @@ func (m dmBatchModel) check(s dmBatchState) error {
 		}
 		if send.AcceptedOrdinal != snapshot.HandledCommands[send.CommandID].AcceptedOrdinal || !RelayCommandsEqual(send.Command, snapshot.Dispatches[send.CommandID].Command) {
 			return fmt.Errorf("wrong send identity: %v", send)
+		}
+		if !s.validPayload(send) {
+			return fmt.Errorf("wrong steering payload for %s: %+v", send.CommandID, send.SteeringPrompt)
 		}
 		work[send.CommandID]++
 	}
@@ -1940,7 +1959,7 @@ func TestConcurrentRelayOutcomeMutantsAreCaught(t *testing.T) {
 		t.Parallel()
 		dmMutantCheck(t, dmBatchSystem(t, "stall"), "drains")
 	})
-	for _, mutant := range []string{"send-on-error", "drop-send", "reverse", "duplicate", "forget-sibling", "forget-receipt", "swap-commit", "stale-reply", "release-hold"} {
+	for _, mutant := range []string{"send-on-error", "drop-send", "drop-steering-prompt", "reverse", "duplicate", "forget-sibling", "forget-receipt", "swap-commit", "stale-reply", "release-hold"} {
 		t.Run(mutant, func(t *testing.T) {
 			t.Parallel()
 			dmMutantCheck(t, dmBatchSystem(t, mutant), "batch_ownership")
