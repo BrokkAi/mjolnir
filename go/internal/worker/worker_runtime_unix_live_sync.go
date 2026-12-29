@@ -447,6 +447,14 @@ func removeStagingProgress(ctx context.Context, path string) error {
 	if !info.IsDir() {
 		return removeDirAllStrict(path)
 	}
+	if err := removeStagingEntries(ctx, path); err != nil {
+		return err
+	}
+	return core.RemoveDirAllChecked(path)
+}
+
+// Windows requires the directory handle to close before removing the root.
+func removeStagingEntries(ctx context.Context, path string) error {
 	directory, err := core.OpenDirNoFollow(path)
 	if err != nil {
 		return err
@@ -471,7 +479,7 @@ func removeStagingProgress(ctx context.Context, path string) error {
 			return err
 		}
 	}
-	return core.RemoveDirAllChecked(path)
+	return nil
 }
 
 // Use the same target settings and published Git setup as branch export.
