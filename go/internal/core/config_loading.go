@@ -356,14 +356,28 @@ func InstanceName() (string, bool) {
 	return trimmed, trimmed != ""
 }
 
-// MjCommand formats a suggested command for the current instance. Startup
-// validates the name with ValidateID, allowing only ASCII letters, digits,
+// MjCommand formats a suggested command for the current instance.
+func MjCommand(arguments string) string {
+	instance, _ := InstanceName()
+	return MjCommandForInstance(instance, arguments)
+}
+
+// MjProfileOption keeps a leading dash in a profile ID from starting a new flag.
+func MjProfileOption(id string) string {
+	if strings.HasPrefix(id, "-") {
+		return "--profile=" + id
+	}
+	return "--profile " + id
+}
+
+// MjCommandForInstance formats a command for a specific instance, such as
+// the destination of a workspace export. ValidateID allows only ASCII letters, digits,
 // '.', '-' and '_', so the instance name needs no shell quoting. The name is
 // joined with '=' so one that begins with '-' parses as the option's value
 // rather than as another flag.
-func MjCommand(arguments string) string {
+func MjCommandForInstance(instance, arguments string) string {
 	command := "mj"
-	if instance, ok := InstanceName(); ok {
+	if instance != "" {
 		command += " --instance=" + instance
 	}
 	if arguments != "" {

@@ -2149,12 +2149,20 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 	return current, nil
 }
 
-// FailUnreadySession applies either a live preparation failure or a dead
-// worker's startup failure only to the lifecycle state and revision that the
-// caller observed. It returns nil when the record moved on, or when an
-// unfinished create, the session's own committed container upgrade or the Move
-// of a parked session owns it.
-func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
+// FailUnreadySession handles a live readiness report. It returns the
+// unchanged record when a seeded child must keep observing its worker.
+func FailUnreadySession(sessionID, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
+	return failUnreadySession(sessionID, cause, observedState, observedUpdatedAt, false)
+}
+
+// FailDeadWorkerStartup records a startup failure after recovery proved
+// the worker dead and fenced its launch.
+func FailDeadWorkerStartup(sessionID, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
+	return failUnreadySession(sessionID, cause, observedState, observedUpdatedAt, true)
+}
+
+// A lifecycle owner or a changed revision rejects either observation (nil).
+func failUnreadySession(sessionID, cause string, observedState core.SessionState, observedUpdatedAt string, dead bool) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -2185,6 +2193,23 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		// returns the session to its source.
 		if allowed, err := allowWorkerFailureWith(tx, sessionID, cause); err != nil || !allowed {
 			return nil, err
+		}
+		// A legacy worker can still run its queued brief after a readiness
+		// timeout. Leave the session pollable until its own outcome is known.
+		if !dead {
+			child, err := loadSubagentWith(tx, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			if child != nil {
+				var unfinished bool
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM startup_steps WHERE session_id=?1 AND group_id=?2 AND phase NOT IN ('done','failed','dismissed'))", sessionID, child.StartupGroupID()).Scan(&unfinished); err != nil {
+					return nil, err
+				}
+				if unfinished {
+					return record, nil
+				}
+			}
 		}
 		record.State = core.SessionStateError
 		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")

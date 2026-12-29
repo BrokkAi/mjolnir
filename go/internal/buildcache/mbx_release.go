@@ -369,12 +369,12 @@ func (r *BuildStateRelease) Run(executor core.CommandExecutor) {
 		slog.Warn("mj stopped waiting for mbx clean; it may still be running",
 			"host", r.host.Key(), "workspaces", workspaces, "error", failure)
 		executor.NotifyNotice(l10n.Msg("mj stopped waiting for mbx clean on %s; it may still be running. "+
-			"`mj doctor` shows how to retry it for %s.", r.host.Key(), workspaces))
+			"`%s` shows how to retry it for %s.", r.host.Key(), core.MjCommand("doctor"), workspaces))
 	} else {
 		slog.Warn("mbx kept the build state of removed workspaces",
 			"host", r.host.Key(), "workspaces", workspaces, "error", failure)
 		executor.NotifyNotice(l10n.Msg("The Rust build cache on %s still holds build output for %s: %s. "+
-			"`mj doctor` shows how to remove it.", r.host.Key(), workspaces, failure))
+			"`%s` shows how to remove it.", r.host.Key(), workspaces, failure, core.MjCommand("doctor")))
 	}
 	if err := recordFailure(r, failure); err != nil {
 		slog.Warn("could not record the failed mbx release for mj doctor", "error", alternate(err))

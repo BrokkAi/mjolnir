@@ -2055,7 +2055,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 }
 
 // Return whether the session's target worker is confirmed dead.
-func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) WorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
 	backend, workerRoot, err := c.workerPlacement(context.Background(), sessionID)
 	if err != nil {
 		return false, err
@@ -2064,7 +2064,7 @@ func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.
 	if err != nil {
 		return false, err
 	}
-	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead", nil
+	return workerProvedDead(liveness), nil
 }
 
 func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
@@ -3040,7 +3040,7 @@ func terminatedSuspendPending(cause error) error {
 	if errors.Is(cause, errHistoryOnlyOrigin) {
 		return withLifecycleFailureReason(cause, sessiontypes.LifecycleFailureReasonSuspendPending)
 	}
-	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.").Final()
+	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use %s or %s.", core.MjCommand("suspend --without-checkpoint --yes"), core.MjCommand("destroy")).Final()
 	var err error = refusal
 	if cause != nil {
 		err = refusal.Wrap(cause)
@@ -3148,9 +3148,9 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if state == core.SessionStateDestroying {
 			if settled != nil {
 				if archive := c.State.Sessions.Index(sessionID).Checkpoint; archive != nil && verifyInstalledCheckpointGate(sessionID, archive) == nil {
-					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; mj destroy will remove the session: %w", archive.CreatedAt, settled)
+					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; %s will remove the session: %w", archive.CreatedAt, core.MjCommand("destroy"), settled)
 				}
-				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use mj destroy to remove the session: %w", settled)
+				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use %s to remove the session: %w", core.MjCommand("destroy"), settled)
 			}
 			if current.Generation > generation {
 				generation = current.Generation
@@ -3533,7 +3533,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Only a record that still looks exactly as the daemon observed it is
 // failed: a lifecycle operation that started after the observation owns
 // the session, and its own outcome must not be overwritten by this one.
-// Returns whether anything changed.
+// Returns whether the report was handled. A seeded child can stay live.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
 		cause = launchFailureText(&c.Config, record, cause, "resume the session in its existing environment")
@@ -5604,12 +5604,12 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 		record.State = core.SessionStateError
 		text := fmt.Sprintf("the harness failed to open the session (%s), and the close could not save "+
 			"the session without it; resume to retry the harness, or explicitly destroy it "+
-			"with mj destroy: %s", harnessFailure.Error(), detail)
+			"with %s: %s", harnessFailure.Error(), core.MjCommand("destroy"), detail)
 		record.LastError = &text
 	} else if WorkerRestartLeftNoWorkerMarks(errorArg) {
 		record.State = core.SessionStateError
 		text := fmt.Sprintf("close failed and left the session without a live worker; retry the close, "+
-			"resume from its checkpoint, or explicitly destroy it with mj destroy: %s", detail)
+			"resume from its checkpoint, or explicitly destroy it with %s: %s", core.MjCommand("destroy"), detail)
 		record.LastError = &text
 	} else {
 		record.State = stateAfterUnsealedClose(previous)

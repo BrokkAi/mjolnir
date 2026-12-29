@@ -29,6 +29,8 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"cp: error writing '/home/u/.cache/mjolnir/uploads/x': Disk quota exceeded",
 		"write failed (os error 28)",
 		"write: EDQUOT",
+		`write D:\staging: There is not enough space on the disk.`,
+		`write C:\worker: The disk is full.`,
 		// GNU tar 1.35 on a full tmpfs (#2623).
 		"tar: ./a dir/we:ird: Wrote only 512 of 10240 bytes\ntar: Exiting with failure status due to previous errors",
 		"cannot unpack: /usr/bin/tar: ./-: Wrote only 512 of 10240 bytes",
@@ -505,5 +507,97 @@ func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
 	attached := slices.DeleteFunc(paths.All(), func(path string) bool { return !strings.HasPrefix(path, "/srv/attached/") })
 	if !slices.Equal(attached, []string{"/srv/attached/applied"}) {
 		t.Errorf("the borrowed session writes to attached directories %v, want only its owner's applied /srv/attached/applied", attached)
+	}
+}
+
+// A Windows SSH worker opens relative paths below its login, and can write
+// a different drive or mounted directory through an absolute path.
+func TestWindowsSSHStorageMatchesTheLongestTargetPath(t *testing.T) {
+	home := `C:\Users\Zoë`
+	view := TargetStorageViewEvaluate("build", &home, []FilesystemSpace{
+		{Mount: `C:\`, Paths: []string{home}, AvailableBytes: 20 << 30},
+		{Mount: `C:\Users\Zoë\Work\`, Paths: []string{home + `\Work`}},
+		{Mount: `D:\`, Paths: []string{`D:\Local Data`}},
+	}, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	for path, want := range map[string]string{
+		`.local/share/hel/workers/1`: `C:\`,
+		`~\Work\project`:             `C:\Users\Zoë\Work\`,
+		`c:/Users/zoë/workbench`:     `C:\`,
+		`d:/local data/mjolnir/node`: `D:\`,
+		`D:\Local Database`:          "",
+	} {
+		var got string
+		if fs := view.FilesystemFor(path); fs != nil {
+			got = fs.Mount
+		}
+		if got != want {
+			t.Errorf("%q landed on %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestWindowsSSHStorageHeldPathsUseTheSameLongestMatch(t *testing.T) {
+	home := `C:\user`
+	view := TargetStorageViewEvaluate("build", &home, []FilesystemSpace{
+		{Mount: "one", Paths: []string{home}, AvailableBytes: 20 << 30},
+		{Mount: "two", Paths: []string{`C:\user\work\online`}, AvailableBytes: 20 << 30},
+	}, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	view.HeldPaths = []string{"c:/user/work", "c:/user/work/online"}
+	for path, held := range map[string]bool{
+		`~\Work\project`:              true,
+		`c:/user/workbench`:           false,
+		`C:\USER\WORK\ONLINE\project`: false,
+	} {
+		_, problem := view.ProblemFor([]string{path})
+		_, refused := view.RefuseWrite(path, 0, "upload")
+		if problem != held || refused != held {
+			t.Errorf("%q: problem = %v, refusal = %v, want both %v", path, problem, refused, held)
+		}
+	}
+}
+
+func TestWindowsSSHStorageOnlyHostReadingAges(t *testing.T) {
+	target := DeploymentCapacityTarget{
+		Kind:           DeploymentCapacityKindHost,
+		Host:           "win",
+		StableIdentity: &HostCapacityIdentity{StorageConnections: []string{"alice", "bob"}},
+		StorageProbes:  []CommandSpec{{}, {}},
+	}
+	const oldest uint64 = 100
+	views := []TargetStorageView{
+		{Host: "win", Connection: "alice", SampledAtEpochSeconds: new(oldest + 60), Filesystems: []FilesystemView{{FilesystemSpace: FilesystemSpace{Mount: "C:"}}}},
+		{Host: "win", Connection: "bob", SampledAtEpochSeconds: new(oldest), Filesystems: []FilesystemView{{FilesystemSpace: FilesystemSpace{Mount: "D:"}}}},
+	}
+	row := NewHostCapacityRow(&target, &TargetCapacityState{}, views)
+	if row.HasReading || len(row.Filesystems) != 2 || row.SampledAtEpochSeconds == nil || *row.SampledAtEpochSeconds != oldest {
+		t.Fatalf("expected storage only, dated by the oldest reading: %+v", row)
+	}
+	empty := HostCapacityRow{Kind: DeploymentCapacityKindHost}
+	unavailable, _ := empty.CPUAndMemory()
+	if cpu, memory := row.CPUAndMemory(); cpu != unavailable || memory != "" {
+		t.Fatalf("storage supplied CPU %q or memory %q", cpu, memory)
+	}
+	expiry := oldest + CapacitySampleStaleAfterSeconds
+	if reason, stale := row.Staleness(expiry); stale {
+		t.Fatalf("recent sample marked stale: %s", reason)
+	}
+	if _, stale := row.Staleness(expiry + 1); !stale {
+		t.Fatal("an old retained reading still appears current")
+	}
+	var state TargetCapacityState
+	state.Apply(nil, nil, expiry+1, 1)
+	retained := NewHostCapacityRow(&target, &state, views)
+	if _, stale := retained.Staleness(expiry + 1); !stale {
+		t.Fatal("an empty poll refreshed a retained storage reading")
+	}
+	views[1].SampledAtEpochSeconds = new(expiry + 1)
+	refreshed := NewHostCapacityRow(&target, &state, views)
+	if reason, stale := refreshed.Staleness(expiry + 1); stale {
+		t.Fatalf("refreshed storage still stale: %s", reason)
+	}
+	refreshed.ProbeError = new("probe failed")
+	refreshed.StorageViews = nil // Omitted from the client response.
+	if _, stale := refreshed.Staleness(expiry + 1); !stale {
+		t.Fatal("a failed probe left retained client readings looking current")
 	}
 }

@@ -949,7 +949,7 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	// Only a live record fails here. A `Closing` record belongs to its close,
 	// which finishes from a worker started without its harness
 	// (`recover_interrupted_close_managed`, #1619).
-	failed, err := store.FailUnreadySession(sessionID, failure.Message, state, revision)
+	failed, err := store.FailDeadWorkerStartup(sessionID, failure.Message, state, revision)
 	if err != nil {
 		return nil, err
 	}

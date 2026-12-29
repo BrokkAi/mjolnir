@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // windowsTestHost is a Windows host that answers each command from a script
@@ -107,6 +108,36 @@ func windowsTestLocator() core.TargetsTargetLocator {
 }
 
 const windowsTestSession = "0123456789abcdef"
+
+func TestWindowsStoreNeedsRoomOnlyForAnUpload(t *testing.T) {
+	locator := windowsTestLocator()
+	locator.SSH.Destination = "dev@store-space.test"
+	home := `C:\Users\dev`
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	payload := []byte("worker")
+	writeFixture(t, source, payload)
+	sample := targets.TestStorageSample(targets.StorageHost(&locator), core.WriteReserveBytes+uint64(len(payload))-1, 0)
+	sample.Connection = targets.StorageConnection(&locator)
+	sample.Home = &home
+	sample.Filesystems = sample.Filesystems[:1]
+	sample.Filesystems[0].Mount = `C:\`
+	sample.Filesystems[0].Paths = []string{home}
+	targets.RecordSamples([]core.HostStorageSample{sample}, 1)
+
+	miss := newWindowsTestHost(nil)
+	err := installWindowsWorkerBinary(miss.executor(), locator.SSH, &locator, "", source, "")
+	if err == nil || !targets.IsStorageFull(err) || len(miss.seen) != 1 {
+		t.Fatalf("expected refusal after store check, got %v and %d commands", err, len(miss.seen))
+	}
+	hit := newWindowsTestHost(nil, 0)
+	destination := core.SshBareWorkerRoot(core.SshHostOsWindows, windowsTestSession) + `\hel.exe`
+	if err := installWindowsWorkerBinary(hit.executor(), locator.SSH, &locator, windowsTestSession, source, destination); err != nil {
+		t.Fatal(err)
+	}
+	if len(hit.seen) != 2 || !strings.Contains(hit.seen[1].script, `"link"`) {
+		t.Fatalf("expected reuse of published worker, got %+v", hit.seen)
+	}
+}
 
 // The worker is 300 KiB, well over a 64 KiB pipe buffer, so the gzip stream
 // is only complete if it is fed and drained concurrently.

@@ -411,8 +411,11 @@ func (p *QuotaReportPublication) VerificationRefusalWords(profileID string) (l10
 	if p.Report == nil || p.Report.AccountVerificationURL == nil {
 		return l10n.Message{}, false
 	}
-	return l10n.Msg("the provider requires account verification; run `mj quota --profile %s` for the link", profileID), true
+	return l10n.Msg("the provider requires account verification; run `%s` for the link", core.MjCommand("quota "+core.MjProfileOption(profileID))), true
 }
+
+// Older launch refusals can contain this account hold as a nested message.
+var _ = l10n.Msg("the provider requires account verification; run `mj quota --profile %s` for the link", "")
 
 type QuotaReportMap = map[string]QuotaReportPublication
 

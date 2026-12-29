@@ -290,7 +290,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			// Say the id is unknown, not that a Move is in a bad state; a
 			// prefix is the usual cause (#1899).
 			return sourceFacts{}, core.RefusalUnusablef(
-				"there is no session %s; Move takes a session's full id, which `mj sessions --all` shows", selection.SessionID)
+				"there is no session %s; Move takes a session's full id, which `%s` shows", selection.SessionID, core.MjCommand("sessions --all"))
 		}
 		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
 		return sourceFacts{

@@ -178,8 +178,7 @@ type HostCapacityRow struct {
 	// machine and has no count; its probes are alternative connections to
 	// that machine.
 	FleetInstances *int `json:"fleet_instances,omitempty"`
-	// HasReading is false when no reading has arrived, or only an empty
-	// fleet answered.
+	// HasReading indicates CPU and memory usage. Storage can arrive alone.
 	HasReading            bool                `json:"has_reading"`
 	CPUPercent            *uint8              `json:"cpu_percent"`
 	EC2InstanceType       *string             `json:"ec2_instance_type,omitempty"`
@@ -237,7 +236,12 @@ func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityS
 		StorageViews:          views,
 		SampledAtEpochSeconds: state.SampledAtEpochSeconds,
 		ProbeError:            state.ProbeError,
-		OnDemand:              state.OnDemand,
+		OnDemand:              target.Kind == DeploymentCapacityKindAwsFleet && state.OnDemand,
+	}
+	// A storage-only poll can finish without refreshing any filesystem.
+	// Its completion time says nothing about the age of retained readings.
+	if len(views) != 0 && (!row.HasReading || row.SampledAtEpochSeconds == nil) {
+		row.SampledAtEpochSeconds = oldestStorageSample(views)
 	}
 	if instances, ok := state.FleetInstances(target); ok {
 		row.FleetInstances = &instances
@@ -281,7 +285,9 @@ func (r *HostCapacityRow) Matches(name string) bool {
 
 // Staleness says why the row's reading cannot be trusted, if it cannot.
 func (r *HostCapacityRow) Staleness(nowEpochSeconds uint64) (string, bool) {
-	return CapacityStaleness(r.HasReading, r.ProbeError, r.SampledAtEpochSeconds, nowEpochSeconds)
+	// The daemon keeps StorageViews locally and sends Filesystems to clients.
+	hasReading := r.HasReading || len(r.StorageViews) != 0 || len(r.Filesystems) != 0
+	return CapacityStaleness(hasReading, r.ProbeError, r.SampledAtEpochSeconds, nowEpochSeconds)
 }
 
 // MemoryPercent is used memory as a whole percent, or false when the total is

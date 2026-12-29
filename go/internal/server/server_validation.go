@@ -487,8 +487,6 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
 				return err
 			}
-		case ControllerActionNew:
-			return requireWorkerSource(ctx, state, typed)
 		default:
 		}
 		return nil
@@ -510,11 +508,25 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 // helpers built on them).
 func decidesOnConfiguration(action ControllerAction) bool {
 	switch action.(type) {
-	case ControllerActionNew, ControllerActionResume, ControllerActionMove, ControllerActionRefreshQuota:
+	case ControllerActionResume, ControllerActionMove, ControllerActionRefreshQuota:
 		return true
 	default:
 		return false
 	}
+}
+
+func (launch *SessionLaunch) validate(ctx context.Context, action ControllerActionNew) error {
+	// Limits are a live measurement of the prepared route. Capacity and
+	// reservations are checked together by the daemon at admission.
+	if launch.HostLimits != nil && (action.ResourceAllocation != nil || action.ContainerSizeOverride != (core.ContainerSizeOverride{})) {
+		if target, err := requireTarget(launch.View, action.TargetID); err == nil {
+			target.ContainerHostLimits = launch.HostLimits(action.TargetID)
+		}
+	}
+	if err := validateNewAction(action, launch.View); err != nil {
+		return newActionHTTPError(err)
+	}
+	return requireWorkerSource(ctx, launch.WorkerSourceCheck, action)
 }
 
 // requireWorkerSource refuses a New whose target has no worker
@@ -525,12 +537,12 @@ func decidesOnConfiguration(action ControllerAction) bool {
 // Which worker a bare SSH host needs depends on its operating system, which
 // only the host can say, so the check may contact it; it runs off the request
 // goroutine. A server built without a check (tests, the viewer alone) admits.
-func requireWorkerSource(ctx context.Context, state *serverState, action ControllerActionNew) error {
+func requireWorkerSource(ctx context.Context, check WorkerSourceCheck, action ControllerActionNew) error {
 	if action.unboundDirectory() {
 		// The daemon checks the worker once it knows the project image.
 		return nil
 	}
-	check := state.workerSourceCheck
+
 	if check == nil {
 		return nil
 	}
