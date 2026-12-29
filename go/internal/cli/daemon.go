@@ -136,7 +136,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		if code < 0 {
 			code = 1
 		}
-		os.Exit(code)
+		return false, &exitStatus{code: code}
 	}
 	if discoveryError != nil {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Daemon build unavailable: %s", discoveryError)))

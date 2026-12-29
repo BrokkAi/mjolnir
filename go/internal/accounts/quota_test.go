@@ -1345,3 +1345,14 @@ func TestKimiRecoversDiskLoginBeforeReadingRefusalBody(t *testing.T) {
 		t.Fatalf("token = %q, err = %v", token, err)
 	}
 }
+
+func TestVerificationRefusalNamesInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
+	link := "https://example.com/verify"
+	publication := QuotaReportPublication{Report: &wiretypes.ProfileQuota{AccountVerificationURL: &link}}
+	for id, flag := range map[string]string{"codex": "--profile codex", "-codex": "--profile=-codex"} {
+		if reason, held := publication.VerificationRefusal(id); !held || !strings.Contains(reason, "`mj --instance=-work quota "+flag+"`") {
+			t.Errorf("verification refusal = %q, held = %v", reason, held)
+		}
+	}
+}

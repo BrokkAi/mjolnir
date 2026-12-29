@@ -117,7 +117,7 @@ func (b *ImageBuilds) Start(request client.ImageRequest, status bool, shutdown c
 			defer func() {
 				if p := async.CapturePanic(recover()); p != nil {
 					slog.Error("image build task panicked", "operation_id", operationID, "panic", p.Error(), "stack", p.Stack)
-					outcome = imageOutcome{failure: "image build task panicked; rerun mj image build"}
+					outcome = imageOutcome{failure: "image build task panicked; rerun " + core.MjCommand("image build")}
 				}
 			}()
 			result, err := runImageBuild(request, status, operation)

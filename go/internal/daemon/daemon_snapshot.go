@@ -610,7 +610,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 				if ctrl.State.IsSubagentSession(sessionID) {
 					recovery = "Once its work is done, its parent can close it and spawn a new sub-agent on the current build."
 				} else {
-					recovery = fmt.Sprintf("Once its work is done, use Suspend and then Resume in the session actions, or run `mj suspend --session %s` followed by `mj resume --session %s`.", sessionID, sessionID)
+					recovery = fmt.Sprintf("Once its work is done, use Suspend and then Resume in the session actions, or run `%s` followed by `%s`.", core.MjCommand("suspend --session "+sessionID), core.MjCommand("resume --session "+sessionID))
 				}
 				notice := fmt.Sprintf("This legacy Antigravity worker cannot track native background tasks. Automatic upgrades leave it running on this build. %s", recovery)
 				legacyWorkerNotice = &notice

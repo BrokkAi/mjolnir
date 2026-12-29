@@ -148,8 +148,8 @@ type ServerOptions struct {
 	// Injected rather than resolved from the process environment inside a
 	// handler, so the documented API answers from its own state and tests
 	// never read the developer's real configuration.
-	preferencesPath   string
-	workerSourceCheck WorkerSourceCheck
+	preferencesPath string
+	prepareLaunch   func(context.Context, *serverState) (SessionLaunch, error)
 	// upgradeGate is the daemon's upgrade admission. A closed gate refuses
 	// new requests, and tells the long requests a shutdown ends that the
 	// daemon is being replaced, so their clients follow it. Tests give the
@@ -288,9 +288,37 @@ func (o *ServerOptions) SetAPIToken(token string) { o.apiToken = token }
 // drive sessions through. Without it those routes answer 503.
 func (o *ServerOptions) SetSubagentBackend(backend SubagentBackend) { o.subagent = backend }
 
-// SetWorkerSourceCheck installs the worker check for New.
-// Resume resolves worker requirements in the daemon after choosing its route.
-func (o *ServerOptions) SetWorkerSourceCheck(check WorkerSourceCheck) { o.workerSourceCheck = check }
+// SessionLaunch binds selection, validation and registration to one config.
+type SessionLaunch struct {
+	Config            *core.Config
+	View              *ViewerSnapshot
+	Backend           SubagentBackend
+	HostLimits        func(string) *core.HostContainerSize
+	WorkerSourceCheck WorkerSourceCheck
+}
+
+func (o *ServerOptions) SetLaunchSource(source func(context.Context) (SessionLaunch, error)) {
+	o.prepareLaunch = func(ctx context.Context, _ *serverState) (SessionLaunch, error) { return source(ctx) }
+}
+
+func (state *serverState) sessionLaunch(ctx context.Context) (SessionLaunch, error) {
+	if state.prepareLaunch == nil {
+		return SessionLaunch{}, apiErrorControllerUnavailable()
+	}
+	launch, err := state.prepareLaunch(ctx, state)
+	if err == nil {
+		return launch, nil
+	}
+	if public, ok := errors.AsType[*apiError](err); ok {
+		return SessionLaunch{}, public
+	}
+	// ConfigLoadRefusal includes the file path and parser diagnostics.
+	slog.Error("could not prepare session launch", "error", err)
+	if _, ok := core.RefusalOf(err); ok {
+		return SessionLaunch{}, ApiFailureConflictf("Could not read the saved configuration.")
+	}
+	return SessionLaunch{}, apiErrorControllerUnavailable()
+}
 
 // SetPreferencesPath reads the remembered default from a specific
 // preferences file instead of the user's own. Tests point this at a

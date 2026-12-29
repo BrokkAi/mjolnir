@@ -30,6 +30,7 @@ import (
 // The routes, exactly as Rust's `Router` declares them (path => METHOD handler [layers]);
 // the Go handler is the camelCase of the Rust name (a handler renamed to avoid a collision says so in its doc):
 //
+//	/telemetry/client-crash => POST client_crash
 //	/sessions/{id}/interrupt-all => POST interrupt_all
 //	/sessions/{id}/commands => POST submit_session_command
 //	/sessions/{id}/startup-prompts => POST queue_startup_prompt
@@ -61,6 +62,7 @@ func terminalOperationRoutes(state *serverState) *Router {
 		Merge(setupRoutes()).
 		Merge(repositoriesRoutes()).
 		Merge(streamsRoutes()).
+		Route(http.MethodPost, "/telemetry/client-crash", clientCrash).
 		Route(http.MethodPost, "/sessions/{id}/interrupt-all", interruptAll).
 		Route(http.MethodPost, "/sessions/{id}/commands", submitSessionCommand).
 		Route(http.MethodPost, "/sessions/{id}/startup-prompts", queueStartupPrompt).

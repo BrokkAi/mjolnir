@@ -812,7 +812,7 @@ func execInContainer(ctx context.Context, args []string, interactive bool) (bool
 		if code < 0 {
 			code = 1
 		}
-		os.Exit(code)
+		return false, &exitStatus{code: code}
 	}
 	return true, nil
 }

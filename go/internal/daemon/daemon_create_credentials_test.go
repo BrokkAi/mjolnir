@@ -290,6 +290,14 @@ func TestOrchestratorReplayCannotFailConcurrentWinner(t *testing.T) {
 }
 
 func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
+	savedBundleWithheld(t, false)
+}
+
+func TestFreshCreateKeepsGithubCredentialsWithheldAcrossTargetRestart(t *testing.T) {
+	savedBundleWithheld(t, true)
+}
+
+func savedBundleWithheld(t *testing.T, repoint bool) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -326,6 +334,11 @@ func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
 		return err == nil
 	})
 	f.config.Github.SessionCredentials = true
+	if repoint {
+		target := f.config.Targets["podman"].(core.TargetTemplateLocalPodman)
+		target.ContainerTemplate.Image = "replacement"
+		f.config.Targets["podman"] = target
+	}
 	resumeMust(t, f.config.Save())
 	resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
 	resumeMust(t, <-done)
@@ -334,5 +347,114 @@ func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
 	}
 	if _, err := admitRestore(t, f.state, request); err == nil || !strings.Contains(errorChainText(err), "one installation per session") {
 		t.Fatalf("expected multiple-installation refusal on next launch, got %v", err)
+	}
+}
+
+// Placement reads the configuration before any controller load, so a
+// file that cannot be read must still be the settings refusal an
+// explicit launch gets.
+func TestPlacedCreateRefusesUnreadableConfiguration(t *testing.T) {
+	for _, kind := range []string{"primary", "provider"} {
+		t.Run(kind, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := configuredCapacityCommitFixture(t, core.SessionStateStopped, func(*core.Config, *core.SessionRecord) {})
+			request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, TargetTemplateID: "podman", BundleID: "app", Title: "app"}
+			if kind == "provider" {
+				request.Provider = core.QuotaProviderOpenAI{}
+			}
+			resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("["), 0600))
+			_, err := f.state.startCreateSession(t.Context(), request)
+			if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("expected configuration precondition, got %v", err)
+			}
+		})
+	}
+}
+
+func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
+	for _, kind := range []string{"saved", "invalid", "directory", "provider", "pinned", "disabled", "subagents", "unrelated"} {
+		t.Run(kind, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := configuredCapacityCommitFixture(t, core.SessionStateStopped, func(config *core.Config, _ *core.SessionRecord) {
+				config.Targets["bare"] = core.TargetTemplateLocalBare{}
+				config.Bundles["app"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: ptrTo("acme/app"), Destination: "app"}}}
+			})
+			request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "podman", Title: "app"}
+			// Exercise the request as handed to admission after a draw, or
+			// after a pinned provider placement that considered only codex.
+			var placement *createPlacement
+			if kind == "provider" || kind == "pinned" {
+				request.Provider = core.QuotaProviderOpenAI{}
+				placement = &createPlacement{alternatives: kind == "provider"}
+			}
+			if kind != "directory" && kind != "invalid" {
+				request.BundleID = "app"
+			} else {
+				project := t.TempDir()
+				request.ProjectDirectory = &project
+				request.TargetTemplateID = "bare"
+			}
+			const hook = "fresh_create_after_capacity"
+			root := t.TempDir()
+			core.EnableTestHooks()
+			t.Setenv("MJ_CHAOS_ISOLATED", "1")
+			t.Setenv("MJ_TEST_HOOK", hook)
+			t.Setenv("MJ_TEST_HOOK_DIR", root)
+			var registered client.RegisteredSession
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				registered, err = admitPlaced(t, f.state, request, placement)
+				done <- err
+			}()
+			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+				select {
+				case err := <-done:
+					t.Fatalf("launch ended before capacity hook: %v", err)
+				default:
+				}
+				_, err := os.Stat(filepath.Join(root, hook+".reached"))
+				return err == nil
+			})
+
+			switch kind {
+			case "invalid":
+				resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("["), 0600))
+			case "disabled":
+				f.config.DisabledTargets["podman"] = struct{}{}
+			case "subagents":
+				f.config.Subagents.MaxConcurrent++
+			case "provider", "pinned", "unrelated":
+				f.config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+			default:
+				profile := f.config.Profiles["codex"]
+				profile.Home = filepath.Join(t.TempDir(), "replacement")
+				f.config.Profiles["codex"] = profile
+			}
+			if kind != "invalid" {
+				resumeMust(t, f.config.Save())
+			}
+			resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
+			err := <-done
+			if kind == "unrelated" || kind == "pinned" {
+				resumeMust(t, err)
+				return
+			}
+			if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Errorf("expected configuration change precondition, got %v (registered %q)", err, registered.Session.ID)
+			}
+			after, err := store.LoadState()
+			resumeMust(t, err)
+			if reservations := f.state.containerCapacityReservations(); len(reservations) != 0 {
+				t.Errorf("left reservations: %+v", reservations)
+			}
+			if after.Sessions.Len() != 1 || after.Sessions.GetShared(f.session.ID) == nil {
+				t.Errorf("expected only fixture session, got %d sessions", after.Sessions.Len())
+			}
+		})
 	}
 }

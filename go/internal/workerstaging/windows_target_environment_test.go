@@ -74,6 +74,9 @@ func stagedEnvironmentLaunch(t *testing.T, targetOS core.SshHostOs, targetEnv, p
 	settings.Environment = targetEnv
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: targetOS}, Workspace: "workspace/" + sessionID}
 	project := "/repo"
+	if targetOS.IsWindows() {
+		project = "C:/repo"
+	}
 	session := store.CheckpointTestSession(sessionID)
 	session.ProjectDirectory = &project
 	session.Target = core.TargetLocatorSshBare{Host: "test", Workspace: "workspace/" + sessionID}
@@ -205,5 +208,30 @@ func TestMusePolicyUsesTargetKeyRules(t *testing.T) {
 				t.Fatalf("Muse args = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStagedProjectToolsRoots(t *testing.T) {
+	const key = core.SessionProjectToolsRoots
+	forged := map[string]string{key: "forged"}
+	posix := stagedEnvironmentLaunch(t, core.SshHostOsPosix, forged, forged)
+	for _, layer := range []map[string]string{posix.Environment, posix.TargetEnvironment} {
+		if _, found := layer[key]; found {
+			t.Fatal("bare POSIX launch enabled project tools")
+		}
+	}
+
+	launch := stagedEnvironmentLaunch(t, core.SshHostOsWindows,
+		map[string]string{strings.ToLower(key): "target"},
+		map[string]string{strings.ToLower(key): "profile"})
+	if _, _, found := core.LookupEnvironmentKeyForTarget(launch.TargetEnvironment, key, core.SshHostOsWindows); found {
+		t.Fatal("target supplied project tools roots")
+	}
+	if _, found := launch.Environment[strings.ToLower(key)]; found {
+		t.Fatal("profile supplied project tools roots")
+	}
+	const want = `["C:\\repo"]`
+	if got := launch.Environment[key]; got != want {
+		t.Fatalf("project tools roots = %s, want %s", got, want)
 	}
 }

@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -154,4 +155,35 @@ func TestCancellingAStalledDirectoryLookupEndsThePreparation(t *testing.T) {
 	}
 	writer.release()
 	stalled.finish(t, gate)
+}
+
+// A proposed launch can name a different policy while the current harness
+// still reads its configuration from the same home.
+func TestPrepareManagedHarnessPreservesLiveMbxLink(t *testing.T) {
+	home, live, proposed := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{live, proposed} {
+		if err := core.AtomicWrite(filepath.Join(dir, "config.toml"), []byte("[target]\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := launchConfig(home)
+	cfg.Cwd = home
+	cfg.Harness = core.HarnessKindKimi
+	cfg.HarnessRuntime = core.HarnessRuntimePolicyImage
+	cfg.BridgeCommand, cfg.BridgeArgs = core.FallbackLaunch(cfg.Harness, cfg.ExecutionPolicy)
+	core.InstallFakeCommand(home, "kimi", "#!/bin/sh\nexit 0\n")
+	cfg.Environment = map[string]string{"PATH": home, "XDG_CONFIG_HOME": home, "MJ_MBX_CONFIG_DIR": live}
+	if err := linkBuildCacheConfiguration(t.Context(), cfg.Environment); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Environment["MJ_MBX_CONFIG_DIR"] = proposed
+	if !cfg.RequiresHarnessPreparation() {
+		t.Fatal("fixture must prepare a harness")
+	}
+	if err := PrepareManagedHarness(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(filepath.Join(home, "mbx", "config.toml")); err != nil || got != filepath.Join(live, "config.toml") {
+		t.Fatalf("live mbx link after preflight = %q, %v, want original policy under %q", got, err, live)
+	}
 }

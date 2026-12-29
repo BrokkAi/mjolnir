@@ -372,6 +372,9 @@ type CommandSpec struct {
 	// windows says which operating system's command line this is (see
 	// WindowsCommand). Executor-local, never persisted in command plans.
 	windows WindowsCommand
+	// windowsStoragePaths are the inputs to the second SSH command, resolved
+	// against the login reported by the first. They never enter argv.
+	windowsStoragePaths []string
 	// windowsHost is what a Windows controller runs in place of this command's
 	// script when it drives its own computer (see OnThisHost); an SSH host
 	// runs the command line. Executor-local, never persisted in command plans.
@@ -1012,8 +1015,7 @@ func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
 }
 
 func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
-	return c.SSH.Destination == other.SSH.Destination &&
-		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs)
+	return SameStorageTarget(c.SSH, other.SSH)
 }
 
 // HostCapacityIdentity is the stable host probe inputs excluding live
@@ -5661,6 +5663,11 @@ func (e ContainerEndpoint) ExecCommand(class SshTrafficClass, args []string) Com
 
 // WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.
 func WindowsWorkerDataRoot() string { return `.local\share\hel` }
+
+// WindowsWorkerStoreRoot is the home-relative worker store on Windows SSH.
+func WindowsWorkerStoreRoot() string {
+	return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), "worker-binaries")
+}
 
 // WorkerRoot is the worker root of a session on its target.
 func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error) {

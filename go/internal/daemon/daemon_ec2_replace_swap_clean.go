@@ -62,7 +62,7 @@ func ec2SwapPause(r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2SwapC
 	if row.CompletedNewOperation != nil {
 		op = *row.CompletedNewOperation
 	}
-	msg := l10n.F("Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s", op, row.Account, row.Region, op, row.Region)
+	msg := l10n.F("Replacement operation %s in account %s, region %s requires manual cleanup: %s", op, row.Account, row.Region, ec2DestroyCommand(op, row.Region))
 	updated, changed, err := ec2SwapCleanCAS(row, core.Ec2ReplacementPhasePaused, &msg, d)
 	if changed {
 		ec2WakeCandidates(r, row)
@@ -201,7 +201,7 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, row core.Ec2HostRep
 		return row, nil
 	}
 	if decision == core.Ec2CleanupCompleteWithWarning {
-		warning := l10n.F("Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s", row.OldOperation, err, row.OldOperation, row.Region)
+		warning := l10n.F("Cleanup of old EC2 operation %s failed: %v; retry with %s", row.OldOperation, err, ec2DestroyCommand(row.OldOperation, row.Region))
 		slog.Warn("EC2 replacement old host cleanup failed", "target_id", row.TargetName, "error", err)
 		if e := lock.Release(); e != nil {
 			return row, e

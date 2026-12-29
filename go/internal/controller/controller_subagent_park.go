@@ -793,6 +793,7 @@ type PreparedWorker struct {
 	Err       error
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
+	cache     *workerlaunch.PreparedBuildCacheShim
 	Seed      *workerstaging.WindowsStoreRunner
 	// ImageWorker: a container replacement will link its image's worker, which
 	// it can do only once it runs.
@@ -804,12 +805,15 @@ func (c *Controller) PrepareRestartWorker(ctx context.Context, sessionID string,
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	launch, candidate, err := c.prepareWorkerReplacement(sessionID, &backend, executor)
-	return &PreparedWorker{Backend: backend, Launch: launch, Candidate: candidate, Err: err}
+	return c.prepareWorkerReplacement(sessionID, &backend, executor)
 }
 
 func (p *PreparedWorker) Close() {
-	if p != nil && p.Candidate != nil {
+	if p == nil {
+		return
+	}
+	p.cache.Close()
+	if p.Candidate != nil {
 		p.Candidate.Close()
 	}
 }

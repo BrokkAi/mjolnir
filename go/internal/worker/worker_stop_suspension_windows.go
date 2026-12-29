@@ -74,6 +74,9 @@ func suspendWorkerWake(root string, identity core.WorkerIdentity) (func(), error
 	return func() {}, nil
 }
 
+// Only Linux reports uninterruptible sleep in suspend progress.
+func processInKernelWait(uint32) bool { return false }
+
 func sealSuspendSpawns() { core.SealWindowsWorkerSpawns() }
 
 // Windows suspend keeps the checkout and resumes in it, so outside holders do

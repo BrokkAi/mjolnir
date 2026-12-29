@@ -303,6 +303,34 @@ func Discover(ctx context.Context, profileID string, model *string, refresh bool
 	})
 }
 
+// AdmissionCapabilities returns unrestricted choices. The caller applies
+// the launch profile's offer after resolving the harness default.
+func (c *ProfileCatalog) AdmissionCapabilities(ctx context.Context, config *core.Config, id string, model *string, refresh bool) (core.ProfileConfig, error) {
+	if !refresh {
+		return c.fetchSettled(ctx, config, id, model)
+	}
+	profile, err := config.NamedProfile(id)
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	identity := profile.CapabilitiesKey(id)
+	authorized := func() bool {
+		in, unlock := c.lock()
+		defer unlock()
+		return in.readSource(config, id, identity, false) != nil
+	}
+	return serialized(ctx, id, func(cancelled *atomic.Bool) (core.ProfileConfig, error) {
+		if !authorized() {
+			return core.ProfileConfig{}, retiredProfile(id)
+		}
+		discovery, err := discoverWithProvenance(config, id, model, true, cancelled, nil)
+		if !authorized() {
+			return core.ProfileConfig{}, retiredProfile(id)
+		}
+		return finishDirectDiscovery(id, discovery, err)
+	})
+}
+
 func serialized(ctx context.Context, profileID string, job func(cancelled *atomic.Bool) (core.ProfileConfig, error)) (core.ProfileConfig, error) {
 	return serializedUntil(ctx, profileID, context.Background(), job)
 }
