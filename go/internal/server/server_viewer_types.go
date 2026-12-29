@@ -260,7 +260,8 @@ type ViewerSnapshot struct {
 	Capacity []ViewerTargetCapacity `json:"capacity,omitempty" serde:"default"`
 	// LaunchFailures are recent failed launches, independent of provisional
 	// session rollback.
-	LaunchFailures []ViewerLaunchFailure `json:"launch_failures,omitempty" serde:"default"`
+	LaunchFailures    []ViewerLaunchFailure `json:"launch_failures,omitempty" serde:"default"`
+	HasStagingWarning bool                  `json:"-"`
 	// Notices are safe background notices, retained even after a session is
 	// destroyed.
 	Notices []wiretypes.RuntimeNotice `json:"notices,omitempty" serde:"default"`

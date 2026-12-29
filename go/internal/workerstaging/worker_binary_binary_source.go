@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -88,8 +89,7 @@ type WorkerBinarySourceResult struct {
 	Error        string
 }
 
-// WorkerBinarySourcesCell is Rust's `OnceLock<WorkerBinarySourceSnapshot>`:
-// set at most once, read many times.
+// WorkerBinarySourcesCell publishes immutable snapshots of the daemon's pins.
 type WorkerBinarySourcesCell struct {
 	snapshot atomic.Pointer[WorkerBinarySourceSnapshot]
 }
@@ -100,6 +100,27 @@ func (c *WorkerBinarySourcesCell) Get() *WorkerBinarySourceSnapshot { return c.s
 // Set stores snapshot unless one is already set; false when it was.
 func (c *WorkerBinarySourcesCell) Set(snapshot *WorkerBinarySourceSnapshot) bool {
 	return c.snapshot.CompareAndSwap(nil, snapshot)
+}
+
+// fill stores candidate for key unless the key already holds a build, which
+// then wins. Each key is written at most once: a populated entry never
+// changes, so an operation prepared against it keeps using the same build.
+func (c *WorkerBinarySourcesCell) fill(key WorkerBinarySourceKey, candidate WorkerBinaryAvailability) (WorkerBinaryAvailability, bool) {
+	for {
+		snapshot := c.Get()
+		if existing := snapshot.Entries[key].Availability; existing != nil {
+			return existing, false
+		}
+		next := *snapshot
+		next.Entries = maps.Clone(snapshot.Entries)
+		if next.Entries == nil {
+			next.Entries = make(map[WorkerBinarySourceKey]WorkerBinarySourceResult)
+		}
+		next.Entries[key] = WorkerBinarySourceResult{Availability: candidate}
+		if c.snapshot.CompareAndSwap(snapshot, &next) {
+			return candidate, true
+		}
+	}
 }
 
 // PinnedWorkerBinarySources is Rust's PINNED_WORKER_BINARY_SOURCES.
@@ -350,14 +371,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 	}
 	for index := range remotePins {
 		group.Go(func() {
-			digest := remotePins[index].digest
-			path := remoteWorkerKey(cacheRoot, digest)
-			if ValidateWorkerSHA256(digest) == nil && isFile(path) {
-				remotePins[index].err = verifyCachedWorker(path, digest)
-				if remotePins[index].err == nil {
-					rememberVerifiedRemoteWorker(cacheRoot, digest)
-				}
-			}
+			remotePins[index].err = verifyWarmRemoteWorker(cacheRoot, remotePins[index].digest)
 		})
 	}
 
@@ -1261,7 +1275,12 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	var probe workerFileProbe
 	snapshot := PinnedWorkerBinarySources.Get()
 	var pinnedError error
+	key := WorkerBinarySourceKey{Arch: arch, Requirement: requirement}
+	// Only a key that holds no build may be filled; a populated pin whose
+	// file is unusable gets a replacement for this call only.
+	empty := false
 	if snapshot != nil {
+		empty = snapshot.Entries[key].Availability == nil
 		pinned, err := snapshot.Resolve(arch, requirement)
 		if PinnedSourceIsUsable(pinned, err, probe.isFile) {
 			return pinned, nil
@@ -1278,6 +1297,17 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
+	// published is a usable build another caller has filled into the
+	// empty key since this call read the snapshot. It is a populated pin
+	// like any other, so it wins over this call's own lookup.
+	published := func() (WorkerBinaryAvailability, bool) {
+		if !empty || ctx.Err() != nil {
+			return nil, false
+		}
+		var check workerFileProbe
+		pinned, err := PinnedWorkerBinarySources.Get().Resolve(arch, requirement)
+		return pinned, PinnedSourceIsUsable(pinned, err, check.isFile)
+	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	pin := snapshot != nil && pinReplacement
 	if pin {
@@ -1286,9 +1316,15 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 			return nil, err
 		}
 		defer shared.drop()
+		if winner, ok := published(); ok {
+			return winner, nil
+		}
 	}
 	resolved, err := probe.resolve(arch, requirement, current, core.VerifyWorkerBuild, cacheRoot)
 	if err != nil {
+		if winner, ok := published(); ok {
+			return winner, nil
+		}
 		// Report what the daemon found at startup as well: it may name a
 		// different, more useful absence than this attempt does.
 		if pinnedError != nil {
@@ -1296,8 +1332,7 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 		}
 		return nil, err
 	}
-	local, ok := resolved.(WorkerBinaryAvailabilityLocal)
-	if !pin || !ok {
+	if !pin {
 		return resolved, nil
 	}
 	// Cancellation stops waiting for the cache, but a copy that has started
@@ -1305,16 +1340,45 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	path, err := CopyWorkerSourceToCache(local.Path, cacheRoot)
-	if err != nil {
-		return nil, fmt.Errorf("pin the re-resolved worker source: %w", err)
+	local, isLocal := resolved.(WorkerBinaryAvailabilityLocal)
+	if isLocal {
+		path, err := CopyWorkerSourceToCache(local.Path, cacheRoot)
+		if err != nil {
+			if winner, ok := published(); ok {
+				return winner, nil
+			}
+			return nil, fmt.Errorf("pin the re-resolved worker source: %w", err)
+		}
+		local.Path = path
+		resolved = local
 	}
-	if local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
-		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
+	if empty {
+		if remote, ok := resolved.(WorkerBinaryAvailabilityRemote); ok {
+			// Startup's rule: a URL whose cached bytes fail is not pinned.
+			if err := verifyWarmRemoteWorker(cacheRoot, strings.ToLower(remote.SHA256)); err != nil {
+				if winner, ok := published(); ok {
+					return winner, nil
+				}
+				return nil, err
+			}
+		}
+		if _, filled := PinnedWorkerBinarySources.fill(key, resolved); !filled {
+			// An unusable winner gets this call's replacement.
+			if winner, ok := published(); ok {
+				return winner, nil
+			}
+			return resolved, nil
+		}
+		slog.Info("pinned a worker source the daemon could not use at startup",
+			"arch", arch, "requirement", string(requirement))
+	} else {
+		slog.Debug("re-resolved a worker source the daemon could not pin at startup",
+			"arch", arch, "requirement", string(requirement), "source", local.Source)
 	}
-	slog.Debug("re-resolved a worker source the daemon could not pin at startup",
-		"arch", arch, "requirement", string(requirement), "source", local.Source)
-	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
+	if isLocal && local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
+		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, local.Path)
+	}
+	return resolved, nil
 }
 
 // WorkerBinaryPrerequisiteForCurrent is the lookup itself, with the

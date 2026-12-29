@@ -312,7 +312,7 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 // recovery replaces the launch configuration without restaging the profile.
 // A home that is not the session's private staged profile may be the
 // person's own and is left alone.
-func configureDshHomePatch(root string, sessionID string, home string, suppressNative bool) error {
+func configureDshHomePatch(root string, sessionID string, home string, suppressNative bool, role *core.SubagentMcpRole) error {
 	if !privateStagedHome(root, sessionID, home) {
 		return nil
 	}
@@ -328,6 +328,9 @@ func configureDshHomePatch(root string, sessionID string, home string, suppressN
 	patch, err := core.DshSessionHomePatch(sdkPatch, suppressNative)
 	if err != nil {
 		slog.Warn("some instruction settings of the DSH profile patch do not apply to this session", "session_id", sessionID, "error", err)
+	}
+	if role.OffersDecisions() {
+		patch += "- id: tool-ask-user\n  disabled: true\n"
 	}
 	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
 		return fmt.Errorf("write DSH home patch %s: %w", path, err)

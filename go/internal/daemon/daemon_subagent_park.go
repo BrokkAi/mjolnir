@@ -271,6 +271,11 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			return daemonLifecycleResultPark{value: outcome}, nil
 		}
 		if failure == nil {
+			review, release := state.HoldChildSettlement(ctx, sessionID)
+			defer release()
+			if review.holds() {
+				return daemonLifecycleResultPark{value: core.ParkOutcomeBusy}, nil
+			}
 			// The park refuses while the harness tracks background
 			// commands. The gate is open (the parent was told and its
 			// grace turn is over, or nothing is alive) and no message of

@@ -151,11 +151,19 @@ func (s *SubagentMcpSocket) toolNames() []string {
 	return slices.Clone(s.Role.ToolNames(s.Oracle, s.OrchestratorsEnabled))
 }
 
-// givesReviewTools reports whether harness gets the `mj-review` server through
-// this socket: from its profile, or over ACP when the profile did not register
-// it. Claude is never given Mjolnir's servers over ACP.
+// givesAgentTools reports whether the harness gets mj-agents. Claude only
+// gets it through a private profile. Other harnesses can also use ACP.
+func (s *SubagentMcpSocket) givesAgentTools(harness core.HarnessKind) bool {
+	return s != nil && (s.ProfileRegistration || harness != core.HarnessKindClaude)
+}
+
+func (s *LaunchSpec) offersDecisions() bool {
+	socket := s.SubagentMCPSocket
+	return socket.givesAgentTools(s.Harness) && socket.Role.OffersDecisions()
+}
+
 func (s *SubagentMcpSocket) givesReviewTools(harness core.HarnessKind) bool {
-	return s != nil && s.ReviewTools && (s.ProfileRegistration || harness != core.HarnessKindClaude)
+	return s.givesAgentTools(harness) && s.ReviewTools
 }
 
 // launchSubagentPolicy is the sub-agent policy a launch configuration gives
@@ -454,8 +462,15 @@ func sessionRequestMeta(spec *LaunchSpec, includeHistoryTools bool, reopening bo
 	// Hide native discovery, messaging/resumption and workflow
 	// orchestration too. TaskStop stays because it also manages background
 	// shell commands.
+	var disallowed []any
 	if spec.SubagentPolicy.SuppressesNative() {
-		options.Set("disallowedTools", []any{"Agent", "Task", "ListAgents", "SendMessage", "Workflow"})
+		disallowed = []any{"Agent", "Task", "ListAgents", "SendMessage", "Workflow"}
+	}
+	if spec.offersDecisions() {
+		disallowed = append(disallowed, "AskUserQuestion")
+	}
+	if len(disallowed) > 0 {
+		options.Set("disallowedTools", disallowed)
 	}
 	if spec.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
 		// A harness whose approval destination is this request supplies the

@@ -174,6 +174,9 @@ type ExportRuntime interface {
 	// handback or ended turn is not final while it is.
 	// (Rust provides a default body.)
 	ChildReview(ctx context.Context, childSessionID string) childReview
+	// ChildReview, and when closed, a hold that keeps a review from opening
+	// until release; call release after the settling action has committed.
+	HoldChildSettlement(ctx context.Context, childSessionID string) (childReview, func())
 	// (Rust provides a default body.)
 	QueueStartup(ctx context.Context, sessionID string, groupID string, followup store.StartFollowup) error
 	// Hold one peer message until `session_id` finishes starting. The default
@@ -298,15 +301,15 @@ func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string
 
 func (r *RuntimeState) StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error) {
 	return apiBlocking(ctx, "check a stopped session's checkout", func() (bool, error) {
-		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
-			return current.StoppedCheckoutKept(session)
+		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, ctx context.Context, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
+			return current.StoppedCheckoutKept(ctx, session)
 		})
 	})
 }
 
 // withStoredCopiesHeld reads the current session and excludes publication
 // while work selects a recovery copy. Its caller runs on a blocking task.
-func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
+func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, context.Context, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
 	var zero T
 	slot := r.sessionGate().ProjectMemorySyncSlot(sessionID)
 	guard, err := slot.Checkpoint(ctx)
@@ -314,6 +317,9 @@ func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID
 		return zero, err
 	}
 	defer guard.Release()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
@@ -322,7 +328,7 @@ func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID
 	if !found {
 		return zero, errors.New("session disappeared during export")
 	}
-	return work(&current, &session, guard)
+	return work(&current, ctx, &session, guard)
 }
 
 // Rust: `ExportRuntime::subscribe_github`.
@@ -2587,6 +2593,8 @@ func (a *ApiBackend) reconcileChildReport(ctx context.Context, parentID string, 
 		return a.unreconciledChildReport(ctx, parentID, childID)
 	}
 	switch disposition := disposition.(type) {
+	case childDispositionAwaitingReview:
+		return childReportAwaiting{}, nil
 	case childDispositionNotNews:
 		return childReportNotNews{value: disposition.value}, nil
 	case childDispositionNotFinished:
@@ -2919,7 +2927,7 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			// A child whose review is open is still pending: it may end
 			// turns while it waits, and handback refuses until the verdict.
 			reconciledChildren.memory[id] = struct{}{}
-			disposition = childDispositionNotNews{value: "the child awaits its review's verdict"}
+			disposition = childDispositionAwaitingReview{}
 		default:
 			if child.relation.Orchestrator {
 				_, handedBack := child.progress.Report.(core.ReportStateDelivered)
@@ -3101,11 +3109,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		}
 	}
 	notifications := make([]store.SubagentFinishReport, 0, len(ready))
-	enqueued := make([]string, 0, len(ready))
 	for index := range ready {
 		child := &ready[index]
 		id := child.relation.ChildSessionID
-		enqueued = append(enqueued, id)
 		var output *string
 		if child.state == "completed" {
 			if delivered, ok := child.progress.Report.(core.ReportStateDelivered); ok {
@@ -3195,12 +3201,28 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 	}
 	pendingFailures := failures
 	if _, err := apiBlocking(ctx, "enqueue finished child reports", func() (struct{}, error) {
-		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, notifications, pendingFailures, localFinishes)
+		// Join may return on cancellation while this job still owns the write.
+		admitted := notifications[:0]
+		for _, finish := range notifications {
+			id := finish.Report.ChildSessionID
+			review, release := a.exports.HoldChildSettlement(ctx, id)
+			defer release()
+			if review.holds() {
+				delete(localFinishes.Confirmed, id)
+				delete(localFinishes.PeerDeliveryPossible, id)
+				reconciledChildren.memory[id] = struct{}{}
+				reconciledChildren.children[id] = childDispositionAwaitingReview{}
+				continue
+			}
+			admitted = append(admitted, finish)
+			reconciledChildren.children[id] = childDispositionReported{}
+		}
+		if len(admitted) == 0 && len(pendingFailures) == 0 {
+			return struct{}{}, nil
+		}
+		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, admitted, pendingFailures, localFinishes)
 	}); err != nil {
 		return reconciled{}, err
-	}
-	for _, id := range enqueued {
-		reconciledChildren.children[id] = childDispositionReported{}
 	}
 	return reconciledChildren, nil
 }
@@ -3882,6 +3904,9 @@ type childDisposition interface{ isChildDisposition() }
 // The child's finish is reported, now or earlier.
 type childDispositionReported struct{}
 
+// Review can end without a new child observation, so retry this finish.
+type childDispositionAwaitingReview struct{}
+
 // There is no report to make, and why.
 type childDispositionNotNews struct {
 	value string
@@ -3893,9 +3918,10 @@ type childDispositionNotNews struct {
 // ending it asks about, tells which.
 type childDispositionNotFinished struct{}
 
-func (childDispositionReported) isChildDisposition()    {}
-func (childDispositionNotNews) isChildDisposition()     {}
-func (childDispositionNotFinished) isChildDisposition() {}
+func (childDispositionAwaitingReview) isChildDisposition() {}
+func (childDispositionReported) isChildDisposition()       {}
+func (childDispositionNotNews) isChildDisposition()        {}
+func (childDispositionNotFinished) isChildDisposition()    {}
 
 // Whether the parent has been told of one child's finish.
 //

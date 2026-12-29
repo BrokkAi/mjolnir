@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/flate"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -354,7 +355,7 @@ func WriteArchiveAtomic(path string, input *ArchiveInput) (VerifiedArchiveMetada
 }
 
 func writeArchiveAtomicWithPayloads[T repositoryPayloadBody](path string, input *ArchiveInputOf[T]) (VerifiedArchiveMetadata, error) {
-	if _, err := writeArchiveInstalledView(path, input.view(), payloadPartBytes); err != nil {
+	if _, err := writeArchiveInstalledView(context.Background(), path, input.view(), payloadPartBytes); err != nil {
 		return VerifiedArchiveMetadata{}, err
 	}
 	verified, err := VerifyArchiveStreaming(path)
@@ -379,7 +380,7 @@ func WriteArchiveHashed(path string, input *ArchiveInput) (string, error) {
 // WriteArchiveHashedWithManifest is WriteArchiveHashed that also returns the
 // manifest written into the archive.
 func WriteArchiveHashedWithManifest(path string, input *ArchiveInput) (string, core.ArchiveManifest, error) {
-	return writeArchiveHashedViewWithManifest(path, input.view())
+	return writeArchiveHashedViewWithManifest(context.Background(), path, input.view())
 }
 
 func WriteArchiveHashedBorrowed(
@@ -405,11 +406,12 @@ func WriteArchiveHashedBorrowedWithManifest(
 	nativeArtifacts []core.NativeArtifact,
 	repositories []RepositorySnapshot,
 ) (string, core.ArchiveManifest, error) {
-	return writeArchiveHashedRepositoryPayloads(path, session, target, bundle, canonicalSession,
+	return writeArchiveHashedRepositoryPayloads(context.Background(), path, session, target, bundle, canonicalSession,
 		nativeArtifacts, repositories)
 }
 
 func writeArchiveHashedRepositoryPayloads[T repositoryPayloadBody](
+	ctx context.Context,
 	path string,
 	session *core.SessionManifest,
 	target *core.TargetManifest,
@@ -418,7 +420,7 @@ func writeArchiveHashedRepositoryPayloads[T repositoryPayloadBody](
 	nativeArtifacts []core.NativeArtifact,
 	repositories []RepositorySnapshotOf[T],
 ) (string, core.ArchiveManifest, error) {
-	return writeArchiveHashedViewWithManifest(path, archiveInputView[T]{
+	return writeArchiveHashedViewWithManifest(ctx, path, archiveInputView[T]{
 		session:          session,
 		target:           target,
 		bundle:           bundle,
@@ -429,12 +431,24 @@ func writeArchiveHashedRepositoryPayloads[T repositoryPayloadBody](
 }
 
 func writeArchiveHashedView(path string, input archiveInputView[[]byte]) (string, error) {
-	digest, _, err := writeArchiveHashedViewWithManifest(path, input)
+	digest, _, err := writeArchiveHashedViewWithManifest(context.Background(), path, input)
 	return digest, err
 }
 
-func writeArchiveHashedViewWithManifest[T repositoryPayloadBody](path string, input archiveInputView[T]) (string, core.ArchiveManifest, error) {
-	manifest, err := writeArchiveInstalledView(path, input, payloadPartBytes)
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+func writeArchiveHashedViewWithManifest[T repositoryPayloadBody](ctx context.Context, path string, input archiveInputView[T]) (string, core.ArchiveManifest, error) {
+	manifest, err := writeArchiveInstalledView(ctx, path, input, payloadPartBytes)
 	if err != nil {
 		return "", core.ArchiveManifest{}, err
 	}
@@ -443,19 +457,19 @@ func writeArchiveHashedViewWithManifest[T repositoryPayloadBody](path string, in
 		return "", core.ArchiveManifest{}, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer file.Close() //nolint:errcheck // read-only handle
-	digest, err := digestReader(file)
+	digest, err := digestReader(contextReader{ctx, file})
 	if err != nil {
 		return "", core.ArchiveManifest{}, fmt.Errorf("hash newly written archive %s: %w", path, err)
 	}
 	return digest, manifest, nil
 }
 
-func writeArchiveInstalledView[T repositoryPayloadBody](path string, input archiveInputView[T], partBytes int) (core.ArchiveManifest, error) {
-	manifest, payloads, err := prepareArchiveViewWithPartSize(input, partBytes)
+func writeArchiveInstalledView[T repositoryPayloadBody](ctx context.Context, path string, input archiveInputView[T], partBytes int) (core.ArchiveManifest, error) {
+	manifest, payloads, err := prepareArchiveViewWithPartSize(ctx, input, partBytes)
 	if err != nil {
 		return core.ArchiveManifest{}, err
 	}
-	if err := installArchive(path, &manifest, payloads); err != nil {
+	if err := installArchive(ctx, path, &manifest, payloads); err != nil {
 		return core.ArchiveManifest{}, err
 	}
 	return manifest, nil
@@ -463,7 +477,7 @@ func writeArchiveInstalledView[T repositoryPayloadBody](path string, input archi
 
 // installArchive writes the ZIP beside path and atomically renames it into
 // place: the body of Rust's write_archive_installed_view after preparation.
-func installArchive(path string, manifest *core.ArchiveManifest, payloads []pendingPayload) error {
+func installArchive(ctx context.Context, path string, manifest *core.ArchiveManifest, payloads []pendingPayload) error {
 	parent := filepath.Dir(path)
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return fmt.Errorf("create archive directory %s: %w", parent, err)
@@ -485,7 +499,10 @@ func installArchive(path string, manifest *core.ArchiveManifest, payloads []pend
 	if err := restrictArchivePermissions(temporary.Name()); err != nil {
 		return err
 	}
-	if err := writeZip(temporary, parent, manifest, payloads); err != nil {
+	if err := writeZip(ctx, temporary, parent, manifest, payloads); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := temporary.Sync(); err != nil {
@@ -965,7 +982,10 @@ func readCheckpointEntry(archive *archiveZip, path string, expectedSize uint64, 
 	return body, nil
 }
 
-func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputView[T], partBytes int) (core.ArchiveManifest, []pendingPayload, error) {
+func prepareArchiveViewWithPartSize[T repositoryPayloadBody](ctx context.Context, input archiveInputView[T], partBytes int) (core.ArchiveManifest, []pendingPayload, error) {
+	if err := ctx.Err(); err != nil {
+		return core.ArchiveManifest{}, nil, err
+	}
 	if partBytes <= 0 {
 		return core.ArchiveManifest{}, nil, errors.New("archive payload part size is zero")
 	}
@@ -993,6 +1013,9 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 
 	for index := range input.nativeArtifacts {
+		if err := ctx.Err(); err != nil {
+			return core.ArchiveManifest{}, nil, err
+		}
 		artifact := &input.nativeArtifacts[index]
 		if err := validateArchiveRelativePath(artifact.RelativePath); err != nil {
 			return core.ArchiveManifest{}, nil, err
@@ -1030,6 +1053,9 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	repositoryIDs := map[string]struct{}{}
 	repositories := make([]core.RepositoryManifest, 0, len(input.repositories))
 	for index := range input.repositories {
+		if err := ctx.Err(); err != nil {
+			return core.ArchiveManifest{}, nil, err
+		}
 		repository := &input.repositories[index]
 		manifest, err := prepareRepository(&payloads, repository, repositoryIDs)
 		if err != nil {
@@ -1039,7 +1065,7 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 
 	outcomes := archiveParallel(len(payloads), func(index int) error {
-		return digestPendingPayload(&payloads[index], partBytes)
+		return digestPendingPayload(ctx, &payloads[index], partBytes)
 	})
 	if err := firstError(outcomes); err != nil {
 		return core.ArchiveManifest{}, nil, err
@@ -1319,9 +1345,12 @@ func prepareRepository[T repositoryPayloadBody](payloads *[]pendingPayload, repo
 
 // digestPendingPayload fills in a payload's whole digest and, for a
 // compressible payload over partBytes, its parts.
-func digestPendingPayload(payload *pendingPayload, partBytes int) error {
+func digestPendingPayload(ctx context.Context, payload *pendingPayload, partBytes int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if payload.source != nil {
-		return hashFilePayload(payload, partBytes)
+		return hashFilePayload(ctx, payload, partBytes)
 	}
 	payload.descriptor.Sha256 = digestBytes(payload.data)
 	payload.descriptor.Parts = planPayloadParts(payload.descriptor.Path, payload.data,
@@ -1452,7 +1481,7 @@ func repositoryPayloadsEmpty[T repositoryPayloadBody](repository *RepositorySnap
 
 // hashFilePayload reads a file-backed payload once, exactly its recorded
 // size, digesting the whole and each part, and refuses a file that grew.
-func hashFilePayload(payload *pendingPayload, partBytes int) error {
+func hashFilePayload(ctx context.Context, payload *pendingPayload, partBytes int) error {
 	split := payloadCompression(&payload.descriptor.Role) != zip.Store &&
 		payload.descriptor.Size > uint64(partBytes)
 	whole := sha256.New()
@@ -1463,6 +1492,7 @@ func hashFilePayload(payload *pendingPayload, partBytes int) error {
 		return err
 	}
 	defer source.Close()
+	checked := contextReader{ctx, source}
 	buffer := make([]byte, 64*1024)
 	for remaining > 0 {
 		size := remaining
@@ -1473,7 +1503,7 @@ func hashFilePayload(payload *pendingPayload, partBytes int) error {
 		unread := size
 		for unread > 0 {
 			count := int(min(unread, uint64(len(buffer))))
-			if _, err := io.ReadFull(source, buffer[:count]); err != nil {
+			if _, err := io.ReadFull(checked, buffer[:count]); err != nil {
 				return fmt.Errorf("hash payload '%s': %w", payload.descriptor.Path, err)
 			}
 			whole.Write(buffer[:count])
@@ -1492,7 +1522,7 @@ func hashFilePayload(payload *pendingPayload, partBytes int) error {
 		remaining -= size
 	}
 	var extra [1]byte
-	if count, err := io.ReadFull(source, extra[:]); count != 0 {
+	if count, err := io.ReadFull(checked, extra[:]); count != 0 {
 		return fmt.Errorf("payload source '%s' grew during export", payload.descriptor.Path)
 	} else if err != nil && !errors.Is(err, io.EOF) {
 		return err
@@ -1648,7 +1678,10 @@ func manifestTooLargeMessage(manifestBytes uint64, payloads []core.PayloadDescri
 	return message
 }
 
-func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifest, payloads []pendingPayload) error {
+func writeZip(ctx context.Context, output io.Writer, spoolParent string, manifest *core.ArchiveManifest, payloads []pendingPayload) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	manifestBytes, err := archiveSerdeJSONPretty(manifest)
 	if err != nil {
 		return fmt.Errorf("serialize archive manifest: %w", err)
@@ -1658,7 +1691,7 @@ func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifes
 	}
 	writer := newArchiveZipWriter(output)
 	if err := writeStreamEntry(writer, manifestPath, 0o600, zip.Deflate, uint64(len(manifestBytes)),
-		bytes.NewReader(manifestBytes), digestBytes(manifestBytes)); err != nil {
+		contextReader{ctx, bytes.NewReader(manifestBytes)}, digestBytes(manifestBytes)); err != nil {
 		return err
 	}
 	// os.MkdirTemp creates the spool readable by its owner only (0700).
@@ -1704,6 +1737,9 @@ func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifes
 	// disk to a worker-sized window instead of the entire archive.
 	window := runtime.GOMAXPROCS(0)
 	for start := 0; start < len(entries); start += window {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		current := entries[start:min(start+window, len(entries))]
 		compressed := make([]*os.File, len(current))
 		outcomes := archiveParallel(len(current), func(index int) error {
@@ -1713,7 +1749,7 @@ func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifes
 			if payloadCompression(&entry.payload.descriptor.Role) == zip.Store {
 				return nil
 			}
-			file, err := compressStreamEntry(entry, spool)
+			file, err := compressStreamEntry(ctx, entry, spool)
 			if err != nil {
 				return fmt.Errorf("compress ZIP entry '%s': %w", entry.name, err)
 			}
@@ -1724,7 +1760,7 @@ func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifes
 			discardCompressed(compressed)
 			return err
 		}
-		if err := appendStreamEntries(writer, current, compressed); err != nil {
+		if err := appendStreamEntries(ctx, writer, current, compressed); err != nil {
 			return err
 		}
 	}
@@ -1752,16 +1788,19 @@ func discardCompressed(compressed []*os.File) {
 // part has completed. compressed[i] is the private single-entry ZIP holding
 // entries[i] already compressed, or nil for a stored entry. Every private
 // ZIP is closed and removed before this returns.
-func appendStreamEntries(writer *zip.Writer, entries []streamEntry, compressed []*os.File) error {
+func appendStreamEntries(ctx context.Context, writer *zip.Writer, entries []streamEntry, compressed []*os.File) error {
 	defer discardCompressed(compressed)
 	for index := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entry := &entries[index]
 		if temporary := compressed[index]; temporary != nil {
 			if err := copyCompressedEntry(writer, entry, temporary); err != nil {
 				return err
 			}
 			discardCompressed(compressed[index : index+1])
-		} else if err := writePayloadEntry(writer, entry); err != nil {
+		} else if err := writePayloadEntry(ctx, writer, entry); err != nil {
 			return fmt.Errorf("write ZIP entry '%s': %w", entry.name, err)
 		}
 		if entry.offset+entry.size == entry.payload.descriptor.Size {
@@ -1823,7 +1862,10 @@ type streamEntry struct {
 // compressStreamEntry writes entry into a private single-entry ZIP in
 // directory, so assembly can reuse the codec output and CRC through a raw
 // copy without retaining compressed payloads in memory.
-func compressStreamEntry(entry *streamEntry, directory string) (*os.File, error) {
+func compressStreamEntry(ctx context.Context, entry *streamEntry, directory string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	temporary, err := os.CreateTemp(directory, ".tmp")
 	if err != nil {
 		return nil, err
@@ -1833,7 +1875,7 @@ func compressStreamEntry(entry *streamEntry, directory string) (*os.File, error)
 		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}
 	writer := newArchiveZipWriter(temporary)
-	if err := writePayloadEntry(writer, entry); err != nil {
+	if err := writePayloadEntry(ctx, writer, entry); err != nil {
 		discard()
 		return nil, err
 	}
@@ -1859,7 +1901,7 @@ func (p *pendingPayload) readerAt(offset uint64) (io.ReadCloser, error) {
 	return file, nil
 }
 
-func writePayloadEntry(writer *zip.Writer, entry *streamEntry) error {
+func writePayloadEntry(ctx context.Context, writer *zip.Writer, entry *streamEntry) error {
 	source, err := entry.payload.readerAt(entry.offset)
 	if err != nil {
 		return err
@@ -1867,7 +1909,7 @@ func writePayloadEntry(writer *zip.Writer, entry *streamEntry) error {
 	defer source.Close()
 	descriptor := &entry.payload.descriptor
 	return writeStreamEntry(writer, entry.name, descriptor.Mode, payloadCompression(&descriptor.Role),
-		entry.size, io.LimitReader(source, int64(entry.size)), entry.digest)
+		entry.size, io.LimitReader(contextReader{ctx, source}, int64(entry.size)), entry.digest)
 }
 
 func writeStreamEntry(writer *zip.Writer, name string, mode uint32, method uint16, size uint64, reader io.Reader, expectedDigest string) error {

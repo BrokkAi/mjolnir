@@ -32,6 +32,9 @@ import (
 )
 
 const (
+	kimiBaseURLEnv              = "KIMI_CODE_BASE_URL"
+	kimiCodeOAuthHostEnv        = "KIMI_CODE_OAUTH_HOST"
+	kimiOAuthHostEnv            = "KIMI_OAUTH_HOST"
 	defaultKimiCodeBaseURL      = "https://api.kimi.com/coding/v1"
 	defaultKimiCodeOAuthHost    = "https://auth.kimi.com"
 	defaultKimiOAuthStorageName = "kimi-code"
@@ -54,7 +57,7 @@ func KimiRuntimeAuthResolve(home string, environment map[string]string) (KimiRun
 	if err != nil {
 		return KimiRuntimeAuth{}, err
 	}
-	baseURL, ok := kimiNonempty(environment, "KIMI_CODE_BASE_URL")
+	baseURL, ok := kimiNonempty(environment, kimiBaseURLEnv)
 	if !ok {
 		if configured.baseURL != nil {
 			baseURL = *configured.baseURL
@@ -62,9 +65,9 @@ func KimiRuntimeAuthResolve(home string, environment map[string]string) (KimiRun
 			baseURL = defaultKimiCodeBaseURL
 		}
 	}
-	oauthHost, ok := kimiNonempty(environment, "KIMI_CODE_OAUTH_HOST")
+	oauthHost, ok := kimiNonempty(environment, kimiCodeOAuthHostEnv)
 	if !ok {
-		oauthHost, ok = kimiNonempty(environment, "KIMI_OAUTH_HOST")
+		oauthHost, ok = kimiNonempty(environment, kimiOAuthHostEnv)
 	}
 	if !ok {
 		if configured.oauthHost != nil {
@@ -184,7 +187,7 @@ func NewKimiAuth(home string, environment map[string]string) (*KimiAuth, error) 
 	}
 	core.HarnessKindKimi.ConfigureProfileHomeEnvironment(home, core.HarnessHostCurrent(), environment)
 	var apiKey *string
-	if key, ok := core.LookupEnvironment(environment, "KIMI_API_KEY"); ok {
+	if key, ok := core.LookupEnvironment(environment, core.KimiAPIKeyEnv); ok {
 		if key = strings.TrimSpace(key); key != "" {
 			apiKey = &key
 		}

@@ -1,11 +1,10 @@
 //go:build !unix
 
-// Port of crossterm's supports_keyboard_enhancement off Unix.
-
 package cli
 
 import "context"
 
-// supportsKeyboardEnhancement is false off Unix: crossterm does not ask the
-// Windows console, which it reads as input records.
-func supportsKeyboardEnhancement(context.Context, *terminalGuard) bool { return false }
+// The Windows console reader owns the input records. Skip the Unix probes.
+func askTerminalKeyboard(context.Context, *terminalGuard) (keyboardMode, error) {
+	return keyboardMode{}, nil
+}

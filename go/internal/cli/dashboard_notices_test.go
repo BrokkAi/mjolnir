@@ -1267,6 +1267,56 @@ func TestAFeedFailurePublishedBeforeTheDashboardOpensIsShown(t *testing.T) {
 	requireNotice(t, c.dashboard, failure)
 }
 
+func TestStagingWarningSurvivesNoticeRolloverAndFeedRecovery(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_STAGING_WARNING_CHILD") {
+		return
+	}
+	const warning = "Check temporary private data with mj doctor."
+	worker := idleRemoteDashboardWorker()
+	publication := daemonfeed.NoticePublication{Incarnation: "first", StagingWarning: warning}
+	worker.Notices.SendReplace(publication)
+	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
+	requireNotice(t, c.dashboard, warning)
+	if c.notices.Dismiss() {
+		t.Fatal("dismissed the staging warning")
+	}
+	progress := c.dashboard.SetNotice("Launching")
+	requireNotice(t, c.dashboard, "Launching")
+	c.dashboard.ClearNotice(progress)
+	requireNotice(t, c.dashboard, warning)
+	c.dashboard.SetFailureNotice("Launch failed")
+	requireNotice(t, c.dashboard, "Launch failed")
+	c.notices.ClearAny()
+	requireNotice(t, c.dashboard, warning)
+
+	for id := uint64(1); id <= 32; id++ {
+		publication.Notices = append(publication.Notices, wiretypes.RuntimeNotice{ID: id, Text: fmt.Sprintf("Update %d", id)})
+	}
+	worker.Notices.SendReplace(publication)
+	c.drainRuntimeNotices()
+	requireNotice(t, c.dashboard, "Update 32")
+	c.notices.ClearAny()
+	requireNotice(t, c.dashboard, warning)
+
+	failure := "Feed unavailable"
+	c.dashboard.SetFeedFailure(&failure)
+	requireNotice(t, c.dashboard, failure)
+	publication.Incarnation = "second"
+	worker.Notices.SendReplace(publication)
+	c.drainRuntimeNotices()
+	requireNotice(t, c.dashboard, failure)
+	c.notices.ClearAny()
+	c.dashboard.SetFeedFailure(nil)
+	requireNotice(t, c.dashboard, warning)
+
+	publication.StagingWarning = ""
+	worker.Notices.SendReplace(publication)
+	c.drainRuntimeNotices()
+	if got, ok := c.dashboard.Notice(); ok {
+		t.Fatalf("notice after staging recovered = %q", got)
+	}
+}
+
 // idleRemoteDashboardWorker is a remote worker poller whose feeds hold
 // nothing and never change unless a test sends to them.
 func idleRemoteDashboardWorker() daemonfeed.RemoteDashboardWorkerPoller {

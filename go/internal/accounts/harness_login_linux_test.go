@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // `mj login` signs a Claude profile in for the sessions that use Claude's own
@@ -61,5 +62,35 @@ func TestASignInForAnotherSystemsSessionsRunsWithoutTheProviderOnlyThisMachineRe
 				t.Fatalf("the new login is not seen: %v, %v", fingerprint, err)
 			}
 		})
+	}
+}
+
+// Each discovery worker starts a new login shell. Run the production
+// reader in isolation so even the first read uses the fixture shell.
+func TestProfileCredentialFingerprintReadsEachLoginShell(t *testing.T) {
+	const child = "MJ_TEST_LOGIN_EXPORT"
+	root, ok := os.LookupEnv(child)
+	if !ok {
+		targets.NewIsolatedTest(targets.TestName("accounts::tests", t.Name())).Env(child, t.TempDir()).Run(t)
+		return
+	}
+	core.EnableTestHooks()
+	profile := core.NewHarnessProfile(core.HarnessKindGrok, root)
+	read := func(token string) CredentialObservation {
+		t.Helper()
+		shell := acpWriteScript(root, "shell", fmt.Sprintf(`#!/bin/sh
+export GROK_AUTH=%s
+exec /bin/sh -c "$4"
+`, token))
+		t.Setenv("MJ_TEST_ACCOUNT_SHELL", shell)
+		login, err := ProfileCredentialFingerprint(t.Context(), "grok", &profile)
+		if err != nil || !login.Observable || login.Credentials == "" {
+			t.Fatalf("expected a shell-supplied login, got %v", err)
+		}
+		return login
+	}
+	first := read("first")
+	if read("first") != first || read("second").Credentials == first.Credentials {
+		t.Fatal("credential observation did not follow the shell export")
 	}
 }

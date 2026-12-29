@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -2620,4 +2621,90 @@ func TestMessageNamesReuseUnchangedRows(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStagingWarningSurvivesNoticeEvictionAndClears(t *testing.T) {
+	const child = "MJ_TEST_STAGING_WARNING_FEED"
+	if _, ok := os.LookupEnv(child); !ok {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(feedTestModule, t.Name())).Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	state := testRuntimeState(t)
+	const path = "private-staging-directory"
+	state.publishStagingWarning(path, nil)
+	for range pushSurfaceNoticeRetainedNotices + 1 {
+		state.pushNotice("", "background")
+	}
+	french := l10n.For("fr")
+	initial := feedMustChanges(t, state, nil, false)
+	english := initial.Projection.Metadata.StagingWarning
+	translated := initial.In(french).Projection.Metadata.StagingWarning
+	if !strings.Contains(english, path) || !strings.Contains(translated, path) || translated == english {
+		t.Fatalf("warning after notice eviction: English %q, French %q", english, translated)
+	}
+	views, err := state.browserViews(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := json.Marshal(views.Current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !views.Current.HasStagingWarning || strings.Contains(string(public), path) {
+		t.Fatal("browser projection must expose only the presence of the warning")
+	}
+	state.publishStagingWarning(path+"-next", nil)
+	changed := feedMustChanges(t, state, &initial.Cursor, false).In(french)
+	if changed.Changes == nil || changed.Changes.Metadata == nil || changed.Changes.Metadata.StagingWarning != strings.Replace(translated, path, path+"-next", 1) {
+		t.Fatal("missing translated warning delta")
+	}
+	state.publishStagingWarning("", nil)
+	cleared := feedMustChanges(t, state, &changed.Cursor, false).In(french)
+	if cleared.Changes == nil || cleared.Changes.Metadata == nil || cleared.Changes.Metadata.StagingWarning != "" {
+		t.Fatal("missing warning clear delta")
+	}
+	views, err = state.browserViews(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views.Current.HasStagingWarning {
+		t.Fatal("browser retained cleared warning")
+	}
+}
+
+func TestMetadataSizeCacheSharedFields(t *testing.T) {
+	var c metadataSizeCache
+	var d wiretypes.RuntimeDelta
+	check := func() {
+		t.Helper()
+		data, err := core.SerdeJSON(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := c.deltaSize(d); err != nil || n != len(data) {
+			t.Fatalf("size=%d err=%v want %d", n, err, len(data))
+		}
+	}
+	check()
+	m := &wiretypes.RuntimeMetadata{}
+	d.Metadata = m
+	check()
+	m.Config = core.NewSharedSnapshot(core.DefaultConfig())
+	m.Quotas = core.NewSharedSnapshot(wiretypes.QuotaSnapshot{Probing: wiretypes.SortedStringSet{"test": {}}})
+	m.Storage = core.NewSharedSnapshot([]core.TargetStorageView{{}})
+	m.HostCapacities = core.NewSharedSnapshot([]wiretypes.RuntimeHostCapacity{{}})
+	m.ContainerCapacities = core.NewSharedSnapshot(map[string]wiretypes.RuntimeContainerCapacity{"a": {}})
+	m.ProfileCapabilities = core.NewSharedSnapshot(core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{"p": {}}})
+	m.Availability = core.NewSharedSnapshot(wiretypes.RuntimeAvailability{MachinesWithoutRuntime: map[string]string{"a": "b"}})
+	m.LaunchRecency = core.NewSharedSnapshot([]wiretypes.LaunchRecency{{BundleID: "abc<&"}})
+	check()
+	m.ContainerSizes.Insert("x", core.HostContainerSize{Cpus: 2})
+	m.MountHistory.Insert("x", []string{"not serialized"})
+	check()
+	check()
+	m.ContainerSizes.Remove("x")
+	m.Storage = core.NewSharedSnapshot([]core.TargetStorageView(nil))
+	check()
+	m.ContainerSizes.Insert("y", core.HostContainerSize{Cpus: 4})
+	check()
 }

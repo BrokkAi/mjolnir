@@ -1334,7 +1334,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy check
 		case core.CheckoutManagedWorkspace:
 			bundle := session.ProjectBundle(&c.Config)
 			if bundle == nil {
-				return nil, errors.New("session bundle is missing")
+				return nil, core.RefusalPreconditionf("This session's project bundle %s is missing. Restore its original definition in `config.toml` and try again.", core.RustDebugString(session.BundleID))
 			}
 			backend, _, err := c.workerPlacement(context.Background(), sessionID)
 			if err != nil {
@@ -4046,7 +4046,7 @@ func (c *Controller) stoppedCleanupRouteOf(sessionID string) (route stoppedClean
 // checkout reads of a stopped session that keeps its target ask here. It does
 // not probe for a lost placement; only the cleanup does. An error means the
 // answer is unknown, never that a copy covers the checkout.
-func (c *Controller) StoppedCheckoutKept(session *core.SessionRecord) (bool, error) {
+func (c *Controller) StoppedCheckoutKept(ctx context.Context, session *core.SessionRecord) (bool, error) {
 	if session.State != core.SessionStateStopped || session.Target == nil {
 		return false, nil
 	}
@@ -4057,7 +4057,7 @@ func (c *Controller) StoppedCheckoutKept(session *core.SessionRecord) (bool, err
 	if route != stoppedCleanupRetire {
 		return false, nil
 	}
-	_, kept, err := deferredCleanupRecoveryCopy(session, &c.Config)
+	_, kept, err := deferredCleanupRecoveryCopy(ctx, session, &c.Config)
 	if err != nil {
 		return false, err
 	}
@@ -4067,8 +4067,8 @@ func (c *Controller) StoppedCheckoutKept(session *core.SessionRecord) (bool, err
 // deferredCleanupRecoveryCopy is the shared gate for cleanup, reads and
 // retry. Preserve a verified archive's clone prerequisite. Only an explicit
 // discard accepted for this stop can waive missing recovery coverage.
-func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Config) (prerequisite cloneRetirementPrerequisite, kept string, err error) {
-	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
+func deferredCleanupRecoveryCopy(ctx context.Context, session *core.SessionRecord, config *core.Config) (prerequisite cloneRetirementPrerequisite, kept string, err error) {
+	selection, err := selectRestoreSourceContext(ctx, session, config, restoreScopeFullRestore, nil)
 	if err != nil {
 		return cloneRetirementPrerequisiteNone, "", err
 	}
@@ -4123,7 +4123,7 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if keptCheckout {
 		// The cleanup asks the same question again, so the answer here is
 		// the answer a retry would get.
-		kept, err := c.StoppedCheckoutKept(session)
+		kept, err := c.StoppedCheckoutKept(context.Background(), session)
 		return err == nil && kept
 	}
 	if !strings.Contains(failure, "Identity file") {
@@ -4229,7 +4229,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if !known {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
-			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(&previous, &c.Config)
+			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(context.Background(), &previous, &c.Config)
 			if err != nil {
 				return err
 			}
@@ -5234,7 +5234,7 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 	if err != nil {
 		return nil, err
 	}
-	verified, err := verifyMirrorContents(mirror, restoreScopeFullRestore, *manifest, digest)
+	verified, err := verifyMirrorContents(context.Background(), mirror, restoreScopeFullRestore, *manifest, digest)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -5264,7 +5264,7 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if err != nil {
 		return err
 	}
-	verified, err := verifyPublishedMirror(mirror, restoreScopeFullRestore)
+	verified, err := verifyPublishedMirror(context.Background(), mirror, restoreScopeFullRestore)
 	if err != nil {
 		return err
 	}

@@ -991,10 +991,11 @@ func TestReplacementParkCountsTheIdleLimitOnTheDaemonsClock(t *testing.T) {
 	}
 }
 
-// A Resume is answered once the start of its wake is saved, and its client may
-// then leave. A store failure is reported from then on. Before that, whoever
-// asked for the wake still waits and gets the error.
-func TestAStoreFailureIsReportedOnceTheWakeIsAccepted(t *testing.T) {
+// A Resume can leave once its wake is accepted. A store failure, before or
+// after that, is not reported: every joined waiter gets it as the store's, and
+// after acceptance the session's actor finishes the boot. Only a refusal is
+// reported, once for all waiters.
+func TestAStoreFailureOfAWakeIsReportedOnlyWithARefusal(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -1009,7 +1010,7 @@ func TestAStoreFailureIsReportedOnceTheWakeIsAccepted(t *testing.T) {
 		reports  int
 	}{
 		{"waiting", false, unreadable, 0},
-		{"accepted", true, unreadable, 1},
+		{"accepted", true, unreadable, 0},
 		{"refused", false, errors.Join(core.RefusalPrecondition("the container is gone"), unreadable), 1},
 	} {
 		t.Run(wake.name, func(t *testing.T) {
@@ -1035,7 +1036,7 @@ func TestAStoreFailureIsReportedOnceTheWakeIsAccepted(t *testing.T) {
 			}
 			finish(wake.failure)
 			if _, err := startupTestWaitResult(t, watch, parkTestTimeout); err == nil || store.IsLocalFailure(err) != (wake.reports == 0) {
-				t.Fatalf("the wake ended with %v", err)
+				t.Errorf("the wake ended with %v, local = %v", err, store.IsLocalFailure(err))
 			}
 			if !wake.accepted {
 				if _, err := resumed.accepted(t.Context()); err == nil || !strings.Contains(err.Error(), "disk I/O error") {

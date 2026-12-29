@@ -177,7 +177,7 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 		t.Fatalf("git-only source = %T, want a mirror", gitSource)
 	}
 	receipt := restoreSourceIdReceiptKey(resumeRestoreSourceId(restoreSourceMirror{value: selectedGeneration}))
-	first, err := controller.mirrorRepairArchiveSelected(&session, &selectedGeneration, true, &gitSelection)
+	first, err := controller.mirrorRepairArchiveSelected(t.Context(), &session, &selectedGeneration, true, &gitSelection)
 	requireNoError(t, err)
 	stale := first.Path
 	requireNoError(t, first.Close())
@@ -232,7 +232,7 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 	if got := restoreSourceIdReceiptKey(resumeRestoreSourceId(retrySelection.Source)); got != receipt {
 		t.Fatalf("retry receipt = %q, want %q", got, receipt)
 	}
-	retry, err := controller.mirrorRepairArchiveSelected(&session, &selectedGeneration, true, &retrySelection)
+	retry, err := controller.mirrorRepairArchiveSelected(t.Context(), &session, &selectedGeneration, true, &retrySelection)
 	requireNoError(t, err)
 	if stale == retry.Path {
 		t.Fatalf("the retry reused the archive path %s", stale)

@@ -1196,6 +1196,8 @@ export interface SnapshotMetadata {
   capacity?: ViewerTargetCapacity[];
   launch_failures?: ViewerLaunchFailure[];
   notices?: RuntimeNotice[];
+  /** Localized by the daemon. An empty string clears the warning in a delta. */
+  staging_warning?: string;
 }
 
 export interface ViewerSnapshotWire extends SnapshotMetadata {

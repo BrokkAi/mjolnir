@@ -848,6 +848,22 @@ func ParseRemoteURLs(output *CommandOutput) (RemoteURLs, error) {
 	return urls, nil
 }
 
+// SymbolicHeadArgs asks for the full ref. With a tag named topic, --short
+// can call branch topic "heads/topic", itself a possible branch name.
+func SymbolicHeadArgs() []string {
+	return []string{"symbolic-ref", "--quiet", "HEAD"}
+}
+
+// LocalBranchName returns the exact branch name of a full symbolic HEAD,
+// or nil for a detached HEAD or a ref outside refs/heads/.
+func LocalBranchName(ref string) *string {
+	name, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok || name == "" {
+		return nil
+	}
+	return &name
+}
+
 // GitOutputLine is the one value, such as a path, that Git printed in
 // output: output without the line feed Git puts after it. Everything before
 // that line feed belongs to the value, since a file name can hold line

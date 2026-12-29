@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -395,7 +396,14 @@ func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 
 }
 
-func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
+func TestWindowsCleanupPreparationRepairsMissingPin(t *testing.T) {
+	checkWindowsPin(t, false)
+}
+func TestWindowsCleanupRetainsStartupPin(t *testing.T) {
+	checkWindowsPin(t, true)
+}
+func checkWindowsPin(t *testing.T, startup bool) {
+	t.Helper()
 	const isolated = "MJ_TEST_WINDOWS_CLEANUP_MISSING_PIN"
 	if os.Getenv(isolated) == "" {
 		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
@@ -404,11 +412,23 @@ func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 	data := []byte(core.WorkerBuildStamp())
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
-	commands := 0
+	want := fmt.Sprintf("%x", sha256.Sum256(data))
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		commands++
 		if command.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		args := strings.Join(command.Args, " ")
+		if command.Purpose == "inspect worker launch state" {
+			return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
+		}
+		if strings.Contains(args, "read-launch") {
+			return core.CommandOutput{Status: 2, Stderr: []byte("unrecognized subcommand")}, nil
+		}
+		if strings.Contains(args, "windows-probe") && strings.Contains(args, want) {
+			return core.CommandOutput{Stdout: []byte(`{"holder":"missing","pids":[]}`), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		if command.Purpose == "verify shared Mjolnir worker" && strings.Contains(strings.Join(command.Args, " "), want) {
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 		t.Fatalf("unexpected target command %s", command.Purpose)
 		return core.CommandOutput{}, nil
@@ -418,10 +438,43 @@ func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_WORKER_BINARY", late)
-	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "no worker at daemon startup"}}})
-	err := PrepareWindowsCleanupWorker(context.Background(), executor, locator)
-	if err == nil || !strings.Contains(err.Error(), "no worker at daemon startup") || !strings.Contains(err.Error(), "restart") || commands != 1 {
-		t.Fatalf("err=%v commands=%d", err, commands)
+	if startup {
+		snapshot := WorkerBinarySourceSnapshotCapture(core.CurrentDataLayout().PinnedWorkersDir(), func(arch string, r WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+			if arch == key.Arch && r == key.Requirement {
+				return WorkerBinaryAvailabilityLocal{Path: late}, nil
+			}
+			return nil, errors.New("unused")
+		})
+		PinnedWorkerBinarySources.Set(snapshot)
+	} else {
+		PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{cacheRoot: core.CurrentDataLayout().PinnedWorkersDir(), Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "no worker at daemon startup"}}})
+		if _, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator); !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+			t.Fatalf("before preparation: %v", err)
+		}
+		if err := PrepareWindowsCleanupWorker(t.Context(), executor, locator); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(late, append(data, 'B'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeWorker(executor, locator, "session", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil || !strings.Contains(runner.executable, want) {
+		t.Fatalf("runner=%v err=%v", runner, err)
+	}
+	source, err := WindowsRecoveryWorkerSource(locator, executor)
+	if err != nil || source.Digest != want {
+		t.Fatalf("source=%v err=%v", source, err)
+	}
+	build, err := WorkerBinaryForArch(key.Arch, key.Requirement)
+	if err != nil || build.(WorkerBinaryAvailabilityLocal).Path != source.Path || !strings.Contains(source.Path, want) {
+		t.Fatalf("build=%v err=%v", build, err)
 	}
 }
 
@@ -530,5 +583,249 @@ func TestWorkerDownloadDistinguishesDeadlineFromCancellation(t *testing.T) {
 				t.Fatal("download did not stop")
 			}
 		})
+	}
+}
+
+func TestWorkerPinConcurrentRepairs(t *testing.T) {
+	var cell WorkerBinarySourcesCell
+	initial := &WorkerBinarySourceSnapshot{cacheRoot: "cache", Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{}}
+	cell.Set(initial)
+	first := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	other := WorkerBinarySourceKey{"aarch64", WorkerBinaryRequirementWindows}
+	results := make(chan WorkerBinaryAvailability, 2)
+	for _, url := range []string{"a", "b"} {
+		go func() {
+			winner, _ := cell.fill(first, WorkerBinaryAvailabilityRemote{URL: url})
+			results <- winner
+		}()
+	}
+	distinct := WorkerBinaryAvailabilityRemote{URL: "other"}
+	cell.fill(other, distinct)
+	a, b := <-results, <-results
+	final := cell.Get()
+	if a != b || a == nil || final.Entries[first].Availability != a || final.Entries[other].Availability != distinct || len(initial.Entries) != 0 || final.cacheRoot != "cache" {
+		t.Fatalf("winners %v %v, initial %v, final %v", a, b, initial, final)
+	}
+	if winner, published := cell.fill(first, distinct); published || winner != a || cell.Get() != final {
+		t.Fatalf("populated key changed: winner=%v published=%v snapshot=%v", winner, published, cell.Get())
+	}
+}
+
+func TestWindowsCleanupMissingLocalPin(t *testing.T) {
+	checkWindowsHostPin(t, false, func(path, replacement string) {
+		if err := os.Remove(replacement); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestWindowsCleanupKeepsPreparedPinAcrossLaunch(t *testing.T) {
+	checkWindowsHostPin(t, true, nil)
+}
+
+// Leave the host helper intact after removing its local cache copy.
+func checkWindowsHostPin(t *testing.T, launch bool, setup func(path, replacement string)) {
+	t.Helper()
+	const isolated = "MJ_TEST_WINDOWS_HOST_PIN"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	replacement := filepath.Join(t.TempDir(), "worker")
+	data := []byte(core.WorkerBuildStamp())
+	if err := os.WriteFile(replacement, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := CopyWorkerSourceToCache(replacement, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256(data))
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityLocal{Path: path}}}})
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement, append(data, 'B'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", replacement)
+	if setup != nil {
+		setup(path, replacement)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	executor, verified := verifyingWindowsHost(t, want)
+	if err := PrepareWindowsCleanupWorker(t.Context(), executor, locator); err != nil || !verified() {
+		t.Fatalf("verified=%v err=%v", verified(), err)
+	}
+	if launch {
+		got, err := WorkerBinaryForArch(key.Arch, key.Requirement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := core.WorkerExecutableDigest(replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if local, ok := got.(WorkerBinaryAvailabilityLocal); !ok || local.Path != filepath.Join(root, digest, pinnedWorkerFileName()) {
+			t.Fatalf("expected cached replacement for launch, got %v", got)
+		}
+	}
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil || !strings.Contains(runner.executable, want) {
+		t.Fatalf("runner=%v err=%v", runner, err)
+	}
+	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != (WorkerBinaryAvailabilityLocal{Path: path}) {
+		t.Fatalf("expected original pin %s, got %v", path, pin)
+	}
+}
+
+func verifyingWindowsHost(t *testing.T, want string) (*workerTestExecutor, func() bool) {
+	t.Helper()
+	verified := false
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		if command.Purpose != "verify shared Mjolnir worker" || !strings.Contains(strings.Join(command.Args, " "), want) {
+			t.Fatalf("expected verification of %s, got %s %v", want, command.Purpose, command.Args)
+		}
+		verified = true
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}}
+	return executor, func() bool { return verified }
+}
+
+type cacheWaitContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c cacheWaitContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
+func TestWorkerPinLaunchLosesFillToMissingFile(t *testing.T) {
+	const isolated = "MJ_TEST_LAUNCH_FILL_LOSER"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	initial := &WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "missing at startup"}}}
+	PinnedWorkerBinarySources.Set(initial)
+	candidate := filepath.Join(t.TempDir(), "candidate")
+	if err := os.WriteFile(candidate, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", candidate)
+	winner := WorkerBinaryAvailabilityLocal{Path: filepath.Join(root, strings.Repeat("a", 64), pinnedWorkerFileName())}
+	ctx := fillDuringCacheWait(t, root, key, winner)
+	got, err := resolveWorkerSource(ctx, key.Arch, key.Requirement, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, digest, pinnedWorkerFileName())
+	if local, ok := got.(WorkerBinaryAvailabilityLocal); !ok || local.Path != want {
+		t.Fatalf("expected cached launch replacement %s, got %v", want, got)
+	}
+	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != winner {
+		t.Fatalf("expected published pin %v, got %v", winner, pin)
+	}
+}
+
+func fillDuringCacheWait(t *testing.T, root string, key WorkerBinarySourceKey, winner WorkerBinaryAvailabilityLocal) context.Context {
+	t.Helper()
+	hold, err := pinnedCacheUseExclusive(root)
+	if err != nil || hold == nil {
+		t.Fatalf("exclusive cache lock: %v", err)
+	}
+	release := sync.OnceFunc(hold.drop)
+	t.Cleanup(release)
+	// Waiting for the shared cache lock puts the caller between reading
+	// the empty snapshot and filling it.
+	return cacheWaitContext{t.Context(), sync.OnceFunc(func() {
+		if _, published := PinnedWorkerBinarySources.fill(key, winner); !published {
+			t.Fatal("expected concurrent fill to win")
+		}
+		release()
+	})}
+}
+
+func TestWorkerPinPublishedWhileWaiting(t *testing.T) {
+	checkPublishedWorkerPin(t, false, false)
+}
+
+func TestWorkerPinPublishedBeforeCopy(t *testing.T) {
+	checkPublishedWorkerPin(t, false, true)
+}
+
+func TestWindowsCleanupPublishedWhileWaiting(t *testing.T) {
+	checkPublishedWorkerPin(t, true, false)
+}
+
+func checkPublishedWorkerPin(t *testing.T, prepare, differentBuild bool) {
+	t.Helper()
+	const isolated = "MJ_TEST_PUBLISHED_WORKER_PIN"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "missing at startup"}}})
+	source := filepath.Join(t.TempDir(), "worker")
+	data := []byte(core.WorkerBuildStamp())
+	if err := os.WriteFile(source, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := CopyWorkerSourceToCache(source, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	winner := WorkerBinaryAvailabilityLocal{Path: path}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	if differentBuild {
+		if err := os.WriteFile(source, append(data, 'B'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	ctx := fillDuringCacheWait(t, root, key, winner)
+	if prepare {
+		want := fmt.Sprintf("%x", sha256.Sum256(data))
+		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+		executor, verified := verifyingWindowsHost(t, want)
+		// Prepare wraps its context before selecting the pin. Drive selection
+		// directly so the Done hook first fires at the cache lock.
+		got, digest, err := windowsPinnedSource(ctx, executor, locator, true)
+		if err != nil || got != winner || digest != want {
+			t.Fatalf("source=%v digest=%s err=%v", got, digest, err)
+		}
+		if err := PrepareWindowsCleanupWorker(t.Context(), executor, locator); err != nil || !verified() {
+			t.Fatalf("verified=%v err=%v", verified(), err)
+		}
+		return
+	}
+	got, err := resolveWorkerSource(ctx, key.Arch, key.Requirement, true)
+	if err != nil || got != winner {
+		t.Fatalf("expected published %v, got %v err=%v", winner, got, err)
+	}
+	if differentBuild {
+		digest, err := core.WorkerExecutableDigest(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(root, digest, pinnedWorkerFileName())); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no cached copy of %s, stat error %v", digest, err)
+		}
 	}
 }

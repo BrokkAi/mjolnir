@@ -217,11 +217,10 @@ type SnapshotHead struct {
 
 // BranchName returns the local branch name, including an unborn branch.
 func (h SnapshotHead) BranchName() *string {
-	name, ok := strings.CutPrefix(h.Name, "refs/heads/")
-	if h.Kind != SnapshotHeadBranch || !ok || name == "" {
+	if h.Kind != SnapshotHeadBranch {
 		return nil
 	}
-	return &name
+	return LocalBranchName(h.Name)
 }
 
 type snapshotHeadBranch struct {
@@ -545,7 +544,7 @@ type RepositoryMetadata struct {
 	// SessionDelta snapshots exclude origin refs instead and leave this empty.
 	BaseCommit string `json:"base_commit"`
 	HeadCommit string `json:"head_commit"`
-	// Branch is the local name. Read it through BranchName for older deltas.
+	// Branch is the local name under refs/heads/, or nil when HEAD names no local branch.
 	Branch *string `json:"branch"`
 	// ReviewRefsMetadataOnly: only ref names and object IDs were captured.
 	// The raw checkout owns the objects and working files; absent objects do
@@ -573,20 +572,15 @@ type RepositoryMetadata struct {
 
 func (m *RepositoryMetadata) UnmarshalJSON(data []byte) error {
 	type plain RepositoryMetadata
-	return transcriptStrictDecode(data, (*plain)(m), false)
-}
-
-// BranchName uses the captured HEAD because older deltas stored the full
-// ref in Branch. A legacy checkpoint's branch name may itself start with
-// refs/heads/, so it must be used verbatim.
-func (m *RepositoryMetadata) BranchName() *string {
-	if m == nil {
-		return nil
+	if err := transcriptStrictDecode(data, (*plain)(m), false); err != nil {
+		return err
 	}
+	// Older deltas stored the full ref in Branch. Only the captured HEAD
+	// distinguishes that from a branch literally named refs/heads/main.
 	if m.OriginDelta != nil {
-		return m.OriginDelta.Head.BranchName()
+		m.Branch = m.OriginDelta.Head.BranchName()
 	}
-	return m.Branch
+	return nil
 }
 
 // WorkRefs are saved refs that hold the session's own Git work: everything
