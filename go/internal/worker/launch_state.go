@@ -447,7 +447,7 @@ func (o *WorkerRootOwner) writeLaunchRecord(record LaunchRecord) error {
 	if err != nil {
 		return err
 	}
-	return core.AtomicWriteExisting(filepath.Join(o.root, WorkerLaunchStateFile), body)
+	return atomicPrivateWrite(filepath.Join(o.root, WorkerLaunchStateFile), body)
 }
 
 // AdvanceSettingsRevision invalidates publication requests formed before a

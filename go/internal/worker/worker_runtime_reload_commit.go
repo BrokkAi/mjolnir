@@ -139,45 +139,17 @@ func validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID s
 }
 
 // atomicPrivateWrite replaces path with data through a private (0600)
-// sibling that is synced before the rename, then syncs the directory.
+// sibling, as core.AtomicWriteExisting does. Windows has no directory sync,
+// so there the published file is flushed as well, which persists its new
+// name before anything relies on it.
 func atomicPrivateWrite(path string, data []byte) error {
-	if err := atomicPrivateWriteNoSyncDir(path, data); err != nil {
+	if err := core.AtomicWriteExisting(path, data); err != nil {
 		return err
 	}
-	return core.SyncDirectory(filepath.Dir(path))
-}
-
-// atomicPrivateWriteNoSyncDir is atomicPrivateWrite without the directory
-// sync, for a rename whose durability its caller settles separately.
-func atomicPrivateWriteNoSyncDir(path string, data []byte) error {
-	parent := filepath.Dir(path)
-	id, err := core.NewCommandID("reload-write")
-	if err != nil {
-		return err
+	if runtime.GOOS == "windows" {
+		return syncReloadFile(path, 0o600)
 	}
-	temporary := filepath.Join(parent, id)
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	err = func() error {
-		if _, err := file.Write(data); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-		if err := file.Sync(); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-		if err := file.Close(); err != nil {
-			return err
-		}
-		return os.Rename(temporary, path)
-	}()
-	if err != nil {
-		_ = os.Remove(temporary)
-	}
-	return err
+	return nil
 }
 
 // syncReloadTree syncs every file and directory under path, without
@@ -253,9 +225,9 @@ func syncReloadFile(path string, mode fs.FileMode) error {
 // the reload is committed, and a restarted worker rolls it forward.
 //
 // Everything the record names is durable before it: the candidate tree and
-// its parent, the Git setup tree, and the worker root. The record's own
-// directory sync is left to syncPendingReloadDir, so that the rename is the
-// commit boundary and any failure after it is a failure after commit.
+// its parent, the Git setup tree, and the worker root. The rename is the
+// commit boundary: a failure flushing the record after it is a failure after
+// commit.
 func commitPendingReload(root string, pending *core.PendingInPlaceReload) error {
 	if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
 		return err
@@ -415,6 +387,21 @@ func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, ret
 	retired, err := readRetiredLoginRecord(root, pending)
 	if err != nil {
 		return manifest, err
+	}
+	// The write-ahead record must be durable before the live profile changes:
+	// a record found at startup may be one whose publication never flushed.
+	marker := filepath.Join(root, layout.pending)
+	info, err := os.Lstat(marker)
+	if err != nil {
+		return manifest, err
+	}
+	if !info.Mode().IsRegular() {
+		return manifest, fmt.Errorf("reload record %s is not a regular file", marker)
+	}
+	if runtime.GOOS == "windows" {
+		if err := syncReloadFile(marker, info.Mode()); err != nil {
+			return manifest, fmt.Errorf("flush reload record %s: %w", marker, err)
+		}
 	}
 	candidate := filepath.Join(root, layout.candidates, pending.CandidateID)
 	home := manifest.TargetProfileHome
