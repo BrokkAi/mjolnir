@@ -745,3 +745,83 @@ func TestAStoreOutageRestartsTheReadinessDeadline(t *testing.T) {
 		}
 	})
 }
+
+// A worker that failed to start is the wake's failure even when the store
+// cannot save it. The wake is reported once and the queued prompt goes back to
+// the person; the session stays Running with its boot for the actor, and no
+// store error is saved as the session's error.
+func TestAKnownWakeFailureIsReportedWhenTheStoreCannotSaveIt(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	// Every attempt prepares a whole worker launch, which takes seconds on a busy
+	// machine under the race detector. The bound only ends a test that hangs.
+	const wakeBound = time.Minute
+	logs := startupRetryLogs(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "session-1", core.SessionStateParked)
+	// A wake writes to its worker root before it takes the session.
+	project := t.TempDir()
+	record.ProjectDirectory = &project
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), record.ID)}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := storeRuntimeWithManager(t, record.ID)
+	// Only settlement deletes the boot intent. SQLite reports an execution
+	// error here, leaving both the saved start and its intent intact.
+	startupRetryExec(t, `CREATE TRIGGER fail_settlement BEFORE DELETE ON worker_restart_intents
+BEGIN SELECT abs(-9223372036854775808); END`)
+	request := queuedPromptAction("returned after acceptance")
+	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
+		t.Fatal(err)
+	}
+	startupTestWaitUntil(t, wakeBound, "the prompt to be returned", func() bool {
+		_, refused := startupTestOutcomes(t, record.ID, request.CommandID)[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+		return refused || startupLogLines(logs, "WARN", "startup delivery cannot use the store") != 0
+	})
+	startupTestCancelAndJoin(t, state)
+	if _, refused := startupTestOutcomes(t, record.ID, request.CommandID)[request.CommandID].(wiretypes.StartupPromptOutcomeRefused); !refused {
+		t.Error("the prompt stayed queued for a wake whose worker failed")
+	}
+	intent, err := store.LoadWorkerRestart(record.ID)
+	if err != nil || intent == nil {
+		t.Fatalf("expected the saved boot intent, got %+v, %v", intent, err)
+	}
+	saved, err := store.ReadDurableSessionRecord(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.LastError != nil {
+		t.Errorf("last_error = %q", *saved.LastError)
+	}
+	if count := startupLogLines(logs, "ERROR", "lifecycle operation failed"); count != 1 {
+		t.Errorf("the wake's failure was logged %d times, want once", count)
+	}
+	notices, err := store.LoadSessionNotices(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One notice says that the wake failed, the other that the prompt was
+	// given back.
+	wake, returned := 0, 0
+	for _, notice := range notices {
+		switch {
+		case strings.Contains(notice.Text, "Reference lifecycle-"):
+			wake++
+		case strings.Contains(notice.Text, "queued prompt was refused"):
+			returned++
+		default:
+			t.Errorf("unexpected notice %q", notice.Text)
+		}
+	}
+	if wake != 1 || returned != 1 {
+		t.Errorf("got %d notices of the failed wake and %d of the returned prompt, want 1 each", wake, returned)
+	}
+}
