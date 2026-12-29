@@ -5,6 +5,9 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -349,15 +352,15 @@ type refreshFile struct {
 }
 
 // A read failure other than absence must never produce a cache hit.
-func fingerprintRefreshFile(path string) refreshFile {
+func readRefreshFile(path string) (refreshFile, []byte, error) {
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return refreshFile{path: path}
+	if errors.Is(err, fs.ErrNotExist) {
+		return refreshFile{path: path}, nil, err
 	}
 	if err != nil {
-		return refreshFile{}
+		return refreshFile{}, nil, err
 	}
-	return refreshFile{path, true, sha256.Sum256(data)}
+	return refreshFile{path: path, exists: true, hash: sha256.Sum256(data)}, data, nil
 }
 
 type configRefreshSnapshot struct {
@@ -368,20 +371,41 @@ type configRefreshSnapshot struct {
 
 func (s *configRefreshSnapshot) loadConfig(path string, installed core.SharedSnapshot[core.Config]) (core.Config, error) {
 	secrets := core.SecretsPathBeside(path)
-	c, k := fingerprintRefreshFile(path), fingerprintRefreshFile(secrets)
+	c, cData, cErr := readRefreshFile(path)
+	k, kData, kErr := readRefreshFile(secrets)
 	if c.path != "" && k.path != "" && c == s.config && k == s.secrets && installed.PtrEq(s.installed) {
 		return *installed.Get(), nil
 	}
-	config, err := core.ConfigLoadFrom(path)
+	s.config, s.secrets = refreshFile{}, refreshFile{}
+	if c.path == "" {
+		return core.Config{}, fmt.Errorf("read Mjolnir config %s: %w", path, cErr)
+	}
+	resolver := core.SecretResolverFromSecretsBytes(secrets, kData, kErr)
+	config, err := core.ConfigLoadFromBytes(path, cData, c.exists, &resolver)
 	if err != nil {
 		return core.Config{}, err
 	}
-	// A concurrent edit during parsing must force another read next tick.
-	s.config, s.secrets = refreshFile{}, refreshFile{}
-	if c == fingerprintRefreshFile(path) && k == fingerprintRefreshFile(secrets) {
+	if k.path != "" {
 		s.config, s.secrets = c, k
 	}
 	return config.WithLocalTargets(), nil
+}
+
+func (s *configRefreshSnapshot) loadRecent(path string, held *core.RecentLaunch) (*core.RecentLaunch, error) {
+	file, body, readErr := readRefreshFile(path)
+	if file.path != "" && file == s.prefs && held == s.recent {
+		return held, nil
+	}
+	s.prefs = refreshFile{}
+	if file.path == "" {
+		return nil, fmt.Errorf("read fast-start preferences: %w", readErr)
+	}
+	preferences, err := core.GoPreferencesLoadBytes(body, file.exists)
+	if err != nil {
+		return nil, err
+	}
+	s.prefs = file
+	return preferences.Recent, nil
 }
 
 // refreshDaemonConfiguration is the `refresh.tick()` arm of the target
@@ -430,20 +454,15 @@ func refreshDaemonConfiguration(
 			// a refresh cannot reinstall an older file snapshot.
 			state.recentLaunchUpdate.Lock()
 			defer state.recentLaunchUpdate.Unlock()
-			path := core.GoPreferencesPath()
-			file := fingerprintRefreshFile(path)
-			if file.path != "" && file == next.prefs && state.recentLaunch.Borrow() == next.recent {
-				return false, nil
-			}
-			preferences, err := core.GoPreferencesLoad(path)
+			held := state.recentLaunch.Borrow()
+			recent, err := next.loadRecent(core.GoPreferencesPath(), held)
 			if err != nil {
 				return false, err
 			}
-			next.prefs = refreshFile{}
-			if file == fingerprintRefreshFile(path) {
-				next.prefs = file
+			if recent == held {
+				next.recent = held
+				return false, nil
 			}
-			recent := preferences.Recent
 			changed := state.recentLaunch.SendIfModified(func(held **core.RecentLaunch) bool {
 				if sharedValuesEqual(*held, recent) {
 					return false

@@ -323,10 +323,18 @@ func GoPreferencesPath() string {
 func GoPreferencesLoad(path string) (GoPreferences, error) {
 	body, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return DefaultGoPreferences(), nil
+		return GoPreferencesLoadBytes(nil, false)
 	}
 	if err != nil {
 		return GoPreferences{}, fmt.Errorf("read fast-start preferences: %w", err)
+	}
+	return GoPreferencesLoadBytes(body, true)
+}
+
+// GoPreferencesLoadBytes parses a captured preferences file.
+func GoPreferencesLoadBytes(body []byte, exists bool) (GoPreferences, error) {
+	if !exists {
+		return DefaultGoPreferences(), nil
 	}
 	var preferences GoPreferences
 	if err := json.Unmarshal(body, &preferences); err != nil {
