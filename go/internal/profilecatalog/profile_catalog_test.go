@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -1791,33 +1792,30 @@ func TestDisabledReadyChoicesReconcileOnlyOnRequest(t *testing.T) {
 	})
 }
 
-// Make the real probe fail readiness without starting a worker. The missing
-// provider variable puts an auth signature in the refusal's diagnostics.
+func TestMain(m *testing.M) {
+	// TestRejectedDiscoveryKeepsProbeInputs launches this binary as the
+	// discovery worker. Reject only after it has staged and launched.
+	if len(os.Args) == 5 && slices.Equal(os.Args[1:4], []string{"worker", "discover-config", "--spec"}) {
+		fmt.Fprintln(os.Stderr, "invalid_grant")
+		os.Exit(1)
+	}
+	// Credential checks must not start or depend on a real login shell.
+	if err := harnessinstall.Initialize(nil); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
 func TestRejectedDiscoveryKeepsProbeInputs(t *testing.T) {
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	for _, refresh := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
 			config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "probe", Kind: core.HarnessKindCodex}})
 			profile := config.Profiles["probe"]
-			if err := os.MkdirAll(homes["probe"], 0o700); err != nil {
-				t.Fatal(err)
-			}
+			writeCodexAuthJSON(t, homes["probe"], "expired")
+			// Only a credential read before readiness can let the worker launch.
 			path := filepath.Join(homes["probe"], "config.toml")
-			const refusal = `model_provider = "proxy"
-[model_providers.proxy]
-name = "Proxy"
-base_url = "https://example.com/v1"
-wire_api = "responses"
-env_key = "invalid_grant"
-`
-			if err := os.WriteFile(path, []byte(refusal), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			err := profile.EnsureReadyAt("probe", core.ProfileOnlySite(core.ThisMachineOS()))
-			if err == nil || !core.TextReportsAuthFailure(probeDiagnostics(err)) {
-				t.Fatal("expected an auth refusal before worker launch")
-			}
-			// Before credential capture, readiness would report a syntax
-			// error instead. Only a pre-probe read can cause the refusal.
 			if err := os.WriteFile(path, []byte("invalid = ["), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1832,7 +1830,7 @@ env_key = "invalid_grant"
 			login := accounts.CredentialObservation{Observable: true, Credentials: "before"}
 			catalog.readCredentials = func(context.Context, string, *core.HarnessProfile) (accounts.CredentialObservation, error) {
 				reads.Add(1)
-				return login, os.WriteFile(path, []byte(refusal), 0o600)
+				return login, os.Remove(path)
 			}
 			def := definition{id: "probe", config: &config, cancellation: t.Context()}
 			outcome, failure, ok := catalog.buildAttempt(&def, nil, refresh).wait(t.Context())

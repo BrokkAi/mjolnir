@@ -1827,3 +1827,28 @@ func TestAntigravitySwitchBackToNativeDoesNotWaitForADCBackoff(t *testing.T) {
 		expectCalls(t, calls, 2, "native login parked")
 	})
 }
+
+func TestLocalReadinessPreservesMissingCredentialName(t *testing.T) {
+	home := t.TempDir()
+	const config = `model_provider = "proxy"
+[model_providers.proxy]
+name = "Proxy"
+base_url = "https://example.com/v1"
+wire_api = "responses"
+env_key = "invalid_grant"
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	_, err := probeProfile("proxy", &profile, nil, new(atomic.Bool))
+	want, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("expected a readiness refusal, got %v", err)
+	}
+	diagnostics, rejected, reason := safeDiscoveryFailure(err)
+	got, ok := core.RefusalOf(reason)
+	if rejected || !ok || !got.Equal(want) || !strings.Contains(diagnostics, "invalid_grant") {
+		t.Fatalf("readiness failure misclassified: rejected=%t, reason=%v, diagnostics=%q", rejected, reason, diagnostics)
+	}
+}

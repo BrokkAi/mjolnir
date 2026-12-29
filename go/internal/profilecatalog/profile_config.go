@@ -553,8 +553,14 @@ func finishDirectDiscovery(profileID string, discovery Discovery, err error) (co
 // Either worker stream may echo a rejected key. Keep the refusal category
 // and a translatable reason, never the original output or wrapped cause.
 func safeDiscoveryFailure(err error) (diagnostics string, rejected bool, reason error) {
+	// Readiness can name a variable such as invalid_grant. No worker
+	// has run, so keep its refusal and the original diagnostic chain.
+	readiness, local := errors.AsType[localReadinessError](err)
+	if local {
+		err = readiness.err
+	}
 	diagnostics = probeDiagnostics(err)
-	if !core.TextReportsAuthFailure(err.Error()) && !core.TextReportsAuthFailure(diagnostics) {
+	if local || !core.TextReportsAuthFailure(err.Error()) && !core.TextReportsAuthFailure(diagnostics) {
 		if refusal, ok := core.RefusalOf(err); ok {
 			return diagnostics, false, refusal
 		}
@@ -685,6 +691,11 @@ func (DiscoveryUnsupported) Error() string {
 	return "this machine runs no local Mjolnir worker, so it cannot discover the profile's models and efforts before a session starts"
 }
 
+type localReadinessError struct{ err error }
+
+func (e localReadinessError) Error() string { return e.err.Error() }
+func (e localReadinessError) Unwrap() error { return e.err }
+
 // probeFailure is a worker failure. It carries the worker's diagnostics
 // separately from its client-visible cause.
 type probeFailure struct {
@@ -736,7 +747,7 @@ func probeProfileOn(profileID string, profile *core.HarnessProfile, model *strin
 	environment := profile.EnvironmentAt(site)
 	_ = workerstaging.ApplyClaudeSetupToken(environment, profile, core.ClaudeOauthTokenPath(profileID), site)
 	if err := profile.EnsureReadyAt(profileID, site); err != nil {
-		return core.ProfileConfig{}, err
+		return core.ProfileConfig{}, localReadinessError{err}
 	}
 	privateStage, err := core.CreateSecretStaging()
 	if err != nil {

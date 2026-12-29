@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -225,12 +226,19 @@ type CredentialObservation struct {
 // login can be tracked, even when the login is missing or unreadable.
 // Read errors (including a locked Keychain) do not establish a change.
 func ProfileCredentialFingerprint(ctx context.Context, profileID string, profile *core.HarnessProfile) (CredentialObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return CredentialObservation{}, err
+	}
+	baseEnv, err := harnessinstall.Resolve(ctx)
+	if err != nil {
+		return CredentialObservation{Environment: profileEnvironmentDigest(profile)}, err
+	}
 	security := core.NewCancellableProcessExecutor(new(atomic.Bool)).
 		WithCancellation(ctx).WithDeadline(KeychainReadTimeout)
-	return profileCredentialDigest(ctx, profileID, profile, core.HarnessHostCurrent(), security)
+	return profileCredentialDigest(ctx, profileID, profile, core.HarnessHostCurrent(), security, baseEnv)
 }
 
-func profileCredentialDigest(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor) (CredentialObservation, error) {
+func profileCredentialDigest(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, baseEnv map[string]string) (CredentialObservation, error) {
 	if err := ctx.Err(); err != nil {
 		return CredentialObservation{}, err
 	}
@@ -238,9 +246,11 @@ func profileCredentialDigest(ctx context.Context, profileID string, profile *cor
 	if err != nil {
 		return CredentialObservation{}, err
 	}
-	site := core.ProfileOnlySite(core.ThisMachineOS())
+	// Discovery layers the profile over the worker's login environment.
+	site := core.LaunchSite{OS: core.ThisMachineOS(), Environment: baseEnv}
 	env := profile.EnvironmentAt(site)
-	observation := CredentialObservation{Environment: environmentDigest(env)}
+	profile.ExcludeHarnessEnvironment(env)
+	observation := CredentialObservation{Environment: profileEnvironmentDigest(profile)}
 	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env)
 	return observation, err
 }
@@ -248,10 +258,11 @@ func profileCredentialDigest(ctx context.Context, profileID string, profile *cor
 // EnvironmentChanged detects switches away from an external login without
 // reading a native credential store.
 func (o CredentialObservation) EnvironmentChanged(profile core.HarnessProfile) bool {
-	return o.Environment != environmentDigest(profile.EnvironmentAt(core.ProfileOnlySite(core.ThisMachineOS())))
+	return o.Environment != profileEnvironmentDigest(&profile)
 }
 
-func environmentDigest(env map[string]string) (digest [32]byte) {
+func profileEnvironmentDigest(profile *core.HarnessProfile) (digest [32]byte) {
+	env := profile.EnvironmentAt(core.ProfileOnlySite(core.ThisMachineOS()))
 	h := sha256.New()
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		value := env[name]
@@ -279,7 +290,8 @@ func discoveryCredentials(ctx context.Context, profileID string, profile *core.H
 authentication:
 	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
-		if !profile.SuppliesAPIKey(scheme.EnvKey, site) {
+		// An ambient key is outside the profile's control.
+		if !profile.SuppliesAPIKey(scheme.EnvKey, core.ProfileOnlySite(site.OS)) {
 			return "", false, nil
 		}
 		addVariables(scheme.EnvKey)
@@ -297,13 +309,19 @@ authentication:
 		}
 		switch profile.Kind {
 		case core.HarnessKindClaude:
-			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(env, site.OS); ok {
+			auth, hasToken := core.ClaudeEnvironmentAuthFromForTarget(env, site.OS)
+			// Staging supplies the saved setup token over an inherited OAuth
+			// token, but never over a token set by the profile itself.
+			inheritedOAuth := slices.Contains(auth.Tokens, core.ClaudeOauthTokenEnv) &&
+				profile.OriginAt(core.ClaudeOauthTokenEnv, site).Origin == core.ValueOriginTarget
+			if !hasToken || inheritedOAuth {
+				if token, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID)); err == nil && stored {
+					return core.CredentialFingerprint([]byte(token)), true, nil
+				}
+			}
+			if hasToken {
 				addVariables(auth.Tokens...)
 				break authentication
-			}
-			// Like staging, ignore an unreadable setup token and use the login.
-			if token, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID)); err == nil && stored {
-				return core.CredentialFingerprint([]byte(token)), true, nil
 			}
 			if _, mac := profile.Kind.LoginStore(host, profile.Home).(core.HarnessLoginStoreMacKeychain); mac {
 				login, err := ReadClaudeKeychainLogin(security)

@@ -176,7 +176,7 @@ func TestProfileCredentialFingerprintReadsTheKeychainLoginUnderTokenPrecedence(t
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	read := func(security core.CommandExecutor) (string, error) {
 		t.Helper()
-		obs, err := profileCredentialDigest(context.Background(), "profile", &profile, core.HarnessHostMacOs, security)
+		obs, err := profileCredentialDigest(context.Background(), "profile", &profile, core.HarnessHostMacOs, security, nil)
 		if !obs.Observable {
 			t.Fatalf("native login should remain observable even if missing or unreadable (err = %v)", err)
 		}
@@ -211,6 +211,11 @@ func TestProfileCredentialFingerprintReadsTheKeychainLoginUnderTokenPrecedence(t
 	if again, err := read(NewFakeKeychain().Locked()); err != nil || again != stored {
 		t.Fatalf("the Keychain was read under a setup token: %q, %v", again, err)
 	}
+	ambient := map[string]string{core.ClaudeOauthTokenEnv: "shell-token"}
+	obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostMacOs, NewFakeKeychain().Locked(), ambient)
+	if err != nil || obs.Credentials != stored {
+		t.Fatalf("the shell token hid the staged setup token: %v", err)
+	}
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"ANTHROPIC_API_KEY": "sk-env-token"})
 	if env, err := read(NewFakeKeychain().Locked()); err != nil || env == "" || env == stored {
 		t.Fatalf("an environment token: %q, %v", env, err)
@@ -227,7 +232,7 @@ func TestProfileCredentialFingerprintReportsCancellationInsteadOfADigest(t *test
 	}
 	keychain := FakeKeychainHolding([]byte(`{"claudeAiOauth":{"accessToken":"x"}}`))
 	claude := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
-	if _, err := profileCredentialDigest(cancelled, "profile", &claude, core.HarnessHostMacOs, keychain); !errors.Is(err, context.Canceled) || len(keychain.Calls()) != 0 {
+	if _, err := profileCredentialDigest(cancelled, "profile", &claude, core.HarnessHostMacOs, keychain, nil); !errors.Is(err, context.Canceled) || len(keychain.Calls()) != 0 {
 		t.Fatalf("a cancelled context read the Keychain: %v, %d calls", err, len(keychain.Calls()))
 	}
 }
@@ -236,7 +241,7 @@ func TestProfileCredentialFingerprintRequiresASuppliedAPIKey(t *testing.T) {
 	profile := core.NewHarnessProfile(core.HarnessKindDsh, t.TempDir())
 	for _, key := range []string{"", "  ", "sk-key"} {
 		profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": key})
-		obs, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+		obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostOther, nil, nil)
 		supplied := strings.TrimSpace(key) != ""
 		if err != nil || obs.Observable != supplied || (obs.Credentials != "") != supplied {
 			t.Fatalf("supplied = %t: digest = %q, observable = %t, err = %v", supplied, obs.Credentials, obs.Observable, err)
@@ -250,7 +255,7 @@ func TestProfileEnvironmentChangesDiscoveryWithoutChangingLogin(t *testing.T) {
 		t.Helper()
 		env["DEEPSEEK_API_KEY"] = "sk-key"
 		profile.Environment = core.EnvironmentFromMap(env)
-		obs, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+		obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostOther, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -304,7 +309,7 @@ func TestEnvironmentCredentialSourceIsDecidedBeforeTheNativeLoginIsRead(t *testi
 			}
 			profile := core.NewHarnessProfile(check.kind, home)
 			profile.Environment = core.EnvironmentFromMap(map[string]string{check.variable: "https://value.example"})
-			obs, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+			obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostOther, nil, nil)
 			switch check.source {
 			case supplied:
 				if err != nil || !obs.Observable || obs.Credentials == "" {
@@ -339,7 +344,7 @@ func TestSuppliedNativeTokenFingerprintChangesWhenTheTokenRotates(t *testing.T) 
 				t.Helper()
 				profile := core.NewHarnessProfile(check.kind, home)
 				profile.Environment = core.EnvironmentFromMap(map[string]string{check.variable: token})
-				obs, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+				obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostOther, nil, nil)
 				if err != nil || !obs.Observable || obs.Credentials == "" || strings.Contains(obs.Credentials, token) {
 					t.Fatalf("invalid token fingerprint, observable=%t, err=%v", obs.Observable, err)
 				}
@@ -376,7 +381,7 @@ func TestProfileCredentialFingerprintTracksLoginInTildeHome(t *testing.T) {
 				if err := os.WriteFile(path, fmt.Appendf(nil, tc.payload, token), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				obs, err := ProfileCredentialFingerprint(t.Context(), "profile", &profile)
+				obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostOther, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -392,5 +397,20 @@ func TestProfileCredentialFingerprintTracksLoginInTildeHome(t *testing.T) {
 				t.Fatal("login rotation did not change the fingerprint")
 			}
 		})
+	}
+}
+
+func TestProfileCredentialFingerprintUsesLoginEnvironment(t *testing.T) {
+	baseEnv := map[string]string{core.GrokAuthPathEnv: "external-login"}
+	profile := core.NewHarnessProfile(core.HarnessKindGrok, t.TempDir())
+	obs, err := profileCredentialDigest(t.Context(), "grok", &profile, core.HarnessHostOther, nil, baseEnv)
+	if err != nil || obs.Observable || obs.EnvironmentChanged(profile) {
+		t.Fatalf("external Grok login selected by the shell must stay on backoff, observable=%t, environment changed=%t, err=%v", obs.Observable, obs.EnvironmentChanged(profile), err)
+	}
+
+	profile.Environment = core.EnvironmentFromMap(map[string]string{core.GrokAuthPathEnv: ""})
+	native, err := profileCredentialDigest(t.Context(), "grok", &profile, core.HarnessHostOther, nil, baseEnv)
+	if err != nil || !native.Observable || !obs.EnvironmentChanged(profile) {
+		t.Fatalf("profile override did not restore the native login: %v", err)
 	}
 }
