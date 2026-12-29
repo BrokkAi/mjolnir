@@ -826,7 +826,7 @@ func IsStorageFull(err error) bool {
 			return true
 		}
 	}
-	return core.ReportsNoSpace(err.Error())
+	return core.IsNoSpace(err)
 }
 
 // FullProblem is the sentence for a full filesystem one of paths on host

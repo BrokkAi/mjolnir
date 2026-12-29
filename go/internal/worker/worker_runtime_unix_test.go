@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -797,6 +798,64 @@ func preparationStartupFailure(t *testing.T, stop preparationStop) core.WorkerHa
 		t.Fatalf("untyped preparation failure: %v", failed.Value)
 	}
 	return failure
+}
+
+type preparationWriteError struct{ cause error }
+
+func (e preparationWriteError) Error() string { return "write failed" }
+func (e preparationWriteError) Unwrap() error { return e.cause }
+
+func TestPreparationExitRecordPreservesNoSpace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"ENOSPC", preparationWriteError{syscall.ENOSPC}, true},
+		{"ERROR_DISK_FULL", preparationWriteError{syscall.Errno(112)}, runtime.GOOS == "windows"},
+		{"ERROR_HANDLE_DISK_FULL", preparationWriteError{syscall.Errno(39)}, runtime.GOOS == "windows"},
+		{"misleading_path", &os.PathError{Op: "open", Path: "no space left on device", Err: syscall.EACCES}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			check := func(err error, startup bool) {
+				t.Helper()
+				if err := Reserve(root); err != nil {
+					t.Fatal(err)
+				}
+				RecordWorkerError(root, err)
+				data, err := os.ReadFile(filepath.Join(root, exitEvidenceFile()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var record struct {
+					NoSpace *bool                             `json:"no_space"`
+					Failure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
+				}
+				if err := json.Unmarshal(data, &record); err != nil {
+					t.Fatal(err)
+				}
+				got := record.NoSpace
+				if record.Failure != nil {
+					if got != nil {
+						t.Fatal("duplicate no_space verdict")
+					}
+					got = record.Failure.NoSpace
+				}
+				if (record.Failure != nil) != startup || got == nil || *got != tc.want {
+					t.Fatalf("want startup=%t no_space=%t, got %s", startup, tc.want, strings.TrimSpace(string(data)))
+				}
+			}
+			check(tc.err, false)
+			status := async.NewWatchCell(preparationSnapshot{
+				state: core.HarnessPreparationPreparing{Step: "subagent-profile", SinceMs: time.Now().UnixMilli()},
+			})
+			_, stop := supervisePreparation(t.Context(), root, &preparationGate{}, status, func(context.Context) (struct{}, error) {
+				return struct{}{}, tc.err
+			})
+			check(preparationStartupFailure(t, stop), true)
+		})
+	}
 }
 
 func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {

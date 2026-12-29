@@ -1662,7 +1662,7 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 			committed := resolution.Kind == ReloadResolutionFailedAfterCommit
 			applied <- reloadOutcome{failure: &resolution}
 			if committed {
-				return false, core.WorkerHarnessStartupFailure{Message: err.Error()}
+				return false, core.WorkerHarnessStartupFailure{Message: err.Error(), NoSpace: new(core.IsNoSpace(err))}
 			}
 			return false, err
 		}

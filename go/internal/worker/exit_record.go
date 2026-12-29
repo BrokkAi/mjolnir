@@ -62,7 +62,11 @@ func RecordWorkerError(root string, err error) {
 	case errors.As(err, &pointer) && pointer != nil:
 		startupFailure = pointer
 	}
-	if writeErr := WriteWithRecentLog(root, WorkerExitReason(err), refusal, startupFailure, core.StderrWriter().RecentLog()); writeErr != nil {
+	var noSpace *bool
+	if startupFailure == nil {
+		noSpace = core.NativeNoSpace(err)
+	}
+	if writeErr := writeExitRecord(root, WorkerExitReason(err), refusal, startupFailure, noSpace, core.StderrWriter().RecentLog()); writeErr != nil {
 		core.DiagnosticStderr("Mjolnir: could not write worker exit record: %v", writeErr)
 	}
 }
@@ -93,6 +97,10 @@ func WriteWithRecentLog(
 	startupFailure *core.WorkerHarnessStartupFailure,
 	recentLog []string,
 ) error {
+	return writeExitRecord(root, reason, refusal, startupFailure, nil, recentLog)
+}
+
+func writeExitRecord(root, reason string, refusal *string, startupFailure *core.WorkerHarnessStartupFailure, noSpace *bool, recentLog []string) error {
 	path := filepath.Join(root, exitEvidenceFile())
 	reserved := 0
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
@@ -152,6 +160,8 @@ func WriteWithRecentLog(
 		}
 		if failure != nil {
 			record = append(record, jsonvalue.Member{Key: "harness_startup_failure", Value: *failure})
+		} else if noSpace != nil {
+			record = append(record, jsonvalue.Member{Key: "no_space", Value: *noSpace})
 		}
 		return jsonvalue.Marshal(record)
 	}

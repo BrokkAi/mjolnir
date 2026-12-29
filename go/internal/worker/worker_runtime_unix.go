@@ -3081,7 +3081,9 @@ func supervisePreparation[T any](ctx context.Context, root string, gate *prepara
 	case <-threadTimer.C:
 		slog.Warn("a preparation thread was still running when preparation failed", "step", step)
 	}
-	return zero, preparationStopFailed{Value: core.WorkerHarnessStartupFailure{Message: message}}
+	return zero, preparationStopFailed{Value: core.WorkerHarnessStartupFailure{
+		Message: message, NoSpace: new(core.IsNoSpace(failure)),
+	}}
 }
 
 // catchPreparationPanic runs preparation, reporting a panic as an error.
