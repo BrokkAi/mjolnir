@@ -1887,7 +1887,7 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 		return errors.New(message)
 	}
 	kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
-	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
+	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind, NoSpace: new(false)}
 }
 
 func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error {

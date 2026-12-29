@@ -1212,17 +1212,18 @@ func (r *WorkerExitRecord) Timestamp() (uint64, bool) {
 	return uint64(at.Unix()), true
 }
 
-// ReportsNoSpace uses the verdict on the cause that ended the worker.
-// Only unmarked exits carry it at the top level. For an unmarked exit
-// without a verdict, bridge stderr may be the only evidence of a full disk.
+// ReportsNoSpace tells the storage owner about a failed write. Older workers
+// could leave the only disk-full diagnostic in the bridge stderr in Reason,
+// even when they also recorded a startup failure.
 func (r *WorkerExitRecord) ReportsNoSpace() bool {
-	if r.HarnessStartupFailure != nil {
-		return r.HarnessStartupFailure.IsNoSpace()
+	failure := r.HarnessStartupFailure
+	if failure != nil && failure.NoSpace != nil {
+		return *failure.NoSpace
 	}
 	if r.NoSpace != nil {
 		return *r.NoSpace
 	}
-	return core.ReportsNoSpace(r.Reason)
+	return (failure != nil && core.ReportsNoSpace(failure.Message)) || core.ReportsNoSpace(r.Reason)
 }
 
 // HarnessFailedToOpen is the marked failure of a harness that could not
@@ -1235,7 +1236,7 @@ func (r *WorkerExitRecord) ReportsNoSpace() bool {
 // cause, because Reason also carries the bridge's stderr, which can mention
 // an earlier, unrelated full disk.
 func (r *WorkerExitRecord) HarnessFailedToOpen() *core.WorkerHarnessStartupFailure {
-	if r == nil || r.HarnessStartupFailure == nil || r.ReportsNoSpace() {
+	if r == nil || r.HarnessStartupFailure == nil || r.HarnessStartupFailure.IsNoSpace() {
 		return nil
 	}
 	return r.HarnessStartupFailure

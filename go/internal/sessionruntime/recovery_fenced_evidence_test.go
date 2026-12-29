@@ -97,7 +97,8 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 			t.Fatalf("diagnosis for %q = %v", tc.id, diagnosed)
 		}
 	}
-	// A prior bridge diagnostic cannot overrule the startup cause.
+	// A prior bridge diagnostic cannot overrule an explicit startup verdict.
+	marker = `,"harness_startup_failure":{"message":"failed to open","no_space":false}`
 	reason = "failed to open\nACP bridge stderr:\nThe disk is full."
 	if _, err := deadWorkerExit(&plan, &id, executor); err != nil {
 		t.Fatal(err)
@@ -129,6 +130,27 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 	}
 	if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); !blocked {
 		t.Fatal("matching exit did not mark storage full")
+	}
+
+	// Both workers report the full disk to storage. Only the new one
+	// knows it caused the startup failure, so it can retry after a reading.
+	reason = "ACP bridge exited with status 1\nACP bridge stderr:\nThe disk is full."
+	for _, tc := range []struct {
+		host, marker string
+		retry        bool
+	}{
+		{"legacy-bridge", `,"harness_startup_failure":{"message":"ACP bridge exited with status 1"}`, false},
+		{"current-bridge", `,"harness_startup_failure":{"message":"ACP bridge exited with status 1","no_space":true}`, true},
+	} {
+		// Each host must enter its own wait.
+		plan.Storage.Host, marker = tc.host, tc.marker
+		exit, err = deadWorkerExit(&plan, &id, executor)
+		if err != nil || exit == nil || !exit.ReportsNoSpace() || (exit.HarnessFailedToOpen() == nil) != tc.retry {
+			t.Fatalf("%s startup evidence = %+v, %v", tc.host, exit, err)
+		}
+		if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); !blocked {
+			t.Fatalf("%s startup stderr did not mark storage full", tc.host)
+		}
 	}
 }
 

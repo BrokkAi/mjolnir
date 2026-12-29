@@ -892,7 +892,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				return false, err
 			}
 			shutdownVerdicts()
-			return false, core.WorkerHarnessStartupFailure{Message: cause}
+			return false, core.WorkerHarnessStartupFailure{Message: cause, NoSpace: new(false)}
 		}
 		onWake := func() (bool, error) {
 			wakePending = false
@@ -1986,14 +1986,19 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 			if _, err := reloadFailureResolutionLocked(relay, *message); err != nil {
 				return recordedRuntimeEvent{}, err
 			}
-			return recordedRuntimeEvent{}, core.WorkerHarnessStartupFailure{Message: *message}
+			return recordedRuntimeEvent{}, core.WorkerHarnessStartupFailure{
+				Message: *message, NoSpace: new(core.ReportsNoSpace(*message)),
+			}
 		}
 	}
 	var failure error
 	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil &&
 		(*sessionConfiguration == sessionConfigurationOpening || *sessionConfiguration == sessionConfigurationOpeningReload) {
 		cause, diagnostics, _ := strings.Cut(fault.Message, "\n")
-		failure = core.WorkerHarnessStartupFailure{Message: cause}
+		// A bridge crash may report the failed write only in its stderr.
+		failure = core.WorkerHarnessStartupFailure{
+			Message: cause, NoSpace: new(core.ReportsNoSpace(fault.Message)),
+		}
 		if diagnostics != "" {
 			failure = fmt.Errorf("%s: %w", diagnostics, failure)
 		}
