@@ -83,7 +83,7 @@ func StoreRoot(locator *core.TargetsTargetLocator, sessionID string) (string, er
 
 // WindowsWorkerStoreRoot is the home-relative worker store of a Windows SSH host.
 func WindowsWorkerStoreRoot() string {
-	return core.TextForSSH(core.SshHostOsWindows, core.JoinForSSH(core.SshHostOsWindows, core.WindowsWorkerDataRoot(), "worker-binaries"))
+	return core.WindowsWorkerStoreRoot()
 }
 
 // storeDirectory is the worker store beside a worker root; the only place

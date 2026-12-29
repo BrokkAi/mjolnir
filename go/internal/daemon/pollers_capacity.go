@@ -293,9 +293,12 @@ func (s *capacityProbeState) restartFreeSpaceWait(targetID string) {
 }
 
 // sameCommand reports whether two commands run the same program with the
-// same arguments. Nil matches no command.
+// same arguments and, for a Windows storage probe, the same planned paths
+// (its argument vector is fixed; the paths travel on its input). Nil matches
+// no command.
 func sameCommand(left, right *core.CommandSpec) bool {
-	return left != nil && right != nil && left.Program == right.Program && slices.Equal(left.Args, right.Args)
+	return left != nil && right != nil && left.Program == right.Program && slices.Equal(left.Args, right.Args) &&
+		slices.Equal(left.WindowsStoragePaths(), right.WindowsStoragePaths())
 }
 
 type capacityProbeHold struct {
@@ -1014,6 +1017,24 @@ func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarg
 	for index := range target.StorageProbes {
 		command := target.StorageProbes[index]
 		handle := tasks.Spawn(ctx, func(ctx context.Context) storageAnswer {
+			if command.IsWindowsCommand() {
+				// Windows measures in two commands (login discovery, then
+				// one batch of Git's tools), both through run.
+				sample, err := core.MeasureWindowsSSHStorage(&command, func(spec *core.CommandSpec) (core.CommandOutput, error) {
+					return run(ctx, spec)
+				})
+				switch {
+				case err != nil && ctx.Err() != nil:
+					return storageAnswer{}
+				case err != nil:
+					return storageAnswer{answered: true, err: err}
+				}
+				sample.Host, sample.Connection = probeStorageHost(&command), command.StorageConnection()
+				if len(sample.UnmeasuredPaths) != 0 {
+					err = errors.New("Windows free-space probe could not measure all configured paths")
+				}
+				return storageAnswer{answered: true, samples: []core.HostStorageSample{sample}, err: err}
+			}
 			output, err := run(ctx, &command)
 			switch {
 			case err != nil && ctx.Err() != nil:
@@ -1281,6 +1302,10 @@ func collectLocalCapacityWith(ctx context.Context, collect func() (core.Deployme
 // it is retried with the same backoff the executor and the relay use (launch
 // finding R3-5); any other failure is reported at once.
 func executeResourceCommand(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+	// Only a Windows host's free-space measurement is a Windows command here.
+	if command.IsWindowsCommand() {
+		return executeWindowsStorageCommand(ctx, command)
+	}
 	// The poller bounds the whole probe, retries included, with
 	// `RESOURCE_POLL_TIMEOUT`; a refusal that outlasts the retry bound fails it sooner.
 	retry := core.SshRefusalRetryForCommand(command)
@@ -1320,6 +1345,16 @@ func executeResourceCommand(ctx context.Context, command *core.CommandSpec) (cor
 		}
 		return core.CommandOutput{}, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(stderr))
 	}
+}
+
+// executeWindowsStorageCommand runs one command of a Windows host's free-space
+// measurement through the shared executor: its input goes through the shared
+// concurrent pipe handler, SSH refusals are retried with the shared backoff,
+// ctx stops and reaps the child, and the raw exit status is returned for the
+// caller to judge (`xargs` exits 123 when a path is missing). Neither the
+// command line nor its stderr is logged here: both can hold private names.
+func executeWindowsStorageCommand(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+	return core.CancellableProcessExecutorWithTimeout(resourcePollTimeout).WithCancellation(ctx).Execute(command)
 }
 
 // terminateResourceProbe stops a probe's child and waits until it has been

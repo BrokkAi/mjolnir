@@ -310,6 +310,20 @@ func ManagedNodeCacheRoot(environment map[string]string) (string, error) {
 	return filepath.Join(base, managedNodeDir), nil
 }
 
+// WindowsHarnessStoragePaths names the launch's temporary directory and
+// managed caches. Unknown login values are resolved by the SSH probe.
+func WindowsHarnessStoragePaths(environment map[string]string) []string {
+	paths := []string{windowsTemporaryPath(environment)}
+	base, set := LookupEnvironmentForTarget(environment, "LocalAppData", SshHostOsWindows)
+	if !set {
+		base = windowsStorageLoginPrefix + "LOCALAPPDATA"
+	} else if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, base) {
+		return paths
+	}
+	root := JoinForSSH(SshHostOsWindows, base, managedRuntimesDir)
+	return append(paths, JoinForSSH(SshHostOsWindows, root, managedHarnessesDir), JoinForSSH(SshHostOsWindows, root, managedNodeDir))
+}
+
 func managedCacheBase(environment map[string]string) (string, error) {
 	if runtime.GOOS == "windows" {
 		base, _ := LookupEnvironment(environment, "LocalAppData")

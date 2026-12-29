@@ -6353,6 +6353,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Check the configured drives and shares under that login.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -7859,6 +7864,7 @@
     },
     "Could not read the saved configuration.": {
       "in": [
+        "internal/server/server.go",
         "internal/server/server_settings.go"
       ]
     },
@@ -18831,6 +18837,11 @@
         "internal/daemon/daemon_close.go"
       ]
     },
+    "Some configured paths through %s were not measured": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Some models or efforts could not be loaded: %s": {
       "in": [
         "internal/server/server_settings.go"
@@ -19795,11 +19806,6 @@
     "Tank": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "Target %s clones the repository itself and takes no project directory.": {

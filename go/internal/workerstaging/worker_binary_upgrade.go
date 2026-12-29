@@ -470,6 +470,29 @@ func InstallStagedWorkerBinary(owner *store.WorkerPermit, staging string, execut
 	return err
 }
 
+func ensureHarnessRoom(locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig, upgrade bool) error {
+	what := "install the managed harness"
+	windows, isWindows := targets.WindowsTargetOf(locator)
+	if isWindows && windows.Local() {
+		return nil
+	}
+	var paths []string
+	if upgrade {
+		what = "prepare the managed harness"
+	}
+	// Both Windows preparations stage private settings in the worker root.
+	if upgrade || isWindows {
+		paths = append(paths, workerRoot)
+	}
+	if isWindows {
+		env := core.LayerEnvironmentForTarget(nil, core.SshHostOsWindows, launch.TargetEnvironment, launch.Environment)
+		paths = append(paths, core.WindowsHarnessStoragePaths(env)...)
+	} else {
+		paths = append(paths, targets.HarnessCachePath(locator))
+	}
+	return targets.EnsureRoomFor(locator, append(paths, launch.HarnessHome), func() (uint64, error) { return 0, nil }, what)
+}
+
 // PrepareManagedHarnessForUpgrade prepares the exact managed harness using
 // the current worker binary. Remote targets receive a separately staged
 // copy; local bare targets run the binary directly with a private launch
@@ -483,19 +506,15 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	if launch.RunMode == core.WorkerRunModeCheckpointOnly || !launch.RequiresHarnessPreparation() {
 		return nil
 	}
-	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
-		return prepareWindowsHarnessForUpgrade(executor, locator, sessionID, worker, launch)
-	}
 	workerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
 		return err
 	}
-	if !locator.HostOS().IsWindows() {
-		if err := targets.EnsureRoomFor(locator,
-			[]string{workerRoot, targets.HarnessCachePath(locator), launch.HarnessHome},
-			func() (uint64, error) { return 0, nil }, "prepare the managed harness"); err != nil {
-			return err
-		}
+	if err := ensureHarnessRoom(locator, workerRoot, launch, true); err != nil {
+		return err
+	}
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
+		return prepareWindowsHarnessForUpgrade(executor, locator, sessionID, workerRoot, worker, launch)
 	}
 	if _, ok := locator.ContainerEngine(); ok {
 		return prepareContainerHarnessForUpgrade(executor, locator, sessionID, worker, launch)
@@ -605,14 +624,10 @@ func PrepareManagedHarnessForResumeRepair(executor core.CommandExecutor, locator
 
 // prepareWindowsHarnessForUpgrade pins the new worker while it prepares the
 // harness without touching the live worker's executable or launch config.
-func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
+func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
 	ssh := WindowsHost(locator)
 	if ssh == nil {
 		return errors.New("Windows harness preparation needs an SSH host")
-	}
-	root, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return err
 	}
 	prepared, err := StageWorkerBinaryForUpgrade(executor, locator, sessionID, worker)
 	if err != nil {
@@ -766,6 +781,9 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 	if !launch.RequiresHarnessPreparation() {
 		return nil
 	}
+	if err := ensureHarnessRoom(locator, workerRoot, launch, false); err != nil {
+		return err
+	}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		// Keep this input private to the preparation, including across reloads.
 		id, err := core.NewCommandID("harness-config")
@@ -793,9 +811,6 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 			return prepared
 		}
 		return removed
-	}
-	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
-		return err
 	}
 	// The input is private to this preparation and cannot be replaced by a reload.
 	// The settings can hold credentials, so the trap removes them on every exit.
