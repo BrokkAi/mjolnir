@@ -52,6 +52,7 @@ func crashFrames(h CrashHeader, process string, body []byte, truncated bool, ope
 
 	var frames []CrashFrame
 	trap := start[2] >= 0 // A signal interrupted the innermost instruction.
+	inlined := false
 	for trace != "" {
 		call, rest, _ := strings.Cut(trace, "\n")
 		location, tail, ok := strings.Cut(rest, "\n")
@@ -62,11 +63,20 @@ func crashFrames(h CrashHeader, process string, body []byte, truncated bool, ope
 			return nil
 		}
 		trace = tail
+		if strings.HasSuffix(call, "(...)") && !strings.Contains(location, " +0x") {
+			inlined = true
+			continue
+		}
 		pcIsTrap := trap
 		trap = strings.HasPrefix(call, "runtime.sigpanic(")
-		// Inlined calls lack an offset, and Go elides type arguments in
-		// generic names. Neither identifies a unique physical function.
-		if !strings.HasPrefix(call, modulePrefix) || strings.Contains(call, "[...]") || strings.HasSuffix(call, "(...)") {
+		if inlined {
+			// Go prints the inline call site for the containing frame,
+			// but gosym maps its PC to the innermost inlined function.
+			inlined = false
+			continue
+		}
+		// Go elides type arguments, so generic names are ambiguous.
+		if !strings.HasPrefix(call, modulePrefix) || strings.Contains(call, "[...]") {
 			continue
 		}
 		frame, ok := verifyCrashFrame(table, call, location[1:], pcIsTrap)
@@ -75,7 +85,7 @@ func crashFrames(h CrashHeader, process string, body []byte, truncated bool, ope
 		}
 		frames = append(frames, frame)
 	}
-	if len(frames) == 0 {
+	if inlined || len(frames) == 0 {
 		return nil
 	}
 	slices.Reverse(frames)

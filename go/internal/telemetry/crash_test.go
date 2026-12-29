@@ -39,6 +39,9 @@ func TestCrashHelper(t *testing.T) {
 	case "panic", "reexec-child":
 		go crashOuter(crashPanic)
 		select {}
+	case "inline":
+		go crashOuter(crashMiddle)
+		select {}
 	case "nil":
 		go crashOuter(crashNil)
 		select {}
@@ -66,10 +69,16 @@ func TestCrashHelper(t *testing.T) {
 
 var crashPanicValue = "test panic"
 
-// crashOuter and its callee are two product frames in a goroutine's trace.
-//
 //go:noinline
 func crashOuter(inner func()) { inner() }
+
+// Only tiny should inline, leaving independently verifiable callers on
+// either side of the physical frame that contains it.
+//
+//go:noinline
+func crashMiddle() { tiny() }
+
+func tiny() { crashPanic() }
 
 //go:noinline
 func crashPanic() { panic(crashPanicValue) }
@@ -173,7 +182,7 @@ func TestCrashCategoryBoundaries(t *testing.T) {
 }
 
 func TestDaemonCrashEventStacktrace(t *testing.T) {
-	for _, tc := range []struct{ mode, inner string }{{"panic", "crashPanic"}, {"nil", "crashNil"}} {
+	for _, tc := range []struct{ mode, inner string }{{"panic", "crashPanic"}, {"nil", "crashNil"}, {"inline", "crashPanic"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			crash := filepath.Join(t.TempDir(), "crash")
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -202,6 +211,19 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 				return nil
 			}
 			got, want := frames(sample), []string{"internal/telemetry.crashOuter", "internal/telemetry." + tc.inner}
+			if tc.mode == "inline" {
+				_, rest, inlined := strings.Cut(string(sample), ".tiny(...)\n\t")
+				if inlined {
+					location, _, _ := strings.Cut(rest, "\n")
+					if strings.Contains(location, " +0x") {
+						t.Fatalf("expected an inline location, got %q", location)
+					}
+					t.Logf("observed tiny(...) at %s without a PC offset", location)
+				} else {
+					// go-dev disables inlining. All four physical frames must match.
+					want = slices.Insert(want, 1, "internal/telemetry.crashMiddle", "internal/telemetry.tiny")
+				}
+			}
 			if len(got) != len(want) {
 				t.Fatalf("frames %+v, want %v\n%s", got, want, sample)
 			}
@@ -239,11 +261,29 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 				checkCompatibleWorkerCrash(t, h, fatal, got)
 			}
 
-			// Each mutation must leave a category-only event.
 			body := start + bytes.Index(sample[start:], []byte("[running]:\n")) + len("[running]:\n")
 			after := func(old, new string) []byte { // The first old in the real trace becomes new.
 				return append(append([]byte{}, sample[:body]...), bytes.Replace(sample[body:], []byte(old), []byte(new), 1)...)
 			}
+			if tc.mode == "panic" {
+				const outer = modulePrefix + "internal/telemetry.crashOuter("
+				const inline = "strings.IndexByte(...)\n\tstrings/strings.go:1\n"
+				const external = "strings.Contains(...)\n\tstrings/strings.go:2 +0x10\n"
+				group := after(outer, inline+outer)
+				if verified := frames(group); !slices.Equal(verified, got[1:]) {
+					t.Errorf("external inline in product frame: %+v", verified)
+				}
+				if verified := frames(group[:bytes.Index(group, []byte(outer))]); verified != nil {
+					t.Errorf("incomplete inline group: %+v", verified)
+				}
+				if verified := frames(after(outer, inline+external+outer)); !slices.Equal(verified, got) {
+					t.Errorf("external inline in external frame: %+v", verified)
+				}
+				if verified := frames(after("crashPanic()", "crashPanic(...)")); !slices.Equal(verified, got) {
+					t.Errorf("abbreviated physical arguments: %+v", verified)
+				}
+			}
+			// Each mutation must leave a category-only event.
 			for name, mutated := range map[string][]byte{
 				"other version":              bytes.Replace(sample, []byte(h.Version), []byte("0.0.0"), 1),
 				"other revision":             bytes.Replace(sample, []byte(h.Revision), []byte("ffffff0"), 1),
