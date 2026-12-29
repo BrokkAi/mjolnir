@@ -357,8 +357,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			target.Spec = managedTarget.Spec.Clone()
 			target.Spec.Env["MJ_CRASH_PROXY_EXIT"] = exitPath
 		}
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
-		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
+		managedCtx := context.WithValue(ctx, workerReportOwnerKey{}, owner)
 		var attached *StandaloneSession
 		var task *core.JoinHandle[struct{}]
 		defer func() {
@@ -441,9 +441,9 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	cancelledID := newID()
 	runManaged(cancelledID, true)
-	reporter := newCrashReportOwner(ctx, core.LeasedRelaySession)
+	reporter := newWorkerReportOwner(ctx, core.LeasedRelaySession)
 	var reopened *StandaloneSession
-	if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, reporter), core.NewRecoveryGate(), &managedTarget, &reopened); err != nil {
+	if _, err := SyncActorConnection(context.WithValue(ctx, workerReportOwnerKey{}, reporter), core.NewRecoveryGate(), &managedTarget, &reopened); err != nil {
 		t.Fatal(err)
 	}
 	reporter.mu.Lock()
@@ -511,8 +511,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			return nil
 		})
 		defer restoreHook()
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
-		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
+		managedCtx := context.WithValue(ctx, workerReportOwnerKey{}, owner)
 		var first, second *StandaloneSession
 		var firstTask, secondTask *core.JoinHandle[struct{}]
 		defer func() {
@@ -623,7 +623,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		ackTarget.Spec = managedTarget.Spec.Clone()
 		ackTarget.Spec.Env["MJ_CRASH_ACK_NOTICE"] = noticePath
 		ackTarget.Spec.Env["MJ_CRASH_ACK_RELEASE"] = releasePath
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
 		var connection *StandaloneSession
 		var task *core.JoinHandle[struct{}]
 		var releaseOnce sync.Once
@@ -638,7 +638,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 				connection.Close()
 			}
 		}()
-		if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, owner), core.NewRecoveryGate(), &ackTarget, &connection); err != nil {
+		if _, err := SyncActorConnection(context.WithValue(ctx, workerReportOwnerKey{}, owner), core.NewRecoveryGate(), &ackTarget, &connection); err != nil {
 			t.Fatal(err)
 		}
 		owner.mu.Lock()
@@ -671,6 +671,96 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		}
 		if count := len(crashes()); count != 1 {
 			t.Fatalf("acknowledged crash logged %d times: %v", count, log.Events())
+		}
+	}()
+	// Exercise log delivery over the same real managed connections as crashes.
+	func() {
+		dir := filepath.Join(root, "worker-errors")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		r := core.RelayWorkerLogReport{Nonce: newID(), Capture: telemetry.CaptureLocal, OS: "linux", Arch: "amd64", Version: "1.2.3", Revision: "abcdef0", Channel: "development", Timestamp: "2026-12-29T00:00:00Z", Function: "internal/worker.example", File: "example.go", Line: 7, ErrorClasses: []string{}, Fields: map[string]string{}}
+		data, err := core.SerdeJSON(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, r.Nonce+".json")
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		decision := telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal}
+		e, _, _, _ := telemetry.WorkerLogEvent(r, decision)
+		eventPath := filepath.Join(local, e.EventID+".json")
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
+		defer owner.stop()
+		attach := func() *core.JoinHandle[struct{}] {
+			t.Helper()
+			var attached *StandaloneSession
+			if _, err := SyncActorConnection(context.WithValue(ctx, workerReportOwnerKey{}, owner), core.NewRecoveryGate(), &managedTarget, &attached); err != nil {
+				t.Fatal(err)
+			}
+			attached.Close()
+			owner.mu.Lock()
+			defer owner.mu.Unlock()
+			if owner.task == nil {
+				t.Fatal("log probe did not start a task")
+			}
+			return owner.task
+		}
+		join := func(task *core.JoinHandle[struct{}]) {
+			t.Helper()
+			if _, err := task.Join(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		telemetry.SetStartDecision(telemetry.Decision{Unavailable: true})
+		join(attach())
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("unavailable retired report: %v", err)
+		}
+		telemetry.SetStartDecision(decision)
+		if err := os.Rename(local, local+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		join(attach())
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("failed write retired report: %v", err)
+		}
+		if err := os.Rename(local+".saved", local); err != nil {
+			t.Fatal(err)
+		}
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		stall := sync.OnceFunc(func() { close(entered); <-release })
+		defer telemetry.SetPublishHookForTest(func() func() { stall(); return nil })()
+		defer unblock()
+		blocked := attach()
+		select {
+		case <-entered:
+		case <-blocked.Done():
+			t.Fatal("log task exited before publication")
+		}
+		crash := newID()
+		write(crash, "SIGQUIT: quit\n")
+		replacement := attach()
+		join(blocked)
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("cancelled task retired report: %v", err)
+		}
+		unblock()
+		join(replacement)
+		for _, name := range []string{path(crash), file} {
+			if _, err := os.Stat(name); !os.IsNotExist(err) {
+				t.Fatalf("report still present %s: %v", name, err)
+			}
+		}
+		raw, err := os.ReadFile(eventPath)
+		var got telemetry.Event
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.Tags.Process != "worker" || got.Message != r.Function {
+			t.Fatalf("worker log event %s: %v", raw, err)
+		}
+		if attach() != replacement {
+			t.Fatal("empty attachment started another reporter")
 		}
 	}()
 	telemetry.SetStartDecision(telemetry.Decision{})

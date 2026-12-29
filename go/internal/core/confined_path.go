@@ -232,6 +232,22 @@ func (d *ConfinedDir) CreateDirAll(relative string) (*ConfinedDir, error) {
 	return current, nil
 }
 
+// ReadNames reads directory names without statting entries that may disappear.
+// Positive counts advance this handle's cursor until io.EOF.
+func (d *ConfinedDir) ReadNames(n int) ([]string, error) { return d.dir.Readdirnames(n) }
+
+// RemoveRegularFile rejects links and special files.
+func (d *ConfinedDir) RemoveRegularFile(name string) error {
+	mode, err := lstatAt(d.dir, name)
+	if err != nil {
+		return err
+	}
+	if !mode.IsRegular() || ModeIsLink(mode) {
+		return fmt.Errorf("%s is not a regular file", name)
+	}
+	return d.RemoveFile(name)
+}
+
 // Entries is the names directly in this directory and what each holds.
 func (d *ConfinedDir) Entries() ([]ConfinedEntry, error) {
 	listing, err := reopenDir(d.dir, d.path)
@@ -308,12 +324,21 @@ func (d *ConfinedDir) CopyRegularFileTo(name string, destination *ConfinedDir) e
 // ReadBytes reads bytes without following links or opening a non-regular
 // file for reading. Returns nil, nil when the name does not exist.
 func (d *ConfinedDir) ReadBytes(name string) ([]byte, error) {
+	return d.ReadBytesLimit(name, -1)
+}
+
+// ReadBytesLimit is ReadBytes with a byte limit. A negative limit reads to EOF.
+func (d *ConfinedDir) ReadBytesLimit(name string, limit int64) ([]byte, error) {
 	file, _, err := d.openRegularFile(name)
 	if err != nil || file == nil {
 		return nil, err
 	}
 	defer file.Close() //nolint:errcheck // read-only handle
-	content, err := io.ReadAll(file)
+	var reader io.Reader = file
+	if limit >= 0 {
+		reader = io.LimitReader(file, limit)
+	}
+	content, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", rustPathPush(d.path, name), err)
 	}

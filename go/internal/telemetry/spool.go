@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -39,9 +38,7 @@ type Spool struct {
 	root     string
 	consent  string
 	failures map[string]map[spoolFailure]bool
-	queueMu  sync.Mutex
-	queue    []queuedEvent
-	wake     chan struct{}
+	queue    *async.Unbounded[queuedEvent]
 	requests chan writeRequest
 }
 
@@ -61,7 +58,7 @@ func OpenSpool(dataDir, consent string) (*Spool, error) {
 			return nil, err
 		}
 	}
-	return &Spool{root: root, consent: consent, wake: make(chan struct{}, 1), requests: make(chan writeRequest)}, nil
+	return &Spool{root: root, consent: consent, queue: async.NewUnbounded[queuedEvent](), requests: make(chan writeRequest)}, nil
 }
 
 type spoolFailure struct {
@@ -181,13 +178,7 @@ func (s *Spool) writeNow(e Event, destination string) (err error) {
 
 // Queue adds an event without waiting for disk I/O.
 func (s *Spool) Queue(e Event, destination string) {
-	s.queueMu.Lock()
-	s.queue = append(s.queue, queuedEvent{e, destination})
-	s.queueMu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	_ = s.queue.Send(queuedEvent{e, destination}) // never closed
 }
 
 // Run is the sole spool file writer after startup.
@@ -198,23 +189,10 @@ func (s *Spool) Run(ctx context.Context) error {
 			return nil
 		case req := <-s.requests:
 			req.reply <- s.writeNow(req.event, req.destination)
-		case <-s.wake:
-			s.queueMu.Lock()
-			if len(s.queue) == 0 {
-				s.queueMu.Unlock()
-				continue
+		case <-s.queue.Ready():
+			if item, ok, _ := s.queue.TryRecv(); ok {
+				_ = s.writeNow(item.event, item.destination)
 			}
-			item := s.queue[0]
-			s.queue[0] = queuedEvent{}
-			s.queue = s.queue[1:]
-			if len(s.queue) != 0 {
-				select {
-				case s.wake <- struct{}{}:
-				default:
-				}
-			}
-			s.queueMu.Unlock()
-			_ = s.writeNow(item.event, item.destination)
 		}
 	}
 }
@@ -375,7 +353,7 @@ func QueueActive(e Event) {
 	}
 }
 
-// WriteActive waits for a crash event to be written, unless either lifetime ends.
+// WriteActive waits for an event to be written, unless either lifetime ends.
 func WriteActive(ctx context.Context, e Event, destination string) error {
 	a := active.Load()
 	if a == nil {

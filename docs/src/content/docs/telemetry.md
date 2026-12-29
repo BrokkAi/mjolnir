@@ -3,11 +3,11 @@ title: Error reporting
 description: Learn what Mjolnir collects in error reports and how to control it.
 ---
 
-Mjolnir can collect structured reports about daemon errors and crashes of the
+Mjolnir can collect structured reports about daemon and worker errors and crashes of the
 daemon, session workers, the dashboard, and `mj` commands. Collection is off by
 default.
 Uploading is not enabled yet; a later release will turn it on. Until then,
-events stay on the machine where the daemon runs.
+the daemon keeps events on its own machine.
 
 ## Control collection
 
@@ -24,9 +24,9 @@ when it is set to a value other than empty or `false`. The daemon decides at
 startup. When it starts with collection off, it discards unsent events in
 `pending/`.
 
-Crashes captured while collection was off or local-only are never uploaded,
+Crashes and errors captured while collection was off or local-only are never uploaded,
 even if you enable uploading later. Turning uploading off and restarting the
-daemon also ends earlier upload consent. A crash from a worker started under
+daemon also ends earlier upload consent. A report from a worker started under
 that earlier consent cannot be uploaded after you turn uploading on again.
 
 Dashboard and command crashes follow the daemon's decision. Each dashboard or
@@ -53,6 +53,12 @@ waiting in `pending/`.
 
 Each event has an event ID, time, platform, severity, Mjolnir version, build
 channel, a generated title and grouping key, and build and process details.
+Session workers use the same log event format as the daemon, with `process` set
+to `worker`. Each worker records the daemon’s capture setting and consent at
+launch and stages reports under `<worker root>/worker-errors/` on its target.
+The daemon collects them the next time it attaches to manage the session.
+Both the launch setting and the current daemon policy must allow collection.
+
 A log event identifies the source code location and may include fixed error
 classes and approved operation, harness, or target kinds. A crash event names
 a crash category. It may also identify Mjolnir functions, source files relative
@@ -131,5 +137,6 @@ Some failures do not produce an event:
 - A process killed with `SIGKILL`, a power loss, or another death without a Go crash trace.
 - A worker crash when no later worker runs from the same root, such as when the target is gone or the session is destroyed, or when only lifecycle operations attach to it.
 - An error still waiting in memory when the daemon stops or dies, before it is written to a file. The error that ends a daemon run is logged after collection has stopped, so it stays in the daemon's log only.
-
-Worker log errors are not collected.
+- A worker error before the worker owns its root and reads its final launch configuration.
+- A worker error still queued at exit, including the error that ends the run.
+- A worker error if the daemon never attaches again to manage a session on that root.
