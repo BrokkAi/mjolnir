@@ -608,10 +608,7 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 			if capture != nil {
 				inputs = capture()
 			}
-			site := core.ProfileOnlySite(core.ThisMachineOS())
-			environment := profile.EnvironmentAt(site)
-			_ = workerstaging.ApplyClaudeSetupToken(environment, &profile, core.ClaudeOauthTokenPath(profileID), site)
-			return probeProfile(profileID, &profile, environment, model, cancelled)
+			return probeProfile(profileID, &profile, model, cancelled)
 		},
 		func(choices *core.ProfileConfig) error {
 			if model == nil || (choices.Model != nil && *choices.Model == *model) {
@@ -721,17 +718,24 @@ func DiscoveryIsUnsupported(err error) bool {
 	return errors.As(err, new(DiscoveryUnsupported))
 }
 
-func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
+func probeProfile(profileID string, profile *core.HarnessProfile, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
 	executor := core.NewCancellableProcessExecutor(cancelled)
-	return probeProfileOn(profileID, profile, environment, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
+	return probeProfileOn(profileID, profile, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
 		return executor.WithDeadline(timeout)
 	})
 }
 
-func probeProfileOn(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
+func probeProfileOn(profileID string, profile *core.HarnessProfile, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
 	// The probe starts the harness here, so this machine's rules decide what it
 	// reads, whatever system the profile's sessions run on.
-	if err := profile.EnsureReadyAt(profileID, core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
+	profile, err := profile.WithLocalHome()
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	site := core.ProfileOnlySite(core.ThisMachineOS())
+	environment := profile.EnvironmentAt(site)
+	_ = workerstaging.ApplyClaudeSetupToken(environment, profile, core.ClaudeOauthTokenPath(profileID), site)
+	if err := profile.EnsureReadyAt(profileID, site); err != nil {
 		return core.ProfileConfig{}, err
 	}
 	privateStage, err := core.CreateSecretStaging()
@@ -747,7 +751,7 @@ func probeProfileOn(profileID string, profile *core.HarnessProfile, environment 
 	// Muse and OpenCode read `$XDG_CONFIG_HOME/<id>`, so their staged home
 	// must carry that leaf name or the harness never sees the staged login.
 	home := profile.Kind.HomeFromEnvironment(filepath.Join(root, "profile"))
-	if _, err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, core.ProfileOnlySite(core.ThisMachineOS()), workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
+	if _, err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, site, workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
 		return core.ProfileConfig{}, err
 	}
 	// Claude looks up a different Keychain item under the temporary config

@@ -2715,6 +2715,17 @@ func NewHarnessProfile(kind HarnessKind, home string) HarnessProfile {
 	return HarnessProfile{Enabled: true, ThirdPartyModels: true, MjolnirGuardian: true, Kind: kind, Home: home}
 }
 
+// WithLocalHome resolves the controller-side home for local I/O. Keep
+// the configured spelling for storage and capability cache identities.
+func (h HarnessProfile) WithLocalHome() (*HarnessProfile, error) {
+	home, err := ExpandLocal(h.Home)
+	if err != nil {
+		return nil, err
+	}
+	h.Home = home
+	return &h, nil
+}
+
 func (h HarnessProfile) DiscoveryInputs() ProfileDiscoveryInputs {
 	environment := make(map[string]EnvironmentValue, len(h.Environment.Sources()))
 	for key, value := range h.Environment.Sources() {

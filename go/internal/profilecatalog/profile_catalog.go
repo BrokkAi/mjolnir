@@ -214,19 +214,26 @@ func (i watchedInput) contentEq(other watchedInput) bool {
 	}
 }
 
-// homeKey is a watched home: the directory and the harness whose
-// configuration files live there.
+// Profiles sharing a directory can stage different Codex overlays.
 type homeKey struct {
-	path string
-	kind core.HarnessKind
+	path    string
+	kind    core.HarnessKind
+	overlay string
+}
+
+func (home homeKey) inputNames() []string {
+	names := home.kind.CatalogInputPaths()
+	if home.overlay != "" {
+		names = append(names, home.overlay)
+	}
+	return names
 }
 
 // homeFiles is the observed catalog-input state of one home. The digest
 // compares content, not metadata: rewriting a file with identical bytes only
 // refreshes the stat, so it never registers as an edit.
 type homeFiles struct {
-	// inputs has one entry per HarnessKind.CatalogInputPaths entry, in that
-	// order.
+	// inputs follows the order of homeKey.inputNames.
 	inputs []watchedInput
 	digest [32]byte
 }
@@ -1557,13 +1564,15 @@ func (c *ProfileCatalog) watchHomes() {
 	in, unlock := c.lock()
 	identitiesByHome := map[homeKey]map[string]bool{}
 	for identity, def := range in.definitions {
-		if def.cancellation.Err() != nil {
+		// Only adopted profiles own automatic home checks. A draft may
+		// share an enabled profile's ID while selecting another overlay.
+		if def.cancellation.Err() != nil || !def.watching {
 			continue
 		}
-		if !in.probesAutomatically(&def) {
+		key, err := definitionHomeKey(&def)
+		if err != nil {
 			continue
 		}
-		key := definitionHomeAndKind(&def)
 		if identitiesByHome[key] == nil {
 			identitiesByHome[key] = map[string]bool{}
 		}
@@ -1599,7 +1608,7 @@ func (c *ProfileCatalog) watchHomes() {
 		if files, ok := stats[home]; ok {
 			previous = &files
 		}
-		files, ok := pollHomeFiles(home.path, home.kind, previous)
+		files, ok := pollHomeFiles(home, previous)
 		polled[home] = polledHome{files: files, ok: ok}
 	}
 	stale := map[string]bool{}
@@ -1636,8 +1645,8 @@ func (c *ProfileCatalog) watchHomes() {
 			return false
 		}()
 		if pollBlind {
-			if fresh, ok := hashHomeInputs(home.path, home.kind); ok {
-				current = homeFiles{digest: homeDigest(home.kind, fresh), inputs: fresh}
+			if fresh, ok := pollHomeFiles(home, nil); ok {
+				current = fresh
 			}
 		}
 		// The stat cache is only a polling optimization; store whatever the
@@ -1740,8 +1749,7 @@ func (c *ProfileCatalog) watchHomes() {
 // reprobeEditedFailures replaces every observed Failed entry whose attempt
 // read a home other than the one current records for its identity with a
 // fresh probe, bypassing the owner's backoff: the person fixed what failed.
-// Only the home watch, which owns every observation of a profile home, calls
-// this; a reader serves the cached failure and never reads the home. A
+// Only the home watch calls this for live, enabled profiles. A
 // re-probe that fails again records the digest it read, so an unchanged home
 // waits for backoff or a change of login. Returns whether any started.
 //
@@ -2852,46 +2860,28 @@ func upgradeDefinitionsEqual(a, b []upgradeDefinition) bool {
 
 // Every probe records the home it staged, including disabled profiles
 // whose only chance to notice an edit is an explicit request.
-func definitionHomeAndKind(def *definition) homeKey {
-	profile := def.config.Profiles[def.id]
-	home, err := core.ExpandLocal(profile.Home)
+func definitionHomeKey(def *definition) (homeKey, error) {
+	profile, err := def.config.Profiles[def.id].WithLocalHome()
 	if err != nil {
-		home = profile.Home
+		return homeKey{}, err
 	}
-	return homeKey{path: home, kind: profile.Kind}
+	key := homeKey{path: profile.Home, kind: profile.Kind}
+	if name := profile.CodexProfile; profile.Kind == core.HarnessKindCodex && name != nil && core.IsOverlayName(*name) {
+		key.overlay = *name + core.OverlaySuffix
+	}
+	return key, nil
 }
 
 func definitionHomeDigest(def *definition) *[32]byte {
-	home := definitionHomeAndKind(def)
-	files, ok := hashHomeInputs(home.path, home.kind)
+	home, err := definitionHomeKey(def)
+	if err != nil {
+		return nil
+	}
+	files, ok := pollHomeFiles(home, nil)
 	if !ok {
 		return nil
 	}
-	digest := homeDigest(home.kind, files)
-	return &digest
-}
-
-// hashHomeInputs is the catalog-input state of home, read in full.
-// pollHomeFiles calls this only for inputs whose stat changed or may have
-// been rewritten inside one mtime tick; probes call it at launch to record
-// what they staged from. False on a hard I/O error.
-//
-// The inputs are the files HarnessKind.CatalogInputPaths names for kind: the
-// harness's own configuration and the files that change what its discovery
-// reports. Watch the same source the probe stages, including inherited
-// personal instructions. The home watch, probes and explicit checks of
-// unwatched profiles read them from background tasks.
-func hashHomeInputs(home string, kind core.HarnessKind) ([]watchedInput, bool) {
-	names := kind.CatalogInputPaths()
-	inputs := make([]watchedInput, 0, len(names))
-	for _, name := range names {
-		input, err := readWatchedInput(home, kind, name, nil)
-		if err != nil {
-			return nil, false
-		}
-		inputs = append(inputs, input)
-	}
-	return inputs, true
+	return &files.digest
 }
 
 // pollHomeFiles is the current catalog-input state of home. previous is the
@@ -2903,8 +2893,8 @@ func hashHomeInputs(home string, kind core.HarnessKind) ([]watchedInput, bool) {
 // input's metadata (an unreadable parent directory, say) returns false; the
 // home keeps its previous state and is retried on the next pass rather than
 // being treated as edited.
-func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (homeFiles, bool) {
-	names := kind.CatalogInputPaths()
+func pollHomeFiles(home homeKey, previous *homeFiles) (homeFiles, bool) {
+	names := home.inputNames()
 	// A previous state read for other inputs describes nothing here.
 	if previous != nil && len(previous.inputs) != len(names) {
 		previous = nil
@@ -2916,9 +2906,9 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 		if previous != nil {
 			previousInput = &previous.inputs[index]
 		}
-		input, err := readWatchedInput(home, kind, name, previousInput)
+		input, err := readWatchedInput(home.path, home.kind, name, previousInput)
 		if err != nil {
-			slog.Debug("home catalog watch skipped this pass", "home", home, "input", name, "error", err.Error())
+			slog.Debug("home catalog watch skipped this pass", "home", home.path, "input", name, "error", err.Error())
 			return homeFiles{}, false
 		}
 		if previousInput == nil || !previousInput.contentEq(input) {
@@ -2928,7 +2918,7 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 	}
 	var digest [32]byte
 	if contentChanged {
-		digest = homeDigest(kind, inputs)
+		digest = homeDigest(names, inputs)
 	} else {
 		digest = previous.digest
 	}
@@ -2983,12 +2973,9 @@ func readWatchedInput(home string, kind core.HarnessKind, name string, previous 
 
 // homeDigest is the identity of a home's catalog inputs: every input's name
 // and either a marker for what is not a readable file or its content hash.
-func homeDigest(kind core.HarnessKind, inputs []watchedInput) [32]byte {
+func homeDigest(names []string, inputs []watchedInput) [32]byte {
 	hasher := sha256.New()
-	for index, name := range kind.CatalogInputPaths() {
-		if index >= len(inputs) {
-			break
-		}
+	for index, name := range names {
 		hasher.Write([]byte(name))
 		switch input := inputs[index]; input.kind {
 		case watchedMissing:

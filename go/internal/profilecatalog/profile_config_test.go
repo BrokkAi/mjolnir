@@ -251,7 +251,7 @@ func TestLiveAntigravityProfileDiscoveryReadsBaseModelsAndEfforts(t *testing.T) 
 	}
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, home)
-	choices, err := probeProfile("antigravity-discovery-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+	choices, err := probeProfile("antigravity-discovery-test", &profile, nil, new(atomic.Bool))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
 	profile.LegacySubagents = nil
-	choices, err := probeProfile("muse-discovery-1284-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+	choices, err := probeProfile("muse-discovery-1284-test", &profile, nil, new(atomic.Bool))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 	for _, home := range []string{stored, legacy} {
 		profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
 		profile.LegacySubagents = nil
-		choices, err := probeProfile("opencode-database-login-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+		choices, err := probeProfile("opencode-database-login-test", &profile, nil, new(atomic.Bool))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -623,6 +623,7 @@ func TestProfileProbeClaudeKeychain(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	worker := filepath.Join(root, "worker")
 	if err := os.WriteFile(worker, workerstaging.StampedWorker(nil), 0o600); err != nil {
@@ -655,15 +656,14 @@ func TestProfileProbeClaudeKeychain(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(profile.Home, ".credentials.json"), []byte(fileLogin), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			env := map[string]string{}
 			if tc.token != "" {
-				env[tc.token] = "configured"
+				profile.Environment = core.EnvironmentFromMap(map[string]string{tc.token: "configured"})
 			}
 			executor := &discoveryExecutor{FakeKeychain: tc.keychain}
 			if tc.keychain == nil {
 				executor.FakeKeychain = accounts.NewFakeKeychain()
 			}
-			if _, err := probeProfileOn("test", &profile, env, nil, tc.host, executor.withDeadline); err != nil {
+			if _, err := probeProfileOn("test", &profile, nil, tc.host, executor.withDeadline); err != nil {
 				t.Fatal(err)
 			}
 			if (len(executor.Calls()) != 0) != (tc.keychain != nil) {
@@ -677,10 +677,31 @@ func TestProfileProbeClaudeKeychain(t *testing.T) {
 			}
 		})
 	}
+	t.Run("tilde home", func(t *testing.T) {
+		home := filepath.Join(root, "local-profile")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".credentials.json"), []byte(renewed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		profile := configProfile(core.HarnessKindClaude, "~/local-profile")
+		key := fingerprint(&profile)
+		executor := &discoveryExecutor{FakeKeychain: accounts.NewFakeKeychain()}
+		if _, err := probeProfileOn("test", &profile, nil, core.HarnessHostOther, executor.withDeadline); err != nil {
+			t.Fatal(err)
+		}
+		if string(executor.login) != stripped {
+			t.Fatal("the staged probe did not use the renewed file login")
+		}
+		if profile.Home != "~/local-profile" || fingerprint(&profile) != key {
+			t.Fatal("local staging changed the configured profile")
+		}
+	})
 	t.Run("malformed", func(t *testing.T) {
 		profile := configProfile(core.HarnessKindClaude, t.TempDir())
 		executor := &discoveryExecutor{FakeKeychain: accounts.FakeKeychainHolding([]byte("malformed-private-login"))}
-		_, err := probeProfileOn("test", &profile, nil, nil, core.HarnessHostMacOs, executor.withDeadline)
+		_, err := probeProfileOn("test", &profile, nil, core.HarnessHostMacOs, executor.withDeadline)
 		if err == nil || !strings.Contains(err.Error(), "Keychain") || strings.Contains(err.Error(), "private-login") || executor.home != "" {
 			t.Fatal("invalid Keychain data should fail before worker launch without exposing the item")
 		}
@@ -710,12 +731,13 @@ func TestProfileProbeClaudeKeychainRetirement(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	profile := configProfile(core.HarnessKindClaude, t.TempDir())
 	ctx, retire := context.WithCancel(t.Context())
 	defer retire()
 	_, err := serializedUntil(t.Context(), "keychain-test", ctx, func(cancelled *atomic.Bool) (core.ProfileConfig, error) {
-		return probeProfileOn("keychain-test", &profile, nil, nil, core.HarnessHostMacOs, func(timeout time.Duration) core.CommandExecutor {
+		return probeProfileOn("keychain-test", &profile, nil, core.HarnessHostMacOs, func(timeout time.Duration) core.CommandExecutor {
 			return retiringKeychain{core.NewCancellableProcessExecutor(cancelled).WithDeadline(timeout), retire}
 		})
 	})

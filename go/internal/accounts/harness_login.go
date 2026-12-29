@@ -46,6 +46,10 @@ type LoginOptions struct {
 // returns the login command's exit code. sites is where the profile's
 // sessions can run (Config.SessionSites).
 func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, sites []core.SessionSite, options LoginOptions) (int, error) {
+	profile, err := profile.WithLocalHome()
+	if err != nil {
+		return 0, fmt.Errorf("profile %q: %w", profileID, err)
+	}
 	// A profile that no session signs in to has no login to run, so none of
 	// its files are read. Vibe's sign-in is Mjolnir's own.
 	configuredProgram, arguments, err := core.LoginCommand(profile, sites)
@@ -230,10 +234,13 @@ func profileCredentialDigest(ctx context.Context, profileID string, profile *cor
 	if err := ctx.Err(); err != nil {
 		return CredentialObservation{}, err
 	}
+	profile, err := profile.WithLocalHome()
+	if err != nil {
+		return CredentialObservation{}, err
+	}
 	site := core.ProfileOnlySite(core.ThisMachineOS())
 	env := profile.EnvironmentAt(site)
 	observation := CredentialObservation{Environment: environmentDigest(env)}
-	var err error
 	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env)
 	return observation, err
 }

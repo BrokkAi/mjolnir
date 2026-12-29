@@ -351,3 +351,46 @@ func TestSuppliedNativeTokenFingerprintChangesWhenTheTokenRotates(t *testing.T) 
 		})
 	}
 }
+
+func TestProfileCredentialFingerprintTracksLoginInTildeHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, tc := range []struct {
+		kind               core.HarnessKind
+		dir, file, payload string
+	}{
+		{core.HarnessKindCopilot, ".copilot", "config.json", `{"authTokens":{"https://github.com:octocat":"%s"}}`},
+		{core.HarnessKindKimi, ".kimi", "credentials/kimi-code.json", `{"access_token":"%s"}`},
+	} {
+		t.Run(tc.kind.ID(), func(t *testing.T) {
+			raw := "~/" + tc.dir
+			profile := core.NewHarnessProfile(tc.kind, raw)
+			key := profile.CapabilitiesKey("profile")
+			path := filepath.Join(home, tc.dir, tc.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			rotate := func(token string) string {
+				t.Helper()
+				if err := os.WriteFile(path, fmt.Appendf(nil, tc.payload, token), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				obs, err := ProfileCredentialFingerprint(t.Context(), "profile", &profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !obs.Observable || obs.Credentials == "" {
+					t.Fatal("missing login in expanded home")
+				}
+				if profile.Home != raw || profile.CapabilitiesKey("profile") != key {
+					t.Fatal("reading login changed configured profile identity")
+				}
+				return obs.Credentials
+			}
+			if rotate("first") == rotate("second") {
+				t.Fatal("login rotation did not change the fingerprint")
+			}
+		})
+	}
+}
