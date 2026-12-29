@@ -3904,6 +3904,44 @@ func savedTips(tips []string) []string {
 	return slices.DeleteFunc(tips, func(tip string) bool { return tip == "" })
 }
 
+// watchPackGrowth samples a newly created, empty pack. Only the path read
+// may outlive Git. Join the observer so it cannot report into the next step.
+func watchPackGrowth(ctx context.Context, sample func() (os.FileInfo, error)) func() {
+	// A stalled read must not retain the capture's progress callback.
+	reads, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stop()
+		ticker := time.NewTicker(core.LiveSyncProgressInterval)
+		defer ticker.Stop()
+		var size int64
+		for {
+			select {
+			case <-reads.Done():
+				return
+			case <-ticker.C:
+			}
+			info, err := core.FileReadOffRuntime(reads, "Git pack growth", sample)
+			if reads.Err() != nil {
+				return
+			}
+			if err != nil {
+				slog.Warn("Cannot measure Git pack progress", "error", err)
+				return
+			}
+			if info.Size() > size {
+				size = info.Size()
+				if core.LiveSyncProgress(ctx) != nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
 // writeSnapshotPack packs tips not reachable from exclusions into a new
 // temporary file beside base. It returns the pack's path, or "" for an empty
 // pack; the caller removes a returned pack it does not keep.
@@ -3942,18 +3980,22 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 			core.RemoveLeftover(published.Name(), core.LeftoverScratch)
 		}
 	}()
-	// Git can spend much of the capture counting and compressing objects
-	// before it writes any pack bytes. Report those phases on stderr.
-	progress := "--quiet"
-	if ctx, ok := localGitContext(runner); ok && core.HasLiveSyncProgress(ctx) {
-		progress = "--progress"
-	}
-	// A snapshot has one pack artifact; ignore repository-configured
-	// splitting.
-	output, err := runToFile(runner, checkout, &GitCommand{
-		Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", progress},
-		Stdin:     revisionInput(tips, exclusions),
-	}, published)
+	output, err := func() (GitOutput, error) {
+		progress := "--quiet"
+		if ctx, ok := localGitContext(runner); ok && core.HasLiveSyncProgress(ctx) {
+			// Git reports counting and compression on stderr before pack
+			// bytes reach stdout. The sampler owns only the pack's path.
+			progress = "--progress"
+			path := published.Name()
+			stop := watchPackGrowth(ctx, func() (os.FileInfo, error) { return os.Stat(path) })
+			defer stop()
+		}
+		// A snapshot has one pack artifact. Ignore configured splitting.
+		return runToFile(runner, checkout, &GitCommand{
+			Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", progress},
+			Stdin:     revisionInput(tips, exclusions),
+		}, published)
+	}()
 	if err != nil {
 		return "", err
 	}

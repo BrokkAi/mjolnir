@@ -158,52 +158,11 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	var result core.ProcessOutput
 	var err error
 	if g.Context != nil {
-		if core.HasLiveSyncProgress(g.Context) {
-			stop := watchGitOutput(g.Context, output)
-			defer stop()
-		}
 		result, err = core.CaptureWithInputToFile(g.Context, process, command.Stdin, output)
 	} else {
 		result, err = core.RunWithInputToFile(process, command.Stdin, output)
 	}
 	return g.finishedGit(repository, result, err)
-}
-
-// Git writes straight to the inherited descriptor. Sample its growth and
-// join the observer before returning the descriptor to the caller.
-func watchGitOutput(ctx context.Context, output *os.File) func() {
-	info, err := output.Stat()
-	if err != nil {
-		slog.Warn("Cannot measure Git output progress", "error", err)
-		return func() {}
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(core.LiveSyncProgressInterval)
-		defer ticker.Stop()
-		size := info.Size()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				current, err := output.Stat()
-				if err != nil {
-					slog.Warn("Cannot measure Git output progress", "error", err)
-					return
-				}
-				if current.Size() > size {
-					size = current.Size()
-					if core.LiveSyncProgress(ctx) != nil {
-						return
-					}
-				}
-			}
-		}
-	}()
-	return func() { cancel(); <-done }
 }
 
 // finishedGit is a command's result. A repository that Git could not enter is
