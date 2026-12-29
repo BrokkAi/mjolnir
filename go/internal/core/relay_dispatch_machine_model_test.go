@@ -34,10 +34,9 @@ const (
 )
 
 type dmWrite struct {
-	kind         dmWriteKind
-	snapshot     RelaySnapshot
-	id           string
-	interruption bool
+	kind     dmWriteKind
+	snapshot RelaySnapshot
+	id       string
 }
 
 type dmReceipt struct {
@@ -163,7 +162,7 @@ func (s dmState) Key() string {
 		case dmWriteClaim:
 			write = []any{"claim", dmImage(&s.write.snapshot), s.write.id}
 		case dmWriteJournal:
-			write = []any{"journal", dmImage(&s.write.snapshot), s.write.id, s.write.interruption}
+			write = []any{"journal", dmImage(&s.write.snapshot), s.write.id}
 		case dmWriteCloseRecovery:
 			write = []any{"close", dmImage(&s.write.snapshot)}
 		}
@@ -355,27 +354,19 @@ func dmPromotionID(snapshot *RelaySnapshot) string {
 	return ""
 }
 
-func (m *dmRelayModel) stageJournal(s *dmState, id string, observation RelayObservation, interruption bool) {
+func (m *dmRelayModel) stageJournal(s *dmState, id string, observation RelayObservation) {
 	next := s.machine.snapshot().Clone()
-	if interruption {
-		event := RelayEvent{
-			Format:       RelayEventFormatV2,
-			Ordinal:      next.LatestOrdinal + 1,
-			Digest:       "digest",
-			RecordedAtMs: 0,
-			CommandID:    &id,
-			Observation:  observation,
-		}
-		effects := DispatchStep(&s.machine, DispatchEventPreparedInterrupt{Event: event})
-		persist, ok := effects[len(effects)-1].(DispatchEffectPersistJournal)
-		if !ok {
-			panic("interruption must persist")
-		}
-		dmApply(m.t, &next, persist.Event.Observation)
-	} else {
-		dmApply(m.t, &next, observation)
+	event := RelayEvent{
+		Format:      RelayEventFormatV2,
+		Ordinal:     next.LatestOrdinal + 1,
+		Digest:      "digest",
+		CommandID:   &id,
+		Observation: observation,
 	}
-	s.write = &dmWrite{kind: dmWriteJournal, snapshot: next, id: id, interruption: interruption}
+	effects := DispatchStep(&s.machine, DispatchEventPreparedJournal{Event: event})
+	persist := effects[len(effects)-1].(DispatchEffectPersistJournal)
+	dmApply(m.t, &next, persist.Event.Observation)
+	s.write = &dmWrite{kind: dmWriteJournal, snapshot: next, id: id}
 }
 
 func (m *dmRelayModel) InitStates() []dmState {
@@ -552,16 +543,11 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 				}
 				s.durable = snapshot.Clone()
 			}
-			if write.interruption {
-				var durable *RelaySnapshot
-				if success {
-					boxed := snapshot.Clone()
-					durable = &boxed
-				}
-				DispatchStep(&s.machine, DispatchEventJournalCommitted{Durable: durable})
-			} else if success {
-				s.machine = NewDispatchMachine(snapshot.Clone())
+			var result DispatchEventJournalCommitted
+			if success {
+				result.Durable = ptrTo(snapshot.Clone())
 			}
+			DispatchStep(&s.machine, result)
 			if success {
 				if handled, ok := snapshot.HandledCommands[write.id]; ok && handled.Outcome != nil {
 					s.completed = true
@@ -666,7 +652,7 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 			dmActionResend, dmActionSetHold, dmActionClearHold, dmActionLivelock:
 			panic("unreachable")
 		}
-		m.stageJournal(&s, id, observation, action.kind == dmActionInterrupt)
+		m.stageJournal(&s, id, observation)
 	case dmActionCrash:
 		s.crashes--
 		for _, dispatch := range s.durable.Dispatches {
@@ -715,7 +701,7 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 			if !ok {
 				panic("recovery interruption")
 			}
-			m.stageJournal(&s, id, record.Observation, true)
+			m.stageJournal(&s, id, record.Observation)
 		}
 	}
 	return s, true
@@ -750,6 +736,9 @@ func (m *dmRelayModel) system() *modelcheck.System[dmState] {
 			}
 		}
 		return true
+	}))
+	sys.Invariant("journal_frontier", dmInvariant(func(s dmState) bool {
+		return s.machine.committed == nil || s.machine.snapshot().LatestOrdinal == s.durable.LatestOrdinal
 	}))
 	sys.Invariant("same_id_same_result", dmInvariant(func(s dmState) bool { return s.replyValid }))
 	sys.Invariant("no_claim_under_hold", dmInvariant(func(s dmState) bool { return !s.claimedUnderHold }))
@@ -1734,7 +1723,7 @@ func (m dmBatchModel) settle(s dmBatchState, i int, yield func(string, dmBatchSt
 	}
 	writer := dmRelayModel{t: m.t}
 	staged := dmState{machine: dsMachine(&s.snapshot), durable: s.snapshot, failures: 1}
-	writer.stageJournal(&staged, reply.ID, observation, reply.Result == "unknown")
+	writer.stageJournal(&staged, reply.ID, observation)
 	for _, action := range m.writes() {
 		written, _ := writer.NextState(staged, dmAction{kind: action.kind})
 		next := s.Clone()

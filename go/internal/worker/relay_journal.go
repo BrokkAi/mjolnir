@@ -99,7 +99,22 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 	if err != nil {
 		return 0, err
 	}
-	return r.commitPreparedRelayEvent(event, ack)
+	// A single command outcome uses the same write/result handshake whether
+	// it completed, was rejected before a claim, or was interrupted.
+	switch observation.(type) {
+	case core.RelayObservationCommandCompleted, core.RelayObservationCommandRejected, core.RelayObservationCommandInterrupted:
+		machine := core.DispatchMachineBorrowed(&r.snapshot)
+		persist := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventPreparedJournal{Event: event})).(core.DispatchEffectPersistJournal)
+		ordinal, err := r.commitPreparedRelayEvent(persist.Event, ack)
+		var result core.DispatchEventJournalCommitted
+		if err == nil {
+			result.Durable = &r.snapshot
+		}
+		core.DispatchStep(&machine, result)
+		return ordinal, err
+	default:
+		return r.commitPreparedRelayEvent(event, ack)
+	}
 }
 
 // prepareRelayEvent builds the next event of the journal without committing
