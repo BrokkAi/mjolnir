@@ -93,7 +93,7 @@ func (s *RelaySnapshot) LocalTurnFinish(ctx LocalFinishContext) (LocalFinish, *s
 	}
 	unfinished := ClassifyPromptCompletion(ctx.StopReason) != PromptCompletionFinished ||
 		ctx.HasDiagnostic ||
-		(s.CapacityRetry != nil && !s.CapacityRetry.Submitted) ||
+		s.CapacityRetry.Armed() ||
 		s.RetryAssessment != nil ||
 		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted) ||
 		ctx.KimiTaskPending

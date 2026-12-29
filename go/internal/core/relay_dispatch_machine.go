@@ -87,8 +87,8 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 		return CanSubmit(&facts) && !DriverPresent(&facts) && !kind.PendingCheckpoint
 	case RetryKindCapacity:
 		facts.CapacityRetryArmed = false
-		retry := snapshot.CapacityRetry
-		return retry != nil && !retry.Submitted && retry.RetryAtMs == kind.DueDeadlineMs &&
+		deadline, armed := snapshot.CapacityRetry.Deadline()
+		return armed && deadline == kind.DueDeadlineMs &&
 			len(snapshot.AssessmentQuestions) == 0 &&
 			!snapshot.Goal.BudgetLimited() &&
 			!(snapshot.Goal.Snapshot != nil && snapshot.Goal.Snapshot.Status == "paused") &&

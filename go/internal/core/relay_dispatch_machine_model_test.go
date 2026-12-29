@@ -4589,3 +4589,153 @@ func TestInterruptionRetryMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// Two retry commands distinguish an announcement of this command from a
+// prior one. Reopening forgets just the process-local announcement.
+type dmCapacityState struct {
+	phase              string
+	command, announced uint64
+}
+
+func (s dmCapacityState) Clone() dmCapacityState { return s }
+func (s dmCapacityState) Key() string            { return fmt.Sprint(s) }
+
+type dmCapacityModel struct{ mutant string }
+
+func (dmCapacityModel) Name() string { return "capacity" }
+func (dmCapacityModel) Moves(s dmCapacityState) iter.Seq2[string, dmCapacityState] {
+	return func(yield func(string, dmCapacityState) bool) {
+		if s.announced != 0 {
+			reopened := s
+			reopened.announced = 0
+			if !yield("reopen", reopened) {
+				return
+			}
+		}
+		switch s.phase {
+		case "":
+			yield("arm", dmCapacityState{phase: "pending", command: 1})
+		case "pending":
+			if s.announced != s.command {
+				announced := s
+				announced.announced = s.command
+				if !yield("publish notice", announced) {
+					return
+				}
+			}
+			s.phase = "submitted"
+			if !yield("submit retry", s) {
+				return
+			}
+			s.phase = "superseded"
+			yield("submit user input", s)
+		case "submitted":
+			if s.command == 1 {
+				yield("arm next retry", dmCapacityState{phase: "pending", command: 2, announced: s.announced})
+			}
+		}
+	}
+}
+
+func (m dmCapacityModel) check(s dmCapacityState) error {
+	v := NewRelaySnapshot("retry")
+	var due int64
+	if s.command != 0 {
+		retry := NewCapacityRetry(uint32(s.command), s.command, 1000)
+		v.CapacityRetry = &retry
+		due = retry.RetryAtMs
+		if s.phase != "pending" {
+			id := retry.CommandID
+			if s.phase == "superseded" {
+				id = "user"
+			}
+			if err := v.ApplyCommandQueued(id, dmPrompt(), 0, false, 3, 0, nil); err != nil {
+				return err
+			}
+		}
+	}
+	pending := s.phase == "pending"
+	announced := ""
+	if s.announced != 0 {
+		announced = GeneratedPromptServerRetry.CommandID(s.announced)
+	}
+	retry := v.CapacityRetry
+	if (retry != nil) != (pending || s.phase == "submitted") {
+		return fmt.Errorf("wrong retained backoff for %v", s)
+	}
+	switch m.mutant {
+	case "forget-submission":
+		if retry != nil {
+			retry.Submitted = false
+		}
+	case "drop-pending":
+		retry = nil
+	case "forget-notice":
+		announced = ""
+	case "reuse-notice":
+		if announced != "" && retry != nil {
+			announced = retry.CommandID
+		}
+	}
+	deadline, armed := retry.Deadline()
+	if m.mutant == "shift-deadline" && armed {
+		deadline++
+	}
+	if armed != pending || (armed && deadline != due) || (!armed && deadline != 0) {
+		return fmt.Errorf("deadline for %v = %d, %t", s, deadline, armed)
+	}
+	if retry.NeedsNotice(announced) != (pending && s.announced != s.command) {
+		return fmt.Errorf("wrong notice selection for %v", s)
+	}
+	projected := v.OperationalState().CapacityRetry
+	if m.mutant == "expose-submitted" && s.phase == "submitted" {
+		projected = retry
+	}
+	if (projected != nil) != pending || (pending && (*projected != *retry || projected == retry)) {
+		return fmt.Errorf("wrong operational retry for %v", s)
+	}
+	raw := RelayOperationalState{CapacityRetry: retry}
+	_, running := raw.RunningTurnOrRetry()
+	if running != pending || raw.Facts().CapacityRetryArmed != pending {
+		return fmt.Errorf("wrong activity for %v", s)
+	}
+	// Hold unrelated gates open, even for a submitted retry. A zero timer
+	// must not accidentally match the absence of a deadline.
+	facts := DefaultActivityFacts()
+	facts.CapacityRetryArmed = pending
+	for _, fired := range []int64{0, due, due + 1} {
+		kind := RetryKindCapacity{DueDeadlineMs: fired}
+		if m.mutant == "stale-timer" {
+			kind.DueDeadlineMs = due
+		}
+		allowed := dsStep(&v, DispatchEventRetryDue{Facts: facts, Kind: kind}).(DispatchEffectRetryAllowed)
+		if allowed.Allowed != (pending && fired == due) {
+			return fmt.Errorf("timer %d for %v allowed=%t", fired, s, allowed.Allowed)
+		}
+	}
+	return nil
+}
+
+func (m dmCapacityModel) system() *modelcheck.System[dmCapacityState] {
+	return modelcheck.New(dmCapacityState{}).Actor(m).Invariant("pending_retry", m.check)
+}
+
+func TestCapacityRetrySelectionAcrossReopen(t *testing.T) {
+	t.Parallel()
+	sys := dmCapacityModel{}.system()
+	sys.Reachable("replacement", func(s dmCapacityState) bool { return s.phase == "pending" && s.command == 2 && s.announced == 1 })
+	sys.Recoverable("forget_announcement", func(s dmCapacityState) bool { return s.announced == 0 })
+	if sys.Check(t, modelcheck.Options{}).Truncated {
+		t.Fatal("capacity retry search truncated")
+	}
+}
+
+func TestCapacityRetrySelectionMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"forget-submission", "drop-pending", "forget-notice", "reuse-notice", "shift-deadline", "expose-submitted", "stale-timer"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmCapacityModel{mutant}.system(), "pending_retry")
+		})
+	}
+}
