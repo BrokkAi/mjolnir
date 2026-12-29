@@ -1221,9 +1221,9 @@ func (v *TargetStorageView) failedWriteWords() l10n.Message {
 func CapacityStorageViews(target *DeploymentCapacityTarget, state *TargetCapacityState, views []TargetStorageView) []*TargetStorageView {
 	// A host can answer with storage alone. Until this route has answered,
 	// keep hiding old readings across a change of connection.
-	storageOnly := target.Kind == DeploymentCapacityKindHost && len(target.StorageProbes) != 0 &&
-		(len(target.Probes) == 0 || state.SampledAtEpochSeconds != nil || state.ProbeError != nil)
-	if state.Usage == nil && !storageOnly {
+	hostAnswered := target.Kind == DeploymentCapacityKindHost && len(target.StorageProbes) != 0 &&
+		(len(target.Probes) == 0 || state.HasAnswered())
+	if state.Usage == nil && !hostAnswered {
 		return nil
 	}
 	if target.Kind == DeploymentCapacityKindHost {

@@ -141,4 +141,22 @@ func TestWindowsFirstCapacityProbeFailureKeepsFullDiskReading(t *testing.T) {
 		row.SampledAtEpochSeconds == nil || *row.SampledAtEpochSeconds != 100 {
 		t.Fatalf("want failed first probe with full disk and oldest storage timestamp 100, got %+v", row)
 	}
+	client := row
+	client.StorageViews = nil
+	for _, reading := range []core.HostCapacityRow{row, client} {
+		for _, now := range []uint64{120, 190} {
+			if reason, stale := reading.Staleness(now); stale {
+				t.Fatalf("fresh storage marked stale at %d: %s", now, reason)
+			}
+		}
+		if reason, stale := reading.Staleness(191); !stale || strings.Contains(reason, probeErr) {
+			t.Fatalf("expected stale storage by age at 191, got %q", reason)
+		}
+	}
+	state.Apply(&core.DeploymentCapacityUsage{CPUPercent: new(uint8(37))}, nil, 121, 2)
+	state.Apply(nil, &probeErr, 122, 3)
+	retained := core.NewHostCapacityRow(&target, &state, views)
+	if reason, stale := retained.Staleness(122); !retained.HasReading || !stale || !strings.Contains(reason, probeErr) {
+		t.Fatalf("expected retained CPU reading stale on probe failure, got %q", reason)
+	}
 }
