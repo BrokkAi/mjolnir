@@ -2533,3 +2533,84 @@ func TestPreparedRestartJournalAndCheckpoint(t *testing.T) {
 		t.Fatalf("quota replay %s, want %s", rtMust(core.SerdeJSON(got)), rtMust(core.SerdeJSON(want)))
 	}
 }
+
+// A command outcome is published when its journal event commits. A write that
+// settlement runs afterwards reports its own failure without taking the
+// outcome back, and the dispatch machine has already seen the outcome.
+func TestTerminalPublicationPrecedesSettlementFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		commitsToAllow  int
+		wantPublication bool
+	}{
+		{"settlement write fails after publication", 1, true},
+		{"outcome write fails before publication", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			relay := journalTestOpen(t, root, session, "1.0.0")
+			journalTestSessionConfigured(t, relay)
+			commandID := "prompt-first"
+			submitRelay(relay, commandID, prompt("Do the work"))
+			if claimed := journalTestClaim(t, relay); len(claimed) != 1 || claimed[0].CommandID != commandID {
+				t.Fatalf("claimed %+v", claimed)
+			}
+			if relay.snapshot.ActivityWasIdle == nil || *relay.snapshot.ActivityWasIdle {
+				t.Fatal("an in-flight command must leave the activity clock busy, so completing it settles with a write")
+			}
+
+			// The machine owns its snapshot, so it shows what the dispatch
+			// decision saw rather than the relay's live memory.
+			machine := core.NewDispatchMachine(relay.snapshot.Clone())
+			wantFrontier := machine.Snapshot().LatestOrdinal
+			kind := core.RelayCommandKindOf(relay.snapshot.Dispatches[commandID].Command)
+			outcome := core.RelayObservationCommandCompleted{
+				Command:   &kind,
+				CommandID: commandID,
+				Outcome:   core.RelayCommandOutcomePrompt{StopReason: "end_turn"},
+			}
+			if err := relay.prepareJournalAppend(&commandID, outcome); err != nil {
+				t.Fatal(err)
+			}
+			event := dbMust(relay.prepareRelayEvent(&commandID, outcome, leaseAckNone))
+
+			relay.injectCommitWriteFaultAfter(tc.commitsToAllow)
+			ordinal, err := relay.commitCommandOutcome(&machine, event, leaseAckNone)
+			if err == nil || ordinal != 0 {
+				t.Fatalf("commitCommandOutcome returned ordinal %d, error %v", ordinal, err)
+			}
+			if relay.db.fault != nil {
+				t.Fatal("the injected write fault did not fire")
+			}
+
+			terminal := func(snapshot *core.RelaySnapshot) *uint64 {
+				return snapshot.HandledCommands[commandID].TerminalOrdinal
+			}
+			var want *uint64
+			if tc.wantPublication {
+				want = &event.Ordinal
+				wantFrontier = event.Ordinal
+			}
+			rtEqual(t, machine.Snapshot().LatestOrdinal, wantFrontier)
+			rtEqual(t, terminal(machine.Snapshot()), want)
+			// The machine's snapshot is the published outcome alone: the idle
+			// clock settlement tried to write is not part of it.
+			if idle := machine.Snapshot().ActivityWasIdle; idle == nil || *idle {
+				t.Fatalf("machine activity clock %v includes the settlement write", idle)
+			}
+			rtEqual(t, terminal(&relay.snapshot), want)
+			rtEqual(t, terminal(relay.db.committedSnapshot()), want)
+
+			// A reopened relay recovers an unfinished command with its own
+			// event at the same ordinal, so the journal is checked by digest.
+			relay.Shutdown()
+			reopened := journalTestOpen(t, root, session, "1.0.0")
+			durable := slices.ContainsFunc(retainedEvents(reopened), func(stored core.RelayEvent) bool {
+				return stored.Ordinal == event.Ordinal && stored.Digest == event.Digest
+			})
+			if durable != tc.wantPublication {
+				t.Fatalf("outcome event durable after reopen: %v, want %v", durable, tc.wantPublication)
+			}
+		})
+	}
+}
