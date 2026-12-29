@@ -513,7 +513,7 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 }
 
 // Hard-won: #3184: Resume exposed an internal cleanup failure without saying where to recover the checkout.
-func TestResumeNamesTheStoppedCheckoutToCopyBeforeDestroy(t *testing.T) {
+func TestResumeOfAKeptCheckoutOnAnUnreachableHostKeepsItWithoutACleanupFailure(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -536,12 +536,21 @@ func TestResumeNamesTheStoppedCheckoutToCopyBeforeDestroy(t *testing.T) {
 	resumeSaveSession(t, &session)
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
-	if want := session.KeptCheckoutRefusal().Error(); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Resume = %v, want guidance %q", err, want)
+	// Resume restarts a kept target in place, so the target's host must be
+	// reachable. When it is not, Resume says so and keeps everything; it does
+	// not report the cleanup it ran first as a failure.
+	if err == nil || !strings.Contains(err.Error(), "Everything was kept. Retry Resume when the target is reachable.") {
+		t.Fatalf("Resume = %v, want the retry guidance for an unreachable target", err)
+	}
+	if strings.Contains(err.Error(), "deferred target cleanup failed") {
+		t.Fatalf("Resume exposed an internal cleanup failure: %v", err)
 	}
 	stored := resumeDurableRecord(t, session.ID)
 	if stored.State != core.SessionStateStopped || !reflect.DeepEqual(stored.Target, session.Target) {
 		t.Fatalf("Resume left %s with target %#v, want the stopped container retained", stored.State, stored.Target)
+	}
+	if stored.LastError != nil {
+		t.Fatalf("Resume recorded the failure %q on a session it left as it was", *stored.LastError)
 	}
 }
 

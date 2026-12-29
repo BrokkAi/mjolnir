@@ -242,6 +242,95 @@ func resumeRepairRefusal(session *core.SessionRecord, profileID, targetID string
 	return core.RefusalPreconditionf("Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.", session.LastProfile, session.TargetTemplateID).Final()
 }
 
+// retainedEnvironmentUnknownError is Resume's refusal when it could not
+// establish the environment a session kept; nothing was changed.
+func retainedEnvironmentUnknownError(sessionID string, cause error) error {
+	return fmt.Errorf(
+		"Could not establish the existing environment for session %s: %s. Everything was kept. Retry Resume when the target is reachable.",
+		sessionID,
+		alternateErrorText(cause),
+	)
+}
+
+// reopenKeptTarget takes back, for Resume, the target a stopped session
+// kept because no verified recovery copy covers its checkout
+// (StoppedCheckoutKept). Before it changes anything it refuses a different
+// profile or target, a placement the configuration no longer names, and a
+// container that is gone. It then starts the container and removes the
+// records of the stop that kept it, so a later Suspend asks the new worker
+// for a fresh quiescence instead of finding that stop's receipt. Last, one
+// store transaction (store.ReopenKeptEnvironment) records the session in
+// Error with its target, the state of a failed session that keeps its
+// environment, and returns that environment to active; the in-place repair
+// of that state then restarts the worker. A failure before the transaction
+// leaves the session stopped and its environment retiring, and stops the
+// container again if this started it.
+func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor) error {
+	if err := resumeRepairRefusal(previous, profileID, targetID); err != nil {
+		return err
+	}
+	if core.PlacementNoLongerConfigured(previous.Target, previous.MachineID, previous.TargetRuntime, &c.Config) {
+		return core.RefusalPreconditionf("The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session")
+	}
+	backend, err := targets.BackendLocator(previous.Target, previous, &c.Config)
+	if err != nil {
+		return err
+	}
+	container, err := targets.ParkedContainerOf(&backend, previous.ID)
+	if err != nil {
+		return err
+	}
+	if container != nil {
+		state, err := container.State(executor)
+		if err != nil {
+			return retainedEnvironmentUnknownError(previous.ID, err)
+		}
+		switch state {
+		case targets.ContainerStateMissing, targets.ContainerStateRemovalInterrupted:
+			return core.RefusalPreconditionf("The container of session %s's stopped target %s is gone, so Resume cannot restart it in place. Any work its workspace storage kept stays on the target until you destroy the session.", previous.ID, previous.TargetTemplateID).Final()
+		case targets.ContainerStateStopping:
+			return retainedEnvironmentUnknownError(previous.ID, errors.New("the container is still stopping"))
+		case targets.ContainerStateStopped, targets.ContainerStateRunning:
+		}
+	}
+	reopened := *previous
+	reopened.State = core.SessionStateError
+	reopened.LastError = nil
+	reopened.LastFailure = nil
+	reopened.UpdatedAt = now()
+	started := false
+	err = func() error {
+		if container != nil {
+			if err := container.Start(executor); err != nil {
+				return retainedEnvironmentUnknownError(previous.ID, err)
+			}
+			started = true
+		}
+		if err := clearSuspendRecordsAtTarget(&backend, previous.ID, executor); err != nil {
+			return fmt.Errorf("clear the stopped target's suspend records before Resume restarts it: %w", err)
+		}
+		if executor.CancellationRequested() {
+			return core.OperationCancelled("Resume cancelled before it reopened the stopped target")
+		}
+		return store.ReopenKeptEnvironment(&reopened)
+	}()
+	if err != nil {
+		if !started {
+			return err
+		}
+		plan, planErr := targets.StopContainerPlan(&backend, previous.ID)
+		if planErr == nil && plan != nil {
+			_, planErr = plan.Execute(executor)
+		}
+		if planErr != nil {
+			return errors.Join(err, fmt.Errorf("stop the stopped session's container again: %w", planErr))
+		}
+		return err
+	}
+	c.State.Sessions.Insert(previous.ID, reopened)
+	return nil
+}
+
 type resumeObservation int
 
 const (
@@ -369,8 +458,30 @@ func RequestedResumeProfile(session *core.SessionRecord, profileID *string) stri
 // target because it repairs the existing environment. It observes the
 // environment read-only when the placement changes.
 func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) error {
+	if kept, err := c.preflightKeptTarget(ctx, sessionID, profileID, targetID); kept || err != nil {
+		return err
+	}
 	_, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 	return err
+}
+
+// preflightKeptTarget reports whether Resume restarts a stopped session's
+// kept target in place (reopenKeptTarget), which restores nothing, and
+// applies that restart's placement rule. It asks StoppedCheckoutKept, as the
+// cleanup Resume runs first does, and contacts no host.
+func (c *Controller) preflightKeptTarget(ctx context.Context, sessionID string, profileID *string, targetID string) (bool, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.State != core.SessionStateStopped || session.Target == nil {
+		return false, nil
+	}
+	kept, err := c.StoppedCheckoutKept(ctx, session)
+	if err != nil || !kept {
+		return false, err
+	}
+	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
+		return true, err
+	}
+	return true, resumeRepairRefusal(session, RequestedResumeProfile(session, profileID), targetID)
 }
 
 // preflightResumeRepair applies the placement rule to a session in Error and
@@ -414,6 +525,11 @@ func (c *Controller) PreflightResumeRepositorySourcesWithToken(ctx context.Conte
 }
 
 func (c *Controller) preflightResumeSources(ctx context.Context, sessionID string, profileID *string, targetID string, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+	if kept, err := c.preflightKeptTarget(ctx, sessionID, profileID, targetID); err != nil {
+		return nil, err
+	} else if kept {
+		return core.ResumeRepositorySourcePreflightReady{Value: AdvisoryResumeRepositoryReceipt(c.State.Sessions.GetShared(sessionID))}, nil
+	}
 	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 	if err != nil {
 		return nil, err

@@ -784,7 +784,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			// Suspend may have produced this stopped placement while
 			// Resume waited. The admitted owner finishes its cleanup;
-			// a second lifecycle cannot acquire this session now.
+			// a second lifecycle cannot acquire this session now. A
+			// target that keeps a checkout no recovery copy covers stays,
+			// and Resume restarts it in place.
 			if session != nil && session.State == core.SessionStateStopped && session.Target != nil {
 				syncExclusion, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
 				if err != nil {
@@ -799,7 +801,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 						return struct{}{}, err
 					}
 					executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-					return struct{}{}, loaded.CleanupStoppedTarget(ctx, sessionID, &executor, syncExclusion)
+					return struct{}{}, loaded.CleanupStoppedTargetForResume(ctx, sessionID, &executor, syncExclusion)
 				}); err != nil {
 					return nil, err
 				}

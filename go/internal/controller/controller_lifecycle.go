@@ -4152,7 +4152,20 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 }
 
 func (c *Controller) CleanupStoppedTarget(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
-	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession)
+	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession, false)
+}
+
+// CleanupStoppedTargetForResume is CleanupStoppedTarget for Resume. A target
+// that keeps a checkout no verified recovery copy covers stays, as every
+// cleanup keeps it, but not as a failure: Resume restarts it in place
+// (Controller.reopenKeptTarget). Every other target is retired, so a stopped
+// session that still holds its target afterwards is one that kept it.
+func (c *Controller) CleanupStoppedTargetForResume(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
+	err := c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession, true)
+	if errors.As(err, new(checkoutKeptError)) {
+		return nil
+	}
+	return err
 }
 
 // CleanupStoppedTargetBeforeDestroy revokes grants while the bare SSH worker
@@ -4183,10 +4196,13 @@ func (c *Controller) CleanupStoppedTargetResumable(ctx context.Context, sessionI
 			return errors.New("deferred cleanup interrupted")
 		}
 		return store.SaveLifecycleSession(record)
-	})
+	}, false)
 }
 
-func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID string, executor core.CommandExecutor, persist func(*core.SessionRecord) error) error {
+// cleanupStoppedTargetWith retires the target a stopped session kept. For
+// Resume (forResume), a kept checkout returns checkoutKeptError and records
+// nothing.
+func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID string, executor core.CommandExecutor, persist func(*core.SessionRecord) error, forResume bool) error {
 	_, err := store.RunBlocking(ctx, sessionID, "cleanup stopped target with", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -4198,6 +4214,16 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 		}
 		if previous.Target == nil {
 			return struct{}{}, nil
+		}
+		// Resume can reopen the target under this permit
+		// (store.ReopenKeptEnvironment) after this controller was loaded;
+		// retire only the stopped placement the store still records.
+		durable, err := store.ReadDurableSessionRecord(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if durable == nil || durable.State != core.SessionStateStopped || !reflect.DeepEqual(durable.Target, previous.Target) {
+			return struct{}{}, fmt.Errorf("refusing deferred cleanup for session %s, whose stopped target changed", sessionID)
 		}
 		cleanup := func() error {
 			route, environment, known, err := c.stoppedCleanupRouteOf(sessionID)
@@ -4246,6 +4272,9 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			)
 		}
 		if cleanupErr := cleanup(); cleanupErr != nil {
+			if forResume && errors.As(cleanupErr, new(checkoutKeptError)) {
+				return struct{}{}, cleanupErr
+			}
 			record := c.State.Sessions.GetMut(sessionID)
 			record.UpdatedAt = now()
 			detail := alternateErrorText(cleanupErr)

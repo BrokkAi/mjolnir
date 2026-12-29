@@ -280,6 +280,23 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, err
 		}
 	}
+	// A stopped session whose target keeps a checkout no verified recovery
+	// copy covers (StoppedCheckoutKept) resumes in that target, through the
+	// repair of a failed session that keeps its environment. Any other
+	// stopped target is retired before Resume restores a recovery copy.
+	if !transferringWorkspace && previous.State == core.SessionStateStopped && previous.Target != nil {
+		kept, err := c.StoppedCheckoutKept(ctx, &previous)
+		if err != nil {
+			return none, err
+		}
+		if kept {
+			if err := c.reopenKeptTarget(&previous, profileID, targetID, executor); err != nil {
+				return none, err
+			}
+			accept()
+			previous = *c.State.Sessions.GetShared(sessionID)
+		}
+	}
 	sourceRecord := previous
 	if moveOperation != nil && moveOperation.Checkpoint != nil {
 		checkpointCopy := *moveOperation.Checkpoint
@@ -458,11 +475,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			accept()
 			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentUnknown:
-			return none, fmt.Errorf(
-				"Could not establish the existing environment for session %s: %s. Everything was kept. Retry Resume when the target is reachable.",
-				sessionID,
-				alternateErrorText(environment.value),
-			)
+			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
 		case resumeEnvironmentAbsent:
 			if _, err := selection.intoSource(); err != nil {
 				return none, err
