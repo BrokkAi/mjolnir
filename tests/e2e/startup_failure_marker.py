@@ -332,6 +332,21 @@ def run(lab, args):
         restored_prompts = [request for request in bridge_requests() if request["method"] == "session/prompt"]
         assert sum(prompt in json.dumps(request) for request in restored_prompts) == 1, restored_prompts
         assert any(mail in json.dumps(request) for request in restored_prompts), restored_prompts
+
+        # The prompt never reached the agent, so the conversation shows it
+        # once and no interruption (#2909).
+        def restored_reply_visible(_snapshot):
+            status, conversation = lab.request("GET", f"/api/v1/conversations/{session}")
+            if status != 200:
+                return False
+            lines = [line for entry in conversation["entries"] for line in entry["lines"]]
+            if f"reliability reply: {prompt}" not in lines:
+                return False
+            assert lines.count(prompt) == 1, lines
+            assert not any("Work interrupted" in line for line in lines), lines
+            return True
+
+        lab.wait_snapshot(restored_reply_visible, "the restored prompt's reply in the conversation")
         lab.record_action("resume-after-closing-without-harness")
         finish_close_without_harness("idle")
         cli("destroy", "--session", session)
