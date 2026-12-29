@@ -631,6 +631,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 		requireNoError(t, err)
 		requireNoError(t, launch.Write(filepath.Join(root, "launch.json")))
 		attempt := originDeltaAttempt(root)
+		attempt.controller = &controller
 		attempt.sessionID = core.LatchRelaySession
 		latchSession := core.LatchRelaySession
 		attempt.backend.WorkerID = &latchSession
