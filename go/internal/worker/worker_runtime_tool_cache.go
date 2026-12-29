@@ -816,6 +816,16 @@ func syncGradleInit(source, destination string) error {
 		if err != nil {
 			return err
 		}
+		// Windows cannot rename a file over a previous directory junction.
+		existing, err := os.Lstat(destination)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if existing != nil && (existing.IsDir() || core.ModeIsLink(existing.Mode())) {
+			if err := os.Remove(destination); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
 		return core.AtomicWriteExisting(destination, data)
 	default:
 		// Only the worker's private Gradle home contains directory links.

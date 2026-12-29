@@ -1283,6 +1283,43 @@ func TestToolCacheGradleRemovesStaleUserSettings(t *testing.T) {
 	}
 }
 
+func TestToolCacheGradleInitChangesType(t *testing.T) {
+	root := core.ShortTempDir(t)
+	env := toolCacheTestEnvironment(root, root)
+	source := filepath.Join(env["HOME"], ".gradle", "init.d", "user.gradle")
+	toolCacheMust(t, os.WriteFile(filepath.Join(root, "settings.gradle"), nil, 0o644))
+	toolCacheMust(t, os.MkdirAll(source, 0o755))
+	checkDirectory := func() {
+		t.Helper()
+		toolCacheMust(t, toolCachePrepare(root, env))
+		target, err := os.Readlink(filepath.Join(env["GRADLE_USER_HOME"], "init.d", "user.gradle"))
+		toolCacheMust(t, err)
+		if !launcherSamePath(target, source) {
+			t.Fatalf("Gradle directory link = %q, want %q", target, source)
+		}
+	}
+	checkDirectory()
+	toolCacheMust(t, os.Remove(source))
+	toolCacheMust(t, os.WriteFile(source, []byte("// user init"), 0o644))
+	toolCacheMust(t, toolCachePrepare(root, env))
+	entry := filepath.Join(env["GRADLE_USER_HOME"], "init.d", "user.gradle")
+	data, err := os.ReadFile(entry)
+	toolCacheMust(t, err)
+	if string(data) != "// user init" {
+		t.Fatalf("Gradle init file = %q", data)
+	}
+	if runtime.GOOS == "windows" {
+		info, err := os.Lstat(entry)
+		toolCacheMust(t, err)
+		if !info.Mode().IsRegular() {
+			t.Fatalf("expected a private regular file, got %v", info.Mode())
+		}
+	}
+	toolCacheMust(t, os.Remove(source))
+	toolCacheMust(t, os.Mkdir(source, 0o755))
+	checkDirectory()
+}
+
 func TestToolCacheMbxConfigurationMoves(t *testing.T) {
 	root := core.ShortTempDir(t)
 	lookup := filepath.Join(root, "lookup")
