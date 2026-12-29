@@ -79,15 +79,20 @@ type ConfinedEntry struct {
 	Kind EntryKind
 }
 
-// Publish controls replacement and Windows access for confined writes.
+// Publish controls whether a confined write can replace an existing file.
 type Publish int
 
 const (
 	PublishReplace Publish = iota
 	PublishCreateNew
-	// PublishReplaceOrdinary is for shared metadata such as Git links.
-	// It inherits the directory ACL on Windows. Unix follows PublishReplace.
-	PublishReplaceOrdinary
+)
+
+// File access is independent of whether publication can replace a file.
+type fileAccess uint8
+
+const (
+	privateAccess fileAccess = iota
+	ordinaryAccess
 )
 
 // PublishError is a sealed interface over PublishErrorNotARegularFile,
@@ -303,7 +308,7 @@ func (d *ConfinedDir) CopyRegularFileTo(name string, destination *ConfinedDir) e
 	if mode&0o111 != 0 {
 		permissions |= 0o100
 	}
-	_, err = destination.writeAtomicallyFromReader(name, file, nil, PublishReplace, &permissions)
+	_, err = destination.writeAtomicallyFromReader(name, file, nil, PublishReplace, privateAccess, &permissions)
 	return err
 }
 
@@ -344,11 +349,21 @@ func (d *ConfinedDir) ReadToString(name string) (*string, error) {
 // WriteAtomically publishes `body` as the file `name` in this directory
 // through a temporary file in this directory, so a reader sees the old file
 // or the complete new one. Unix preserves the mode of a replaced file and
-// creates new files privately. Windows uses a private ACL except for
-// PublishReplaceOrdinary. Refuses non-regular files, including links.
+// creates new files privately. Windows uses a private ACL.
+// Refuses non-regular files, including links.
 func (d *ConfinedDir) WriteAtomically(name string, body []byte, publish Publish) PublishError {
+	return d.writeAtomically(name, body, publish, privateAccess)
+}
+
+// WriteOrdinaryAtomically publishes workspace files that inherit their
+// directory's permissions on Windows. Unix modes follow WriteAtomically.
+func (d *ConfinedDir) WriteOrdinaryAtomically(name string, body []byte, publish Publish) PublishError {
+	return d.writeAtomically(name, body, publish, ordinaryAccess)
+}
+
+func (d *ConfinedDir) writeAtomically(name string, body []byte, publish Publish, access fileAccess) PublishError {
 	length := uint64(len(body))
-	_, err := d.WriteAtomicallyFromReader(name, bytes.NewReader(body), &length, publish)
+	_, err := d.writeAtomicallyFromReader(name, bytes.NewReader(body), &length, publish, access, nil)
 	return err
 }
 
@@ -357,10 +372,16 @@ func (d *ConfinedDir) WriteAtomically(name string, body []byte, publish Publish)
 // `expectedLen` is set, rejects both short reads and trailing extra bytes
 // before syncing or publishing, removing the temporary file on any error.
 func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, expectedLen *uint64, publish Publish) (uint64, PublishError) {
-	return d.writeAtomicallyFromReader(name, reader, expectedLen, publish, nil)
+	return d.writeAtomicallyFromReader(name, reader, expectedLen, publish, privateAccess, nil)
 }
 
-func (d *ConfinedDir) writeAtomicallyFromReader(name string, reader io.Reader, expectedLen *uint64, publish Publish, permissions *fs.FileMode) (uint64, PublishError) {
+// WriteOrdinaryAtomicallyFromReader streams a workspace file with the
+// access policy of WriteOrdinaryAtomically.
+func (d *ConfinedDir) WriteOrdinaryAtomicallyFromReader(name string, reader io.Reader, expectedLen *uint64, publish Publish) (uint64, PublishError) {
+	return d.writeAtomicallyFromReader(name, reader, expectedLen, publish, ordinaryAccess, nil)
+}
+
+func (d *ConfinedDir) writeAtomicallyFromReader(name string, reader io.Reader, expectedLen *uint64, publish Publish, access fileAccess, permissions *fs.FileMode) (uint64, PublishError) {
 	path := rustPathPush(d.path, name)
 	mode, err := lstatAt(d.dir, name)
 	switch {
@@ -382,7 +403,7 @@ func (d *ConfinedDir) writeAtomicallyFromReader(name string, reader io.Reader, e
 		return 0, PublishErrorFailed{fmt.Errorf("generate temporary filename: %w", err)}
 	}
 	temporary := fmt.Sprintf(".%s.%d.%016x.tmp", name, os.Getpid(), binary.LittleEndian.Uint64(random[:]))
-	written, result := d.publish(name, temporary, path, reader, expectedLen, publish, permissions)
+	written, result := d.publish(name, temporary, path, reader, expectedLen, publish, access, permissions)
 	if result != nil {
 		_ = removeAt(d.dir, temporary, false)
 		return 0, result
@@ -390,8 +411,8 @@ func (d *ConfinedDir) writeAtomicallyFromReader(name string, reader io.Reader, e
 	return written, nil
 }
 
-func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, permissions *fs.FileMode) (uint64, PublishError) {
-	file, err := createFileNoFollow(d.dir, temporary, publish)
+func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, access fileAccess, permissions *fs.FileMode) (uint64, PublishError) {
+	file, err := createFileNoFollow(d.dir, temporary, access)
 	if err != nil {
 		return 0, PublishErrorFailed{fmt.Errorf("create a temporary file for %s: %w", path, err)}
 	}
@@ -444,7 +465,7 @@ func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, ex
 		return 0, failure
 	}
 	switch publish {
-	case PublishReplace, PublishReplaceOrdinary:
+	case PublishReplace:
 		// A rename replaces whatever entry holds `name` at that moment, a
 		// link included, and never follows it.
 		if err := renameAt(d.dir, temporary, name); err != nil {

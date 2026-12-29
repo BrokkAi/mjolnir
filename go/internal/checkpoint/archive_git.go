@@ -3536,7 +3536,7 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
 	}
 	defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
-	if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplaceOrdinary); err != nil {
+	if err := dir.WriteOrdinaryAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
 	}
 	return nil

@@ -66,9 +66,9 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 }
 
 // Both openers create the temporary file exclusively.
-func createFileNoFollow(parent *os.File, name string, publish Publish) (*os.File, error) {
+func createFileNoFollow(parent *os.File, name string, access fileAccess) (*os.File, error) {
 	path := confinedName(parent, name)
-	if publish == PublishReplaceOrdinary {
+	if access == ordinaryAccess {
 		return createOrdinaryFile(path)
 	}
 	return CreateOwnerOnlyFile(path)

@@ -258,9 +258,9 @@ func TestWindowsACLAtomicReplacement(t *testing.T) {
 	dir, err := ConfinedDirOpenRoot(parent)
 	must(t, err)
 	defer func() { must(t, dir.Close()) }()
-	confined := func(mode Publish) func(string, []byte) error {
+	confined := func(write func(string, []byte, Publish) PublishError) func(string, []byte) error {
 		return func(path string, body []byte) error {
-			return dir.WriteAtomically(filepath.Base(path), body, mode)
+			return write(filepath.Base(path), body, PublishReplace)
 		}
 	}
 	for _, tc := range []struct {
@@ -268,7 +268,7 @@ func TestWindowsACLAtomicReplacement(t *testing.T) {
 		private, ordinary func(string, []byte) error
 	}{
 		{"atomic", AtomicWriteExisting, AtomicWriteOrdinaryExisting},
-		{"confined", confined(PublishReplace), confined(PublishReplaceOrdinary)},
+		{"confined", confined(dir.WriteAtomically), confined(dir.WriteOrdinaryAtomically)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(parent, tc.name)
