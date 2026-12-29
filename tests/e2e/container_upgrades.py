@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import signal
@@ -287,9 +286,8 @@ with socket.socket(socket.AF_UNIX) as connection:
         return tokens[-1]
 
     def build_variant_image(self, base_image, variant):
-        safe = re.sub(r"[^a-z0-9._-]+", "-", self.instance.lower()).strip(".-") or "test"
         run_id = getattr(self, "image_run_id", None) or uuid.uuid4().hex[:12]
-        tag = f"localhost/mj-container-upgrade/{safe}-{run_id}:{variant}"
+        tag = f"localhost/mj-container-upgrade/{run_id}:{variant}"
         context = self.runtime_root / "empty-image-context"
         context.mkdir(exist_ok=True)
         # v2.51.0 expects /home/hel (for git config --global) and `gh` on PATH
