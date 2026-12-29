@@ -2035,6 +2035,11 @@ func (b *toolDetailBatch) commit(c *Connection, dataDir string) (spilledToolBatc
 	batch.retention.Remaining = b.next != nil
 	var claimed bool
 	var encoded []encodedToolDetail
+	del, err := tx.Prepare("DELETE FROM tool_detail_pending WHERE pending_id=?1")
+	if err != nil {
+		return spilledToolBatch{}, err
+	}
+	defer del.Close()
 	var ready []*toolDetailEntry
 	for i := range b.entries {
 		e := &b.entries[i]
@@ -2043,7 +2048,7 @@ func (b *toolDetailBatch) commit(c *Connection, dataDir string) (spilledToolBatc
 		}
 		// A rewrite, removal or competing spill retires this exact version.
 		// Claim before appending. Rollback restores every claimed entry.
-		n, err := changedRows(tx.Exec("DELETE FROM tool_detail_pending WHERE pending_id=?1", e.id))
+		n, err := changedRows(del.Exec(e.id))
 		if err != nil {
 			return spilledToolBatch{}, err
 		}
@@ -2063,9 +2068,14 @@ func (b *toolDetailBatch) commit(c *Connection, dataDir string) (spilledToolBatc
 	if err != nil {
 		return spilledToolBatch{}, err
 	}
+	upd, err := tx.Prepare(`UPDATE materialized_transcript_items SET body_json=?1, detail_offset=?2, detail_len=?3
+ WHERE session_id=?4 AND stable_id=?5`)
+	if err != nil {
+		return spilledToolBatch{}, err
+	}
+	defer upd.Close()
 	for i, e := range ready {
-		n, err := changedRows(tx.Exec(`UPDATE materialized_transcript_items SET body_json=?1, detail_offset=?2, detail_len=?3
- WHERE session_id=?4 AND stable_id=?5`, e.body, frames[i].Offset, frames[i].Len, b.sessionID, e.item.StableID))
+		n, err := changedRows(upd.Exec(e.body, frames[i].Offset, frames[i].Len, b.sessionID, e.item.StableID))
 		if err != nil {
 			return spilledToolBatch{}, err
 		}

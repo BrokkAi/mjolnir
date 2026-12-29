@@ -6,6 +6,7 @@ package worker
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -21,6 +22,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -1946,20 +1948,53 @@ func TestRestartContinuationReportsOperationalQueueExhaustion(t *testing.T) {
 			break
 		}
 	}
-	if _, err := relay.RecordCommandInterrupted("original-turn", core.OutcomeReasonWorkerRestarted, "worker restarted"); err != nil {
-		t.Fatal(err)
+	before, digest := relay.LatestOrdinal(), relay.LatestDigest()
+	words := l10n.Msg("Worker restarted.")
+	event := core.DispatchEventInterrupt{CommandID: "original-turn", Reason: core.OutcomeReasonWorkerRestarted, Message: words.English(), Words: &words}
+	receipt, terminal, err := interruptionDecision(&relay.snapshot, event)
+	if err != nil || terminal != nil || receipt.ContinuationID == nil {
+		t.Fatalf("expected restart continuation, got %+v, terminal %v, error %v", receipt, terminal, err)
 	}
-	if journalTestHasRestartContinuation(relay) {
-		t.Fatal("a continuation was recorded despite the full operational state")
+
+	// The full receipt must fail in staging, leaving the first write fault
+	// armed for the smaller retry. A failed retry must not publish a warning.
+	relay.injectCommitWriteFault()
+	_, err = relay.appendRelayEvent(&event.CommandID, receipt)
+	var budget *core.RelayBudgetExceeded
+	if !errors.As(err, &budget) || budget.Budget != core.RelayStateByteBudget || relay.db.fault == nil {
+		t.Fatalf("expected operational budget failure before write, got %v, fault armed %v", err, relay.db.fault != nil)
 	}
-	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
-		warning, ok := observation.(core.RelayObservationWarning)
-		return ok && strings.Contains(warning.Message, "queue is full")
-	}) {
-		t.Fatal("queue exhaustion was not reported")
+	if _, err := relay.recordInterruption(event); err == nil || !strings.Contains(err.Error(), "injected write failure") || relay.db.fault != nil {
+		t.Fatalf("expected retry write failure, got %v, fault armed %v", err, relay.db.fault != nil)
 	}
+	if relay.LatestOrdinal() != before || len(journalTestEventsAfter(t, relay, before, digest)) != 0 {
+		t.Fatal("failed retry published journal events")
+	}
+
+	ordinal, err := relay.recordInterruption(event)
+	if err != nil || ordinal != before+1 {
+		t.Fatalf("interruption ordinal %d, want %d, error %v", ordinal, before+1, err)
+	}
+	receipt.ContinuationID = nil
+	check := func() {
+		t.Helper()
+		events := journalTestEventsAfter(t, relay, before, digest)
+		if len(events) != 2 || events[0].Ordinal != ordinal || !reflect.DeepEqual(events[0].Observation, receipt) {
+			t.Fatalf("want a single interruption %+v followed by a warning, got %+v", receipt, events)
+		}
+		warning, ok := events[1].Observation.(core.RelayObservationWarning)
+		if !ok || !strings.Contains(warning.Message, "queue is full") || journalTestHasRestartContinuation(relay) {
+			t.Fatalf("expected queue warning without continuation, got %+v", events[1])
+		}
+	}
+	check()
 	relay.Shutdown()
-	journalTestOpen(t, temp, session, "test").Shutdown()
+	relay = journalTestOpen(t, temp, session, "test")
+	check()
+	if repeated, err := relay.recordInterruption(event); err != nil || repeated != ordinal {
+		t.Fatalf("repeated interruption returned %d, want %d, error %v", repeated, ordinal, err)
+	}
+	check()
 }
 
 // Hard-won: d2f26b4c6: adding a note changed slash-command routing after restart.
@@ -2259,10 +2294,10 @@ func (w commitWriter) replay(steps []string) error {
 		if kind == "batch" {
 			err = r.persistSnapshot()
 		} else {
-			event := dbMust(r.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
+			event := dbMust(r.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, core.MailboxAckNone))
 			next.AdvanceFrontier(live.LatestOrdinal+1, event.Digest)
 			machine := core.DispatchMachineBorrowed(&r.snapshot)
-			_, err = r.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+			_, err = r.commitPreparedRelayEvent(&machine, event, core.MailboxAckNone)
 		}
 		if (err == nil) != (outcome == "success") || r.db.fault != nil {
 			return fmt.Errorf("%s %s returned %v", kind, outcome, err)
@@ -2852,10 +2887,10 @@ func TestTerminalPublicationPrecedesSettlementFailure(t *testing.T) {
 			if err := relay.prepareJournalAppend(&commandID, outcome); err != nil {
 				t.Fatal(err)
 			}
-			event := dbMust(relay.prepareRelayEvent(&commandID, outcome, leaseAckNone))
+			event := dbMust(relay.prepareRelayEvent(&commandID, outcome, core.MailboxAckNone))
 
 			relay.injectCommitWriteFaultAfter(tc.commitsToAllow)
-			ordinal, err := relay.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+			ordinal, err := relay.commitPreparedRelayEvent(&machine, event, core.MailboxAckNone)
 			if err == nil || ordinal != 0 {
 				t.Fatalf("commitPreparedRelayEvent returned ordinal %d, error %v", ordinal, err)
 			}
@@ -2910,9 +2945,9 @@ func TestPreparedEventsReportTheJournalResultToTheMachine(t *testing.T) {
 				var event core.RelayEvent
 				switch kind {
 				case "frontier notice":
-					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
+					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, core.MailboxAckNone))
 				case "session opened":
-					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationSessionOpened{NativeSessionID: "native"}, leaseAckNone))
+					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationSessionOpened{NativeSessionID: "native"}, core.MailboxAckNone))
 				default:
 					rtMust(relay.stageRelayEvent(&batch, nil, core.RelayObservationConfigurationRetired{Keys: []string{"model"}}))
 				}
@@ -2923,7 +2958,7 @@ func TestPreparedEventsReportTheJournalResultToTheMachine(t *testing.T) {
 				if kind == "retirement batch" {
 					_, err = relay.commitRelayEventBatch(&machine, &batch)
 				} else {
-					_, err = relay.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+					_, err = relay.commitPreparedRelayEvent(&machine, event, core.MailboxAckNone)
 				}
 				if (err != nil) != rollback || relay.db.fault != nil {
 					t.Fatalf("commit returned %v, pending fault %v", err, relay.db.fault)
@@ -3254,4 +3289,103 @@ func TestCodexWakePartitionIsChosenAfterDurableHookLeaseExpiry(t *testing.T) {
 	rtEqual(t, dispatch.State, core.RelayDispatchStatePending)
 	rtEqual(t, dispatch.Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parentQuiet, parentWake, laterQuiet}})
 	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{peer})
+}
+
+func TestPrepareRelayEventOnStagedMailboxBatch(t *testing.T) {
+	// No journal attached. Stage one record without advancing the live relay.
+	r := DurableRelay{snapshot: core.NewRelaySnapshot(session)}
+	base := core.NewRelaySnapshot(session)
+	first := rtMust(r.prepareRelayEvent(nil, core.RelayObservationWarning{Message: "batch"}, core.MailboxAckNone))
+	if err := core.ApplyRelayEvent(&base, &first); err != nil {
+		t.Fatal(err)
+	}
+	hook := mailboxFixtureEvent("hook", true)
+	steer := mailboxFixtureEvent("steer", true)
+	steering := &core.MailboxHookSteering{CommandID: "cmd", ActivePromptID: "active", QueuedPromptID: "queued"}
+	r.activeHookLease = &core.MailboxHookLease{Events: []core.MailboxEvent{hook}, Steering: steering}
+	r.activeMailboxSteer = &activeMailboxSteer{events: []core.MailboxEvent{steer}}
+
+	z, a := core.SubagentFinishedKeyPrefix+"z", core.SubagentFinishedKeyPrefix+"a"
+	wake := core.RelayObservationCommandQueued{CommandID: "wake", Command: core.RelayCommandMailboxWake{
+		Events: []core.MailboxEvent{mailboxFixtureEvent(z, true), steer, mailboxFixtureEvent(a, true)},
+	}}
+	delivery := core.RelayObservationMailboxEventsDelivered{Path: core.MailboxDeliveryPathToolHook, EventKeys: []string{z, hook.Key, a}}
+	seen := map[string]bool{}
+	check := func(obs core.RelayObservation, owner, other core.MailboxLeaseAck) core.RelayObservation {
+		t.Helper()
+		for _, ack := range []core.MailboxLeaseAck{core.MailboxAckNone, other} {
+			if _, err := r.prepareRelayEventOn(&base, nil, obs, ack); err == nil {
+				t.Fatalf("%T accepted despite lease with ack %d", obs, ack)
+			}
+		}
+		event := rtMust(r.prepareRelayEventOn(&base, nil, obs, owner))
+		rtEqual(t, event.Ordinal, first.Ordinal+1)
+		return event.Observation
+	}
+	checkPins := func(pins []core.FinishedKeyPin) {
+		t.Helper()
+		rtEqual(t, len(pins), 2)
+		for i, key := range []string{z, a} {
+			rtEqual(t, pins[i].EventKey, key)
+			id := pins[i].PinID
+			if !strings.HasPrefix(id, "pin-") || seen[id] {
+				t.Fatalf("expected fresh pin, got %q", id)
+			}
+			seen[id] = true
+		}
+	}
+	checkPins(check(wake, core.MailboxAckSteer, core.MailboxAckHook).(core.RelayObservationCommandQueued).FinishedKeyPins)
+	checkPins(check(delivery, core.MailboxAckHook, core.MailboxAckSteer).(core.RelayObservationMailboxEventsDelivered).FinishedKeyPins)
+	check(core.RelayObservationMailboxEventsDelivered{Path: core.MailboxDeliveryPathToolHook, Steering: steering}, core.MailboxAckHook, core.MailboxAckSteer)
+	rtEqual(t, r.snapshot.LatestOrdinal, uint64(0))
+	rtEqual(t, base.LatestOrdinal, first.Ordinal)
+}
+
+func TestPrepareRelayEventOnStagedTurn(t *testing.T) {
+	r := DurableRelay{snapshot: core.NewRelaySnapshot("session"), verdictClient: &VerdictClient{}}
+	batch := r.newRelayEventBatch()
+	chunk := core.RelayObservationSessionUpdate{Update: journalTestTextChunk("text")}
+	first := rtMust(r.stageRelayEvent(&batch, nil, chunk))
+	base := batch.current().Clone()
+	prepare := func(id *string, obs core.RelayObservation) core.RelayEvent {
+		return rtMust(r.prepareRelayEventOn(&base, id, obs, core.MailboxAckNone))
+	}
+
+	// The reply is open only in the batch. Classification follows the live worker.
+	base.ManagedSubagent = true
+	next := prepare(nil, chunk)
+	rtEqual(t, next.Ordinal, first+1)
+	reply := next.Observation.(core.RelayObservationSessionUpdate)
+	rtEqual(t, reply.ReplyItem, fmt.Sprintf("agent:%d", first))
+	rtEqual(t, reply.Unrated, false)
+
+	question := core.ParkQuestionCommandID(1)
+	base.ActivePrompt = &core.ActiveRelayPrompt{CommandID: question, StartedAtMs: 20}
+	base.HandledCommands[question] = core.HandledRelayCommand{AcceptedOrdinal: 2}
+	// The live relay has no active prompt. Both the owner and quietness
+	// must come from the same staged turn.
+	answer := prepare(nil, chunk)
+	rtEqual(t, answer.CommandID, &question)
+	quiet := answer.Observation.(core.RelayObservationSessionUpdate)
+	rtEqual(t, quiet.Quiet, true)
+	rtEqual(t, quiet.ReplyItem, "")
+	other := "other"
+	rtEqual(t, prepare(&other, chunk).CommandID, &other)
+	rtEqual(t, prepare(nil, core.RelayObservationNotice{Message: "note"}).CommandID, (*string)(nil))
+	done := prepare(&question, core.RelayObservationCommandCompleted{CommandID: question, Outcome: journalTestEndTurn()})
+	rtEqual(t, done.Observation.(core.RelayObservationCommandCompleted).Outcome.(core.RelayCommandOutcomePrompt).Quiet, true)
+
+	// Only a different tool begins work, even if a progress update
+	// renames the park call. The staged receipt owns the work marker.
+	call := parkCall()
+	prepare(nil, core.RelayObservationSessionUpdate{Update: call})
+	progress := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &acpschema.ToolCallUpdate{ToolCallID: call.ToolCall.ToolCallID, Title: &other}}
+	continued := prepare(nil, core.RelayObservationSessionUpdate{Update: progress})
+	rtEqual(t, continued.Observation.(core.RelayObservationSessionUpdate).Quiet, true)
+	r.snapshot.ActivePrompt = &core.ActiveRelayPrompt{CommandID: question, StartedAtMs: 10}
+	r.snapshot.HandledCommands[question] = core.HandledRelayCommand{AcceptedOrdinal: 1}
+	r.snapshot.ParkInquiry = &core.ParkInquiry{Worked: true}
+	work := prepare(nil, core.RelayObservationSessionUpdate{Update: toolCallUpdate()})
+	rtEqual(t, work.Observation.(core.RelayObservationSessionUpdate).ParkWork, &core.ParkWork{CommandID: question, AcceptedOrdinal: 2, StartedAtMs: 20})
 }

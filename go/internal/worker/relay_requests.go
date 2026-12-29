@@ -680,11 +680,8 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = core.RelayResponsePayloadPinnedFinishedKeys{Pins: pins, NextAfter: next}
 	case core.RelayRequestRetireFinishedKeys:
-		keys := r.snapshot.MatchingFinishedKeyPins(request.Pins)
-		// A ready checkpoint cut or a sealed close must not move: keep the
-		// pins and let the daemon's next sweep retire them after the barrier.
-		deferred := r.WorkerWritesHeld() || r.hasLiveCheckpointCut() || r.SealedByClose()
-		if len(keys) > 0 && !deferred {
+		keys := r.snapshot.FinishedKeysToRetire(request.Pins, r.holdEndedFor, r.cutSpoiledFor)
+		if len(keys) > 0 {
 			batches, err := core.FinishedKeysRetiredBatches(keys)
 			if err != nil {
 				return nil, err

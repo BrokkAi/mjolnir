@@ -1069,6 +1069,7 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 				t.Fatal(err)
 			}
 			startupTestWaitUntil(t, daemonTestWait, "the recovery to reach the engine", inspected)
+			checkUpgradeObservation(t, state, id)
 			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 			defer cancel()
 			if err := state.UpgradeContainer(ctx, request); err != nil {
@@ -1280,5 +1281,93 @@ func TestFailedDestroyBlocksRecovery(t *testing.T) {
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(refusal.Message(), command) {
 			t.Errorf("%s = %v, want final precondition refusal with %q", op, err, command)
 		}
+	}
+}
+
+// The worker must remain observable while the engine prepares an image (#2289).
+func checkUpgradeObservation(t *testing.T, state *RuntimeState, id string) {
+	t.Helper()
+	attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerObservation)
+	if refusal != nil {
+		t.Errorf("worker observation refused during image preparation: %+v", refusal)
+		return
+	}
+	defer attempt.Release()
+	permit, err := store.WorkerPermitAcquire(t.Context(), id, attempt)
+	if err != nil {
+		t.Errorf("worker permit during image preparation: %v", err)
+		return
+	}
+	permit.Release()
+}
+
+func TestContainerUpgradePullAllowsObservation(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id = "upgrade-pull"
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	core.InstallScriptOnlyFake(dir, "podman", `#!/bin/sh
+cd "${0%/*}" || exit 1
+case "$1 $2" in
+    "pull "*) echo "$*" >>pulls; `+core.TestShellWait(t, "[ -f stall ]")+` ;;
+    "image inspect") echo sha256:pulled ;;
+    "image tag"|"run --rm") exit 0 ;;
+    "container inspect") touch inspecting; `+core.TestShellWait(t, "[ ! -f finish ]")+`; echo "stop before replacement" >&2; exit 1 ;;
+    *) exit 1 ;;
+esac
+`)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	resumeMust(t, os.WriteFile(path("stall"), nil, 0600))
+	plan := targets.ContainerUpgradeTestPlan(id)
+	plan.PreparedImage = nil
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeMust(t, store.SaveSession(&session))
+	_, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
+	resumeMust(t, err)
+	state := testRuntimeStateLoadingTheStore(t)
+	request := core.ContainerUpgradeRequest{
+		Selection:                    retainedUpgradePreview(&plan, session),
+		AcknowledgeWritableLayerLoss: true,
+	}
+	resumeMust(t, state.UpgradeContainer(t.Context(), request))
+	defer func() {
+		_ = os.Remove(path("stall"))
+		resumeMust(t, os.WriteFile(path("finish"), nil, 0600))
+		startupTestWaitUntil(t, daemonTestWait, "upgrade to end", func() bool { return !fencedLifecycleRunning(state, id) })
+	}()
+	waitFor := func(name string) {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, name, func() bool {
+			_, err := os.Stat(path(name))
+			return err == nil || !fencedLifecycleRunning(state, id)
+		})
+		if _, err := os.Stat(path(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor("pulls")
+	intent, err := store.LoadSessionRestart(id)
+	resumeMust(t, err)
+	if intent == nil || intent.ContainerUpgrade == nil || !intent.ContainerUpgrade.ImagePinReserved || intent.ContainerUpgrade.PreparedImage != nil {
+		t.Fatalf("expected a reserved pin before pulling: %+v", intent)
+	}
+	checkUpgradeObservation(t, state, id)
+	resumeMust(t, os.Remove(path("stall")))
+	waitFor("inspecting")
+	if refusal := state.sessionGate().BackgroundRefusal(id, core.BackgroundWorkWorkerObservation); refusal == nil || !refusal.WorkerOwned {
+		t.Errorf("source inspection did not reclaim the worker: %+v", refusal)
+	}
+	intent, err = store.LoadSessionRestart(id)
+	resumeMust(t, err)
+	if intent == nil || intent.ContainerUpgrade == nil || intent.ContainerUpgrade.PreparedImage == nil || *intent.ContainerUpgrade.PreparedImage != "sha256:pulled" {
+		t.Errorf("missing durable pulled image: %+v", intent)
+	}
+	pulls, err := os.ReadFile(path("pulls"))
+	resumeMust(t, err)
+	if string(pulls) != "pull "+plan.TargetImage+"\n" {
+		t.Errorf("unexpected pulls: %s", pulls)
 	}
 }
