@@ -200,8 +200,8 @@ func TestWorkingDirectoryExitDistinguishesMissingFromUnreadable(t *testing.T) {
 			}
 		} else {
 			exit := checkExitRecordNoSpace(t, root, err, false, core.NativeNoSpace(cause))
-			if strings.Contains(exit.Reason, cwd) || strings.Contains(exit.Reason, cause.Error()) {
-				t.Fatalf("retry exposed the private diagnostic: %q", exit.Reason)
+			if strings.Contains(exit.Reason, cwd) || !strings.Contains(exit.Reason, cause.Error()) {
+				t.Fatalf("retry reason = %q, want the OS cause %q without the working directory %q", exit.Reason, cause.Error(), cwd)
 			}
 		}
 	}

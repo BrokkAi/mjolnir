@@ -184,7 +184,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				if tc.missingWorkspace {
 					selectedPlan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: filepath.Join(root, "missing workspace")}
 				}
-				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, !tc.deferred, nil)
+				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, session.UpdatedAt, executor, tc.live, !tc.deferred, nil)
 				if tc.badPlacement {
 					if err == nil {
 						return fmt.Errorf("expected placement refusal")
@@ -203,6 +203,9 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				if tc.wantKind == nil && outcome != nil || tc.wantKind != nil && (outcome == nil || outcome.Kind != *tc.wantKind) {
 					return fmt.Errorf("outcome = %+v", outcome)
 				}
+				if tc.missingWorkspace && outcome.ObservedRevision != session.UpdatedAt {
+					return fmt.Errorf("missing workspace revision = %q, want %q", outcome.ObservedRevision, session.UpdatedAt)
+				}
 				return nil
 			})
 			if starts != tc.wantStart {
@@ -218,7 +221,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, "", nil)
 				targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 				run(func(ctx context.Context) error {
-					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, true, nil)
+					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, session.UpdatedAt, executor, tc.live, true, nil)
 					if err != nil {
 						return err
 					}
@@ -230,7 +233,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			}
 			if tc.wantStart == 1 {
 				run(func(ctx context.Context) error {
-					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", true, nil)
+					_, err := resumeRecoveryLaunch(ctx, &plan, id, session.UpdatedAt, executor, "alive", true, nil)
 					return err
 				})
 				if starts != 1 {

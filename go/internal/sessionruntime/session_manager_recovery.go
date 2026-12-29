@@ -82,14 +82,15 @@ var pendingLaunchCause = l10n.Msg("the relay worker had not accepted its launch"
 // whether the next recovery must launch it after all.
 type DeadWorkerPark func(context.Context, string, core.TargetLocator, core.CommandExecutor) func(context.Context) (refused bool)
 
-// WorkerRecoveryOutcome is how a worker recovery attempt ended. It is one
-// struct with a kind field: only OfferPark, AdmissionRefused, WorkspaceMissing and
-// StorageFull carry data (the matching fields).
+// WorkerRecoveryOutcome is how a worker recovery attempt ended.
 type WorkerRecoveryOutcome struct {
 	Kind WorkerRecoveryOutcomeKind
 	park func(context.Context) bool
 	// AdmissionRefused pairs the refusal with the work to retry.
 	AdmissionRefused *recoveryWait
+	// ObservedRevision identifies the placement checked under the worker
+	// permit for a missing target or workspace.
+	ObservedRevision string
 	// TargetMissing says what happened to the target of the TargetMissing kind.
 	TargetMissing string
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
@@ -642,7 +643,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	output := outputs[len(outputs)-1]
 	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	if sessionID != nil {
-		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, allowRestart, staged)
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, observedRevision, executor, liveness, allowRestart, staged)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -670,7 +671,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		if full, forbidden := storageForbidsRestart(&plan); forbidden {
 			return full, nil
 		}
-		if missing, err := workspaceMissing(executor, &plan); err != nil {
+		if missing, err := workspaceMissing(executor, &plan, observedRevision); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		} else if missing != nil {
 			return *missing, nil
@@ -714,7 +715,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			}
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 		}
-		if missing, err := workspaceMissing(executor, &plan); err != nil {
+		if missing, err := workspaceMissing(executor, &plan, observedRevision); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		} else if missing != nil {
 			return *missing, nil
@@ -761,7 +762,7 @@ func workerStartFailure(err error) *workerstaging.StartCommandError {
 //
 // Starting the pending launch again is a restart: with allowRestart false it
 // returns RestartDeferred instead.
-func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, allowRestart bool, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID, observedRevision string, executor core.CommandExecutor, liveness string, allowRestart bool, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
 		return nil, err
@@ -865,7 +866,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if full, forbidden := storageForbidsRestart(plan); forbidden {
 				return &full, nil
 			}
-			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {
+			if missing, err := workspaceMissing(executor, plan, observedRevision); err != nil || missing != nil {
 				return missing, err
 			}
 			// The launch was never accepted, so it has no exit record and
@@ -950,7 +951,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 // workspaceMissing is the WorkspaceMissing outcome when the plan's workspace
 // directory is gone from its target; nil when it is there or the plan has no
 // workspace.
-func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRecoveryPlan) (*WorkerRecoveryOutcome, error) {
+func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRecoveryPlan, revision string) (*WorkerRecoveryOutcome, error) {
 	if plan.Workspace == nil {
 		return nil, nil
 	}
@@ -969,13 +970,17 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 	if exists {
 		return nil, nil
 	}
-	return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindWorkspaceMissing, WorkspaceMissing: plan.Workspace.Directory}, nil
+	return &WorkerRecoveryOutcome{
+		Kind:             WorkerRecoveryOutcomeKindWorkspaceMissing,
+		WorkspaceMissing: plan.Workspace.Directory,
+		ObservedRevision: revision,
+	}, nil
 }
 
 // Settle a parked Move under the actor's permit. The daemon can miss a
 // later TargetMissing observation if another lifecycle has taken ownership.
 func containerMissing(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, revision, detail string) (WorkerRecoveryOutcome, error) {
-	missing := WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: detail}
+	missing := WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: detail, ObservedRevision: revision}
 	if sessionID == nil || plan.SourceTarget == nil || !plan.SourceTarget.OwnsContainer() {
 		return missing, nil
 	}
@@ -1033,6 +1038,7 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 				Kind:             WorkerRecoveryOutcomeKindWorkspaceMissing,
 				WorkspaceMissing: plan.Workspace.Directory,
 				workspaceFailure: failure.Message,
+				ObservedRevision: revision,
 			}, nil
 		}
 		// A container or EC2 target has no bare workspace to mark lost.

@@ -1849,12 +1849,16 @@ func initializeChildQuotaRecovery(relay *DurableRelay, config *core.WorkerLaunch
 		!relay.jevDisabled
 }
 
-// Retain native disk-full classification without copying the OS diagnostic
-// into an ordinary exit reason, which reaches the retry notice verbatim.
+// The retry notice shows the OS cause without the private path. Keep
+// the original error for native disk-full classification.
 type workingDirectoryReadError struct{ cause error }
 
 func (e workingDirectoryReadError) Error() string {
-	return "the worker could not check its working directory"
+	var pathErr *fs.PathError
+	if errors.As(e.cause, &pathErr) {
+		return fmt.Sprintf("worker working directory is unavailable: %s", pathErr.Err)
+	}
+	return "worker working directory is unavailable"
 }
 func (e workingDirectoryReadError) Unwrap() error { return e.cause }
 

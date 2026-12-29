@@ -207,7 +207,15 @@ func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.Manage
 		if session == nil || (session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected) {
 			return nil
 		}
-		return &record{detail: detail, updatedAt: session.UpdatedAt}
+		// A Move may have finished since the actor released its permit.
+		// Never attach an old observation to the replacement placement.
+		observed := view.ObservedRevision
+		if observed == "" {
+			observed = session.UpdatedAt
+		} else if observed != session.UpdatedAt {
+			return nil
+		}
+		return &record{detail: detail, updatedAt: observed}
 	})
 	if found == nil {
 		return "", "", false

@@ -582,6 +582,9 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	if err != nil || record == nil {
 		t.Fatalf("session: %v", err)
 	}
+	if outcome.ObservedRevision == "" || outcome.ObservedRevision != record.UpdatedAt {
+		t.Errorf("workspace loss revision = %q, want %q", outcome.ObservedRevision, record.UpdatedAt)
+	}
 	if record.LastError != nil {
 		t.Errorf("worker diagnosis saved as LastError instead of awaiting the recovery-copy decision: %q", *record.LastError)
 	}

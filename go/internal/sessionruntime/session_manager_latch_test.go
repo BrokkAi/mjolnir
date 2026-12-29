@@ -383,6 +383,10 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing workspace was not reported: %v", err)
 	}
+	record, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil || view.ObservedRevision == "" || view.ObservedRevision != record.UpdatedAt {
+		t.Fatalf("missing workspace revision = %q, session = %+v, %v", view.ObservedRevision, record, err)
+	}
 	notice := view.Error.Message
 	if notice != workerstaging.WorkspaceMissingDetail(core.LeasedRelaySession) || !view.WorkspaceMissing {
 		t.Fatalf("view = %q (workspace missing %v), want %q marked as a missing workspace", notice, view.WorkspaceMissing, workerstaging.WorkspaceMissingDetail(core.LeasedRelaySession))

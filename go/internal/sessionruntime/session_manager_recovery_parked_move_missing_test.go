@@ -182,6 +182,9 @@ func TestSessionActorLeavesAParkedMoveItDidNotObserveGone(t *testing.T) {
 			if err != nil || outcome.Kind != want {
 				t.Fatalf("outcome = %+v, %v; want %v", outcome, err, want)
 			}
+			if borrowed && outcome.ObservedRevision != before.session.UpdatedAt {
+				t.Fatalf("missing target revision = %q, want %q", outcome.ObservedRevision, before.session.UpdatedAt)
+			}
 			after := loadParkedMoveRecord(t)
 			if !borrowed {
 				before.session = after.session

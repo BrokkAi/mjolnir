@@ -216,6 +216,38 @@ func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
 	}
 }
 
+func TestMissingWorkspaceObservationCannotFollowAMove(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	session := runtimeTestSession("moved", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &session)
+	state, _ := resumeStoreRuntimeWithManager(t)
+	view := client.ManagedSessionView{
+		Error:            &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "workspace missing"},
+		WorkspaceMissing: true,
+		ObservedRevision: session.UpdatedAt,
+	}
+	_, observed, found := state.missingTargetRecord(session.ID, &view)
+	if !found || observed != session.UpdatedAt {
+		t.Fatalf("current observation = %q, %v", observed, found)
+	}
+
+	// Move can finish either before the daemon reads the actor update or
+	// after it has queued the write. Neither can fail the new placement.
+	session.UpdatedAt = "2026-09-04T00:00:00Z"
+	session.TargetTemplateID = "destination"
+	resumeSaveSession(t, &session)
+	resumeMust(t, state.ReloadController(t.Context()))
+	if _, revision, found := state.missingTargetRecord(session.ID, &view); found {
+		t.Fatalf("old observation accepted for revision %q", revision)
+	}
+	state.persistMissingWorkspace(t.Context(), session.ID, observed)
+	if got := resumeDurableRecord(t, session.ID); got == nil || got.State != core.SessionStateRunning || got.UpdatedAt != session.UpdatedAt || got.LastError != nil {
+		t.Fatalf("old observation changed the moved session: %+v", got)
+	}
+}
+
 // A missing workspace's notice is the error the store words from the session's
 // recovery copy, not the actor's text without a remedy.
 func TestMissingWorkspaceNoticeIsTheRecordedError(t *testing.T) {

@@ -2254,12 +2254,12 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.finalPending = nil
 		a.livePending = nil
 		failure := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail}
-		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
-			snapshot := a.viewTx.Borrow().Snapshot
-			PublishView(id, client.ManagedSessionView{Snapshot: snapshot, Error: failure, WorkspaceMissing: true}, a.viewTx, a.updates)
-		} else {
-			a.publishFailure(failure)
-		}
+		PublishView(id, client.ManagedSessionView{
+			Snapshot:         a.viewTx.Borrow().Snapshot,
+			Error:            failure,
+			WorkspaceMissing: outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing,
+			ObservedRevision: outcome.ObservedRevision,
+		}, a.viewTx, a.updates)
 	}
 	// Refusal, suppression and a park offer clear the probe timestamp.
 	// Only a completed probe ends a run of probe errors.
@@ -4158,6 +4158,9 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 // to published rows independent of that frontier, such as recipient renames.
 // Neither path needs to walk the transcript on each sync tick.
 func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSessionView) bool {
+	if current.ObservedRevision != next.ObservedRevision || current.WorkspaceMissing != next.WorkspaceMissing {
+		return false
+	}
 	if current.TailRevision != next.TailRevision || current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
 		return false
 	}
