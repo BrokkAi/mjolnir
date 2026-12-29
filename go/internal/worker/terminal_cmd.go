@@ -1,51 +1,29 @@
 package worker
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// windowsTerminalLine returns an empty line for a native executable, whose
-// arguments must go straight to CreateProcess without cmd.exe parsing them.
-func windowsTerminalLine(spawn *TerminalSpawn, direct *exec.Cmd) (string, error) {
-	const shell = `cmd.exe /d /v:off /s /c "`
-	if len(spawn.Args) == 0 {
-		return shell + spawn.Command + `"`, nil
-	}
-	name := spawn.Command[strings.LastIndexAny(spawn.Command, `/\`)+1:]
-	if strings.EqualFold(name, "cmd") || strings.EqualFold(name, "cmd.exe") {
-		return explicitCmdLine(spawn.Args)
-	}
-	batch := func(path string) bool {
-		ext := filepath.Ext(path)
-		return strings.EqualFold(ext, ".bat") || strings.EqualFold(ext, ".cmd")
-	}
-	var program string
-	switch {
-	case batch(direct.Path) || batch(spawn.Command):
-		program = direct.Path
-	case direct.Err != nil && name == spawn.Command:
-		// A built-in such as echo has no executable to find on PATH.
-		program = spawn.Command
-	default:
-		return "", nil
-	}
-	line, err := core.WindowsShellCommandLine(slices.Concat([]string{program}, spawn.Args))
-	if err != nil {
-		return "", err
-	}
-	return shell + line + `"`, nil
+// A built-in can be absent from PATH. An explicit path or an error such
+// as exec.ErrDot must not cause a second lookup by the shell.
+func windowsTerminalLookupMiss(program string, err error) bool {
+	return !strings.ContainsAny(program, `:/\`) && errors.Is(err, exec.ErrNotFound)
+}
+
+func windowsTerminalBatch(path string) bool {
+	ext := filepath.Ext(path)
+	return strings.EqualFold(ext, ".bat") || strings.EqualFold(ext, ".cmd")
 }
 
 // With /s, cmd strips exactly the outer quotes around the /c payload.
 // A single script is already shell text. Separate words need quoting.
-func explicitCmdLine(args []string) (string, error) {
-	prefix := "cmd.exe"
+func explicitCmdLine(prefix string, args []string) (string, error) {
 	hasS := false
 	for i, arg := range args {
 		if strings.EqualFold(arg, "/c") && i+1 < len(args) {

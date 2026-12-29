@@ -651,9 +651,9 @@ func enclosingJobBreakaway() (breakaway, stays bool, err error) {
 	return allowed, !allowed && !silent, nil
 }
 
-// windowsApplication resolves the image separately from argv[0]. As in
+// WindowsApplication resolves the image separately from argv[0]. As in
 // os/exec, a relative Path is relative to Dir and never searched on PATH.
-func windowsApplication(command *exec.Cmd) (string, error) {
+func WindowsApplication(command *exec.Cmd) (string, error) {
 	if command.Err != nil {
 		return "", command.Err
 	}
@@ -761,7 +761,7 @@ func duplicateStandardHandle(file *os.File, input bool) (windows.Handle, error) 
 // createWindowsProcess owns the temporary inheritable handles and the
 // initial thread handle. The caller owns the returned process handle.
 func createWindowsProcess(command *exec.Cmd, files [3]*os.File, sys syscall.SysProcAttr, job windows.Handle) (*windows.ProcessInformation, error) {
-	path, err := windowsApplication(command)
+	path, err := WindowsApplication(command)
 	if err != nil {
 		return nil, err
 	}

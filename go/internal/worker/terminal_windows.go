@@ -8,30 +8,74 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
 
 func terminalCommand(spawn *TerminalSpawn, environment map[string]string) (*exec.Cmd, error) {
-	var direct *exec.Cmd
-	if len(spawn.Args) != 0 {
-		direct = childCommand(spawn.Command, spawn.Args, environment)
+	// With no separate arguments the command is shell text, as on Unix.
+	if len(spawn.Args) == 0 {
+		return terminalScriptCommand(spawn.Command, environment)
 	}
-	line, err := windowsTerminalLine(spawn, direct)
+
+	direct := childCommand(spawn.Command, spawn.Args, environment)
+	direct.Dir = spawn.Cwd
+	path, err := core.WindowsApplication(direct)
+	if windowsTerminalLookupMiss(spawn.Command, err) {
+		if !strings.EqualFold(spawn.Command, "cmd") && !strings.EqualFold(spawn.Command, "cmd.exe") {
+			return terminalShellWords(spawn.Command, spawn.Args, environment)
+		}
+		direct, err = terminalSystemCmd(spawn.Args, environment)
+		if err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	} else {
+		direct.Path = path
+	}
+	if windowsTerminalBatch(direct.Path) {
+		return terminalShellWords(direct.Path, spawn.Args, environment)
+	}
+	if strings.EqualFold(filepath.Base(direct.Path), "cmd.exe") {
+		line, err := explicitCmdLine(syscall.EscapeArg(direct.Path), spawn.Args)
+		if err != nil {
+			return nil, err
+		}
+		if line != "" {
+			direct.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
+		}
+	}
+	return direct, nil
+}
+
+func terminalShellWords(program string, args []string, environment map[string]string) (*exec.Cmd, error) {
+	line, err := core.WindowsShellCommandLine(slices.Concat([]string{program}, args))
 	if err != nil {
 		return nil, err
 	}
-	if line == "" {
-		return direct, nil
+	return terminalScriptCommand(line, environment)
+}
+
+func terminalScriptCommand(script string, environment map[string]string) (*exec.Cmd, error) {
+	command, err := terminalSystemCmd(nil, environment)
+	if err != nil {
+		return nil, err
 	}
+	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /v:off /s /c "` + script + `"`}
+	return command, nil
+}
+
+func terminalSystemCmd(args []string, environment map[string]string) (*exec.Cmd, error) {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return nil, fmt.Errorf("locate client terminal shell: %w", err)
 	}
-	command := childCommand(filepath.Join(system, "cmd.exe"), nil, environment)
-	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
-	return command, nil
+	return childCommand(filepath.Join(system, "cmd.exe"), args, environment), nil
 }
 
 func finishTerminalTree(tree userShellTree) { tree.Close() }

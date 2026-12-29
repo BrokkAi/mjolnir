@@ -85,17 +85,22 @@ func TestWindowsTerminalCommandArguments(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "tool.cmd"), []byte(shim), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Keep an ambient echo.exe from hiding the built-in. System32 is also absent.
-	t.Setenv("PATH", bin)
+	// Only the worker's PATH contains echo.exe. The terminal must use the built-in.
+	ambient := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ambient, "echo.exe"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", ambient)
 	root := os.Getenv("SystemRoot")
+	env := [][2]string{
+		{"SystemRoot", root},
+		{"PATH", bin},
+		{"FIXTURE_EXE", fixture.Command},
+	}
 	check := func(t *testing.T, spawn TerminalSpawn, want string) {
 		t.Helper()
 		spawn.Cwd = cwd
-		spawn.Env = [][2]string{
-			{"SystemRoot", root},
-			{"PATH", bin},
-			{"FIXTURE_EXE", fixture.Command},
-		}
+		spawn.Env = env
 		spawn.OutputByteLimit = 64 << 10
 		id, err := registry.Create(t.Context(), spawn)
 		if err != nil {
@@ -113,7 +118,7 @@ func TestWindowsTerminalCommandArguments(t *testing.T) {
 			t.Fatalf("exit %+v, truncated=%t, output = %q, want %q", status, output.Truncated, output.Output, want)
 		}
 	}
-	for _, name := range []string{"tool.cmd", "tool"} {
+	for _, name := range []string{"tool.cmd", "tool", `.\tools with spaces\tool`, filepath.Join(bin, "tool")} {
 		t.Run(name, func(t *testing.T) {
 			args := []string{"first", "two words", "&", "%SystemRoot%", "last"}
 			check(t, TerminalSpawn{Command: name, Args: args}, fmt.Sprintf("%q", args))
@@ -121,6 +126,54 @@ func TestWindowsTerminalCommandArguments(t *testing.T) {
 	}
 	t.Run("builtin", func(t *testing.T) {
 		check(t, TerminalSpawn{Command: "echo", Args: []string{"hello", "world"}}, "hello world\r\n")
+	})
+	t.Run("mkdir", func(t *testing.T) {
+		const dir = "dir with spaces"
+		check(t, TerminalSpawn{Command: "mkdir", Args: []string{dir}}, "")
+		info, err := os.Stat(filepath.Join(cwd, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("%q is not a directory", dir)
+		}
+	})
+	t.Run("raw echo", func(t *testing.T) {
+		check(t, TerminalSpawn{Command: "echo hello world"}, "hello world\r\n")
+	})
+	t.Run("raw quoted path", func(t *testing.T) {
+		check(t, TerminalSpawn{Command: `"` + filepath.Join(bin, "tool.cmd") + `"`}, "[]")
+	})
+	t.Run("missing explicit cmd.exe", func(t *testing.T) {
+		spawn := TerminalSpawn{
+			Command: filepath.Join(cwd, "missing", "cmd.exe"),
+			Args:    []string{"/c", "exit /b 0"},
+			Cwd:     cwd,
+			Env:     env,
+		}
+		if _, err := registry.Create(t.Context(), spawn); err == nil {
+			t.Fatal("created terminal for missing cmd.exe")
+		}
+	})
+	t.Run("explicit cmd.exe path", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom shell", "cmd.exe")
+		if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		spawn := TerminalSpawn{Command: path, Args: []string{"/c", "exit /b 0"}, Cwd: cwd}
+		cmd, err := terminalCommand(&spawn, map[string]string{"PATH": bin, "SystemRoot": root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cmd.Path != path {
+			t.Fatalf("cmd.Path = %q, want %q", cmd.Path, path)
+		}
+		if cmd.SysProcAttr == nil || cmd.SysProcAttr.CmdLine != `"`+path+`" /s /c "exit /b 0"` {
+			t.Fatalf("explicit cmd.exe command line = %+v", cmd.SysProcAttr)
+		}
 	})
 	t.Run("cmd.exe", func(t *testing.T) {
 		// echo includes the space before the command separator.
