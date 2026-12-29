@@ -144,6 +144,9 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		}
 	}
 	addSupplemental := func(artifact core.NativeArtifact) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		text, err := core.ArchivePathText(artifact.RelativePath)
 		if err != nil {
 			return err

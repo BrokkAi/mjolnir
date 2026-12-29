@@ -736,18 +736,13 @@ func (s *AttachmentStore) MaterializeFile(reference *FileAttachmentRef) (string,
 }
 
 // VisitArchiveArtifacts visits verified blobs in digest order, independently
-// of prompt references. The store stays locked through each visit, so the
-// callback must not call back into this store.
+// of prompt references. Writers publish by rename, so readers can ignore
+// unfinished temporary files and verify each digest without a store lock.
 func (s *AttachmentStore) VisitArchiveArtifacts(visit func(NativeArtifact) error) error {
-	lock, err := s.lock()
-	if err != nil {
-		return err
-	}
-	defer lock.Drop()
-	if exists, err := attachmentDirectoryExists(s.root); err != nil || !exists {
-		return err
-	}
 	entries, err := os.ReadDir(s.root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

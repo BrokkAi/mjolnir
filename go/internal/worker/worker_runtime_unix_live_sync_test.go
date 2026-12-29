@@ -53,6 +53,44 @@ func liveSyncFile(t *testing.T, files []core.SyncFile, suffix string) core.SyncF
 	return core.SyncFile{}
 }
 
+// Cancel at the first check after the first blob is staged, without racing
+// the filesystem or relying on how many checks precede attachment capture.
+type cancelAfterAttachment struct {
+	context.Context
+	cancel context.CancelFunc
+	sync   *preparedSync
+	path   string
+}
+
+func (c cancelAfterAttachment) Err() error {
+	if c.sync.paths[c.path] != "" {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestLiveSyncCancellationStopsBetweenAttachments(t *testing.T) {
+	root := t.TempDir()
+	launch := launchConfig(t.TempDir())
+	runtimeRelayMust(t, launch.Write(filepath.Join(root, "launch.json")))
+	store := core.AttachmentStoreWorker(root)
+	runtimeRelayMkdirAll(t, store.Root())
+	var paths []string
+	for _, data := range [][]byte{[]byte("one"), []byte("two")} {
+		digest := fmt.Sprintf("%x", sha256.Sum256(data))
+		runtimeRelayWriteFile(t, filepath.Join(store.Root(), digest), data)
+		paths = append(paths, core.LiveSyncNativePrefix+core.ArchiveAttachmentDir+"/"+digest)
+	}
+	slices.Sort(paths)
+	prepared := &preparedSync{directory: t.TempDir(), paths: map[string]string{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := prepared.stage(cancelAfterAttachment{ctx, cancel, prepared, paths[0]}, root, nil, nil, nil, core.SyncWorkerFields{}, nil)
+	if !errors.Is(err, context.Canceled) || prepared.paths[paths[0]] == "" || prepared.paths[paths[1]] != "" {
+		t.Fatalf("want cancellation after one attachment, got %v with paths %v", err, prepared.paths)
+	}
+}
+
 func TestLiveSyncStagesOnlyChangedMemoryAndFreezesRangeReads(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	memory, baseline := filepath.Join(home, "memory"), filepath.Join(home, "baseline")

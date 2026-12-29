@@ -212,7 +212,7 @@ func TestFileAttachmentNamesAndMetadataAreSafe(t *testing.T) {
 	}
 }
 
-func TestVisitArchiveArtifactsStopsUnderLock(t *testing.T) {
+func TestVisitArchiveArtifactsStopsBeforeCorruptBlob(t *testing.T) {
 	store := NewAttachmentStore(t.TempDir())
 	first := LowerHex(attachmentDigest(nil))
 	for _, name := range []string{first, strings.Repeat("f", 64)} {
@@ -220,29 +220,19 @@ func TestVisitArchiveArtifactsStopsUnderLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lockPath := attachmentWithExtension(store.Root(), "lock")
 	stop := errors.New("stop")
 	err := store.VisitArchiveArtifacts(func(a NativeArtifact) error {
 		if a.RelativePath != filepath.Join(ArchiveAttachmentDir, first) {
 			t.Fatalf("visited %q", a.RelativePath)
-		}
-		lock, acquired, err := TryAcquireFileLock(lockPath)
-		if acquired {
-			lock.Drop()
-		}
-		if err != nil || acquired {
-			t.Fatalf("lock during callback: acquired=%v, err=%v", acquired, err)
 		}
 		return stop
 	})
 	if err != stop {
 		t.Fatalf("got %v, want callback error unchanged", err)
 	}
-	lock, acquired, err := TryAcquireFileLock(lockPath)
-	if err != nil || !acquired {
-		t.Fatalf("lock after callback: acquired=%v, err=%v", acquired, err)
+	if _, err := os.Stat(attachmentWithExtension(store.Root(), "lock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected no lock file after archive read, got %v", err)
 	}
-	lock.Drop()
 }
 
 func TestVisitArchiveArtifactsRejectsInvalidBlobs(t *testing.T) {
