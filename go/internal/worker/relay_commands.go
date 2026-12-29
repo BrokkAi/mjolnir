@@ -366,48 +366,29 @@ func (r *DurableRelay) CompletePendingParkedMove() error {
 }
 
 func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) error {
-	if r.steeringDeliveryMode.usesAcp() {
-		return nil
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	event := core.DispatchEventBoundaryTurnEnded{ActivePromptID: activePromptID, UsesACP: r.steeringDeliveryMode.usesAcp(), Lease: r.hookLease()}
+	decision := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectBoundarySteer)
+	if decision.Err != nil || decision.Steering == nil {
+		return decision.Err
 	}
-	steering := r.snapshot.Steering
-	if steering == nil || steering.ActivePromptID != activePromptID || !steering.IsSettling() {
-		return nil
-	}
-	operation := *steering
-	dispatch, ok := r.snapshot.Dispatches[operation.CommandID]
-	if !ok {
-		return errors.New("boundary steer command disappeared before its turn ended")
-	}
-	steer, isSteer := dispatch.Command.(core.RelayCommandSteer)
-	if !isSteer || steer.ActivePromptID != operation.ActivePromptID || steer.QueuedPromptID != operation.QueuedPromptID {
-		return errors.New("boundary steer command changed before its turn ended")
-	}
-	if lease := r.hookLease(); lease != nil && lease.Steering != nil &&
-		lease.Steering.CommandID == operation.CommandID &&
-		lease.Steering.ActivePromptID == operation.ActivePromptID &&
-		lease.Steering.QueuedPromptID == operation.QueuedPromptID {
+	if decision.ReturnLease {
 		if err := r.returnMailboxHookLease(core.MailboxHookLeaseReturnReasonTurnEnded); err != nil {
 			return err
 		}
 	}
-	commandID := operation.CommandID
-	state := r.snapshot.Dispatches[commandID].State
-	if state == core.RelayDispatchStateQueued {
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
+	done, start, err := r.snapshot.BoundarySteerCompletion(*decision.Steering)
+	if err != nil {
+		return err
+	}
+	if start {
+		if _, err := r.appendRelayEvent(&done.CommandID, core.RelayObservationCommandStarted{
+			CommandID: done.CommandID, StartedAtMs: core.EpochMillis(),
 		}); err != nil {
 			return err
 		}
-	} else if state != core.RelayDispatchStatePending {
-		return errors.New("boundary steer command is not pending at its turn end")
 	}
-	kind := core.RelayCommandKindSteer
-	_, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandCompleted{
-		Command:   &kind,
-		CommandID: commandID,
-		Outcome:   core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: operation.QueuedPromptID},
-	})
+	_, err = r.appendRelayEvent(&done.CommandID, done)
 	return err
 }
 
@@ -1360,13 +1341,9 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 				partition = &parent
 			}
 			if events := r.pendingMailboxPartition(partition); len(events) > 0 {
-				eventKeys := make([]string, 0, len(events))
-				for _, event := range events {
-					eventKeys = append(eventKeys, event.Key)
-				}
 				promptCommandID := commandID
 				if _, err := r.appendRelayEvent(nil, core.RelayObservationMailboxEventsDelivered{
-					EventKeys:       eventKeys,
+					EventKeys:       core.MailboxEventKeys(events),
 					Path:            core.MailboxDeliveryPathPrompt,
 					PromptCommandID: &promptCommandID,
 					Events:          events,
@@ -1531,22 +1508,19 @@ func (r *DurableRelay) ClaimPendingMailboxSteer(acpSessionConfigured bool) (*Cla
 
 // AckMailboxSteer commits only the batch ACP injected into the current turn.
 func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, error) {
-	lease := r.activeMailboxSteer
-	if lease == nil || lease.leaseID != leaseID {
-		return false, nil
+	event := core.DispatchEventAckMailboxSteer{LeaseID: leaseID, ActivePromptID: activePromptID}
+	if lease := r.activeMailboxSteer; lease != nil {
+		event.HeldID, event.Events = &lease.leaseID, lease.events
 	}
-	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != activePromptID {
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	ack := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectMailboxAck)
+	if ack.ReleaseStale {
 		r.activeMailboxSteer = nil
+	}
+	if ack.Delivery == nil {
 		return false, nil
 	}
-	events := slices.Clone(lease.events)
-	keys := make([]string, len(events))
-	for i, event := range events {
-		keys[i] = event.Key
-	}
-	_, err := r.appendLeaseAck(nil, core.RelayObservationMailboxEventsDelivered{
-		EventKeys: keys, Path: core.MailboxDeliveryPathSteering, PromptCommandID: &activePromptID, Events: events,
-	}, leaseAckSteer)
+	_, err := r.appendLeaseAck(nil, *ack.Delivery, leaseAckSteer)
 	return err == nil, err
 }
 
@@ -2348,49 +2322,7 @@ func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSt
 	if hookEvent != "PostToolBatch" || r.steeringDeliveryMode != SteeringDeliveryModeHookPostToolBatch {
 		return core.MailboxHookSteering{}, "", false
 	}
-	operation := r.snapshot.Steering
-	if operation == nil || !operation.IsSettling() {
-		return core.MailboxHookSteering{}, "", false
-	}
-	// A turn being interrupted discards its input; the prompt runs next.
-	if r.turnCancellationPending() {
-		return core.MailboxHookSteering{}, "", false
-	}
-	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != operation.ActivePromptID {
-		return core.MailboxHookSteering{}, "", false
-	}
-	dispatch, ok := r.snapshot.Dispatches[operation.CommandID]
-	if !ok || dispatch.State != core.RelayDispatchStatePending {
-		return core.MailboxHookSteering{}, "", false
-	}
-	steer, isSteer := dispatch.Command.(core.RelayCommandSteer)
-	if !isSteer || steer.ActivePromptID != operation.ActivePromptID || steer.QueuedPromptID != operation.QueuedPromptID {
-		return core.MailboxHookSteering{}, "", false
-	}
-	if len(r.snapshot.QueuedPrompts) == 0 {
-		return core.MailboxHookSteering{}, "", false
-	}
-	queued := r.snapshot.QueuedPrompts[0]
-	if queued.CommandID != operation.QueuedPromptID {
-		return core.MailboxHookSteering{}, "", false
-	}
-	target, ok := r.snapshot.Dispatches[queued.CommandID]
-	if !ok {
-		return core.MailboxHookSteering{}, "", false
-	}
-	prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command)
-	if !isPrompt {
-		return core.MailboxHookSteering{}, "", false
-	}
-	text, ok := core.SteeringTextContext(prompt)
-	if !ok {
-		return core.MailboxHookSteering{}, "", false
-	}
-	return core.MailboxHookSteering{
-		CommandID:      operation.CommandID,
-		ActivePromptID: operation.ActivePromptID,
-		QueuedPromptID: operation.QueuedPromptID,
-	}, text, true
+	return r.snapshot.PendingHookSteering()
 }
 
 // DrainMailbox atomically leases pending mailbox events and eligible Claude
@@ -2513,35 +2445,16 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 }
 
 func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, error) {
-	if r.isQuiesced() {
-		return nil, errors.New("relay session is quiescing")
+	event := core.DispatchEventAckMailboxHook{LeaseID: leaseID, Local: r.activeHookLease, Quiesced: r.isQuiesced()}
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	ack := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectMailboxAck)
+	if ack.Err != nil {
+		return nil, ack.Err
 	}
-	lease := r.activeHookLease
-	if lease == nil || lease.LeaseID != leaseID {
+	if ack.Delivery == nil {
 		return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: false}, nil
 	}
-	events := slices.Clone(lease.Events)
-	eventKeys := make([]string, 0, len(events))
-	for _, event := range events {
-		eventKeys = append(eventKeys, event.Key)
-	}
-	hookEvent := lease.HookEvent
-	var steering *core.MailboxHookSteering
-	var commandID *string
-	if lease.Steering != nil {
-		copied := *lease.Steering
-		steering = &copied
-		id := copied.CommandID
-		commandID = &id
-	}
-	if _, err := r.appendLeaseAck(commandID, core.RelayObservationMailboxEventsDelivered{
-		EventKeys: eventKeys,
-		Path:      core.MailboxDeliveryPathToolHook,
-		HookEvent: &hookEvent,
-		Events:    events,
-		LeaseID:   nil,
-		Steering:  steering,
-	}, leaseAckHook); err != nil {
+	if _, err := r.appendLeaseAck(ack.CommandID, *ack.Delivery, leaseAckHook); err != nil {
 		return nil, err
 	}
 	return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true}, nil
@@ -2578,11 +2491,11 @@ func (r *DurableRelay) ExpireMailboxHookLeaseAndPromote(nowMs int64) (bool, erro
 
 func (r *DurableRelay) returnMailboxHookLease(reason core.MailboxHookLeaseReturnReason) error {
 	r.activeHookLease = nil
-	lease := r.snapshot.MailboxHookLease
-	if lease == nil {
+	returned := r.snapshot.MailboxHookLeaseReturn(reason)
+	if returned == nil {
 		return nil
 	}
-	_, err := r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseReturned{LeaseID: lease.LeaseID, Reason: reason})
+	_, err := r.appendRelayEvent(nil, *returned)
 	return err
 }
 

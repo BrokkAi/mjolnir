@@ -402,33 +402,62 @@ func (s *RelaySnapshot) ApplyFinishedKeysRetired(eventKeys []string) {
 	trimDeliveredMailboxEventKeys(s, released)
 }
 
-func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) ([]acpschema.ContentBlock, error) {
+// MailboxEventKeys preserves delivery order and the non-nil empty key list
+// of a steering-only hook acknowledgement.
+func MailboxEventKeys(events []MailboxEvent) []string {
+	keys := make([]string, len(events))
+	for i, event := range events {
+		keys[i] = event.Key
+	}
+	return keys
+}
+
+func (o SteeringOperation) hookSteering() MailboxHookSteering {
+	return MailboxHookSteering{CommandID: o.CommandID, ActivePromptID: o.ActivePromptID, QueuedPromptID: o.QueuedPromptID}
+}
+
+func (target MailboxHookSteering) matchesCommand(command RelayCommand) bool {
+	steer, ok := command.(RelayCommandSteer)
+	return ok && steer.ActivePromptID == target.ActivePromptID && steer.QueuedPromptID == target.QueuedPromptID
+}
+
+// PendingHookSteering uses the same prompt validation as the journal fold.
+// Only a new offer must also wait out cancellation.
+func (s *RelaySnapshot) PendingHookSteering() (MailboxHookSteering, string, bool) {
+	if s.Steering == nil || !s.Steering.IsSettling() || s.TurnCancellationPending() {
+		return MailboxHookSteering{}, "", false
+	}
+	target := s.Steering.hookSteering()
+	_, text, err := hookSteeringPrompt(s, &target)
+	if err != nil {
+		return MailboxHookSteering{}, "", false
+	}
+	return target, text, true
+}
+
+// The blocks are borrowed from the queued prompt.
+func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) ([]acpschema.ContentBlock, string, error) {
 	operation := snapshot.Steering
 	if operation == nil {
-		return nil, errors.New("hook steer names no active steering operation")
+		return nil, "", errors.New("hook steer names no active steering operation")
 	}
-	if operation.CommandID != steering.CommandID ||
-		operation.ActivePromptID != steering.ActivePromptID ||
-		operation.QueuedPromptID != steering.QueuedPromptID ||
-		operation.Status != SteeringStatusPending ||
+	if operation.hookSteering() != *steering || !operation.IsSettling() ||
 		snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != steering.ActivePromptID {
-		return nil, errors.New("hook steer no longer matches its active turn")
+		return nil, "", errors.New("hook steer no longer matches its active turn")
 	}
 	dispatch, ok := snapshot.Dispatches[steering.CommandID]
 	if !ok {
-		return nil, errors.New("hook steer names an unknown command")
+		return nil, "", errors.New("hook steer names an unknown command")
 	}
-	steer, isSteer := dispatch.Command.(RelayCommandSteer)
-	if dispatch.State != RelayDispatchStatePending || !isSteer ||
-		steer.ActivePromptID != steering.ActivePromptID || steer.QueuedPromptID != steering.QueuedPromptID {
-		return nil, errors.New("hook steer command is not waiting at the tool boundary")
+	if dispatch.State != RelayDispatchStatePending || !steering.matchesCommand(dispatch.Command) {
+		return nil, "", errors.New("hook steer command is not waiting at the tool boundary")
 	}
 	if len(snapshot.QueuedPrompts) == 0 {
-		return nil, errors.New("hook steer prompt is no longer queued")
+		return nil, "", errors.New("hook steer prompt is no longer queued")
 	}
 	queued := snapshot.QueuedPrompts[0]
 	if queued.CommandID != steering.QueuedPromptID {
-		return nil, errors.New("hook steer prompt is not at the queue head")
+		return nil, "", errors.New("hook steer prompt is not at the queue head")
 	}
 	var prompt []acpschema.ContentBlock
 	isPrompt := false
@@ -436,16 +465,17 @@ func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) 
 		prompt, isPrompt = RelayCommandPromptBlocks(target.Command)
 	}
 	if !isPrompt {
-		return nil, errors.New("hook steer target is not a prompt")
+		return nil, "", errors.New("hook steer target is not a prompt")
 	}
-	if _, ok := SteeringTextContext(prompt); !ok {
-		return nil, errors.New("hook steer prompt cannot be represented as text context")
+	text, ok := SteeringTextContext(prompt)
+	if !ok {
+		return nil, "", errors.New("hook steer prompt cannot be represented as text context")
 	}
-	return slices.Clone(prompt), nil
+	return prompt, text, nil
 }
 
 func completeHookSteering(snapshot *RelaySnapshot, steering *MailboxHookSteering, ordinal uint64) error {
-	prompt, err := hookSteeringPrompt(snapshot, steering)
+	prompt, _, err := hookSteeringPrompt(snapshot, steering)
 	if err != nil {
 		return err
 	}
@@ -546,7 +576,7 @@ func (s *RelaySnapshot) ApplyMailboxHookLeaseCreated(lease *MailboxHookLease) er
 		return errors.New("mailbox hook lease does not claim its pending partition in order")
 	}
 	if lease.Steering != nil {
-		if _, err := hookSteeringPrompt(snapshot, lease.Steering); err != nil {
+		if _, _, err := hookSteeringPrompt(snapshot, lease.Steering); err != nil {
 			return err
 		}
 	}
@@ -653,10 +683,7 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 			if lease == nil {
 				return errors.New("tool-hook acknowledgement names no active lease")
 			}
-			leasedKeys := make([]string, 0, len(lease.Events))
-			for _, leased := range lease.Events {
-				leasedKeys = append(leasedKeys, leased.Key)
-			}
+			leasedKeys := MailboxEventKeys(lease.Events)
 			if lease.LeaseID != *leaseID || lease.HookEvent != hook ||
 				!reflect.DeepEqual(lease.Steering, steering) || !slices.Equal(leasedKeys, eventKeys) {
 				return errors.New("tool-hook acknowledgement does not match its active lease")

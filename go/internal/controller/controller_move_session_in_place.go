@@ -5,11 +5,14 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // User-facing refusal when a manual same-target Move targets a worker that
@@ -61,4 +64,62 @@ func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOpera
 	}
 	preparation.Active = preparation.Active || !state.SafeToMove(harness, purpose)
 	return purpose
+}
+
+// PrepareMoveWorker prepares, outside the session's admission, what an
+// accepted Move asked its worker for through LifecycleWorker.Request: the wake
+// of a parked session, or for a live in-place reload the Windows helper
+// for staging memory or reading a committed launch after a daemon upgrade.
+func (c *Controller) PrepareMoveWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked {
+		return c.PrepareWake(ctx, sessionID, executor)
+	}
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	seed, err := workerstaging.PrepareWindowsMemorySeedRunner(executor, &backend)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	return &PreparedWorker{Backend: backend, Seed: seed}
+}
+
+// A surviving worker may predate the daemon's pinned Windows executable.
+// Request publication only when the read proves the helper unavailable.
+func (worker LifecycleWorker) moveLaunchReadError(err error) error {
+	if !errors.Is(err, targets.ErrWindowsHelperUnavailable) {
+		return err
+	}
+	if worker.Prepared != nil && worker.Prepared.Err != nil {
+		return worker.Prepared.Err
+	}
+	if worker.Prepared == nil && worker.Request != nil {
+		return worker.Request
+	}
+	return err
+}
+
+func (c *Controller) inPlaceMemorySeed(id string, worker LifecycleWorker) (*workerstaging.WindowsStoreRunner, error) {
+	session := c.State.Sessions.GetShared(id)
+	if session == nil || session.Target == nil {
+		return nil, nil
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return nil, err
+	}
+	if !c.windowsMemorySeedNeeded(id, &backend) {
+		return nil, nil
+	}
+	if worker.Prepared == nil {
+		if worker.Request != nil {
+			return nil, worker.Request
+		}
+		return nil, errors.New("in-place Move requires its Windows project memory helper to be prepared first")
+	}
+	if err := worker.Prepared.checkPlacement(backend, "session"); err != nil {
+		return nil, err
+	}
+	return worker.Prepared.Seed, nil
 }

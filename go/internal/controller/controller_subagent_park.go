@@ -882,17 +882,36 @@ func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string
 		}
 		return &PreparedWorker{Err: fmt.Errorf("prepare parked worker: %w", err)}
 	}
-	var seed *workerstaging.WindowsStoreRunner
-	if session := c.State.Sessions.GetShared(sessionID); sshWindows && session != nil && !session.NoProjectMemory {
-		seed, err = workerstaging.PrepareWindowsMemorySeedRunner(executor, &backend)
-		if err != nil {
-			if candidate != nil {
-				candidate.Close()
-			}
-			return &PreparedWorker{Err: fmt.Errorf("prepare Windows project memory helper: %w", err)}
+	seed, err := c.prepareWindowsMemorySeed(sessionID, &backend, executor)
+	if err != nil {
+		if candidate != nil {
+			candidate.Close()
 		}
+		return &PreparedWorker{Err: err}
 	}
 	return &PreparedWorker{Backend: backend, Candidate: candidate, Seed: seed}
+}
+
+// windowsMemorySeedNeeded is whether staging the session's profile on backend
+// seeds project memory through a helper that must already be published: a
+// session with project memory on a Windows host reached over SSH.
+func (c *Controller) windowsMemorySeedNeeded(sessionID string, backend *core.TargetsTargetLocator) bool {
+	windows, ok := targets.WindowsTargetOf(backend)
+	session := c.State.Sessions.GetShared(sessionID)
+	return ok && !windows.Local() && session != nil && !session.NoProjectMemory
+}
+
+// prepareWindowsMemorySeed publishes that helper before the session permit,
+// and returns nil for a session that needs none.
+func (c *Controller) prepareWindowsMemorySeed(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (*workerstaging.WindowsStoreRunner, error) {
+	if !c.windowsMemorySeedNeeded(sessionID, backend) {
+		return nil, nil
+	}
+	seed, err := workerstaging.PrepareWindowsMemorySeedRunner(executor, backend)
+	if err != nil {
+		return nil, fmt.Errorf("prepare Windows project memory helper: %w", err)
+	}
+	return seed, nil
 }
 
 func prepareWorkerRefresh(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor, resume bool) *PreparedWorker {

@@ -12980,11 +12980,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Move is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
-      ]
-    },
     "Move is starting the worker. Waiting for it to finish.": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -13163,6 +13158,11 @@
     "Moving %s…": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Moving a session to another target is not yet supported when a Windows host is involved (#1795). Choose a profile on the session's own target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Moving session": {

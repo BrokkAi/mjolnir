@@ -1748,6 +1748,51 @@ func TestCodexSteerStillClaimsAnAcpSteeringPrompt(t *testing.T) {
 	}
 }
 
+func TestBoundarySteerReturnRetriesFromLastCommittedEvent(t *testing.T) {
+	for commits, failure := range []string{"start", "completion"} {
+		t.Run(failure, func(t *testing.T) {
+			relay := runningClaudeTurn(t, t.TempDir(), true)
+			queuePrompt(t, relay, "prompt-second", "Continue with this request.")
+			submitRelay(relay, "explicit-steer", core.RelayCommandSteer{ActivePromptID: "prompt-first", QueuedPromptID: "prompt-second"})
+			before := relay.LatestOrdinal()
+			var leaseID *string
+			if failure == "completion" {
+				// Claiming starts the steer before the boundary hook can lease it.
+				rtNoClaims(t, relay)
+				_, _, leaseID = drainPostToolBatch(t, relay)
+				if leaseID == nil {
+					t.Fatal("expected a boundary lease")
+				}
+			}
+
+			relay.injectCommitWriteFault()
+			if err := relay.returnBoundarySteerAfterTurnEnd("prompt-first"); err == nil || relay.db.fault != nil {
+				t.Fatalf("expected %s write to fail, got %v", failure, err)
+			}
+			// A failed completion must not leave a lease the old turn can acknowledge.
+			if relay.hookLease() != nil {
+				t.Fatal("ended turn still holds its steer lease")
+			}
+			rtEqual(t, relay.LatestOrdinal(), before+uint64(commits))
+			if leaseID != nil {
+				stale := rtMust(relay.ackMailbox(*leaseID))
+				if ack, ok := stale.(core.RelayResponsePayloadMailboxAcknowledged); !ok || ack.Acknowledged {
+					t.Fatalf("ended turn acknowledged the steer: %#v", stale)
+				}
+			}
+
+			rtNoErr(relay.returnBoundarySteerAfterTurnEnd("prompt-first"))
+			rtEqual(t, relay.LatestOrdinal(), before+2)
+			events := retainedEvents(relay)
+			start := events[len(events)-2].Observation.(core.RelayObservationCommandStarted)
+			rtEqual(t, start.CommandID, "explicit-steer")
+			done := events[len(events)-1].Observation.(core.RelayObservationCommandCompleted)
+			rtEqual(t, done.CommandID, start.CommandID)
+			rtEqual(t, done.Outcome, core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: "prompt-second"})
+		})
+	}
+}
+
 func TestBoundarySteerLeaseTimeoutThenAckReplayDoesNotDeliverTwice(t *testing.T) {
 	temp := t.TempDir()
 	relay := runningClaudeTurn(t, temp, true)
