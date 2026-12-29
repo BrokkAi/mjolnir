@@ -861,11 +861,10 @@ func SyncDirectory(path string) error {
 	return nil
 }
 
-// CreateOwnerOnlyDirectory creates a dedicated private directory and any
-// missing parents. Windows also secures an existing leaf for upgrades.
-// For a shared home use CreateCredentialDirectory instead.
+// CreateOwnerOnlyDirectory creates a private directory and any missing
+// parents. Existing directories keep their permissions.
 func CreateOwnerOnlyDirectory(directory string) error {
-	if err := createDirectories(directory, 0o700, true); err != nil {
+	if err := createDirectories(directory, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", directory, err)
 	}
 	return nil
@@ -874,7 +873,7 @@ func CreateOwnerOnlyDirectory(directory string) error {
 func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 	parent := filepath.Dir(path)
 	if createParent {
-		if err := createDirectories(parent, 0o777, false); err != nil {
+		if err := createDirectories(parent, 0o777); err != nil {
 			return fmt.Errorf("create %s: %w", parent, err)
 		}
 	} else if info, err := os.Stat(parent); err != nil || !info.IsDir() {

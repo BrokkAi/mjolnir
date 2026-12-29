@@ -1126,7 +1126,7 @@ func prepareCredentialWrite(kind HarnessKind, path string, bytes []byte) (string
 // it. Sync the resolved chain on every call, including the directory
 // that contains a symlinked home's real entry.
 func prepareCredentialDirectory(directory string, restrict bool) (string, error) {
-	if err := createDirectories(directory, 0o700, false); err != nil {
+	if err := CreateOwnerOnlyDirectory(directory); err != nil {
 		return "", err
 	}
 	// A private directory left at 0300 needs read permission for fsync.

@@ -80,7 +80,7 @@ func OpenOwnerOnlyFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := secureExisting(file, security, false); err != nil {
+	if err := secureExisting(file, security); err != nil {
 		_ = file.Close()
 		return nil, fmt.Errorf("restrict %s: %w", path, err)
 	}
@@ -140,7 +140,7 @@ func requirePersistentACLs(file *os.File) error {
 	return nil
 }
 
-func createDirectories(path string, _ os.FileMode, restrictLeaf bool) error {
+func createDirectories(path string, _ os.FileMode) error {
 	extended, err := ExtendedLengthPath(path)
 	if err != nil {
 		return err
@@ -149,19 +149,18 @@ func createDirectories(path string, _ os.FileMode, restrictLeaf bool) error {
 	if err != nil {
 		return err
 	}
-	return createDirectoryTree(extended, security, restrictLeaf)
+	return createDirectoryTree(extended, security)
 }
 
-// Existing ancestors can be shared, even when the leaf is a private root.
-func createDirectoryTree(path string, security *windows.SecurityAttributes, restrictLeaf bool) error {
-	if !restrictLeaf {
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
-			return nil
-		}
+// Like os.MkdirAll, accept existing directories (including junctions)
+// without changing their permissions. Only new components are private.
+func createDirectoryTree(path string, security *windows.SecurityAttributes) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return nil
 	}
 	err := createPrivateDirectory(path, security)
 	if parent := filepath.Dir(path); err == windows.ERROR_PATH_NOT_FOUND && parent != path {
-		if err := createDirectoryTree(parent, security, false); err != nil {
+		if err := createDirectoryTree(parent, security); err != nil {
 			return err
 		}
 		err = createPrivateDirectory(path, security)
@@ -169,65 +168,28 @@ func createDirectoryTree(path string, security *windows.SecurityAttributes, rest
 	if err != windows.ERROR_ALREADY_EXISTS {
 		return err
 	}
-	if !restrictLeaf {
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return windows.ERROR_DIRECTORY
-		}
-		return nil
-	}
-	return restrictExistingPath(path, security, true)
-}
-
-// RestrictExistingPrivateFile upgrades a managed file without replacing it.
-// Missing files are left to the normal writer.
-func RestrictExistingPrivateFile(path string) error {
-	security, err := ownerSecurity(false)
+	// Another writer may have created this component.
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	err = restrictExistingPath(path, security, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("restrict %s: %w", path, err)
+	if !info.IsDir() {
+		return windows.ERROR_DIRECTORY
 	}
 	return nil
 }
 
-func restrictExistingPath(path string, security *windows.SecurityAttributes, directory bool) error {
-	// SetSecurityInfo with MAXIMUM_ALLOWED does not propagate the new DACL
-	// to pre-existing descendants. A worker root can contain hard links.
-	access := privateFileACLAccess
-	if directory {
-		access = windows.MAXIMUM_ALLOWED
-	}
-	file, err := OpenWindowsFile(path, access, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
-	if err != nil {
-		return err
-	}
-	defer file.Close() //nolint:errcheck // metadata handle only
-	return secureExisting(file, security, directory)
-}
-
 const ownerAndDACL = windows.OWNER_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION
 
-// Upgrade a managed root or database in place. Never propagate a DACL into
-// a link target or walk the tree again on each startup.
-func secureExisting(file *os.File, security *windows.SecurityAttributes, directory bool) error {
+// Repair a managed file in place without following a reparse point.
+func secureExisting(file *os.File, security *windows.SecurityAttributes) error {
 	defer runtime.KeepAlive(file)
 	handle := windows.Handle(file.Fd())
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return err
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
-		(info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		return errors.New("unexpected file type for private path")
 	}
 	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, ownerAndDACL)
@@ -245,10 +207,7 @@ func secureExisting(file *os.File, security *windows.SecurityAttributes, directo
 	if got := sd.String(); got != "" && strings.Replace(got, "D:PAI(", "D:P(", 1) == desired.String() {
 		return nil
 	}
-	if directory && filepath.Dir(file.Name()) == file.Name() {
-		return errors.New("cannot make a volume root private")
-	}
-	if !directory && info.NumberOfLinks != 1 {
+	if info.NumberOfLinks != 1 {
 		return errors.New("refusing to change permissions on a hard-linked file")
 	}
 	current, _, err := sd.Owner()
@@ -268,26 +227,24 @@ func secureExisting(file *os.File, security *windows.SecurityAttributes, directo
 	} else if current.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 		// Only an administrator-owned legacy file needs WRITE_OWNER. Request
 		// metadata rights alone so live readers need not share deletion.
-		if !directory {
-			upgrade, err := OpenWindowsFile(file.Name(), privateFileACLAccess|windows.WRITE_OWNER,
-				windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT)
-			if err != nil {
-				return err
-			}
-			defer upgrade.Close() //nolint:errcheck // metadata handle only
-			original, err := file.Stat()
-			if err != nil {
-				return err
-			}
-			target, err := upgrade.Stat()
-			if err != nil {
-				return err
-			}
-			if !os.SameFile(original, target) {
-				return errors.New("private file changed during permission repair")
-			}
-			handle = windows.Handle(upgrade.Fd())
+		upgrade, err := OpenWindowsFile(file.Name(), privateFileACLAccess|windows.WRITE_OWNER,
+			windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT)
+		if err != nil {
+			return err
 		}
+		defer upgrade.Close() //nolint:errcheck // metadata handle only
+		original, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		target, err := upgrade.Stat()
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(original, target) {
+			return errors.New("private file changed during permission repair")
+		}
+		handle = windows.Handle(upgrade.Fd())
 		flags |= windows.OWNER_SECURITY_INFORMATION
 	} else {
 		return fmt.Errorf("private path belongs to another user (%s)", current)

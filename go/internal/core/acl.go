@@ -38,14 +38,3 @@ func checkGrantSIDs(user string, grants []string) error {
 	}
 	return nil
 }
-
-// RestrictExistingDatabase includes SQLite's recovery files, which may hold
-// committed data and must never be replaced or created during ACL repair.
-func RestrictExistingDatabase(path string) error {
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		if err := RestrictExistingPrivateFile(path + suffix); err != nil {
-			return err
-		}
-	}
-	return nil
-}

@@ -78,29 +78,43 @@ func aclTestPrivate(t *testing.T, path string, directory bool) {
 
 func TestWindowsACLDirectories(t *testing.T) {
 	parent := aclTestShared(t)
-	leaf := filepath.Join(parent, "a", "b", "c")
-	must(t, CreateOwnerOnlyDirectory(leaf))
-	for dir := leaf; dir != parent; dir = filepath.Dir(dir) {
-		aclTestPrivate(t, dir, true)
-	}
+	temp, err := CreateOwnerOnlyTempDir(parent, "private-")
+	must(t, err)
+	aclTestPrivate(t, temp, true)
 
 	existing := filepath.Join(parent, "existing")
 	must(t, os.Mkdir(existing, 0o700))
-	if sd := aclTestDescriptor(t, existing); !strings.Contains(sd, "ID;FA;;;WD)") {
-		t.Fatalf("expected inherited Everyone access, got %s", sd)
+	before := aclTestDescriptor(t, existing)
+	if !strings.Contains(before, "ID;FA;;;WD)") {
+		t.Fatalf("expected inherited Everyone access, got %s", before)
 	}
-	old := filepath.Join(existing, "previous")
-	must(t, os.WriteFile(old, nil, 0o600))
-	before := aclTestDescriptor(t, old)
-	must(t, CreateOwnerOnlyDirectory(existing))
-	aclTestPrivate(t, existing, true)
-	if got := aclTestDescriptor(t, old); got != before {
-		t.Fatalf("changed an existing descendant from %s to %s", before, got)
+	junction := filepath.Join(parent, "junction")
+	must(t, InstallDirectoryLink(existing, junction))
+	// Read the junction itself independently of its target.
+	junctionACL := func() string {
+		t.Helper()
+		file, err := OpenWindowsFile(junction, windows.READ_CONTROL, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
+		must(t, err)
+		defer func() { must(t, file.Close()) }()
+		sd, err := windows.GetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, ownerAndDACL)
+		must(t, err)
+		return sd.String()
 	}
-	fresh := filepath.Join(existing, "fresh")
-	must(t, os.WriteFile(fresh, nil, 0o600))
-	if err := CheckOwnerOnlyPath(fresh, 0o600); err != nil {
-		t.Fatal(err)
+	linkBefore := junctionACL()
+	for _, dir := range []string{existing, junction} {
+		must(t, CreateOwnerOnlyDirectory(dir))
+		leaf := filepath.Join(dir, filepath.Base(dir), "b", "c")
+		must(t, CreateOwnerOnlyDirectory(leaf))
+		for path := leaf; path != dir; path = filepath.Dir(path) {
+			aclTestPrivate(t, path, true)
+		}
+		if got := aclTestDescriptor(t, existing); got != before {
+			t.Fatalf("via %s changed existing directory from %s to %s", dir, before, got)
+		}
+		if got := junctionACL(); got != linkBefore {
+			t.Fatalf("changed junction from %s to %s", linkBefore, got)
+		}
 	}
 }
 
@@ -108,14 +122,7 @@ func TestWindowsACLRepairWithModifyAccess(t *testing.T) {
 	// Modify includes read, write, execute and delete. The owner can update
 	// the DACL but this grant does not permit changing the owner.
 	modify := "(A;;0x1301bf;;;" + aclTestUser(t) + ")"
-	parent := aclTestShared(t)
-	root := filepath.Join(parent, "root")
-	must(t, os.Mkdir(root, 0o700))
-	aclTestSet(t, root, modify)
-	must(t, CreateOwnerOnlyDirectory(root))
-	aclTestPrivate(t, root, true)
-
-	db := filepath.Join(root, "state.db")
+	db := filepath.Join(aclTestShared(t), "state.db")
 	must(t, os.WriteFile(db, []byte("existing"), 0o600))
 	aclTestSet(t, db, modify)
 	file, err := OpenOwnerOnlyFile(db)
@@ -241,25 +248,5 @@ func TestWindowsACLCheckOwnerOnlyFile(t *testing.T) {
 				t.Fatalf("accepted %s", aclTestDescriptor(t, path))
 			}
 		})
-	}
-}
-
-func TestWindowsACLDatabaseRecoveryFilesKeepTheirContents(t *testing.T) {
-	parent := aclTestShared(t)
-	path := filepath.Join(parent, "state.db")
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		must(t, os.WriteFile(path+suffix, []byte("pending"), 0o600))
-	}
-	must(t, RestrictExistingDatabase(path))
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		aclTestPrivate(t, path+suffix, false)
-		data, err := os.ReadFile(path + suffix)
-		must(t, err)
-		if string(data) != "pending" {
-			t.Fatalf("%s changed to %q", path+suffix, data)
-		}
-	}
-	if _, err := os.Stat(path + "-journal"); !os.IsNotExist(err) {
-		t.Fatalf("created a missing journal: %v", err)
 	}
 }

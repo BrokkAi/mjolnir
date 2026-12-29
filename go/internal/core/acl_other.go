@@ -12,7 +12,7 @@ func CreateOwnerOnlyTempDir(parent, prefix string) (string, error) {
 	return os.MkdirTemp(parent, prefix)
 }
 
-func createDirectories(path string, mode os.FileMode, _ bool) error {
+func createDirectories(path string, mode os.FileMode) error {
 	return os.MkdirAll(path, mode)
 }
 
@@ -37,7 +37,3 @@ func CheckOwnerOnlyPath(path string, want os.FileMode) error {
 	}
 	return nil
 }
-
-// RestrictExistingPrivateFile is only needed for files created by earlier
-// Windows versions that relied on the profile's inherited permissions.
-func RestrictExistingPrivateFile(string) error { return nil }
