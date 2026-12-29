@@ -68,16 +68,25 @@ func TestFetchSourceMapsEveryRouteToStorageNames(t *testing.T) {
 	if _, err := refused.Save(t.TempDir(), "s"); err == nil {
 		t.Error("Save stored a source that is not a path")
 	}
-	// A Windows destination digests the names of a share that it could not
-	// hold, in any letter case, and keeps ordinary names as spelled.
-	for _, name := range []string{"CON", "nul.txt", "COM1", "lpt9", "COM¹.txt", "lpt².txt", "Lpt³", "dir.", "name ", "a:b"} {
-		got, err := (&FetchedPath{Path: `\\Server\Share\` + name + `\Notes.txt`, SourceOS: win}).SourceForStore(win)
-		if want := `mj-fetch-unc\Server\Share\` + FetchComponentDigest(name) + `\Notes.txt`; err != nil || got != want {
+	// A Windows destination keeps a share's lowercase, safe names as they are
+	// and digests every other one, each to its own name.
+	if got, err := (&FetchedPath{Path: `\\server\share\notes.txt`, SourceOS: win}).SourceForStore(win); err != nil || got != `mj-fetch-unc\server\share\notes.txt` {
+		t.Fatalf("a safe share path mapped to %q, %v", got, err)
+	}
+	digested := map[string]string{}
+	for _, name := range []string{"Report.txt", "report.TXT", "CON", "nul.txt", "COM1", "lpt9", "COM¹.txt", "lpt².txt", "CONIN$", "conout$", "dir.", "name ", "a:b", strings.Repeat("a", 252), strings.Repeat("a", 255)} {
+		got, err := (&FetchedPath{Path: `\\server\share\` + name + `\notes.txt`, SourceOS: win}).SourceForStore(win)
+		mapped := FetchComponentDigest(name)
+		if want := `mj-fetch-unc\server\share\` + mapped + `\notes.txt`; err != nil || got != want {
 			t.Fatalf("%q: got %q, %v; want %q", name, got, err, want)
 		}
+		if other, taken := digested[mapped]; taken {
+			t.Fatalf("%q and %q map to one name", name, other)
+		}
+		digested[mapped] = name
 	}
-	if got, err := (&FetchedPath{Path: `\\Server\CON\Notes.txt`, SourceOS: win}).SourceForStore(win); err != nil || got != `mj-fetch-unc\Server\`+FetchComponentDigest("CON")+`\Notes.txt` {
-		t.Fatalf("a reserved share name mapped to %q, %v", got, err)
+	if got, err := (&FetchedPath{Path: `\\Server\CON\notes.txt`, SourceOS: win}).SourceForStore(win); err != nil || got != `mj-fetch-unc\`+FetchComponentDigest("Server")+`\`+FetchComponentDigest("CON")+`\notes.txt` {
+		t.Fatalf("a mixed-case server and a reserved share mapped to %q, %v", got, err)
 	}
 	for _, name := range []string{"Report.md", `a\b.txt`, "CON", "CON.txt", "con.txt", "NUL.tar.gz", "file.", "file ", "é.txt", "mj-fetch-" + strings.Repeat("a", 64)} {
 		if mapped := windowsStoreFetchComponent(name); mapped == name || !strings.HasPrefix(mapped, FetchDigestPrefix) {

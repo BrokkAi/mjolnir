@@ -11,19 +11,22 @@ import (
 // of the given OS stores the copy under: the daemon's `worker store-fetch`
 // argument, and the names FetchedPath.Save and LocalPath give the copy on this
 // machine. It is the only place that turns a source path into storage names.
+// The original source stays in Path.
 //
 // A Windows source must be a drive or network path, whatever the destination.
 // Windows-to-POSIX maps the Windows drive (such as C:) or network share (such
 // as //server/share) to the first POSIX components. Windows-to-Windows keeps a
-// drive path as it is, and puts a network path below the reserved name
-// fetchNetworkName, because the destination drops the volume: this keeps the
-// server and share, so two shares stay apart and a share root still has a
-// name. POSIX-to-Windows passes through only conservatively Windows-safe
-// lowercase components and digests every other component, because a Windows
-// volume treats / and \ alike, folds case, and alters reserved or
-// trailing-dot/space names. Every destination gets FetchComponent's names,
-// because its command line must be text, and stores the copy under them as
-// they are. The original source stays in Path.
+// drive path as it is, because a Windows volume made its names. It puts a
+// network path below the reserved name fetchNetworkName, because the
+// destination drops the volume: this keeps the server and share, so two shares
+// stay apart and a share root still has a name. A share's names need not be
+// names a Windows volume can hold, so they get the names a POSIX source gets
+// on a Windows destination: windowsStoreFetchComponent keeps a lowercase,
+// conservatively Windows-safe name as it is and digests every other one,
+// because a Windows volume treats / and \ alike, folds case, limits a name's
+// length, and refuses or alters device and trailing-dot or space names. Every
+// destination gets FetchComponent's names, because its command line must be
+// text, and stores the copy under them as they are.
 func (p *FetchedPath) SourceForStore(destination core.SshHostOs) (string, error) {
 	source := p.Path
 	switch {
@@ -38,24 +41,11 @@ func (p *FetchedPath) SourceForStore(destination core.SshHostOs) (string, error)
 			return FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
 		}
 		if share, network := strings.CutPrefix(windowsPath, `\\`); network {
-			// A share's server and names need not be valid names on a
-			// Windows volume (a Samba share may hold `con` or `a:b`).
-			return fetchNetworkName + `\` + mapComponents(share, `\`, func(name string) string {
-				if name != "." && name != ".." && windowsReservedOrInvalidName(name) {
-					return FetchComponentDigest(name)
-				}
-				return FetchComponent(name)
-			}), nil
+			return fetchNetworkName + `\` + mapComponents(share, `\`, windowsStoreFetchComponent), nil
 		}
 		return FetchComponents(source, `/\`), nil
 	case destination == core.SshHostOsWindows:
-		return mapComponents(source, "/", func(name string) string {
-			// A resolved path has no . or .., and localFetchPath drops them.
-			if name == "" || name == "." || name == ".." {
-				return name
-			}
-			return windowsStoreFetchComponent(name)
-		}), nil
+		return mapComponents(source, "/", windowsStoreFetchComponent), nil
 	default:
 		return FetchComponents(source, "/"), nil
 	}
@@ -69,19 +59,25 @@ const fetchNetworkName = FetchDigestPrefix + "unc"
 
 // windowsStoreFetchComponent keeps a component only when it is conservatively
 // safe on Windows and already lowercase; otherwise it replaces it with a
-// reserved prefix and the SHA-256 digest of the exact component.
+// reserved prefix and the SHA-256 digest of the exact component. A structural
+// empty, . or .. component stays: a resolved path has none, and localFetchPath
+// drops them.
 func windowsStoreFetchComponent(name string) string {
-	if windowsStoreFetchComponentSafe(name) {
+	if name == "" || name == "." || name == ".." || windowsStoreFetchComponentSafe(name) {
 		return name
 	}
 	return FetchComponentDigest(name)
 }
 
+// windowsStoreFetchComponentSafe allows only lowercase ASCII letters, digits,
+// `.`, `_`, `-` and inner spaces, in at most 251 bytes so that `.zip` still
+// fits, and no device name. Every other name is digested, so no Windows naming
+// rule beyond these needs a case here.
 func windowsStoreFetchComponentSafe(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 251 || FetchComponent(name) != name {
+	if name == "" || len(name) > 251 || FetchComponent(name) != name {
 		return false
 	}
-	if name[0] == ' ' || windowsReservedOrInvalidName(name) {
+	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
 		return false
 	}
 	for index := 0; index < len(name); index++ {
@@ -94,40 +90,15 @@ func windowsStoreFetchComponentSafe(name string) bool {
 			return false
 		}
 	}
-	return true
-}
-
-// windowsReservedOrInvalidName is whether a Windows volume refuses name or
-// reads it as another: it ends in a space or a dot, holds a character no
-// Windows file name may hold, or is a device name such as `CON` or `nul.txt`
-// in any letter case.
-func windowsReservedOrInvalidName(name string) bool {
-	if name == "" {
-		return false
-	}
-	if last := name[len(name)-1]; last == ' ' || last == '.' {
-		return true
-	}
-	for index := 0; index < len(name); index++ {
-		if character := name[index]; character < 0x20 || strings.IndexByte(`<>:"|?*`, character) >= 0 {
-			return true
-		}
-	}
 	stem := name
 	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
 		stem = stem[:dot]
 	}
-	stem = strings.ToLower(strings.TrimRight(stem, " "))
+	stem = strings.TrimRight(stem, " ")
 	switch stem {
-	case "con", "prn", "aux", "nul", "clock$":
-		return true
+	case "con", "prn", "aux", "nul":
+		return false
 	}
-	// Windows also reads the superscript digits ¹, ² and ³ as digits here.
-	if len(stem) >= 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) {
-		switch stem[3:] {
-		case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
-			return true
-		}
-	}
-	return false
+	return len(stem) != 4 || !(strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) ||
+		stem[3] < '0' || stem[3] > '9'
 }
