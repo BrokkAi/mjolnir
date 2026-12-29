@@ -11246,7 +11246,7 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 		default:
 			return fenced{err: fmt.Errorf("unexpected fence: %#v", response.Body)}
 		}
-		artifacts, _, err := checkpoint.CollectCheckpointSupplementalArtifacts(relayRoot, home, workspace, &reports)
+		artifacts, _, err := checkpoint.CollectCheckpointReportsAndMemory(relayRoot, home, workspace, &reports)
 		if err != nil {
 			return fenced{err: err}
 		}

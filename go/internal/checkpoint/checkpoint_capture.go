@@ -248,22 +248,6 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	}
 	eventFrontier := spec.CanonicalSession.EventFrontier
 	eventFrontierDigest := spec.CanonicalSession.EventFrontierDigest
-	// A native session that never received a prompt legitimately has no
-	// harness artifacts yet; requiring them would make an unused session, or
-	// one just replaced by `/clear`, impossible to close cleanly (R4-5).
-	allowEmptyNative := CurrentNativeSessionIsUnused(&spec.CanonicalSession, &spec.Session.NativeSessionID)
-	nativeArtifacts, err := collectCheckpointNativeArtifacts(
-		&spec.Session,
-		relayRoot,
-		harnessHome,
-		workspaceRoot,
-		spec.ReportDirectories,
-		allowEmptyNative,
-		nativeState,
-	)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
 	// The barrier stops dispatch, but a harness can still finish an async
 	// native write. Own the captured bytes before repository collection and
 	// ZIP planning.
@@ -282,22 +266,31 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 		return TargetCheckpoint{}, err
 	}
 	defer core.RemoveAllLeftover(nativeSnapshot, core.LeftoverScratch)
+	// A native session that never received a prompt legitimately has no
+	// harness artifacts yet; requiring them would make an unused session, or
+	// one just replaced by `/clear`, impossible to close cleanly (R4-5).
+	allowEmptyNative := CurrentNativeSessionIsUnused(&spec.CanonicalSession, &spec.Session.NativeSessionID)
+	nativeArtifacts, err := collectCheckpointNativeArtifacts(
+		&spec.Session,
+		relayRoot,
+		harnessHome,
+		workspaceRoot,
+		spec.ReportDirectories,
+		allowEmptyNative,
+		nativeState,
+		nativeSnapshot,
+	)
+	if err != nil {
+		return TargetCheckpoint{}, err
+	}
 	for index := range nativeArtifacts {
 		artifact := &nativeArtifacts[index]
-		if _, ok := artifact.Data.(core.NativeArtifactDataFile); !ok {
+		if source, ok := artifact.Data.(core.NativeArtifactDataFile); !ok || checkpointPathStartsWith(string(source), nativeSnapshot) {
 			continue
 		}
-		relative := strconv.Itoa(index)
-		reader, err := artifact.Reader()
-		if err != nil {
+		if err := snapshotNativeArtifact(nativeSnapshot, strconv.Itoa(index), artifact); err != nil {
 			return TargetCheckpoint{}, err
 		}
-		_, err = writePrivateReader(nativeSnapshot, relative, reader, 0o600)
-		reader.Close()
-		if err != nil {
-			return TargetCheckpoint{}, err
-		}
-		artifact.Data = core.NativeArtifactDataFile(core.Join(nativeSnapshot, relative))
 	}
 	if slices.ContainsFunc(spec.Repositories, func(repository CheckpointRepositorySpec) bool {
 		return repository.Capture.Equal(CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureOriginDelta})
@@ -796,63 +789,79 @@ func CheckpointHarnessHome(relayRoot string, requested string) (string, error) {
 	return installed, nil
 }
 
+func snapshotNativeArtifact(root, relative string, artifact *core.NativeArtifact) error {
+	reader, err := artifact.Reader()
+	if err != nil {
+		return err
+	}
+	defer reader.Close() //nolint:errcheck // read-only handle
+	if _, err := writePrivateReader(root, relative, reader, 0o600); err != nil {
+		return err
+	}
+	artifact.Data = core.NativeArtifactDataFile(core.Join(root, relative))
+	return nil
+}
+
 // collectCheckpointNativeArtifacts: Codex exports carry the relay-root scan
 // cache so that a long-lived session probes each unrelated rollout at most
 // once.
-func collectCheckpointNativeArtifacts(session *core.SessionManifest, relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string, allowEmpty bool, nativeState NativeCheckpointState) ([]core.NativeArtifact, error) {
-	artifacts, _, err := collectCheckpointNativeArtifactsWithReports(session, relayRoot, harnessHome, workspaceRoot, reportDirectories, allowEmpty, nativeState)
-	return artifacts, err
-}
-
-func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string, allowEmpty bool, nativeState NativeCheckpointState) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
+func collectCheckpointNativeArtifacts(session *core.SessionManifest, relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string, allowEmpty bool, nativeState NativeCheckpointState, nativeSnapshot string) ([]core.NativeArtifact, error) {
 	sessionID := session.NativeSessionID
 	var artifacts []core.NativeArtifact
 	var err error
 	if session.HarnessKind != core.HarnessKindCodex {
 		artifacts, err = CollectNativeArtifacts(session.HarnessKind, harnessHome, sessionID, allowEmpty)
 		if err != nil {
-			return nil, CheckpointReportOmissions{}, err
+			return nil, err
 		}
 	} else {
 		cache := loadCodexScanCache(relayRoot, sessionID)
 		known := len(cache.NotOurs)
 		artifacts, err = collectNativeArtifactsCached(core.HarnessKindCodex, harnessHome, sessionID, allowEmpty, &cache)
 		if err != nil {
-			return nil, CheckpointReportOmissions{}, err
+			return nil, err
 		}
 		if len(cache.NotOurs) != known {
 			if err := saveCodexScanCache(relayRoot, &cache); err != nil {
-				return nil, CheckpointReportOmissions{}, err
+				return nil, err
 			}
 		}
 	}
 	state, err := nativeState.Collect(session, harnessHome)
 	if err != nil {
-		return nil, CheckpointReportOmissions{}, err
+		return nil, err
 	}
 	artifacts = append(artifacts, state...)
-	supplemental, omittedReports, err := CollectCheckpointSupplementalArtifacts(relayRoot, harnessHome, workspaceRoot, reportDirectories)
+	// Freeze each verified blob before releasing the store lock. The ZIP
+	// writer reads these private files, never the mutable store paths.
+	attachments := core.AttachmentStoreWorker(relayRoot)
+	err = attachments.VisitArchiveArtifacts(func(artifact core.NativeArtifact) error {
+		if err := snapshotNativeArtifact(nativeSnapshot, artifact.RelativePath, &artifact); err != nil {
+			return err
+		}
+		artifacts = append(artifacts, artifact)
+		return nil
+	})
 	if err != nil {
-		return nil, CheckpointReportOmissions{}, err
+		return nil, err
+	}
+	supplemental, _, err := CollectCheckpointReportsAndMemory(relayRoot, harnessHome, workspaceRoot, reportDirectories)
+	if err != nil {
+		return nil, err
 	}
 	artifacts = append(artifacts, supplemental...)
 	checkpointSortArtifacts(artifacts)
 	artifacts = slices.CompactFunc(artifacts, func(left, right core.NativeArtifact) bool {
 		return checkpointPathEqual(left.RelativePath, right.RelativePath)
 	})
-	return artifacts, omittedReports, nil
+	return artifacts, nil
 }
 
-// CollectCheckpointSupplementalArtifacts collects launch-scoped attachments,
-// reports and project memory with the same selection and safety checks used
-// by checkpoint archives.
+// CollectCheckpointReportsAndMemory selects the reports and project memory
+// shared by checkpoint archives and live sync.
 // Worker callers have accepted a completed cutover; standalone callers settle first.
-func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
-	attachments := core.AttachmentStoreWorker(relayRoot)
-	artifacts, err := attachments.ArchiveArtifacts()
-	if err != nil {
-		return nil, CheckpointReportOmissions{}, err
-	}
+func CollectCheckpointReportsAndMemory(relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
+	var artifacts []core.NativeArtifact
 	launchPath, err := launchfence.LocalSettingsPath(relayRoot)
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
@@ -863,12 +872,10 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 	// distinction.
 	var omittedReports CheckpointReportOmissions
 	if reportDirectories != nil || launchErr != nil || !launch.HandbackTool {
-		var reports []core.NativeArtifact
-		reports, omittedReports, err = collectSubagentReports(workspaceRoot, reportDirectories)
+		artifacts, omittedReports, err = collectSubagentReports(workspaceRoot, reportDirectories)
 		if err != nil {
 			return nil, CheckpointReportOmissions{}, err
 		}
-		artifacts = append(artifacts, reports...)
 	}
 	switch {
 	case launchErr == nil:
