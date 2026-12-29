@@ -396,8 +396,18 @@ func (m parkGateModel) system() *modelcheck.System[pgState] {
 	hbInvariant(sys, "record_matches_worker", func(s pgState) bool {
 		return !m.quiescent(s) || !s.childStopped || s.parked
 	})
-	sys.Reachable("daemon_down_before_park_recorded", func(s pgState) bool { return !s.daemon && s.childStopped && !s.parked })
-	sys.Reachable("parked_after_restart", func(s pgState) bool { return s.parked && s.restarted })
+	// Only a lost stop reply or a daemon crash while stopping leaves a
+	// stopped worker unparked, and each fault fires once, so excluding one
+	// fault pins the window the other opened.
+	sys.Reachable("daemon_down_before_park_recorded", func(s pgState) bool {
+		return !s.daemon && s.childStopped && !s.parked && !s.faults.hasFired(hbFaultParkConfirm)
+	})
+	sys.Reachable("parked_after_stop_window_crash", func(s pgState) bool {
+		return s.parked && s.restarted && s.faults.hasFired(hbFaultDaemonCrash) && !s.faults.hasFired(hbFaultParkConfirm)
+	})
+	sys.Reachable("parked_after_lost_stop_reply", func(s pgState) bool {
+		return s.parked && s.restarted && s.faults.hasFired(hbFaultParkConfirm) && !s.faults.hasFired(hbFaultDaemonCrash)
+	})
 	for _, action := range pgAllActions {
 		for _, fault := range action.faults() {
 			var name string
@@ -419,19 +429,12 @@ func (m parkGateModel) system() *modelcheck.System[pgState] {
 	return sys
 }
 
-var pgWitnesses = []string{"daemon_crash", "worker_crash", "query_reply_loss", "stop_reply_loss", "daemon_down_before_park_recorded", "parked_after_restart"}
-
 func TestParentFactsGateParking(t *testing.T) {
 	t.Parallel()
 	m := parkGateModel{mutant: false}
 	res := m.system().Check(t, modelcheck.Options{})
 	if res.Truncated {
 		t.Fatal("exploration truncated")
-	}
-	for _, name := range pgWitnesses {
-		if _, ok := res.Witness(name); !ok {
-			t.Errorf("missing witness %s", name)
-		}
 	}
 }
 
