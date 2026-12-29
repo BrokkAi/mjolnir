@@ -369,7 +369,7 @@ func FailSessionMessageStep(commandID, reason, eventKey, senderID, eventJSON str
 // drain reads the queue again and settles it.
 func ClaimStartupDelivery(commandID string) (bool, error) {
 	return submitDatabaseWrite("claim startup delivery", func(connection *Connection) (bool, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL,error_words=NULL WHERE command_id=?1 AND phase IN ('pending','delivering')", commandID))
+		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL,error_words=NULL WHERE command_id=?1 AND phase IN ('pending','delivering','rejecting')", commandID))
 		return changed == 1, err
 	})
 }
