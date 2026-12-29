@@ -77,8 +77,8 @@ func TestWindowsMirrorAndLiveSyncUseTargetPaths(t *testing.T) {
 		})
 	}
 	for _, root := range []string{`\\server\share`, `\\server\share\`, `//server/share/`} {
-		if parent, ok := core.ProjectParent(root); ok {
-			t.Errorf("ProjectParent(%q) = %q, want no parent", root, parent)
+		if parent, ok := core.ProjectParentForSSH(core.SshHostOsWindows, root); ok {
+			t.Errorf("ProjectParentForSSH(Windows, %q) = %q, want no parent", root, parent)
 		}
 	}
 	t.Run("share_root_checkout", func(t *testing.T) {

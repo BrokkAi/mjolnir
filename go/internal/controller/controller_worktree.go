@@ -1222,7 +1222,7 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 	if err != nil {
 		return "", false, err
 	}
-	repository, err := core.MainWorkingTree(root, common, func(directory string, args []string) (string, error) {
+	repository, err := core.MainWorkingTree(managedTargetOS(target), root, common, func(directory string, args []string) (string, error) {
 		return managedGitStdout(executor, target, directory, args, "check whether the project repository is bare")
 	})
 	if err != nil {
@@ -5561,8 +5561,9 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 // registration relative to Git's common directory and leave host paths in
 // the daemon log, where trace can find them even after session deletion.
 func (removal missingWorktreeRemoval) keptNotice(worktree *core.ManagedWorktree) l10n.Message {
-	name, _ := core.ProjectFileName(worktree.WorktreeRoot)
-	registration, _ := core.ProjectFileName(removal.adminDir)
+	targetOS := managedTargetOS(worktree.Target)
+	name, _ := core.ProjectFileNameForSSH(targetOS, worktree.WorktreeRoot)
+	registration, _ := core.ProjectFileNameForSSH(targetOS, removal.adminDir)
 	sessionID := strings.TrimPrefix(worktree.Branch, "mj/")
 	slog.Warn("keeping a deleted managed worktree's Git registration",
 		"session_id", sessionID, "repository", worktree.SourceRepository,
@@ -5617,7 +5618,8 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 	// Every managed worktree is at this path in its repository. Unlike the full
 	// path, it needs no quoting, which differs between shells. The name alone can
 	// also match another worktree.
-	name, ok := core.ProjectFileName(worktree.WorktreeRoot)
+	targetOS := managedTargetOS(worktree.Target)
+	name, ok := core.ProjectFileNameForSSH(targetOS, worktree.WorktreeRoot)
 	if !ok {
 		return errors.New("checkout has no name")
 	}
@@ -5641,7 +5643,7 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 			relative, trace).Wrap(cause)
 	}
 	// Git names the registration, which need not match the worktree's name.
-	registration, ok := core.ProjectFileName(removal.adminDir)
+	registration, ok := core.ProjectFileNameForSSH(targetOS, removal.adminDir)
 	if !ok {
 		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.adminDir)
 	}

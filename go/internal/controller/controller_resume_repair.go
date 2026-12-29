@@ -873,10 +873,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	workspace := checkout
 	if projectDirectory, ok := checkoutState.ProjectDirectory(); ok {
-		parent, hasParent := core.HostPathParent(projectDirectory)
-		if backend.HostOS().IsWindows() {
-			parent, hasParent = core.ProjectParent(projectDirectory)
-		}
+		parent, hasParent := core.ProjectParentForSSH(backend.HostOS(), projectDirectory)
 		if !hasParent {
 			return core.MaterializedSession{}, errors.New("checkout has no parent")
 		}

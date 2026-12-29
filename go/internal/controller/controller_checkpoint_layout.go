@@ -156,16 +156,13 @@ func (c *Controller) checkpointReportDirectories(sessionID string) ([]string, er
 		return nil, err
 	}
 	reports := map[string]string{}
-	hostOS := core.SshHostOsPosix
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.TargetRuntime != nil {
-		hostOS = session.TargetRuntime.HostOS()
+	hostOS := core.ThisMachineOS()
+	if session := c.State.Sessions.GetShared(sessionID); session != nil {
+		hostOS = session.HostOS(&c.Config)
 	}
 	for _, row := range rows {
 		childID, directory := row[0], row[1]
-		name, ok := core.HostPathFileName(directory)
-		if hostOS.IsWindows() {
-			name, ok = core.ProjectFileName(directory)
-		}
+		name, ok := core.ProjectFileNameForSSH(hostOS, directory)
 		if !ok || name != childID {
 			return nil, errors.New("persisted report directory does not name its child")
 		}
@@ -224,17 +221,11 @@ func (c *Controller) sessionLayout(sessionID string) (SessionExportLayout, error
 	var workspaceRoot, primaryRepository string
 	var repositories []checkpoint.CheckpointRepositorySpec
 	if projectDirectory, hasProjectDirectory := checkout.ProjectDirectory(); hasProjectDirectory {
-		parent, ok := core.HostPathParent(projectDirectory)
-		if _, windows := targets.WindowsTargetOf(&backend); windows {
-			parent, ok = core.ProjectParent(projectDirectory)
-		}
+		parent, ok := core.ProjectParentForSSH(backend.HostOS(), projectDirectory)
 		if !ok {
 			return SessionExportLayout{}, errors.New("bare project directory has no parent")
 		}
-		destination, ok := core.HostPathFileName(projectDirectory)
-		if _, windows := targets.WindowsTargetOf(&backend); windows {
-			destination, ok = core.ProjectFileName(projectDirectory)
-		}
+		destination, ok := core.ProjectFileNameForSSH(backend.HostOS(), projectDirectory)
 		if !ok {
 			return SessionExportLayout{}, errors.New("bare project directory cannot be the filesystem root")
 		}
