@@ -110,3 +110,35 @@ func TestWindowsHostCapacityRunsPinnedHelperOnTheProbeRouteAndKeepsDiskIndepende
 		})
 	}
 }
+
+func TestWindowsFirstCapacityProbeFailureKeepsFullDiskReading(t *testing.T) {
+	target := core.DeploymentCapacityTarget{Host: sshStorageHost, Kind: core.DeploymentCapacityKindHost, StableIdentity: &core.HostCapacityIdentity{}}
+	var views []core.TargetStorageView
+	for i, login := range []string{"dev", "build"} {
+		ssh := core.SshTarget{Destination: login + "@" + sshStorageHost, Os: core.SshHostOsWindows}
+		connection := core.StorageConnectionOf(&ssh)
+		target.Probes = append(target.Probes, targets.SSHHostCapacityCommand(&ssh))
+		target.StorageProbes = append(target.StorageProbes, targets.SSHHostStorageCommand(&ssh, []string{`C:\work`}))
+		target.StableIdentity.StorageConnections = append(target.StableIdentity.StorageConnections, connection)
+		at := uint64(110 - i*10)
+		views = append(views, core.TargetStorageView{
+			Host: target.Host, Connection: connection, SampledAtEpochSeconds: &at,
+			Filesystems: []core.FilesystemView{{
+				FilesystemSpace: core.FilesystemSpace{Mount: `C:\`, TotalBytes: 100 << 30},
+				Condition:       core.StorageConditionFull,
+			}},
+		})
+	}
+	var state core.TargetCapacityState
+	if row := core.NewHostCapacityRow(&target, &state, views); len(row.Filesystems) != 0 {
+		t.Fatalf("unanswered route inherited storage: %+v", row)
+	}
+	probeErr := "Windows capacity helper failed"
+	state.Apply(nil, &probeErr, 120, 1)
+	row := core.NewHostCapacityRow(&target, &state, views)
+	if row.HasReading || row.ProbeError == nil || state.SampledAtEpochSeconds != nil ||
+		len(row.Filesystems) != 1 || row.Filesystems[0].Mount != `C:\` || row.Filesystems[0].Condition != core.StorageConditionFull ||
+		row.SampledAtEpochSeconds == nil || *row.SampledAtEpochSeconds != 100 {
+		t.Fatalf("want failed first probe with full disk and oldest storage timestamp 100, got %+v", row)
+	}
+}

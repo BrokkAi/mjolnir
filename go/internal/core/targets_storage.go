@@ -1222,7 +1222,7 @@ func CapacityStorageViews(target *DeploymentCapacityTarget, state *TargetCapacit
 	// A host can answer with storage alone. Until this route has answered,
 	// keep hiding old readings across a change of connection.
 	storageOnly := target.Kind == DeploymentCapacityKindHost && len(target.StorageProbes) != 0 &&
-		(len(target.Probes) == 0 || state.SampledAtEpochSeconds != nil)
+		(len(target.Probes) == 0 || state.SampledAtEpochSeconds != nil || state.ProbeError != nil)
 	if state.Usage == nil && !storageOnly {
 		return nil
 	}
