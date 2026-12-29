@@ -110,6 +110,11 @@ func TestProjectToolsBackgroundInstall(t *testing.T) {
 	if err := copyReloadFile(self, filepath.Join(bin, name), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS == "windows" {
+		if err := os.Link(filepath.Join(bin, name), filepath.Join(bin, "mise-shim.exe")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	config := launchConfig(root)
 	encoded, err := json.Marshal([]string{checkout})
 	if err != nil {

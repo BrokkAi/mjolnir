@@ -28,6 +28,28 @@ func TestMisePinsSelectLinuxImageBinaryAndWindowsBundle(t *testing.T) {
 	}
 }
 
+func TestMiseExecutableReady(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"mise", "mise.exe"} {
+		if err := os.WriteFile(filepath.Join(bin, name), nil, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !miseExecutableReady(filepath.Join(bin, "mise"), "mise") {
+		t.Fatal("Unix mise should work without a shim executable")
+	}
+	exe := filepath.Join(bin, "mise.exe")
+	if miseExecutableReady(exe, "mise.exe") {
+		t.Fatal("accepted standalone mise.exe")
+	}
+	if err := os.WriteFile(filepath.Join(bin, "mise-shim.exe"), nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if !miseExecutableReady(exe, "mise.exe") {
+		t.Fatal("rejected mise.exe with its native shim")
+	}
+}
+
 func TestManagedMisePublishesOnlyVerifiedWindowsPairs(t *testing.T) {
 	root := t.TempDir()
 	env := map[string]string{"LocalAppData": root, "XDG_CACHE_HOME": root, "Path": root}

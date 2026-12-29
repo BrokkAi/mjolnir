@@ -2353,6 +2353,17 @@ func artifactRedirectPolicy() func(*http.Request, []*http.Request) error {
 	}
 }
 
+// The default Windows shims need mise-shim.exe beside mise.exe.
+func miseExecutableReady(executable, name string) bool {
+	if !EntrypointIsExecutable(executable) {
+		return false
+	}
+	if name == "mise.exe" {
+		return EntrypointIsExecutable(filepath.Join(filepath.Dir(executable), "mise-shim.exe"))
+	}
+	return true
+}
+
 // EnsureMiseRuntime prefers an existing mise and otherwise installs the verified pin.
 func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (string, error) {
 	name := "mise"
@@ -2361,7 +2372,7 @@ func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (stri
 		name = "mise.exe"
 		path, _ := core.LookupEnvironment(environment, "PATH")
 		for _, dir := range filepath.SplitList(path) {
-			if candidate := filepath.Join(dir, name); dir != "" && EntrypointIsExecutable(candidate) {
+			if candidate := filepath.Join(dir, name); dir != "" && miseExecutableReady(candidate, name) {
 				return core.AbsolutePath(candidate)
 			}
 		}
@@ -2395,7 +2406,7 @@ func installManagedMise(ctx context.Context, environment map[string]string, arti
 	defer lock.Drop()
 	install := filepath.Join(root, core.MiseVersion)
 	executable := filepath.Join(install, name)
-	if EntrypointIsExecutable(executable) && (name != "mise.exe" || EntrypointIsExecutable(filepath.Join(install, "mise-shim.exe"))) {
+	if miseExecutableReady(executable, name) {
 		return executable, nil
 	}
 	staging, err := os.MkdirTemp(root, ".install-")
@@ -2411,7 +2422,6 @@ func installManagedMise(ctx context.Context, environment map[string]string, arti
 		if err := extractRuntimeZip(ctx, downloaded, staging, "mise"); err != nil {
 			return "", err
 		}
-		// The default Windows shims need mise-shim.exe beside mise.exe.
 		// Publish the pair in one rename so other workers never see half an install.
 		bin := filepath.Join(staging, "mise", "bin")
 		for _, file := range []string{name, "mise-shim.exe"} {
