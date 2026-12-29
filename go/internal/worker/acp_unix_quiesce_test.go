@@ -28,9 +28,7 @@ func TestQuiescenceTerminalCreateRefusesBeforeRegistrationAndFork(t *testing.T) 
 	owner.mutationGate.mu.Lock()
 	owner.mutationGate.quiesced = true
 	owner.mutationGate.mu.Unlock()
-	answer := runner.agent.call(t, "terminal/create", map[string]any{
-		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "touch " + core.PosixQuote(marker)},
-	})
+	answer := runner.agent.call(t, "terminal/create", terminalScript(t, "touch "+core.PosixQuote(marker), "touch", marker))
 	if _, ok := answer["error"]; !ok {
 		t.Fatalf("a terminal create in a quiescing relay is refused: %v", answer)
 	}
@@ -71,9 +69,7 @@ func TestATerminalStoppedBeforeItsCommandStartsNeverRunsIt(t *testing.T) {
 			owner := acpTestsRelayCell(t, root, "terminal-stop")
 			weakOwner := weak.Make(owner)
 			runner := startScriptedRuntimeWithOwner(t, &weakOwner)
-			requestID := runner.agent.send("terminal/create", map[string]any{
-				"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "touch " + core.PosixQuote(marker)},
-			})
+			requestID := runner.agent.send("terminal/create", terminalScript(t, "touch "+core.PosixQuote(marker), "touch", marker))
 			acpTestsReceive(t, gate.reached, answerTimeout, "the terminal is announced")
 			target := RelayWriteValue(owner, func(guard *DurableRelay) core.BackgroundTaskStopTarget {
 				commands := guard.backgroundCommands()
@@ -132,16 +128,13 @@ func TestATerminalStoppedBeforeItsCommandStartsNeverRunsIt(t *testing.T) {
 }
 
 func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	gate := holdTerminalSpawn(t)
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-cut")
 	weakOwner := weak.Make(owner)
 	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
 	_ = runner.agent.call(t, "terminal/output", terminalParams("missing"))
-	requestID := runner.agent.send("terminal/create", map[string]any{
-		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 30"},
-	})
+	requestID := runner.agent.send("terminal/create", terminalScript(t, "sleep 30", "sleep"))
 	select {
 	case <-gate.reached:
 	case <-time.After(answerTimeout):

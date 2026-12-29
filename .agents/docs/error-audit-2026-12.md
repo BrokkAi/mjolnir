@@ -275,3 +275,41 @@ Searched all non-`_test.go` Go files for `.Error`, `ErrorContext`, `slog.Log`, `
 | `go/internal/store/database_schema.go:6104` — failed to restore foreign key enforcement | ERROR | Restoring SQLite foreign-key enforcement failed, leaving a broken store invariant in all callers. |
 | `go/internal/store/database_startup.go:484` — Move draft recovery remains saved | ERROR | Draft decode or merge failure leaves the rejecting row intact; store Move writes and daemon startup delivery repeat recovery; repeats; tracked in #2072. |
 | `go/internal/store/database_writer.go:558` — could not establish store compatibility; refusing the operation | INFO for incompatible revision; ERROR otherwise | A typed incompatible revision is an expected refusal; metadata corruption, rollback and I/O failures need attention because writes, including asynchronous prompt history, can be lost. This applies to all callers. |
+
+## Worker decisions (#2039, master 30e2cac2c8)
+
+Scope: every production ERROR call in `internal/worker`, `internal/workerbin` and `internal/workermcp`, and the shared packages linked into `mj-worker`. These rows supersede the older worker rows above. Commits b9e6f4af8a and bdf4d43e19 (#2069) already fixed the MCP monitor and the timer and cron wake retries. Line numbers are as of this change. Paths are under `go/internal/`.
+
+| Site (file:line and message) | Decision | Reason |
+|---|---|---|
+| `worker/exit_record.go:53` — Mjolnir worker exited with an error | ERROR; INFO for a typed refusal; DEBUG for a cancellation-only error | `core.CancellationOnlyError` decides DEBUG, so a joined `context.Canceled` plus a real error stays ERROR and `core.ErrOperationCancelled` is DEBUG. A refusal (`core.RefusalOf`), such as the checkpoint checkout's "cannot prove these processes belong to this session", is the requester's answer carried in the exit record, and the daemon logs refused lifecycle outcomes at INFO or DEBUG. The record's content is unchanged. |
+| `worker/worker_runtime_util_mcp_cron.go:326` — cron has no next occurrence; retiring after this wake | ERROR, once, after the retirement is durable | A recurrence is lost and nobody is told. The line was logged before delivery and commit, so a refused delivery or failed commit repeated it on every `scheduledWakeRetryInterval` attempt. |
+| `worker/worker_runtime_unix_dispatch.go:2992` — a fatal relay failure is already pending; the worker stops for it | DEBUG | The one-slot fatal channel is full only when a stop is already pending, and the first line recorded this failure. |
+| `worker/worker_runtime_unix.go:5793` — relay request handling failed | ERROR; attribute `operation` renamed `method` | The value is a relay request method, not a lifecycle kind. On ERROR records `operation` is reserved for the lifecycle kinds that telemetry reports (`telemetry/handler.go`). |
+| `worker/worker_runtime_unix_supervisor.go:317` — relay proxy stopped with an error | ERROR; `operation` attribute removed | `proxy` is not a lifecycle kind and the message names the proxy. The proxy's stderr goes to the daemon's log (see the `Proxy` comment). A client killed mid-response could surface as a write error here; this has not been observed, so the site is not split. |
+| `worker/acp_approval_turn.go:184` — an approval request reached its handler without a turn; answered cancelled | ERROR; `harness` attribute added | The approval binding invariant is broken. The binding is bridge-specific, so the harness identifies the bridge. |
+| `workerbin/main_windows.go:53` — ACP supervisor failed | ERROR | Supervisor start, copy or wait failure; the site cannot distinguish a shutdown. |
+| `worker/worker_runtime_unix.go:2238` — worker CPU sampler stopped | ERROR | Only an unexpected task return or a failed join reaches it; a normal stop is silent. |
+| `worker/worker_runtime_unix.go:2762` — worker proxy client task stopped; `:2795`, `:3094` — harness preparation panicked | ERROR | Recovered panics only. |
+| `worker/worker_runtime_unix_dispatch.go:185`, `:243` — git ref monitor and observation; `:726`, `:1401` — completed-turn classifier and question locator (`target=mj_jev` is the log filter name) | ERROR | Recovered panics only. |
+| `worker/worker_runtime_unix_dispatch.go:2986` — relay daemon reported a fatal failure | ERROR | The worker root is lost and the worker stops. |
+| `worker/relay_requests.go:367` — could not journal writes held behind a checkpoint barrier | ERROR | Writes are lost after an answered barrier; nothing retries them. |
+| `worker/relay_writer.go:150`, `:152`, `:341` — relay writer panicked, stopped inside an operation, closed during a detached write | ERROR | Writer panic, writer ended inside an operation, detached write lost; the relay stops. |
+| `worker/user_shell.go:137`, `:176` — user shell task stopped, user shell supervisor failed | ERROR | `Join` with `context.Background` returns only a recovered panic. The generic "a task panicked" record in `core/runtime.go` carries the stack, but its call site is the same for every task, so this record names the task (the same choice as daemon rows such as `session_manager_actor.go:1038`). |
+| `worker/idle_park.go:371` — the stop of this parked worker failed | ERROR | The process tree may survive; nothing retries. |
+| `worker/worker_stop.go:100` — failed to stop fixture worker tree | ERROR | Only for the fixture owner (`MJ_DAEMON_OWNER_PID`); same impact as above. |
+| `worker/worker_stop_event_windows.go:54`, `:65` — failed to wait for the worker stop event, failed to end the stop event listener | ERROR | A Windows wait or `SetEvent` failure disables graceful stop. |
+| `worker/acp_guardian_reviewer.go:176` — could not collect project instructions | ERROR | Recovered panic only. |
+| `worker/acp.go:1617` — ACP stderr collector task panicked; `worker/worker_runtime_subagents.go:4117` — sub-agent socket task panicked; `workermcp/subagent_mcp.go:1006` and `workermcp/mcp_stdio.go:223` — MCP panic sites | ERROR | Recovered panics only. |
+| `worker/worker_runtime_util_mcp.go:508` — utility accept failed | ERROR | Shutdown cancels the context before closing the listener, so only an unexpected accept failure reaches it. It ends accepts for the service lifetime and does not spin. |
+| `worker/worker_runtime_unix_live_sync.go` — dynamic level | Not ERROR | The level is WARN or DEBUG only. |
+| `async/joinset.go:70`, `async/task_panic.go:42`, `buildcache/git_cache.go:214`, `buildcache/git_cache_remote.go:369`, `checkpoint/resources_unix.go:39`, `core/file_read_off_runtime.go:32`, `core/runtime.go:503`, `core/targets.go:4113`, `core/worktree_observation.go:331`, `telemetry/spool.go:361` — panic sites | ERROR | Recovered panics; several are unreachable from the worker. |
+| `core/local_sockets.go:126`, `core/remove_leftover.go:262`, `core/skills.go:1003`, `:1013`, `:1036` | ERROR | Reachable from the worker; invariant or private-data cleanup failures. |
+| `harnessinstall/harness_install.go:259` — managed harness garbage collection task failed | DEBUG on expected stop; ERROR otherwise | Already decided above. |
+| `store/*` | Out of scope | The worker does not run the store; only the `buildcache` placement helpers import it. |
+
+Remaining limitations:
+
+- A `core.Spawn` panic produces two ERROR records: the generic one and the site's own.
+- A fatal relay failure produces the `reportFatal` ERROR and the worker's exit ERROR.
+- The harness garbage-collection WARN can repeat every 30 s, and the sub-agent accept WARN every 100 ms, on a persistent failure. These are WARN and outside this ERROR audit.

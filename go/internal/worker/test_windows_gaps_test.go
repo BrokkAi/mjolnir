@@ -9,7 +9,6 @@ import (
 // it. A test of one of them skips with its reason on Windows, so the
 // Windows lane names the test and the issue; elsewhere it runs.
 const (
-	windowsLacksClientTerminals    = "#1797: a Windows worker runs no ACP client terminals; they need Unix process groups (terminal_windows.go)"
 	windowsLacksCheckpointAndMove  = "#1795: a Windows worker does not checkpoint, suspend or move live"
 	windowsLacksGhRules            = "#1796: a Windows worker stages no gh rules into a harness profile"
 	windowsHasNoBashLoginShell     = "the test drives /bin/bash -l with a .bash_profile; a Windows session's shells are PowerShell and cmd.exe, which the launchers serve (worker_launchers_test.go)"
