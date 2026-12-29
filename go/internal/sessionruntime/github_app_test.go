@@ -3,6 +3,7 @@
 package sessionruntime
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -19,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -354,24 +354,27 @@ func TestJwtHasExpectedClaimsAndAValidRs256Signature(t *testing.T) {
 }
 
 func TestPrivateKeyFileCheckRejectsGroupReadPermission(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1788: Windows has no group mode bit to refuse; refusing a key whose ACL is not owner-only is #1788")
-	}
-	directory := t.TempDir()
-	path := filepath.Join(directory, "github-app.pem")
-	githubAppMustWrite(t, path, githubAppTestKey)
-	if err := os.Chmod(path, 0o640); err != nil {
+	path := filepath.Join(t.TempDir(), "github-app.pem")
+	if err := core.AtomicWrite(path, githubAppTestKey); err != nil {
 		t.Fatal(err)
 	}
+	contents, err := readPrivateKeyFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(contents, githubAppTestKey) {
+		t.Fatal("owner-only key contents changed")
+	}
 
-	_, err := readPrivateKeyFile(path)
+	repair := grantPrivateKeyGroupRead(t, path)
+	_, err = readPrivateKeyFile(path)
 	if err == nil {
 		t.Fatal("a group-readable key was read")
 	}
 	if !strings.Contains(err.Error(), path) {
 		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "chmod 600") {
+	if !strings.Contains(err.Error(), repair) {
 		t.Fatal(err)
 	}
 }
@@ -1025,7 +1028,9 @@ func TestGithubTokenForSessionUsesTheCallersAppSettings(t *testing.T) {
 	}
 	app := githubAppTestConfig()
 	app.PrivateKeyPath = filepath.Join(dir, "test.pem")
-	githubAppMustWrite(t, app.PrivateKeyPath, githubAppTestKey)
+	if err := core.AtomicWrite(app.PrivateKeyPath, githubAppTestKey); err != nil {
+		t.Fatal(err)
+	}
 	github := core.DefaultGithubConfig()
 	github.App = &app
 	token, err := GithubTokenForSession(t.Context(), session.ID, github)

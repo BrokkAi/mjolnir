@@ -861,11 +861,11 @@ func SyncDirectory(path string) error {
 	return nil
 }
 
-// CreateOwnerOnlyDirectory creates directory and any missing parents reachable
-// only by their owner. Session transcripts, credentials, and logs live in
-// these directories, so on Unix they must never be group- or world-traversable.
+// CreateOwnerOnlyDirectory creates a dedicated private directory and any
+// missing parents. Windows also secures an existing leaf for upgrades.
+// For a shared home use CreateCredentialDirectory instead.
 func CreateOwnerOnlyDirectory(directory string) error {
-	if err := os.MkdirAll(directory, 0o700); err != nil {
+	if err := createDirectories(directory, 0o700, true); err != nil {
 		return fmt.Errorf("create %s: %w", directory, err)
 	}
 	return nil
@@ -874,7 +874,7 @@ func CreateOwnerOnlyDirectory(directory string) error {
 func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 	parent := filepath.Dir(path)
 	if createParent {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
+		if err := createDirectories(parent, 0o777, false); err != nil {
 			return fmt.Errorf("create %s: %w", parent, err)
 		}
 	} else if info, err := os.Stat(parent); err != nil || !info.IsDir() {
@@ -908,7 +908,7 @@ func stageReplacement(path string, body []byte, leftover Leftover) (string, erro
 	temporary := filepath.Join(parent, fmt.Sprintf(".%s.%d.%016x.tmp", name, os.Getpid(), binary.LittleEndian.Uint64(random[:])))
 
 	err := func() error {
-		file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, err := CreateOwnerOnlyFile(temporary)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", temporary, err)
 		}

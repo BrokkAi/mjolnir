@@ -66,11 +66,10 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 }
 
 func createFileNoFollow(parent *os.File, name string) (*os.File, error) {
-	return os.OpenFile(confinedName(parent, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return CreateOwnerOnlyFile(confinedName(parent, name))
 }
 
-// restrictNewFile is a no-op: Windows files take their access from the
-// directory's ACL, as in Rust.
+// createFileNoFollow already supplied the private DACL at creation.
 func restrictNewFile(*os.File) error { return nil }
 
 func reopenDir(dir *os.File, _ string) (*os.File, error) { return os.Open(dir.Name()) }
