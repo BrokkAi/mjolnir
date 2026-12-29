@@ -290,6 +290,10 @@ func TestUnsealedCloseOfAnInterruptedSuspendRestoresErrorOrLost(t *testing.T) {
 			if got := stateAfterUnsealedClose(closing); got != tc.wantState {
 				t.Fatalf("an unsealed close returns to %v, want %v", got, tc.wantState)
 			}
+			// A rollback that restarted the harness runs the session again.
+			if got := stateWithLiveHarness(closing); got != core.SessionStateRunning {
+				t.Fatalf("a rollback with a live harness records %v, want Running", got)
+			}
 			restored := *closing
 			applyCloseCheckpointFailure(&restored, closing, errors.New("interrupted"), now(), nil)
 			requireNoError(t, store.SaveLifecycleSession(&restored))

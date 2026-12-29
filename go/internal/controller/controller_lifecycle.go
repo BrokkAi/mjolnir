@@ -882,7 +882,7 @@ func (c *Controller) restoreLiveHarness(sessionID string, previous *core.Session
 	if WorkerRestartLeftNoWorkerMarks(errorArg) {
 		applyCloseCheckpointFailure(record, previous, errorArg, now(), nil)
 	} else {
-		record.State = stateAfterUnsealedClose(previous)
+		record.State = stateWithLiveHarness(previous)
 		record.UpdatedAt = now()
 	}
 	if rollback := persistSessionRecordTransitionOrRestore(
@@ -2902,7 +2902,7 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 	controllerRelayLeaseRelease(relay)
 	closing := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.IndexMut(sessionID)
-	record.State = stateAfterUnsealedClose(previous)
+	record.State = stateWithLiveHarness(previous)
 	detail := alternateErrorText(errorArg)
 	record.LastCheckpointError = &detail
 	record.UpdatedAt = now()
@@ -3034,7 +3034,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		return false, errors.New("session disappeared while restarting Move source")
 	}
 	closing := *mutable
-	mutable.State = stateAfterUnsealedClose(previous)
+	mutable.State = stateWithLiveHarness(previous)
 	mutable.UpdatedAt = now()
 	if err := persistSessionRecordTransitionOrRestore(&c.State, sessionID, &closing, "restore retained Move source", store.SaveCheckpointRollback); err != nil {
 		dropSubagentCloseRelay(relay)
@@ -5837,10 +5837,12 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 }
 
 // The state a session goes back to when its close stops before sealing the
-// relay. A Closing row accepted from Error or Lost goes back to that state,
-// which its stored source remembers. Any other `Closing` is only the intent of
-// this close, or of one interrupted before it sealed the relay, and the relay
-// is still open, so the session is running.
+// relay and leaves its worker as it was. A Closing row accepted from Error or
+// Lost goes back to that state, which its stored source remembers. Any other
+// `Closing` is only the intent of this close, or of one interrupted before it
+// sealed the relay, and the relay is still open, so the session is running.
+// A rollback that has just started or reattached a harness uses
+// stateWithLiveHarness instead.
 func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
 	if previous.State != core.SessionStateClosing {
 		return previous.State
@@ -5849,6 +5851,17 @@ func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
 		return source
 	}
 	return core.SessionStateRunning
+}
+
+// The state a session goes back to when its close's rollback has just started
+// or reattached a harness. A Closing row runs again whatever state its close
+// was accepted from: Error or Lost would keep a live harness out of the
+// sessions that are polled.
+func stateWithLiveHarness(previous *core.SessionRecord) core.SessionState {
+	if previous.State == core.SessionStateClosing {
+		return core.SessionStateRunning
+	}
+	return previous.State
 }
 
 func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, updatedAt string) {
