@@ -259,7 +259,7 @@ func TestStartupStatusSurvivesBackendRecreationAndKeepsAcceptanceOrdinal(t *test
 		t.Fatal(err)
 	}
 	startupStatusIs(t, status, sessionruntime.StartStatusSubmitted{TurnID: 73})
-	if err := store.CancelStartupGroups("child-1"); err != nil {
+	if err := store.CancelStartupGroups("child-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	status, err = backend.StartStatus(t.Context(), "child-1")

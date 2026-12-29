@@ -76,7 +76,7 @@ func (r *RuntimeState) queueAPIFollowup(ctx context.Context, sessionID string, g
 func (r *RuntimeState) cancelAPIFollowup(ctx context.Context, sessionID string) error {
 	r.startupEnqueue.Lock()
 	defer r.startupEnqueue.Unlock()
-	task := func() *core.JoinHandle[struct{}] {
+	task := func() *core.JoinHandle[*store.StartupAnswer] {
 		queues := r.startupPrompts.Lock()
 		defer r.startupPrompts.Unlock()
 		queue, ok := queues.running[sessionID]
@@ -89,25 +89,31 @@ func (r *RuntimeState) cancelAPIFollowup(ctx context.Context, sessionID string) 
 		queues.running[sessionID] = queue
 		return task
 	}()
+	// The worker's answer the drain could not save yet is saved by the
+	// cancellation, whose dismissal records the turn it names.
+	var held *store.StartupAnswer
 	if task != nil {
 		joinCtx, stopJoin := context.WithTimeout(ctx, time.Second)
-		_, err := task.Join(joinCtx)
+		answer, err := task.Join(joinCtx)
 		stopJoin()
 		switch {
 		case err == nil:
+			held = answer
 		case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
 			// The queue's context is already cancelled, so the drain ends at
 			// its next wait; wait for it, as Rust's abort does, so the text it
 			// holds reaches the database before the groups are cancelled.
-			if _, aborted := task.Join(ctx); aborted != nil {
+			answer, aborted := task.Join(ctx)
+			if aborted != nil {
 				return fmt.Errorf("startup cancellation task failed: %w", aborted)
 			}
+			held = answer
 		default:
 			return fmt.Errorf("startup cancellation task failed: %w", err)
 		}
 	}
 	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.CancelStartupGroups(sessionID)
+		return struct{}{}, store.CancelStartupGroups(sessionID, held)
 	}); err != nil {
 		return err
 	}

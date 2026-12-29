@@ -857,7 +857,7 @@ func TestStartupBatchIdentityRejectsChangedPayloadAndKeepsOrder(t *testing.T) {
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CancelStartupGroups("session-1"); err != nil {
+	if err := store.CancelStartupGroups("session-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetStartupDeliveryPhase("request-first", "delivering", nil); err == nil {
