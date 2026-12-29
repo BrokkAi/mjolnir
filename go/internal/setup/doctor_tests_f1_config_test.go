@@ -375,6 +375,7 @@ func TestMissingHarnessHomesNameEverySupportedAgent(t *testing.T) {
 
 // Hard-won: d7afd671: setup instructions rejected supported Podman 4.0 releases.
 func TestLinuxInstructionsEmbedPodmanPostconditionsAndDoctorLoop(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "")
 	instructions := SetupInstructions(InstructionsPlatformLinux)
 	for _, want := range []string{
 		"mj doctor --json",
@@ -430,6 +431,9 @@ func TestSetupInstructionsNameMjolnirAndTheLocalBarePrerequisites(t *testing.T) 
 
 func TestDoctorAdviceNamesInstance(t *testing.T) {
 	t.Setenv("MJ_INSTANCE", "-work")
+	if advice := missingImageRemediation("ubuntu:24.04"); !strings.Contains(advice, "`mj --instance=-work doctor --json --smoke`") {
+		t.Error(advice)
+	}
 	if advice := configGapRemediation(configGapMissing{}); !strings.Contains(advice, "`mj --instance=-work`") || !strings.Contains(advice, "`mj --instance=-work doctor`") {
 		t.Fatal(advice)
 	}

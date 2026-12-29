@@ -30,8 +30,7 @@ type RemoteDashboardWorkerPoller struct {
 	SubagentParents *async.WatchCell[map[string]struct{}]
 	// Reviews the daemon is running for this workspace's sessions.
 	Reviews *async.WatchCell[[]wiretypes.RuntimeReviewView]
-	// Notices are background events the daemon wants reported once, oldest
-	// first.
+	// Notices carries one-time events and the current staging warning.
 	Notices       *async.WatchCell[NoticePublication]
 	DecisionCards *async.WatchCell[[]core.DecisionCard]
 	// UIRequests are dashboard requests made on the person's behalf
@@ -59,6 +58,8 @@ type NoticePublication struct {
 	Incarnation       string
 	Notices           []wiretypes.RuntimeNotice
 	CreationNoticeIDs []uint64
+	// StagingWarning remains visible until a publication clears it.
+	StagingWarning string
 }
 
 // QuotaCycles is how many quota cycles one daemon has finished. Every daemon

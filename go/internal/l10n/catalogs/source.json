@@ -2578,6 +2578,7 @@
         "internal/daemon/server_runtime_api.go",
         "internal/l10n/message.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/profilecatalog/profile_config.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -2882,7 +2883,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.": {
+    "%s Image %s is present on %s. Run `%s` to verify a disposable run.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -7459,6 +7460,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Could not check temporary private data. Run `%s`.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
+      ]
+    },
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
@@ -10093,27 +10099,27 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Apple container runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Docker runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Docker runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Podman runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Podman runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -10123,7 +10129,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or the sandbox engine on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -10133,7 +10139,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
+    "Fix the host as the message says, or recreate it with `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -15492,22 +15498,22 @@
         "internal/core/targets.go"
       ]
     },
-    "Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it on %s with `ssh %s container image pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it on %s with `ssh %s docker pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it with `docker pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.": {
+    "Pull it with `podman pull %s` or run `%s` to verify the full pull-and-run path.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -15730,7 +15736,7 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
-    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.": {
+    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `%s` or `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -16080,7 +16086,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.": {
+    "Remote rootless Podman %s is available via %s. Run `%s` to verify the image end to end.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -17217,14 +17223,29 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` on the daemon host to check temporary private data.": {
+      "in": [
+        "internal/server/server_viewer_wire.go"
+      ]
+    },
     "Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
       "in": [
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` to check temporary private data left at %s.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
+      ]
+    },
     "Run `%s` to sign in to Mistral and save a key in the profile home.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `%s` to verify remote attachments.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Run `%s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
@@ -17240,11 +17261,6 @@
     "Run `chmod 600 %s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Run `mj doctor --json --smoke` to verify remote attachments.": {
-      "in": [
-        "internal/setup/doctor_ssh.go"
       ]
     },
     "Run `mj doctor` for non-interactive validation.": {
@@ -22733,7 +22749,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Verify `ssh %s` succeeds, then run `mj doctor` again.": {
+    "Verify `ssh %s` succeeds, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -28600,6 +28616,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile authentication failed: sign in again or update the API key": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
+      ]
+    },
     "profile detection cancelled": {
       "in": [
         "internal/setup/setup_startup.go"
@@ -29527,7 +29548,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "run `mj doctor --json --smoke` to verify a disposable sandbox": {
+    "run `%s` to verify a disposable sandbox": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]

@@ -816,6 +816,12 @@ func (p *policy) Observe(id string, observation *sessionruntime.DelegationObserv
 	p.profilesTx.SendReplace(p.batch.clone())
 }
 
+func (p *policy) credentialsChanged() {
+	if p.catalog != nil {
+		p.catalog.CredentialsChanged()
+	}
+}
+
 func (p *policy) Quota(update QuotaUpdate) {
 	var checkPreferredExpiry *string
 	switch update := update.(type) {
@@ -867,6 +873,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			p.state.mailboxWake.wakeUnchecked()
 		}
 		if claudeGrantRequiresSync(update.Check, update.LoginChanged, len(update.RejectedLogins) > 0) {
+			p.credentialsChanged()
 			p.credentials.Handle.SyncProfileNow(request.ProfileID, nil)
 			if _, held := p.batch.RejectedLogins[request.ProfileID]; held {
 				delete(p.batch.RejectedLogins, request.ProfileID)
@@ -887,6 +894,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 		// or not its reading still applies.
 		if outcome.CredentialsChanged {
 			p.state.mailboxWake.wakeUnchecked()
+			p.credentialsChanged()
 			p.credentials.Handle.SyncProfileNow(profileID, nil)
 		}
 		accepted := func() bool {
@@ -986,6 +994,7 @@ func (p *policy) Tick() {
 		}
 		LogCredentialSyncActions(&result)
 		if result.CredentialSessions() > 0 {
+			p.credentialsChanged()
 			if _, rejected := p.batch.RejectedLogins[result.ProfileID]; rejected {
 				// A manual login or another daemon's renewal reached a copy.
 				// Recheck now so a resolved refusal is not shown for an interval.

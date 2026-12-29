@@ -67,7 +67,7 @@ func TestAPIStartupFailureJoinsDaemonTasks(t *testing.T) {
 		"daemon.delegationRun",
 		"daemon.storeCleanupRun",
 		"daemon.(*RuntimeState).runStartupQueue",
-		"daemon.removeLeftoverStaging",
+		"daemon.(*RuntimeState).removeLeftoverStaging",
 		"controller.SweepLocalCheckpointLeftovers",
 		// The mirror sweep and host snapshot cache expiry are anonymous tasks.
 		"daemon.runDaemonRuntime.func",

@@ -173,6 +173,10 @@ func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config boo
 	spec.ApprovalChoices = core.DefaultApprovalChoices()
 	spec.ApprovalChoices.MjolnirGuardian = false
 	spec.ManagedSubagent = managedSubagent
+	// Exercise permissions and form elicitation with AskUserQuestion hidden.
+	if harness == core.HarnessKindClaude && !managedSubagent {
+		spec.SubagentMCPSocket = &SubagentMcpSocket{Role: core.SubagentMcpRoleMessageOnly, ProfileRegistration: true}
+	}
 	probe := &planProbe{startACPProbe(t, spec, 4096)}
 	initialize := probe.message()
 	if initialize["method"] != "initialize" {

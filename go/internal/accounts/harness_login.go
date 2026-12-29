@@ -9,6 +9,7 @@ package accounts
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +20,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -44,6 +47,10 @@ type LoginOptions struct {
 // returns the login command's exit code. sites is where the profile's
 // sessions can run (Config.SessionSites).
 func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, sites []core.SessionSite, options LoginOptions) (int, error) {
+	profile, err := profile.WithLocalHome()
+	if err != nil {
+		return 0, fmt.Errorf("profile %q: %w", profileID, err)
+	}
 	// A profile that no session signs in to has no login to run, so none of
 	// its files are read. Vibe's sign-in is Mjolnir's own.
 	configuredProgram, arguments, err := core.LoginCommand(profile, sites)
@@ -206,11 +213,259 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 	return command
 }
 
+// CredentialObservation keeps discovery inputs comparable without retaining
+// secrets. Only Credentials identifies a change of login for warnings.
+type CredentialObservation struct {
+	Credentials string
+	Environment [32]byte
+	Endpoints   [32]byte
+	Observable  bool
+}
+
+// ProfileCredentialFingerprint identifies the credentials discovery can use
+// on this machine. Observable means a profile key is supplied or a native
+// login can be tracked, even when the login is missing or unreadable.
+// Read errors (including a locked Keychain) do not establish a change.
+func ProfileCredentialFingerprint(ctx context.Context, profileID string, profile *core.HarnessProfile) (CredentialObservation, error) {
+	// Each discovery worker starts with a fresh login environment. The
+	// daemon's process-wide Resolve cache cannot see later shell exports.
+	return ProfileCredentialFingerprintWithEnv(ctx, profileID, profile, harnessinstall.Discover)
+}
+
+// ProfileCredentialFingerprintWithEnv uses the login environment of the
+// supplied probe. Synthetic probes can run without starting a login shell.
+func ProfileCredentialFingerprintWithEnv(ctx context.Context, profileID string, profile *core.HarnessProfile, discoverEnv func(context.Context) (map[string]string, error)) (CredentialObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return CredentialObservation{}, err
+	}
+	baseEnv, err := discoverEnv(ctx)
+	if err != nil {
+		return CredentialObservation{Environment: profileEnvironmentDigest(profile)}, err
+	}
+	security := core.NewCancellableProcessExecutor(new(atomic.Bool)).
+		WithCancellation(ctx).WithDeadline(KeychainReadTimeout)
+	return profileCredentialDigest(ctx, profileID, profile, core.HarnessHostCurrent(), security, baseEnv)
+}
+
+func profileCredentialDigest(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, baseEnv map[string]string) (CredentialObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return CredentialObservation{}, err
+	}
+	profile, err := profile.WithLocalHome()
+	if err != nil {
+		return CredentialObservation{}, err
+	}
+	// Discovery layers the profile over the worker's login environment.
+	site := core.LaunchSite{OS: core.ThisMachineOS(), Environment: baseEnv}
+	env := profile.EnvironmentAt(site)
+	profile.ExcludeHarnessEnvironment(env)
+	tokens, endpoints := discoveryEnvironment(profile, site, env)
+	observation := CredentialObservation{Environment: profileEnvironmentDigest(profile), Endpoints: environmentDigest(endpoints)}
+	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env, tokens)
+	return observation, err
+}
+
+// EnvironmentChanged detects switches away from an external login without
+// reading a native credential store.
+func (o CredentialObservation) EnvironmentChanged(profile core.HarnessProfile) bool {
+	return o.Environment != profileEnvironmentDigest(&profile)
+}
+
+func profileEnvironmentDigest(profile *core.HarnessProfile) [32]byte {
+	return environmentDigest(profile.EnvironmentAt(core.ProfileOnlySite(core.ThisMachineOS())))
+}
+
+func environmentDigest(env map[string]string) (digest [32]byte) {
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		value := env[name]
+		// Prefix both fields with byte lengths, including for multiline values.
+		_, _ = fmt.Fprintf(h, "%d:%s%d:%s", len(name), name, len(value), value)
+	}
+	copy(digest[:], h.Sum(nil))
+	return digest
+}
+
+// Keep endpoint changes out of the rejected login's warning identity.
+// Only variables the harness reads can wake discovery. The rest of the
+// shell environment can change on every invocation.
+func discoveryEnvironment(profile *core.HarnessProfile, site core.LaunchSite, env map[string]string) (tokens []string, endpoints map[string]string) {
+	var names []string
+	switch profile.Kind {
+	case core.HarnessKindGrok:
+		names = []string{core.GrokChatProxyBaseURLEnv}
+	case core.HarnessKindAntigravity:
+		names = []string{core.AntigravityCloudCodeURLEnv}
+	case core.HarnessKindClaude:
+		names = []string{core.ClaudeBaseURLEnv, core.ClaudeGatewayEnv}
+	case core.HarnessKindKimi:
+		names = []string{kimiBaseURLEnv, kimiCodeOAuthHostEnv}
+		if _, ok := kimiNonempty(env, kimiCodeOAuthHostEnv); !ok {
+			names = append(names, kimiOAuthHostEnv)
+		}
+	case core.HarnessKindDsh:
+		names = []string{"DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "DSH_ACP_MODELS"}
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		names = []string{core.MuseMintBaseURLEnv, core.MuseAuthBaseURLEnv}
+	case core.HarnessKindCodex:
+		names = []string{core.OpenAIBaseURLEnv}
+		for _, name := range core.CodexCredentialEnvironment {
+			if name != core.OpenAIBaseURLEnv {
+				tokens = append(tokens, name)
+			}
+		}
+	case core.HarnessKindOpenCode:
+		// The provider inventory mixes credentials with routing settings.
+		// A home can also substitute arbitrary variables in a provider URL.
+		names = []string{"AWS_REGION", "AZURE_RESOURCE_NAME", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID",
+			"DATABRICKS_HOST", "GOOGLE_VERTEX_LOCATION", "GOOGLE_VERTEX_PROJECT", "INFOMANIAK_PRODUCT_ID",
+			"NEON_AI_GATEWAY_BASE_URL", "SNOWFLAKE_ACCOUNT", "WATSONX_AI_PROJECT_ID"}
+		const content = "OPENCODE_CONFIG_CONTENT"
+		inline, _ := core.LookupEnvironmentForTarget(env, content, site.OS)
+		logins, references := profile.OpencodeEnvironmentInputs(site, inline)
+		for _, name := range logins {
+			if !slices.Contains(names, name) {
+				tokens = append(tokens, name)
+			}
+		}
+		names = append(names, content)
+		names = append(names, references...)
+	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+		return nil, nil
+	}
+	endpoints = make(map[string]string)
+	for _, name := range names {
+		if value, ok := core.LookupEnvironmentForTarget(env, name, site.OS); ok && !core.HarnessWithholds(name, site) {
+			endpoints[name] = value
+		}
+	}
+	return tokens, endpoints
+}
+
+func discoveryCredentials(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, site core.LaunchSite, env map[string]string, tokens []string) (string, bool, error) {
+	// OpenCode can use both stored logins and environment keys. Claude
+	// can send multiple tokens. Hash each value under its own variable
+	// name, in the order the harness's credential resolver provides.
+	var parts []string
+	addVariables := func(names ...string) {
+		for _, name := range names {
+			value, ok := core.LookupEnvironmentForTarget(env, name, site.OS)
+			if !ok {
+				continue
+			}
+			parts = append(parts, name+"="+core.CredentialFingerprint([]byte(value)))
+		}
+	}
+authentication:
+	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
+	case core.AuthSchemeApiKey:
+		// An ambient key is outside the profile's control.
+		if !profile.SuppliesAPIKey(scheme.EnvKey, core.ProfileOnlySite(site.OS)) {
+			return "", false, nil
+		}
+		addVariables(scheme.EnvKey)
+	case core.AuthSchemeInlineApiKey:
+		if key, ok := profile.CodexProviderAPIKey(site); ok {
+			return core.CredentialFingerprint([]byte(key)), true, nil
+		}
+		return "", false, nil
+	case core.AuthSchemeNativeLogin, core.AuthSchemeNativeLoginStore:
+		// Resolve login overrides before opening the native store. Endpoint
+		// overrides (CLOUD_CODE_URL, GROK_CLI_CHAT_PROXY_BASE_URL) keep it.
+		supplied := func(name string) (string, bool) {
+			value, ok := core.LookupEnvironmentForTarget(env, name, site.OS)
+			return value, ok && strings.TrimSpace(value) != ""
+		}
+		switch profile.Kind {
+		case core.HarnessKindClaude:
+			auth, hasToken := core.ClaudeEnvironmentAuthFromForTarget(env, site.OS)
+			// Staging supplies the saved setup token over an inherited OAuth
+			// token, but never over a token set by the profile itself.
+			inheritedOAuth := slices.Contains(auth.Tokens, core.ClaudeOauthTokenEnv) &&
+				profile.OriginAt(core.ClaudeOauthTokenEnv, site).Origin == core.ValueOriginTarget
+			if !hasToken || inheritedOAuth {
+				if token, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID)); err == nil && stored {
+					return core.CredentialFingerprint([]byte(token)), true, nil
+				}
+			}
+			if hasToken {
+				addVariables(auth.Tokens...)
+				break authentication
+			}
+			if _, mac := profile.Kind.LoginStore(host, profile.Home).(core.HarnessLoginStoreMacKeychain); mac {
+				login, err := ReadClaudeKeychainLogin(security)
+				if ctx.Err() != nil {
+					return "", true, ctx.Err()
+				}
+				if err != nil {
+					return "", true, err
+				}
+				switch login := login.(type) {
+				case KeychainLoginPresent:
+					return core.CredentialFingerprint(login.Login), true, nil
+				case KeychainLoginMissing:
+					return "", true, nil
+				case KeychainLoginUnreadable:
+					return "", true, fmt.Errorf("read Claude login from the macOS Keychain: security exited with status %d", login.Status)
+				}
+			}
+		case core.HarnessKindKimi:
+			if key, ok := supplied(core.KimiAPIKeyEnv); ok {
+				return core.CredentialFingerprint([]byte(strings.TrimSpace(key))), true, nil
+			}
+		case core.HarnessKindGrok:
+			if _, ok := supplied(core.GrokAuthPathEnv); ok {
+				return "", false, nil
+			}
+			if _, ok := supplied(core.GrokLocalAuthEnv); ok {
+				return "", false, nil
+			}
+			if token, ok := supplied(core.GrokAuthEnv); ok {
+				return core.CredentialFingerprint([]byte(token)), true, nil
+			}
+		case core.HarnessKindAntigravity:
+			if _, ok := supplied(core.AntigravityADCAuthEnv); ok {
+				return "", false, nil
+			}
+			if _, ok := supplied(core.AntigravityLLMGatewayURLEnv); ok {
+				return "", false, nil
+			}
+		case core.HarnessKindCodex, core.HarnessKindOpenCode, core.HarnessKindMuse, core.HarnessKindMuseNative,
+			core.HarnessKindDsh, core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+			// Environment tokens can supplement the saved login below.
+		}
+		var stored *string
+		var err error
+		if profile.Kind == core.HarnessKindKimi {
+			auth, resolveErr := KimiRuntimeAuthResolve(profile.Home, env)
+			if resolveErr != nil {
+				return "", true, resolveErr
+			}
+			stored, err = credentialFileFingerprint(profile.Kind, auth.CredentialsPath)
+		} else {
+			stored, err = profileCredentialFingerprint(profile)
+		}
+		if err != nil {
+			return "", true, err
+		}
+		if stored != nil {
+			parts = append(parts, *stored)
+		}
+		addVariables(tokens...)
+	case core.AuthSchemeAws, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
+		return "", false, nil
+	}
+	if len(parts) == 0 {
+		return "", true, nil
+	}
+	return core.CredentialFingerprint([]byte(strings.Join(parts, "\n"))), true, nil
+}
+
 // profileCredentialFingerprint is the credential fingerprint a login is
 // expected to change; nil when the profile holds no login. The login is the
 // harness's own, whatever this machine would read from the profile instead.
 func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
-	if _, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore); stored {
+	if profile.Kind.KeepsLoginsInDatabase() {
 		logins, err := ProfileLogins(profile)
 		if err != nil {
 			return nil, err
@@ -221,7 +476,11 @@ func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 		fingerprint := core.CredentialFingerprint(logins)
 		return &fingerprint, nil
 	}
-	snapshot, _, err := core.ReadCredentialFile(profile.Kind, core.HarnessAuthenticationMarker(profile.Kind, profile.Home))
+	return credentialFileFingerprint(profile.Kind, core.HarnessAuthenticationMarker(profile.Kind, profile.Home))
+}
+
+func credentialFileFingerprint(kind core.HarnessKind, path string) (*string, error) {
+	snapshot, _, err := core.ReadCredentialFile(kind, path)
 	if err != nil {
 		return nil, err
 	}

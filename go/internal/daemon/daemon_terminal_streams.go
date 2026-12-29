@@ -215,6 +215,11 @@ func (r *RuntimeState) openLoginStream(command *exec.Cmd, cols uint16, rows uint
 		err := accounts.LoginTerminalServeChannels(cancellation, input, output, outputClosed, command, cols, rows)
 		close(inputClosed)
 		registration.remove()
+		if r.profileCatalog != nil {
+			if catalog, installed := r.profileCatalog.Get(); installed {
+				catalog.CredentialsChanged()
+			}
+		}
 		if err != nil {
 			slog.Warn("login terminal runner failed", "error", err)
 			select {

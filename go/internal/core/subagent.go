@@ -1975,6 +1975,12 @@ func (r SubagentMcpRole) ID() string {
 	return string(r)
 }
 
+// OffersDecisions reports whether mj-agents lists propose_decision. A nil
+// role means no server, while an empty role is the default parent.
+func (r *SubagentMcpRole) OffersDecisions() bool {
+	return r != nil && (*r == SubagentMcpRoleParent || *r == SubagentMcpRoleMessageOnly || *r == "")
+}
+
 // ToolNames are the tools advertised, accepted and allowed by the harness
 // for this launch.
 func (r SubagentMcpRole) ToolNames(oracle bool, orchestratorsEnabled bool) []string {
@@ -1993,7 +1999,7 @@ func (r SubagentMcpRole) ToolNames(oracle bool, orchestratorsEnabled bool) []str
 		}
 		tools = append(tools, "list_agents", "send_message", "close", "fetch", "read_remote")
 	}
-	if r == SubagentMcpRoleParent || r == SubagentMcpRoleMessageOnly || r == "" {
+	if r.OffersDecisions() {
 		tools = append(tools, "propose_decision", "append_decision_context", "withdraw_decision")
 	}
 	// Only workspace owners get this launch grant. An owning orchestrator
