@@ -246,6 +246,159 @@ func projectStartupRelay(t *testing.T, childID string, relay *worker.DurableRela
 	}
 }
 
+// A child's worker takes its seeded prompt, and the prompt's step is cancelled
+// and dismissed before the worker's receipt is projected. The projected
+// receipt still records the turn the parent waits for, also when startup
+// pruned the dismissed step first. A receipt projected while the step is
+// unfinished records nothing until the step is accepted, and another prompt
+// the child took records nothing, whatever its own unfinished step holds
+// (#2351).
+func TestALateReceiptOfACancelledChildPromptRecordsItsTurn(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	manager := newTestRemoteManager(t, "session-1")
+	state := durableRuntimeStateWithManager(t, manager)
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	movesMust(t, store.SaveSession(&parent))
+	type seededChild struct {
+		relay           *worker.DurableRelay
+		model, prompt   string
+		acceptedOrdinal uint64
+	}
+	// start registers a child whose worker took its seeded prompt and then
+	// queued a prompt typed into the child. Nothing is projected yet.
+	start := func(childID string) seededChild {
+		t.Helper()
+		child := runtimeTestSession(childID, core.DefaultWorkspaceID, core.SessionStateRunning)
+		relation := runtimeTestSubagent(childID, parent.ID)
+		model := "chosen-model"
+		relation.Model = &model
+		rows, input := registerSeededStartup(t, &child, &relation)
+		relay, err := worker.DurableRelayOpenForHarness(t.TempDir(), childID, "test", core.HarnessKindCodex, input)
+		movesMust(t, err)
+		t.Cleanup(relay.Shutdown)
+		_, err = relay.ClaimPendingCommands(true)
+		movesMust(t, err)
+		_, err = relay.RecordCommandCompleted(rows[0].CommandID, core.RelayCommandOutcomeConfigured{})
+		movesMust(t, err)
+		claimed, err := relay.ClaimPendingCommands(true)
+		movesMust(t, err)
+		if len(claimed) == 0 || claimed[0].CommandID != rows[1].CommandID {
+			t.Fatalf("the worker claimed %+v, want the seeded prompt %s", claimed, rows[1].CommandID)
+		}
+		_, err = relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: "typed-prompt", Command: core.RelayCommandPrompt{
+			Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "typed"}}},
+		}})
+		movesMust(t, err)
+		return seededChild{relay: relay, model: rows[0].CommandID, prompt: rows[1].CommandID, acceptedOrdinal: claimed[0].AcceptedOrdinal}
+	}
+	phase := func(commandID string) string {
+		t.Helper()
+		row, err := store.LoadStartupDelivery(commandID)
+		movesMust(t, err)
+		if row == nil {
+			return "gone"
+		}
+		return row.Phase
+	}
+	// awaited is the turn the parent waits for, 0 when none is recorded.
+	awaited := func(childID string) uint64 {
+		t.Helper()
+		report, err := store.LoadSubagentReport(childID)
+		movesMust(t, err)
+		if report.AwaitedOrdinal == nil {
+			return 0
+		}
+		return *report.AwaitedOrdinal
+	}
+	cancel := func(childID string, child seededChild) {
+		t.Helper()
+		state.startPersistedStartupDelivery(childID)
+		startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the drain to watch the model setting", func() bool {
+			return phase(child.model) == "delivering"
+		})
+		movesMust(t, state.cancelAPIFollowup(t.Context(), childID))
+		startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the cancelled steps to be dismissed", func() bool {
+			return phase(child.prompt) == "dismissed"
+		})
+		if got := awaited(childID); got != 0 {
+			t.Fatalf("awaited turn of %s = %d before any receipt was projected", childID, got)
+		}
+	}
+	project := func(childID string, child seededChild) {
+		t.Helper()
+		projectStartupRelay(t, childID, child.relay)
+		typed, accepted, err := store.LoadPromptAcceptance(childID, "typed-prompt")
+		movesMust(t, err)
+		if !accepted || typed <= child.acceptedOrdinal {
+			t.Fatalf("the typed prompt was projected at %d (accepted %v), want after %d", typed, accepted, child.acceptedOrdinal)
+		}
+		if got := awaited(childID); got != child.acceptedOrdinal {
+			t.Errorf("awaited turn of %s = %d, want %d", childID, got, child.acceptedOrdinal)
+		}
+	}
+
+	dismissed := start("dismissed-child")
+	cancel("dismissed-child", dismissed)
+	project("dismissed-child", dismissed)
+
+	pruned := start("pruned-child")
+	cancel("pruned-child", pruned)
+	if _, err := store.PruneSettledStartupDeliveries(); err != nil {
+		t.Fatal(err)
+	}
+	if got := phase(pruned.prompt); got != "gone" {
+		t.Fatalf("the dismissed prompt step is %s after pruning, want it gone", got)
+	}
+	project("pruned-child", pruned)
+
+	// No drain runs yet, so the projected receipt finds the step pending.
+	delivered := start("delivered-child")
+	projectStartupRelay(t, "delivered-child", delivered.relay)
+	if got := phase(delivered.prompt); got != "pending" {
+		t.Fatalf("the seeded prompt step is %s, want pending", got)
+	}
+	if got := awaited("delivered-child"); got != 0 {
+		t.Fatalf("awaited turn = %d while the step is still pending", got)
+	}
+	state.startPersistedStartupDelivery("delivered-child")
+	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the seeded prompt to be accepted", func() bool {
+		return phase(delivered.prompt) == "done"
+	})
+	if got := awaited("delivered-child"); got != delivered.acceptedOrdinal {
+		t.Errorf("awaited turn after acceptance = %d, want %d", got, delivered.acceptedOrdinal)
+	}
+
+	// Receipts for prompts whose unfinished steps are not API prompts, or
+	// cannot be read, are projected and record nothing.
+	others := start("other-steps-child")
+	for _, step := range []struct{ commandID, body string }{
+		{"queued-message", `{"SessionMessage":{"sender_id":"parent","sender_title":"parent","text":"hi","created_at_ms":1}}`},
+		{"terminal-prompt", `{"Prompt":{"text":"typed at the terminal"}}`},
+		{"unreadable-step", `not json`},
+	} {
+		startupRetryExec(t, `INSERT INTO startup_steps(session_id,command_id,step_json) VALUES('other-steps-child',?1,?2)`, step.commandID, step.body)
+		_, err := others.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: step.commandID, Command: core.RelayCommandPrompt{
+			Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: step.commandID}}},
+		}})
+		movesMust(t, err)
+	}
+	projectStartupRelay(t, "other-steps-child", others.relay)
+	for _, commandID := range []string{"queued-message", "terminal-prompt", "unreadable-step"} {
+		if _, accepted, err := store.LoadPromptAcceptance("other-steps-child", commandID); err != nil || !accepted {
+			t.Errorf("the receipt of %s was not projected: accepted %v, %v", commandID, accepted, err)
+		}
+		if got := phase(commandID); got != "pending" {
+			t.Errorf("the step %s is %s, want pending", commandID, got)
+		}
+	}
+	if got := awaited("other-steps-child"); got != 0 {
+		t.Errorf("awaited turn = %d from prompts that are not the child's startup prompt", got)
+	}
+	movesMust(t, state.cancelAndJoinStartupPrompts(t.Context()))
+}
+
 func TestInitialWorkerReceiptsWinOverTerminalError(t *testing.T) {
 	initialWorkerReceipts(t, core.SessionStateError)
 }

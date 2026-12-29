@@ -303,10 +303,10 @@ func TestCachedPriorityMatchesFresh(t *testing.T) {
 	verdInsertRunningSession(&p, "s")
 	check := func() {
 		t.Helper()
-		h.projectPriority(&p, feed)
+		h.projectPriority(&p, feed, nil)
 		fresh := runtimeHistory{incarnation: h.incarnation, activityRows: h.activityRows}
 		want := p
-		fresh.projectPriority(&want, feed)
+		fresh.projectPriority(&want, feed, nil)
 		want.PriorityNotifications.Revision = p.PriorityNotifications.Revision
 		want.PriorityActivity.Revision = p.PriorityActivity.Revision
 		if !reflect.DeepEqual(p.PriorityNotifications, want.PriorityNotifications) || !reflect.DeepEqual(p.PriorityActivity, want.PriorityActivity) {

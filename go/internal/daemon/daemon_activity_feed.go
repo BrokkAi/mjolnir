@@ -31,6 +31,10 @@ type activityPublication struct {
 	state               *store.ActivityState
 	feed                *core.ActivityFeed
 	sessions, decisions map[string]struct{}
+	// forms are the recorded non-native questions, in key order. A worker
+	// that has not reported since the daemon started may still owe one
+	// (unreportedForms).
+	forms []core.ActivityFeedEntry
 }
 
 func pendingAnswer(r store.ActivityRow) bool {
@@ -47,6 +51,14 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 		c.sessions[r.SessionID] = struct{}{}
 		if r.Kind == core.ActivityForm {
 			c.sessions[r.Holder] = struct{}{}
+			if !r.Historical && !r.Native {
+				// A row's Seq is its place in the feed, not the form's
+				// occurrence, so it must not reach the item ID; RecordedSeq
+				// gives it back.
+				form := r.ActivityFeedEntry
+				form.Seq = 0
+				c.forms = append(c.forms, form)
+			}
 		}
 		if r.Kind == core.ActivityDecision {
 			c.decisions[r.DecisionID] = struct{}{}
@@ -62,6 +74,7 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
 	slices.SortFunc(f.Entries, bySeq)
 	slices.SortFunc(f.Answers, bySeq)
+	slices.SortFunc(c.forms, func(a, b core.ActivityFeedEntry) int { return cmp.Compare(activityKey(a), activityKey(b)) })
 	o.reconciled = nil
 	o.current.Store(c)
 }

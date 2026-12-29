@@ -356,29 +356,39 @@ func (s *ProjectMemorySyncSlot) notifyLocked() {
 	}
 }
 
+func (s *ProjectMemorySyncSlot) availableLocked() bool {
+	return !s.active && s.checkpointsWaiting == 0
+}
+
 // TryExclusive claims the slot without cancelling or waiting for an existing
 // sync; false when a turn or a checkpoint holds it or a checkpoint waits.
 func (s *ProjectMemorySyncSlot) TryExclusive() (*ProjectMemorySyncGuard, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active || s.checkpointsWaiting != 0 {
+	if !s.availableLocked() {
 		return nil, false
 	}
 	s.active, s.cancel = true, nil
+	s.notifyLocked()
 	return &ProjectMemorySyncGuard{slot: s}, true
+}
+
+// ObserveAvailability reports whether StartTurn could proceed and wakes
+// the observer on the next change, including a competing acquisition.
+func (s *ProjectMemorySyncSlot) ObserveAvailability() (bool, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.availableLocked(), s.changedLocked()
 }
 
 // WaitAvailable returns once neither a turn nor a checkpoint holds the slot
 // and no checkpoint waits for it, or with ctx's error.
 func (s *ProjectMemorySyncSlot) WaitAvailable(ctx context.Context) error {
 	for {
-		s.mu.Lock()
-		if !s.active && s.checkpointsWaiting == 0 {
-			s.mu.Unlock()
+		available, changed := s.ObserveAvailability()
+		if available {
 			return nil
 		}
-		changed := s.changedLocked()
-		s.mu.Unlock()
 		select {
 		case <-changed:
 		case <-ctx.Done():
@@ -392,11 +402,12 @@ func (s *ProjectMemorySyncSlot) WaitAvailable(ctx context.Context) error {
 func (s *ProjectMemorySyncSlot) StartTurn() (*ProjectMemorySyncGuard, context.Context, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active || s.checkpointsWaiting != 0 {
+	if !s.availableLocked() {
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.active, s.cancel = true, cancel
+	s.notifyLocked()
 	return &ProjectMemorySyncGuard{slot: s}, ctx, true
 }
 

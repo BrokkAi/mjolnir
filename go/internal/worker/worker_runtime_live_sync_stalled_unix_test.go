@@ -75,7 +75,15 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	request := func(c *net.UnixConn, r *bufio.Reader, body core.RelayRequest) core.RelayResponseEnvelope {
 		t.Helper()
 		runtimeUnixSend(t, c, "test", body)
-		return runtimeUnixReceive(t, r, c)
+		for {
+			response := runtimeUnixReceive(t, r, c)
+			if body, ok := response.Body.(core.RelayResponseBodyOk); ok {
+				if _, progress := body.Payload.(core.RelayResponsePayloadLiveSyncProgress); progress {
+					continue
+				}
+			}
+			return response
+		}
 	}
 	repository := core.SyncRepository{ID: "primary", Checkout: repo, Primary: true}
 	prepare := func(c *net.UnixConn, r *bufio.Reader) core.RelayResponsePayloadSyncPrepared {
