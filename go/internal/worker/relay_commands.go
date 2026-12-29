@@ -419,8 +419,7 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 		r.snapshot.CheckpointBarrier != nil ||
 		r.snapshot.InPlaceMoveHold != nil ||
 		r.closeRequested() ||
-		r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed ||
+		r.SealedByClose() ||
 		r.turnCancellationPending() ||
 		r.snapshot.CancellingHarnessTurn != nil {
 		return nil
@@ -1460,7 +1459,7 @@ func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, er
 	if ack.Delivery == nil {
 		return false, nil
 	}
-	_, err := r.appendLeaseAck(nil, *ack.Delivery, leaseAckSteer)
+	_, err := r.appendLeaseAck(nil, *ack.Delivery, core.MailboxAckSteer)
 	return err == nil, err
 }
 
@@ -2031,8 +2030,7 @@ func (r *DurableRelay) ClosePending() bool {
 // handoff read under the relay lock: the request handler, to cancel
 // preparation, and the bridge start, to refuse publishing Started.
 func (r *DurableRelay) SealedByClose() bool {
-	return r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed
+	return r.snapshot.SealedByClose()
 }
 
 // UndeliveredCancellationOrClosePending is whether a cancellation is
@@ -2310,7 +2308,7 @@ func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, er
 	if ack.Delivery == nil {
 		return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: false}, nil
 	}
-	if _, err := r.appendLeaseAck(ack.CommandID, *ack.Delivery, leaseAckHook); err != nil {
+	if _, err := r.appendLeaseAck(ack.CommandID, *ack.Delivery, core.MailboxAckHook); err != nil {
 		return nil, err
 	}
 	return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true}, nil

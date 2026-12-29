@@ -335,7 +335,7 @@ func (s *RelaySnapshot) MatchingFinishedKeyPins(pins []FinishedKeyPin) []string 
 	seen := make(map[string]struct{}, len(pins))
 	var keys []string
 	for _, pin := range pins {
-		if s.FinishedKeyPins[pin.EventKey] != pin.PinID || !s.isActiveFinishedPin(pin.EventKey, pin.PinID, released) {
+		if !s.isActiveFinishedPin(pin.EventKey, pin.PinID, released) {
 			continue
 		}
 		if _, duplicate := seen[pin.EventKey]; duplicate {

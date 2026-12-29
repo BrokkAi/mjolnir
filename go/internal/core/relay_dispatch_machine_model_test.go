@@ -3984,3 +3984,246 @@ func TestPromotionAfterLeaseExpiryMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// The two reservations can clear in either order. Once both clear, use
+// the selected pin keys in a real wake or delivery fold and offer a sweep.
+type dmPinState struct {
+	route, cut  string
+	steer, hook bool
+}
+
+func (s dmPinState) Clone() dmPinState { return s }
+func (s dmPinState) Key() string       { return fmt.Sprint(s) }
+
+type dmPinModel struct{ mutant string }
+
+func (dmPinModel) Name() string { return "pins" }
+func (dmPinModel) Moves(s dmPinState) iter.Seq2[string, dmPinState] {
+	return func(yield func(string, dmPinState) bool) {
+		switch {
+		case s.route == "":
+			for _, route := range []string{"wake", "delivery"} {
+				if !yield(route, dmPinState{route: route, steer: true, hook: true}) {
+					return
+				}
+			}
+		case s.hook || s.steer:
+			if s.hook {
+				next := s
+				next.hook = false
+				if !yield("return hook", next) {
+					return
+				}
+			}
+			if s.steer {
+				s.steer = false
+				yield("release steer", s)
+			}
+		case s.cut == "":
+			for _, cut := range []string{"open", "held", "ready", "spoiled", "other-spoiled", "advanced", "changed-digest", "closing", "closed"} {
+				s.cut = cut
+				if !yield("publish "+cut, s) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmPinModel) check(s dmPinState) error {
+	if s.route == "" {
+		return nil
+	}
+	finish := SubagentReportKey("parent", "child", nil)
+	correction := SubagentUnansweredCorrectionKey("parent", "child", nil)
+	keys := []string{correction, "steer", "hook", finish}
+	var events []MailboxEvent
+	for _, key := range keys {
+		events = append(events, MailboxEvent{Key: key, Source: "peer", Wake: true, Body: MailboxEventBodyPlainText{Text: key}})
+	}
+	var obs RelayObservation = RelayObservationMailboxEventsDelivered{EventKeys: keys, Path: MailboxDeliveryPathToolHook, HookEvent: ptrTo("PostToolBatch")}
+	wake := RelayCommandMailboxWake{Events: events}
+	if s.route == "wake" {
+		obs = RelayObservationCommandQueued{Command: wake}
+	}
+	local := LocalMailboxLeases{}
+	if s.steer && m.mutant != "ignore-steer" {
+		local.Steer = events[1:2]
+	}
+	if s.hook && m.mutant != "ignore-hook" {
+		local.Hook = &MailboxHookLease{Events: events[2:3], Steering: &MailboxHookSteering{}}
+	}
+	if s.cut == "" {
+		return m.checkLeases(s, local, obs, []string{correction, finish})
+	}
+
+	selected, err := local.FinishedKeysToPin(obs, MailboxAckNone)
+	if err != nil {
+		return err
+	}
+	v := NewRelaySnapshot("pins")
+	v.PendingMailboxEvents = slices.Clone(events)
+	var pins []FinishedKeyPin
+	for _, key := range selected {
+		pins = append(pins, FinishedKeyPin{EventKey: key, PinID: "new-" + key})
+	}
+	if s.route == "wake" {
+		err = v.ApplyCommandQueued(GeneratedPromptMailboxWake.CommandID("wake"), wake, 0, false, 1, 0, pins)
+	} else {
+		err = v.ApplyMailboxEventsDelivered(keys, MailboxDeliveryPathToolHook, nil, ptrTo("PostToolBatch"), nil, nil, nil, 1, pins)
+	}
+	if err != nil {
+		return err
+	}
+	if len(v.PendingMailboxEvents) != 0 || len(v.PinnedFinishedKeys()) != 2 {
+		return fmt.Errorf("incorrect published pins %v", v.PinnedFinishedKeys())
+	}
+	return m.checkSweep(s, &v, finish, correction)
+}
+
+func (m dmPinModel) checkLeases(s dmPinState, local LocalMailboxLeases, obs RelayObservation, want []string) error {
+	// A disjoint batch can still be pinned. Leave duplicate validation
+	// to the journal fold and never reorder or collapse candidate keys.
+	disjoint := RelayObservationMailboxEventsDelivered{EventKeys: []string{want[0], want[1], want[0]}}
+	if m.mutant == "overlap" {
+		disjoint.EventKeys = append(disjoint.EventKeys, "steer")
+	}
+	keys, err := local.FinishedKeysToPin(disjoint, MailboxAckNone)
+	if err != nil || !slices.Equal(keys, []string{want[0], want[1], want[0]}) {
+		return fmt.Errorf("disjoint keys %v, %v", keys, err)
+	}
+	for _, ack := range []MailboxLeaseAck{MailboxAckNone, MailboxAckHook, MailboxAckSteer} {
+		owner := ack
+		if m.mutant == "no-owner" {
+			owner = MailboxAckNone
+		}
+		got, err := local.FinishedKeysToPin(obs, owner)
+		var refusal string
+		switch {
+		case s.steer && ack != MailboxAckSteer:
+			refusal = "mailbox events are leased to ACP steering"
+		case s.hook && ack != MailboxAckHook:
+			refusal = "mailbox events are leased to a tool hook"
+		}
+		if m.mutant == "reorder" {
+			slices.Reverse(got)
+		}
+		if m.mutant == "pin-ordinary" && err == nil {
+			got = append(got, "hook")
+		}
+		if refusal != "" {
+			if err == nil || err.Error() != refusal || len(got) != 0 {
+				return fmt.Errorf("ack %d got %v, %v want %s", ack, got, err, refusal)
+			}
+		} else if err != nil || !slices.Equal(got, want) {
+			return fmt.Errorf("ack %d selected %v, %v want %v", ack, got, err, want)
+		}
+
+		// A steering-only delivery can conflict even without keys.
+		delivery := RelayObservationMailboxEventsDelivered{Steering: &MailboxHookSteering{}}
+		if m.mutant == "lose-steering" {
+			delivery.Steering = nil
+		}
+		got, err = local.FinishedKeysToPin(delivery, owner)
+		if s.hook && ack != MailboxAckHook {
+			if err == nil || err.Error() != "steering is leased to a tool hook" {
+				return fmt.Errorf("ack %d steering conflict %v", ack, err)
+			}
+		} else if err != nil || len(got) != 0 {
+			return fmt.Errorf("unexpected steering-only pins %v, %v", got, err)
+		}
+	}
+	return nil
+}
+
+func (m dmPinModel) checkSweep(s dmPinState, v *RelaySnapshot, finish, correction string) error {
+	v.LatestOrdinal, v.LatestDigest = 1, "cut"
+	var ended, spoiled *string
+	switch s.cut {
+	case "open":
+	case "closing":
+		v.Execution = RelayExecutionStateClosing
+	case "closed":
+		v.Execution = RelayExecutionStateClosed
+	default:
+		v.CheckpointBarrier = ptrTo("barrier")
+		v.CheckpointReadyThrough = ptrTo(uint64(1))
+		v.CheckpointReadyDigest = ptrTo("cut")
+		ended = ptrTo("barrier")
+		switch s.cut {
+		case "held":
+			ended = ptrTo("prior")
+			v.LatestOrdinal++ // isolate the hold from a live cut
+		case "spoiled":
+			spoiled = ptrTo("barrier")
+		case "other-spoiled":
+			spoiled = ptrTo("prior")
+		case "advanced":
+			v.LatestOrdinal++
+		case "changed-digest":
+			v.LatestDigest = "changed"
+		}
+	}
+	current := FinishedKeyPin{EventKey: finish, PinID: "new-" + finish}
+	stale := FinishedKeyPin{EventKey: correction, PinID: "previous"}
+	switch m.mutant {
+	case "ignore-hold":
+		ended = ptrTo("barrier")
+	case "ignore-ready":
+		spoiled = ptrTo("barrier")
+	case "ignore-spoil":
+		spoiled = nil
+	case "ignore-seal":
+		v.Execution = RelayExecutionStateIdle
+	case "stale":
+		stale.PinID = "new-" + correction
+	case "lost-match":
+		current.PinID = "previous"
+	}
+	offer := []FinishedKeyPin{stale, current, current}
+	got := v.FinishedKeysToRetire(offer, ended, spoiled)
+	switch s.cut {
+	case "held", "ready", "other-spoiled", "closing", "closed":
+		if len(got) != 0 {
+			return fmt.Errorf("retired %v across %s", got, s.cut)
+		}
+		return nil
+	}
+	if m.mutant == "duplicate" {
+		got = append(got, finish)
+	}
+	if !slices.Equal(got, []string{finish}) {
+		return fmt.Errorf("retirement selected %v want only %s", got, finish)
+	}
+	v.ApplyFinishedKeysRetired(got)
+	if m.mutant == "forget-release" {
+		v.ReleasedFinishedKeys = nil
+	}
+	if len(v.FinishedKeysToRetire(offer, ended, spoiled)) != 0 || len(v.PinnedFinishedKeys()) != 1 || v.DeliveredMailboxEventKeys[finish] != 1 {
+		return fmt.Errorf("retirement replay changed deduplication or pin ownership")
+	}
+	return nil
+}
+
+func (m dmPinModel) system() *modelcheck.System[dmPinState] {
+	return modelcheck.New(dmPinState{}).Actor(m).Invariant("pin_ownership", m.check)
+}
+
+func TestMailboxPinsFollowLeaseAndRetirement(t *testing.T) {
+	t.Parallel()
+	sys := dmPinModel{}.system().Acyclic("settles")
+	sys.Reachable("delivery", func(s dmPinState) bool { return s.route == "delivery" && s.cut == "ready" })
+	sys.Reachable("wake", func(s dmPinState) bool { return s.route == "wake" && s.cut == "spoiled" })
+	dmCheck(t, sys, "delivery", "wake")
+}
+
+func TestMailboxPinMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"overlap", "ignore-steer", "ignore-hook", "no-owner", "reorder", "pin-ordinary", "lose-steering",
+		"ignore-hold", "ignore-ready", "ignore-spoil", "ignore-seal", "stale", "lost-match", "duplicate", "forget-release"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmPinModel{mutant}.system(), "pin_ownership")
+		})
+	}
+}

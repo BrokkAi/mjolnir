@@ -121,8 +121,7 @@ func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []
 		!steeringAllows ||
 		snapshot.ConfigurationDispatchInProgress() ||
 		snapshot.CheckpointBarrier != nil ||
-		snapshot.Execution == RelayExecutionStateClosing ||
-		snapshot.Execution == RelayExecutionStateClosed ||
+		snapshot.SealedByClose() ||
 		(recovery == nil && snapshot.PendingCheckpointBarrierOtherThan(nil)) {
 		return nil
 	}
@@ -1411,8 +1410,7 @@ func (s *RelaySnapshot) inspectSubmission(facts *DispatchEventInspectSubmission)
 	if closePending && !completesPendingClose {
 		return invalidState("relay session is sealed for close")
 	}
-	if (s.Execution == RelayExecutionStateClosing || s.Execution == RelayExecutionStateClosed) &&
-		!completesPendingClose {
+	if s.SealedByClose() && !completesPendingClose {
 		return invalidState("relay session is closing")
 	}
 	if prompt, ok := command.(RelayCommandPrompt); ok && len(prompt.Prompt) == 0 {
@@ -1923,6 +1921,67 @@ func ackMailboxHook(event DispatchEventAckMailboxHook) DispatchEffectMailboxAck 
 	return ack
 }
 
+// A journal acknowledgement may consume only its own reservation.
+type MailboxLeaseAck uint8
+
+const (
+	MailboxAckNone MailboxLeaseAck = iota
+	MailboxAckHook
+	MailboxAckSteer
+)
+
+// FinishedKeysToPin checks every consumed key against the live leases,
+// even when the journal event follows an earlier staged observation.
+// Only finish reports need a new pin, in delivery order.
+func (local LocalMailboxLeases) FinishedKeysToPin(observation RelayObservation, ack MailboxLeaseAck) ([]string, error) {
+	var keys []string
+	var steering bool
+	switch value := observation.(type) {
+	case RelayObservationMailboxEventsDelivered:
+		keys = value.EventKeys
+		steering = value.Steering != nil
+	case RelayObservationCommandQueued:
+		if wake, ok := value.Command.(RelayCommandMailboxWake); ok {
+			keys = MailboxEventKeys(wake.Events)
+		}
+	default:
+		return nil, nil
+	}
+	if len(local.Steer) > 0 || local.Hook != nil {
+		consumed := make(map[string]bool, len(keys))
+		for _, key := range keys {
+			consumed[key] = true
+		}
+		conflicts := func(event MailboxEvent) bool { return consumed[event.Key] }
+		if ack != MailboxAckSteer && slices.ContainsFunc(local.Steer, conflicts) {
+			return nil, errors.New("mailbox events are leased to ACP steering")
+		}
+		if hook := local.Hook; ack != MailboxAckHook && hook != nil {
+			if slices.ContainsFunc(hook.Events, conflicts) {
+				return nil, errors.New("mailbox events are leased to a tool hook")
+			}
+			if hook.Steering != nil && steering {
+				return nil, errors.New("steering is leased to a tool hook")
+			}
+		}
+	}
+	var finished []string
+	for _, key := range keys {
+		if IsSubagentFinishedKey(key) {
+			finished = append(finished, key)
+		}
+	}
+	return finished, nil
+}
+
+// Keep the cut fixed. The daemon can offer the same pins on its next sweep.
+func (s *RelaySnapshot) FinishedKeysToRetire(pins []FinishedKeyPin, endedFor, spoiledFor *string) []string {
+	if s.WorkerWritesHeld(endedFor) || s.HasLiveCheckpointCut(spoiledFor) || s.SealedByClose() {
+		return nil
+	}
+	return s.MatchingFinishedKeyPins(pins)
+}
+
 func (s *RelaySnapshot) MailboxHookLeaseReturn(reason MailboxHookLeaseReturnReason) *RelayObservationMailboxHookLeaseReturned {
 	if s.MailboxHookLease == nil {
 		return nil
@@ -2051,6 +2110,17 @@ func (s *RelaySnapshot) CloseCutRefusal(barrierCommandID string, expected *Relay
 		return "background work started after the checkpoint cut or checkpoint state changed", true
 	}
 	return "", false
+}
+
+func (s *RelaySnapshot) SealedByClose() bool {
+	return s.Execution == RelayExecutionStateClosing || s.Execution == RelayExecutionStateClosed
+}
+
+// HasLiveCheckpointCut checks the ready cut against the current frontier.
+func (s *RelaySnapshot) HasLiveCheckpointCut(spoiledFor *string) bool {
+	return s.CheckpointBarrier != nil &&
+		(spoiledFor == nil || *spoiledFor != *s.CheckpointBarrier) &&
+		s.AtCheckpointCut(*s.CheckpointBarrier, &RelayCursor{Ordinal: s.LatestOrdinal, Digest: s.LatestDigest})
 }
 
 // AtCheckpointCut is whether expected is still the ready cut of the barrier

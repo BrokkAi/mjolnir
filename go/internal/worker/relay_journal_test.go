@@ -2259,10 +2259,10 @@ func (w commitWriter) replay(steps []string) error {
 		if kind == "batch" {
 			err = r.persistSnapshot()
 		} else {
-			event := dbMust(r.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
+			event := dbMust(r.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, core.MailboxAckNone))
 			next.AdvanceFrontier(live.LatestOrdinal+1, event.Digest)
 			machine := core.DispatchMachineBorrowed(&r.snapshot)
-			_, err = r.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+			_, err = r.commitPreparedRelayEvent(&machine, event, core.MailboxAckNone)
 		}
 		if (err == nil) != (outcome == "success") || r.db.fault != nil {
 			return fmt.Errorf("%s %s returned %v", kind, outcome, err)
@@ -2852,10 +2852,10 @@ func TestTerminalPublicationPrecedesSettlementFailure(t *testing.T) {
 			if err := relay.prepareJournalAppend(&commandID, outcome); err != nil {
 				t.Fatal(err)
 			}
-			event := dbMust(relay.prepareRelayEvent(&commandID, outcome, leaseAckNone))
+			event := dbMust(relay.prepareRelayEvent(&commandID, outcome, core.MailboxAckNone))
 
 			relay.injectCommitWriteFaultAfter(tc.commitsToAllow)
-			ordinal, err := relay.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+			ordinal, err := relay.commitPreparedRelayEvent(&machine, event, core.MailboxAckNone)
 			if err == nil || ordinal != 0 {
 				t.Fatalf("commitPreparedRelayEvent returned ordinal %d, error %v", ordinal, err)
 			}
@@ -2910,9 +2910,9 @@ func TestPreparedEventsReportTheJournalResultToTheMachine(t *testing.T) {
 				var event core.RelayEvent
 				switch kind {
 				case "frontier notice":
-					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
+					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, core.MailboxAckNone))
 				case "session opened":
-					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationSessionOpened{NativeSessionID: "native"}, leaseAckNone))
+					event = dbMust(relay.prepareRelayEvent(nil, core.RelayObservationSessionOpened{NativeSessionID: "native"}, core.MailboxAckNone))
 				default:
 					rtMust(relay.stageRelayEvent(&batch, nil, core.RelayObservationConfigurationRetired{Keys: []string{"model"}}))
 				}
@@ -2923,7 +2923,7 @@ func TestPreparedEventsReportTheJournalResultToTheMachine(t *testing.T) {
 				if kind == "retirement batch" {
 					_, err = relay.commitRelayEventBatch(&machine, &batch)
 				} else {
-					_, err = relay.commitPreparedRelayEvent(&machine, event, leaseAckNone)
+					_, err = relay.commitPreparedRelayEvent(&machine, event, core.MailboxAckNone)
 				}
 				if (err != nil) != rollback || relay.db.fault != nil {
 					t.Fatalf("commit returned %v, pending fault %v", err, relay.db.fault)
@@ -3254,4 +3254,54 @@ func TestCodexWakePartitionIsChosenAfterDurableHookLeaseExpiry(t *testing.T) {
 	rtEqual(t, dispatch.State, core.RelayDispatchStatePending)
 	rtEqual(t, dispatch.Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parentQuiet, parentWake, laterQuiet}})
 	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{peer})
+}
+
+func TestPrepareRelayEventOnStagedMailboxBatch(t *testing.T) {
+	// No journal attached. Stage one record without advancing the live relay.
+	r := DurableRelay{snapshot: core.NewRelaySnapshot(session)}
+	base := core.NewRelaySnapshot(session)
+	first := rtMust(r.prepareRelayEvent(nil, core.RelayObservationWarning{Message: "batch"}, core.MailboxAckNone))
+	if err := core.ApplyRelayEvent(&base, &first); err != nil {
+		t.Fatal(err)
+	}
+	hook := mailboxFixtureEvent("hook", true)
+	steer := mailboxFixtureEvent("steer", true)
+	steering := &core.MailboxHookSteering{CommandID: "cmd", ActivePromptID: "active", QueuedPromptID: "queued"}
+	r.activeHookLease = &core.MailboxHookLease{Events: []core.MailboxEvent{hook}, Steering: steering}
+	r.activeMailboxSteer = &activeMailboxSteer{events: []core.MailboxEvent{steer}}
+
+	z, a := core.SubagentFinishedKeyPrefix+"z", core.SubagentFinishedKeyPrefix+"a"
+	wake := core.RelayObservationCommandQueued{CommandID: "wake", Command: core.RelayCommandMailboxWake{
+		Events: []core.MailboxEvent{mailboxFixtureEvent(z, true), steer, mailboxFixtureEvent(a, true)},
+	}}
+	delivery := core.RelayObservationMailboxEventsDelivered{Path: core.MailboxDeliveryPathToolHook, EventKeys: []string{z, hook.Key, a}}
+	seen := map[string]bool{}
+	check := func(obs core.RelayObservation, owner, other core.MailboxLeaseAck) core.RelayObservation {
+		t.Helper()
+		for _, ack := range []core.MailboxLeaseAck{core.MailboxAckNone, other} {
+			if _, err := r.prepareRelayEventOn(&base, nil, obs, ack); err == nil {
+				t.Fatalf("%T accepted despite lease with ack %d", obs, ack)
+			}
+		}
+		event := rtMust(r.prepareRelayEventOn(&base, nil, obs, owner))
+		rtEqual(t, event.Ordinal, first.Ordinal+1)
+		return event.Observation
+	}
+	checkPins := func(pins []core.FinishedKeyPin) {
+		t.Helper()
+		rtEqual(t, len(pins), 2)
+		for i, key := range []string{z, a} {
+			rtEqual(t, pins[i].EventKey, key)
+			id := pins[i].PinID
+			if !strings.HasPrefix(id, "pin-") || seen[id] {
+				t.Fatalf("expected fresh pin, got %q", id)
+			}
+			seen[id] = true
+		}
+	}
+	checkPins(check(wake, core.MailboxAckSteer, core.MailboxAckHook).(core.RelayObservationCommandQueued).FinishedKeyPins)
+	checkPins(check(delivery, core.MailboxAckHook, core.MailboxAckSteer).(core.RelayObservationMailboxEventsDelivered).FinishedKeyPins)
+	check(core.RelayObservationMailboxEventsDelivered{Path: core.MailboxDeliveryPathToolHook, Steering: steering}, core.MailboxAckHook, core.MailboxAckSteer)
+	rtEqual(t, r.snapshot.LatestOrdinal, uint64(0))
+	rtEqual(t, base.LatestOrdinal, first.Ordinal)
 }

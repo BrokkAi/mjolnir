@@ -11046,3 +11046,41 @@ func TestRestartContinuationPrecedesQueuedCheckpoint(t *testing.T) {
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, "checkpoint")
 }
+
+func TestFinishedKeyRetirementRetriesFailedBatch(t *testing.T) {
+	root := t.TempDir()
+	relay := journalTestOpen(t, root, session, "test")
+	for _, child := range []string{"first", "second"} {
+		key := core.SubagentReportKey("parent", child, nil)
+		submitRelay(relay, "deliver-"+child, core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+		drainMailboxForTest(t, relay, "drain-"+child)
+	}
+	pins := relay.snapshot.PinnedFinishedKeys()
+	rtEqual(t, len(pins), 2)
+	request := core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{
+		pins[0], {EventKey: pins[1].EventKey, PinID: pins[0].PinID},
+	}}
+	checkUnchanged := func(cursor core.RelayCursor) {
+		t.Helper()
+		rtEqual(t, relay.LatestOrdinal(), cursor.Ordinal)
+		rtEqual(t, relay.snapshot.LatestDigest, cursor.Digest)
+		rtEqual(t, relay.snapshot.PinnedFinishedKeys(), pins)
+	}
+	cut := readyCheckpoint(relay, "finish-barrier")
+	retired := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadFinishedKeysRetired{}}
+	rtEqual(t, relay.Handle(relayRequest("retire-held", request)).Body, retired)
+	checkUnchanged(cut)
+	submitRelay(relay, "finish-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "finish-barrier"})
+
+	before := core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.snapshot.LatestDigest}
+	relay.injectCommitWriteFault()
+	if body := relay.Handle(relayRequest("retire-fail", request)).Body; !journalTestErrorCode(body, core.RelayErrorCodeInternal) {
+		t.Fatalf("failed retirement: %#v", body)
+	}
+	checkUnchanged(before)
+	rtEqual(t, relay.Handle(relayRequest("retire-retry", request)).Body, retired)
+	relay.Shutdown()
+	reopened := journalTestOpen(t, root, session, "test")
+	rtEqual(t, reopened.LatestOrdinal(), before.Ordinal+1)
+	rtEqual(t, reopened.snapshot.PinnedFinishedKeys(), pins[1:])
+}
