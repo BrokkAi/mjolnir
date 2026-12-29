@@ -4,7 +4,7 @@ import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
-import { isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
+import { combineConversationErrors, isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { LiveActivityBars } from './LiveActivityBars';
@@ -58,10 +58,6 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
       </button>
     </div>
   );
-}
-
-function combineConversationErrors(...messages: Array<string | null | undefined>): string {
-  return [...new Set(messages.filter((message): message is string => Boolean(message)))].join(' · ');
 }
 
 function TranscriptErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
@@ -205,7 +201,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     // including a session marked missing by a 404 while the row remains live.
     // One banner carries both errors when the transcript failed too, so there
     // is only one Retry action.
-    const combinedError = combineConversationErrors(detailError, cached.error);
+    const combinedError = combineConversationErrors(detailError, cached);
     const fullRowError = cached.hasLoaded ? combinedError : '';
     body = (
       <div className="flex min-h-0 flex-1 flex-col">

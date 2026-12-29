@@ -326,7 +326,9 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
       if (prepended && head?.node.isConnected) {
         element.scrollTop += offsetIn(content, head.node) - head.top;
       }
-      const node = content.querySelector('[data-feed-rows] > *');
+      const first = content.querySelector('[data-feed-rows] > *');
+      // A prepend can grow the first tool list without moving its wrapper.
+      const node = first?.querySelector(':scope > [data-tool-card]') ?? first;
       headRow.current = node ? { node, top: offsetIn(content, node) } : null;
     }
     previousPrepends.current = prependVersion;
