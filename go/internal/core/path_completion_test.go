@@ -164,8 +164,9 @@ func TestWindowsSSHCompletionSendsNoCommandForAnUnquotablePath(t *testing.T) {
 }
 
 // A Windows host matches names as it compares them, so the text they share
-// extends what was typed in another case or with the other separator. A POSIX
-// host's names differ in case.
+// extends what was typed in another case or with the other separator; the
+// names themselves must share it in one case, as a directory there may tell
+// them apart by case. A POSIX host's names differ in case.
 func TestCommonInsertForSSHExtendsWindowsTextAsTheHostComparesNames(t *testing.T) {
 	for _, test := range []struct {
 		os         SshHostOs
@@ -174,7 +175,10 @@ func TestCommonInsertForSSHExtendsWindowsTextAsTheHostComparesNames(t *testing.T
 		want       string
 	}{
 		{SshHostOsWindows, `C:\p`, []string{`C:\Projects\`, `C:\Proposals\`}, `C:\Pro`},
-		{SshHostOsWindows, `C:\p`, []string{`C:\PROFILES\`, `C:\projects\`}, `C:\PRO`},
+		{SshHostOsWindows, `c:\p`, []string{`C:\Projects\`, `C:\Proposals\`}, `C:\Pro`},
+		{SshHostOsWindows, `C:\p`, []string{`C:\PROFILES\`, `C:\projects\`}, ""},
+		{SshHostOsWindows, `c:/work/f`, []string{`c:/work/FooBar/`, `c:/work/fooBaz/`}, ""},
+		{SshHostOsWindows, `C:\work\f`, []string{`C:\work\FooBar\`}, `C:\work\FooBar\`},
 		{SshHostOsWindows, `~\p`, []string{"~/Projects/", "~/Proposals/"}, "~/Pro"},
 		{SshHostOsWindows, `C:\x`, []string{`C:\Projects\`, `C:\Proposals\`}, ""},
 		{SshHostOsPosix, "/srv/p", []string{"/srv/Projects/", "/srv/Proposals/"}, ""},

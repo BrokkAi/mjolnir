@@ -395,8 +395,13 @@ func splitUTF16Lines(units []uint16) [][]uint16 {
 // as the host compares them: either separator, and letters without regard
 // to case (rune by rune, like NTFS's upcase table).
 func sameWindowsName(a, b rune) bool {
-	return a == b || unicode.ToUpper(a) == unicode.ToUpper(b) ||
-		(a == '/' || a == '\\') && (b == '/' || b == '\\')
+	return sameWindowsCharacter(a, b) || unicode.ToUpper(a) == unicode.ToUpper(b)
+}
+
+// sameWindowsCharacter is whether a and b are one character in a Windows
+// path spelled the same way: either separator, but letters in their case.
+func sameWindowsCharacter(a, b rune) bool {
+	return a == b || (a == '/' || a == '\\') && (b == '/' || b == '\\')
 }
 
 // cutWindowsPrefix is strings.CutPrefix with sameWindowsName.
@@ -441,21 +446,26 @@ const sshCompletionScript = `CDPATH= cd -P -- "$1" 2>/dev/null || exit 0; ` +
 // CommonInsert returns the single match or the extra shared path prefix
 // that a client can insert without choosing between candidates.
 func CommonInsert(prefix string, candidates []string) *string {
-	return commonInsert(prefix, candidates, func(a, b rune) bool { return a == b })
+	exact := func(a, b rune) bool { return a == b }
+	return commonInsert(prefix, candidates, exact, exact)
 }
 
 // CommonInsertForSSH is CommonInsert for candidates from an SSH host running
-// os. A Windows host matched them as it compares names (sameWindowsName), so
-// they share a prefix and extend the typed text the same way; the inserted
-// text is spelled as the first candidate spells it.
+// os. A Windows host matched them to the typed text as it compares names
+// (sameWindowsName), so that text extends the same way. The candidates must
+// agree with each other in case, though: a directory there may tell `FooBar`
+// from `fooBaz`, and a shared `FooBa` would lead to only one of them.
 func CommonInsertForSSH(os SshHostOs, prefix string, candidates []string) *string {
 	if os.IsWindows() {
-		return commonInsert(prefix, candidates, sameWindowsName)
+		return commonInsert(prefix, candidates, sameWindowsCharacter, sameWindowsName)
 	}
 	return CommonInsert(prefix, candidates)
 }
 
-func commonInsert(prefix string, candidates []string, same func(a, b rune) bool) *string {
+// commonInsert is the prefix on which every candidate agrees, if it extends
+// prefix: agree compares candidates with each other, extends compares that
+// prefix with the typed text.
+func commonInsert(prefix string, candidates []string, agree, extends func(a, b rune) bool) *string {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -467,7 +477,7 @@ func commonInsert(prefix string, candidates []string, same func(a, b rune) bool)
 	for _, next := range candidates[1:] {
 		other := []rune(next)
 		n := 0
-		for n < len(common) && n < len(other) && same(common[n], other[n]) {
+		for n < len(common) && n < len(other) && agree(common[n], other[n]) {
 			n++
 		}
 		common = common[:n]
@@ -477,7 +487,7 @@ func commonInsert(prefix string, candidates []string, same func(a, b rune) bool)
 		return nil
 	}
 	for index, character := range typed {
-		if !same(character, common[index]) {
+		if !extends(character, common[index]) {
 			return nil
 		}
 	}
