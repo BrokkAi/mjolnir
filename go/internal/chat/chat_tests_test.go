@@ -1560,6 +1560,51 @@ func TestClearRequiresCapabilityAndIdleStateBeforeSubmission(t *testing.T) {
 	requireChatAction(t, chat.HandleKey(key(tea.KeyEnter)), ChatActionPrompt{Text: "/clear"})
 }
 
+func TestStandingWarningYieldsToOperationFeedbackAndReturns(t *testing.T) {
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
+	const warning = "Check private data"
+	notices.SetStandingWarning(stringPtr("Check\nprivate\tdata"))
+	requireCurrent(t, notices, warning)
+	generation := notices.Generation()
+	notices.SetStandingWarning(stringPtr(warning))
+	if history := notices.History(); len(history) != 1 || !history[0].Failure || history[0].Text != warning || notices.Generation() != generation {
+		t.Fatalf("repeated standing warning changed the bar or log: %+v", history)
+	}
+	if id, _ := notices.Shown(); id != 0 || notices.Dismiss() {
+		t.Fatal("standing warning treated as a transient notice")
+	}
+
+	id := notices.Set("Launching")
+	requireCurrent(t, notices, "Launching")
+	if shown, text := notices.Shown(); shown != id || text != "Launching" || !notices.Clear(id) {
+		t.Fatal("the operation could not see and clear its notice")
+	}
+	requireCurrent(t, notices, warning)
+	id = notices.Set("Ready")
+	clock = clock.Add(NoticeMinimumDisplay)
+	if !notices.Expire(id, NoticeMinimumDisplay) {
+		t.Fatal("the standing warning prevented expiry")
+	}
+	requireCurrent(t, notices, warning)
+
+	notices.SetFailure("Launch failed")
+	notices.Dismiss()
+	requireCurrent(t, notices, "Launch failed")
+	notices.SetPersistentFailure(stringPtr("Offline"))
+	requireCurrent(t, notices, "Offline")
+	clock = clock.Add(NoticeMinimumDisplay)
+	notices.SetPersistentFailure(nil)
+	requireCurrent(t, notices, "Launch failed")
+	clock = clock.Add(NoticeMinimumDisplay)
+	if notices.Dismiss() {
+		t.Fatal("the bar still has a standing warning")
+	}
+	requireCurrent(t, notices, warning)
+	notices.SetStandingWarning(nil)
+	requireNoCurrent(t, notices)
+}
+
 func TestContinuingFeedFailureSurvivesDismissalAndClearsOnlyOnRecovery(t *testing.T) {
 	clock := time.Now()
 	notices := NewNoticesWithClock(func() time.Time { return clock })

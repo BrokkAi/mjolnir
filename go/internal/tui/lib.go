@@ -1796,8 +1796,7 @@ type DashboardState struct {
 	// feedFailure is what keeps this dashboard from following the daemon, and
 	// storeFailureSessions are the sessions that the daemon cannot keep current
 	// because its own store fails; storeFailure is the one text for all of them.
-	// showContinuingFailure decides which failure or warning is shown.
-	stagingWarning                string
+	// showContinuingFailure decides which failure is shown.
 	feedFailure                   *string
 	storeFailureSessions          map[string]struct{}
 	storeFailure                  string

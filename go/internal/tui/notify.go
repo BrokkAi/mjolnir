@@ -431,11 +431,11 @@ func (d *DashboardState) ClearStoreFailure(sessionID string) {
 // SetStagingWarning applies the current warning, including an empty
 // string when staging has recovered.
 func (d *DashboardState) SetStagingWarning(warning string) {
-	if d.stagingWarning == warning {
-		return
+	if warning == "" {
+		d.notices.SetStandingWarning(nil)
+	} else {
+		d.notices.SetStandingWarning(&warning)
 	}
-	d.stagingWarning = warning
-	d.showContinuingFailure()
 }
 
 // showContinuingFailure is the one place that decides which continuing failure
@@ -447,8 +447,6 @@ func (d *DashboardState) showContinuingFailure() {
 		d.notices.SetPersistentFailure(d.feedFailure)
 	case len(d.storeFailureSessions) > 0:
 		d.notices.SetPersistentFailure(&d.storeFailure)
-	case d.stagingWarning != "":
-		d.notices.SetPersistentFailure(&d.stagingWarning)
 	default:
 		d.notices.SetPersistentFailure(nil)
 	}

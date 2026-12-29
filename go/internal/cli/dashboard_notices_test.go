@@ -1277,16 +1277,24 @@ func TestStagingWarningSurvivesNoticeRolloverAndFeedRecovery(t *testing.T) {
 	worker.Notices.SendReplace(publication)
 	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
 	requireNotice(t, c.dashboard, warning)
+	if c.notices.Dismiss() {
+		t.Fatal("dismissed the staging warning")
+	}
+	progress := c.dashboard.SetNotice("Launching")
+	requireNotice(t, c.dashboard, "Launching")
+	c.dashboard.ClearNotice(progress)
+	requireNotice(t, c.dashboard, warning)
+	c.dashboard.SetFailureNotice("Launch failed")
+	requireNotice(t, c.dashboard, "Launch failed")
+	c.notices.ClearAny()
+	requireNotice(t, c.dashboard, warning)
 
 	for id := uint64(1); id <= 32; id++ {
 		publication.Notices = append(publication.Notices, wiretypes.RuntimeNotice{ID: id, Text: fmt.Sprintf("Update %d", id)})
 	}
 	worker.Notices.SendReplace(publication)
 	c.drainRuntimeNotices()
-	requireNotice(t, c.dashboard, warning)
-	if c.notices.Dismiss() {
-		t.Fatal("dismissed the staging warning")
-	}
+	requireNotice(t, c.dashboard, "Update 32")
 	c.notices.ClearAny()
 	requireNotice(t, c.dashboard, warning)
 
@@ -1297,13 +1305,16 @@ func TestStagingWarningSurvivesNoticeRolloverAndFeedRecovery(t *testing.T) {
 	worker.Notices.SendReplace(publication)
 	c.drainRuntimeNotices()
 	requireNotice(t, c.dashboard, failure)
+	c.notices.ClearAny()
 	c.dashboard.SetFeedFailure(nil)
 	requireNotice(t, c.dashboard, warning)
 
 	publication.StagingWarning = ""
 	worker.Notices.SendReplace(publication)
 	c.drainRuntimeNotices()
-	requireNotice(t, c.dashboard, "Update 32")
+	if got, ok := c.dashboard.Notice(); ok {
+		t.Fatalf("notice after staging recovered = %q", got)
+	}
 }
 
 // idleRemoteDashboardWorker is a remote worker poller whose feeds hold
