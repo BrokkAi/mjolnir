@@ -120,7 +120,13 @@ func borrowedWindowsIdentity(root, childID string) (*core.WorkerIdentity, error)
 	return &identity, nil
 }
 
-func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, mode suspendDrain, publisher *suspendProgressPublisher) error {
+// stopTree is empty on Windows: the worker's job, which allows no breakaway,
+// holds every process the session started, so nothing needs recording.
+type stopTree struct{}
+
+func recordSessionTree() *stopTree { return nil }
+
+func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, mode suspendDrain, publisher *suspendProgressPublisher, _ *stopTree) error {
 	if mode == drainCheckpoint {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
