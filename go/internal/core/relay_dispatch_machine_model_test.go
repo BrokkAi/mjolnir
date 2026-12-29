@@ -4739,3 +4739,133 @@ func TestCapacityRetrySelectionMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// Vary the durable blockers independently of activity. A pending checkpoint
+// can delay authentication submission without withdrawing the failed turn.
+type dmRetryGateState struct {
+	question bool
+	goal     string
+	close    RelayDispatchState
+}
+
+func (s dmRetryGateState) Clone() dmRetryGateState { return s }
+func (s dmRetryGateState) Key() string             { return fmt.Sprint(s) }
+
+type dmRetryGateModel struct{ mutant string }
+
+func (dmRetryGateModel) Name() string { return "retry gate" }
+func (dmRetryGateModel) Moves(s dmRetryGateState) iter.Seq2[string, dmRetryGateState] {
+	return func(yield func(string, dmRetryGateState) bool) {
+		next := s
+		next.question = !s.question
+		if !yield("toggle assessment question", next) {
+			return
+		}
+		next = s
+		for _, goal := range []string{"", "active", "paused", "budget", "usage"} {
+			next.goal = goal
+			if goal != s.goal && !yield("goal "+goal, next) {
+				return
+			}
+		}
+		next = s
+		switch s.close {
+		case "":
+			next.close = RelayDispatchStateQueued
+		case RelayDispatchStateQueued:
+			next.close = RelayDispatchStatePending
+		case RelayDispatchStatePending:
+			next.close = RelayDispatchStateInFlight
+		case RelayDispatchStateInFlight:
+			for _, terminal := range []RelayDispatchState{RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted} {
+				next.close = terminal
+				if !yield(string(terminal), next) {
+					return
+				}
+			}
+			return
+		default:
+			return
+		}
+		yield(string(next.close), next)
+	}
+}
+
+func (m dmRetryGateModel) check(s dmRetryGateState) error {
+	v := NewRelaySnapshot("retry")
+	if s.question && m.mutant != "ignore-question" {
+		v.AssessmentQuestions = []string{"Proceed?"}
+	}
+	goal := s.goal
+	switch {
+	case goal == "budget" && m.mutant == "ignore-budget":
+		goal = "usage"
+	case goal == "usage" && m.mutant == "block-usage":
+		goal = "budget"
+	case goal == "paused" && m.mutant == "ignore-pause":
+		goal = ""
+	}
+	switch goal {
+	case "budget", "usage":
+		v.Goal.Snapshot = &GoalSnapshot{Status: "limited", Details: map[string]any{"limitReason": goal}}
+	case "active", "paused":
+		v.Goal.Snapshot = &GoalSnapshot{Status: goal}
+	}
+	if s.close != "" && m.mutant != "ignore-close" {
+		state := s.close
+		if m.mutant == "retain-close" {
+			state = RelayDispatchStatePending
+		}
+		v.Dispatches["close"] = RelayDispatchRecord{Command: dmClose(), State: state}
+	}
+
+	closing := s.close == RelayDispatchStateQueued || s.close == RelayDispatchStatePending || s.close == RelayDispatchStateInFlight
+	want := !s.question && s.goal != "paused" && s.goal != "budget" && !closing
+	completion := CompletionFacts{AcceptedOrdinal: 1, TerminalOrdinal: ptrTo(uint64(2)), AuthFailureToken: ptrTo("old")}
+	intent := RetryIntentOf(&IntentFacts{Claude: true, Completion: &completion, WithdrawnByState: v.BlocksAutomaticRetry()})
+	if (intent != nil) != want {
+		return fmt.Errorf("authentication intent for %v = %v", s, intent)
+	}
+	// Keep driver and quietness checks open to expose each blocker alone.
+	facts := DefaultActivityFacts()
+	if intent != nil {
+		for _, checkpoint := range []bool{false, true} {
+			kind := RetryKindAuthentication{PendingCheckpoint: checkpoint && m.mutant != "ignore-checkpoint"}
+			allowed := dsStep(&v, DispatchEventRetryDue{Facts: facts, Kind: kind}).(DispatchEffectRetryAllowed)
+			if allowed.Allowed == checkpoint {
+				return fmt.Errorf("authentication dispatch for %v, checkpoint=%t allowed=%t", s, checkpoint, allowed.Allowed)
+			}
+		}
+	}
+	retry := NewCapacityRetry(1, 1, 0)
+	v.CapacityRetry = &retry
+	facts.CapacityRetryArmed = true
+	kind := RetryKindCapacity{DueDeadlineMs: retry.RetryAtMs}
+	allowed := dsStep(&v, DispatchEventRetryDue{Facts: facts, Kind: kind}).(DispatchEffectRetryAllowed)
+	if allowed.Allowed != want {
+		return fmt.Errorf("capacity dispatch for %v allowed=%t", s, allowed.Allowed)
+	}
+	return nil
+}
+
+func (m dmRetryGateModel) system() *modelcheck.System[dmRetryGateState] {
+	return modelcheck.New(dmRetryGateState{}).Actor(m).Invariant("automatic_retry_gate", m.check)
+}
+
+func TestAutomaticRetryGate(t *testing.T) {
+	t.Parallel()
+	sys := dmRetryGateModel{}.system()
+	if res := sys.Check(t, modelcheck.Options{}); res.Truncated || res.States != 2*5*7 {
+		t.Fatal("expected every question, goal and close combination")
+	}
+}
+
+func TestAutomaticRetryGateMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"ignore-question", "ignore-budget", "ignore-pause", "ignore-close", "block-usage", "retain-close", "ignore-checkpoint"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmRetryGateModel{mutant}.system(), "automatic_retry_gate")
+		})
+	}
+}
