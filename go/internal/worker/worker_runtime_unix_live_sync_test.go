@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -27,7 +30,7 @@ import (
 // liveSyncReadBytes is the bytes readLiveSync serves.
 func liveSyncReadBytes(t *testing.T, prepared *preparedSync, id string, file string, offset uint64, length uint64) []byte {
 	t.Helper()
-	payload, err := readLiveSync(prepared, id, file, offset, length)
+	payload, err := readLiveSync(context.Background(), prepared, id, file, offset, length)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +174,7 @@ func TestLiveSyncStagesOnlyChangedMemoryAndFreezesRangeReads(t *testing.T) {
 		if _, ok := f.Delta.(core.SyncFileDeltaUnchanged); !ok {
 			t.Fatalf("%s changed after identical replacement: %#v", f.Path, f.Delta)
 		}
-		if _, err := readLiveSync(second, second.id, f.Path, 0, 0); err == nil {
+		if _, err := readLiveSync(context.Background(), second, second.id, f.Path, 0, 0); err == nil {
 			t.Fatalf("unchanged %s served a range", f.Path)
 		}
 	}
@@ -441,7 +444,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		},
 	}
 	staging := first.directory
-	if _, err := releaseLiveSync(first, prepareID); err != nil {
+	if _, err := releaseLiveSync(context.Background(), first, prepareID); err != nil {
 		t.Fatal(err)
 	}
 	first.drop()
@@ -469,7 +472,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if slices.ContainsFunc(files, func(file core.SyncFile) bool { return strings.HasPrefix(file.Path, "git/") }) {
 		t.Fatalf("files %#v", files)
 	}
-	if _, err := readLiveSync(second, prepareID, "fields.json", 0, 0); err == nil {
+	if _, err := readLiveSync(context.Background(), second, prepareID, "fields.json", 0, 0); err == nil {
 		t.Fatal("a stale prepare id read a file")
 	}
 	file := liveSyncFile(t, files, "transcript.jsonl")
@@ -605,10 +608,13 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	}
 	relay := NewRelayCell(durable)
 	var active, other *preparedSync
+	liveSyncStream, liveSyncPeer := testUnixStreamPair(t)
+	defer liveSyncStream.Close()
+	defer liveSyncPeer.Close()
 	envelope := func(request core.RelayRequest) core.RelayRequestEnvelope {
 		return core.RelayRequestEnvelope{RequestID: "test", ProtocolVersion: core.RelayProtocolVersion, Request: request}
 	}
-	answer, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active, nil)
+	answer, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active, nil, liveSyncStream, "test")
 	ok2, isOk := answer.Body.(core.RelayResponseBodyOk)
 	if !isOk {
 		t.Fatalf("%#v", answer)
@@ -617,17 +623,17 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if !isPrepared {
 		t.Fatalf("%#v", answer)
 	}
-	rejected, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other, nil)
+	rejected, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other, nil, liveSyncStream, "test")
 	if _, isError := rejected.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a second prepare was accepted: %#v", rejected)
 	}
-	released, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReleaseSync{PrepareID: prepared.PrepareID}), &active, nil)
+	released, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReleaseSync{PrepareID: prepared.PrepareID}), &active, nil, liveSyncStream, "test")
 	if body, isOk := released.Body.(core.RelayResponseBodyOk); !isOk {
 		t.Fatalf("%#v", released)
 	} else if _, isReleased := body.Payload.(core.RelayResponsePayloadSyncReleased); !isReleased {
 		t.Fatalf("%#v", released)
 	}
-	read, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active, nil)
+	read, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active, nil, liveSyncStream, "test")
 	if _, isError := read.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a released sync was read: %#v", read)
 	}
@@ -748,5 +754,133 @@ func TestLiveSyncGitBrokenPublishedSetup(t *testing.T) {
 	runtimeRelayWriteFile(t, filepath.Join(root, currentGitSetup), []byte(gitSetupPrefix+"missing"))
 	if _, err := liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{}); err == nil || !strings.Contains(err.Error(), SessionSetupGuidance) {
 		t.Fatalf("broken setup: %v", err)
+	}
+}
+
+// Progress frames report completed work only: idle time sends nothing, and a
+// client that did not negotiate progress gets no frame.
+func TestLiveSyncProgressRequiresWorkAndNegotiation(t *testing.T) {
+	for _, version := range []uint32{core.RelayLiveSyncProgressProtocol - 1, core.RelayLiveSyncProgressProtocol} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stream, peer := testUnixStreamPair(t)
+				defer peer.Close()
+				response := core.RelayResponseEnvelope{RequestID: "sync", ProtocolVersion: version}
+				_, interrupted, err := runLiveSync(t.Context(), response, nil, stream, "session", "prepare_sync", func(ctx context.Context) (core.RelayResponsePayload, error) {
+					time.Sleep(3 * core.LiveSyncProgressInterval / 2)
+					for range 3 {
+						if err := core.LiveSyncProgress(ctx); err != nil {
+							return nil, err
+						}
+					}
+					time.Sleep(3 * core.LiveSyncProgressInterval)
+					return core.RelayResponsePayloadSyncReleased{}, nil
+				})
+				if err != nil || interrupted != nil {
+					t.Fatalf("sync: %v, interruption: %v", err, interrupted)
+				}
+				stream.Close()
+				wire, err := io.ReadAll(peer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if version < core.RelayLiveSyncProgressProtocol {
+					if len(wire) != 0 {
+						t.Fatalf("legacy client received %q", wire)
+					}
+					return
+				}
+				var frame core.RelayResponseEnvelope
+				if err := json.Unmarshal(wire, &frame); err != nil {
+					t.Fatalf("expected one progress frame, got %q: %v", wire, err)
+				}
+				body, ok := frame.Body.(core.RelayResponseBodyOk)
+				if !ok || frame.RequestID != response.RequestID || frame.ProtocolVersion != version {
+					t.Fatalf("bad progress frame: %#v", frame)
+				}
+				if progress, ok := body.Payload.(core.RelayResponsePayloadLiveSyncProgress); !ok || progress.Sequence != 3 {
+					t.Fatalf("unexpected payload: %#v", body.Payload)
+				}
+			})
+		})
+	}
+}
+
+// A failed progress write ends the connection, stops the work and joins it.
+func TestLiveSyncProgressWriteFailureCancelsAndJoins(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream, peer := testUnixStreamPair(t)
+		defer peer.Close()
+		stream.Close()
+		joined := false
+		response := core.RelayResponseEnvelope{RequestID: "sync", ProtocolVersion: core.RelayLiveSyncProgressProtocol}
+		_, interrupted, err := runLiveSync(t.Context(), response, nil, stream, "session", "prepare_sync", func(ctx context.Context) (core.RelayResponsePayload, error) {
+			if err := core.LiveSyncProgress(ctx); err != nil {
+				return nil, err
+			}
+			<-ctx.Done()
+			joined = true
+			return nil, ctx.Err()
+		})
+		if interrupted == nil || interrupted.err == nil || !errors.Is(err, context.Canceled) || !joined {
+			t.Fatalf("interruption: %v, task: %v, joined: %t", interrupted, err, joined)
+		}
+	})
+}
+
+// Releasing reports each removed entry and stops between entries once the
+// connection is gone.
+func TestLiveSyncReleaseRemovalProgressAndCancellation(t *testing.T) {
+	stage := func() string {
+		directory := filepath.Join(t.TempDir(), "staging")
+		if err := os.MkdirAll(filepath.Join(directory, "git", "primary"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"a", "b", "c", "git/primary/pack"} {
+			if err := os.WriteFile(filepath.Join(directory, name), bytes.Repeat([]byte(name), 1<<16), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return directory
+	}
+	directory := stage()
+	var completed int
+	ctx := core.WithLiveSyncProgress(t.Context(), func() { completed++ })
+	if _, err := releaseLiveSync(ctx, &preparedSync{id: "prepared", directory: directory}, "prepared"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staging remains: %v", err)
+	}
+	if completed < 4 {
+		t.Fatalf("progress for %d completed entries", completed)
+	}
+
+	directory = stage()
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancelCtx = core.WithLiveSyncProgress(cancelCtx, cancel)
+	_, err := releaseLiveSync(cancelCtx, &preparedSync{id: "prepared", directory: directory}, "prepared")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled release: %v", err)
+	}
+	if remaining, readErr := os.ReadDir(directory); readErr != nil || len(remaining) == 0 {
+		t.Fatalf("release did not stop between entries: %v, %v", remaining, readErr)
+	}
+}
+
+func TestLiveSyncRangeCancellationAfterRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "staged")
+	data := bytes.Repeat([]byte("range"), 32768)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepared := &preparedSync{id: "prepared", paths: map[string]string{"test": path}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = core.WithLiveSyncProgress(ctx, cancel)
+	payload, err := readLiveSync(ctx, prepared, prepared.id, "test", 0, uint64(len(data)))
+	if payload != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("read after cancellation: %T, %v", payload, err)
 	}
 }

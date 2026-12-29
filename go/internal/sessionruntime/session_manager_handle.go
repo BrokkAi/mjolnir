@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -105,6 +106,7 @@ func (r *StartingSessionRegistration) Close() {
 // is copied freely; View is this handle's own place in the session's views
 // (clone the handle for another holder). A handle holds nothing to release.
 type ManagedSessionHandle struct {
+	controlWait         *actorControlWait
 	nameHistoryMessages func([]*core.TranscriptItem) error
 
 	SessionID string
@@ -137,17 +139,197 @@ type FinalSyncSelection struct {
 	ValidateBeforePublish func() error
 }
 
+// The actor cannot accept commands while synchronously reconnecting or
+// catching up. Subscribe at dispatch so an already active relay wait also
+// excludes its own bounded work from the caller's clock.
+type actorControlWait struct {
+	mu      sync.Mutex
+	active  int
+	waiters map[*finalWait]struct{}
+}
+
+type actorControlWaitKey struct{}
+
+// Only calls using the actor's synchronous context can pause final sync.
+// A retry delay or local projection work between calls still spends time.
+func enterActorControlWait(ctx context.Context) func() {
+	q, _ := ctx.Value(actorControlWaitKey{}).(*actorControlWait)
+	if q == nil {
+		return func() {}
+	}
+	q.change(1)
+	return func() { q.change(-1) }
+}
+
+func (q *actorControlWait) change(delta int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.active += delta
+	for w := range q.waiters {
+		w.controlActivity(q.active)
+	}
+}
+
+func (q *actorControlWait) watch(w *finalWait) func() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.waiters == nil {
+		q.waiters = make(map[*finalWait]struct{})
+	}
+	q.waiters[w] = struct{}{}
+	w.controlActivity(q.active)
+	return func() {
+		q.mu.Lock()
+		delete(q.waiters, w)
+		q.mu.Unlock()
+	}
+}
+
+type finalWaitPhase int
+
+const (
+	finalWaitDispatch finalWaitPhase = iota
+	finalWaitQueued
+	finalWaitMissingWorker
+	finalWaitRunning
+	finalWaitRunningActor
+)
+
+// finalWait owns one request's clock. Keep both activity counts current:
+// the actor can already be busy when a sync needs projection or its receipt.
+type finalWait struct {
+	mu            sync.Mutex
+	ctx           context.Context
+	timer         *time.Timer
+	phase         finalWaitPhase
+	remaining     time.Duration
+	since         time.Time // Start of the current interval, zero while stopped.
+	controlActive int
+	bulkSSHQueued int
+}
+
+func sshQueueChange(activity core.CommandActivity) int {
+	if activity.Stage.Kind == core.ProvisionStageWaitingForSshConnection {
+		switch activity.Kind {
+		case core.CommandActivityStageStarted:
+			return 1
+		case core.CommandActivityStageFinished:
+			return -1
+		case core.CommandActivityStdinStarted, core.CommandActivityStdinBytes, core.CommandActivityStdinFinished:
+			return 0
+		}
+	}
+	return 0
+}
+
+func (w *finalWait) controlActivity(active int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.controlActive = active
+	w.update(0)
+}
+
+func (w *finalWait) observeSSHQueue(activity core.CommandActivity) {
+	if delta := sshQueueChange(activity); delta != 0 {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.bulkSSHQueued += delta
+		w.update(0)
+	}
+}
+
+func (w *finalWait) transition(next finalWaitPhase) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var budget time.Duration
+	if w.phase == finalWaitDispatch && next != finalWaitDispatch {
+		budget = relayHandshakeTimeout // Worker absence has its own budget.
+	}
+	w.phase = next
+	w.update(budget)
+}
+
+// The first report marks StartTurn. A subsequent projection page renews
+// the same clock without ending the wait for the actor.
+func (w *finalWait) progress() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.phase != finalWaitRunningActor {
+		w.phase = finalWaitRunning
+	}
+	w.update(relayHistoryTimeout)
+}
+
+func (w *finalWait) paused() bool {
+	switch w.phase {
+	case finalWaitQueued:
+		return true
+	case finalWaitRunning:
+		return w.bulkSSHQueued > 0
+	default: // Dispatch, missing worker, projection and receipt delivery.
+		return w.controlActive > 0
+	}
+}
+
+// update runs under mu. A zero budget keeps the unspent interval across
+// phase changes and pauses. Only a new operation or progress replenishes it.
+func (w *finalWait) update(budget time.Duration) {
+	paused := w.paused()
+	if w.ctx.Err() != nil || (budget == 0 && paused == w.since.IsZero()) {
+		return
+	}
+	if !w.since.IsZero() {
+		if !w.timer.Stop() {
+			return // Expiry won.
+		}
+		w.remaining -= time.Since(w.since)
+		w.since = time.Time{}
+	}
+	if budget != 0 {
+		w.remaining = budget
+	}
+	if !paused {
+		w.since = time.Now()
+		w.timer.Reset(w.remaining)
+	}
+}
+
 // FinalLiveSync runs a final live sync of the session. A nil repositories
 // resolves them through the provider; a non-nil one uses exactly the supplied
 // list, including an empty list for native-only capture. Only a missing
 // checkout may supply a prior generation for Git inheritance.
 func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool, selection *FinalSyncSelection) (FinalSyncReceipt, error) {
+	wait, cancel := context.WithCancelCause(ctx)
+	clock := &finalWait{ctx: wait, phase: finalWaitDispatch, remaining: relayHandshakeTimeout, since: time.Now()}
+	clock.timer = time.AfterFunc(relayHandshakeTimeout, func() {
+		cancel(fmt.Errorf("final live sync for %s made no progress: %w", sessionID, context.DeadlineExceeded))
+	})
+	ctx = core.WithLiveSyncProgress(wait, clock.progress)
+	defer func() {
+		cancel(nil)
+		clock.mu.Lock()
+		clock.timer.Stop()
+		clock.mu.Unlock()
+	}()
+	syncError := func(err error) error {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return err
+	}
 	actor, err := c.FindSession(ctx, sessionID)
 	if err != nil {
-		return FinalSyncReceipt{}, err
+		return FinalSyncReceipt{}, syncError(err)
 	}
 	if actor == nil {
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
+	}
+	if actor.controlWait != nil {
+		unwatch := actor.controlWait.watch(clock)
+		defer unwatch()
 	}
 	var validation *publishValidation
 	if selection.ValidateBeforePublish != nil {
@@ -162,9 +344,10 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		Prior:        selection.Prior,
 		validation:   validation,
 		selection:    selection.Exclusion,
+		wait:         clock,
 		Reply:        reply,
 	}); err != nil {
-		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped before final live sync: %w", err)
+		return FinalSyncReceipt{}, syncError(fmt.Errorf("session actor stopped before final live sync: %w", err))
 	}
 	// The queued command owns the exclusion, even if the caller goes away.
 	selection.Exclusion = nil
@@ -177,7 +360,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		if value, pending, _ := response.TryRecv(); !pending && value.Value.SyncExclusion != nil {
 			value.Value.SyncExclusion.Release()
 		}
-		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped during final live sync: %w", err)
+		return FinalSyncReceipt{}, syncError(fmt.Errorf("session actor stopped during final live sync: %w", err))
 	}
 	return result.Value, result.Err
 }
