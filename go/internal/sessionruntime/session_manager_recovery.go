@@ -94,6 +94,7 @@ type WorkerRecoveryOutcome struct {
 	TargetMissing string
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
 	WorkspaceMissing string
+	workspaceFailure string // worker diagnostic for the daemon log only
 	// Host is the host of the StorageFull kind. The target's disk is full.
 	// Nothing was restarted: a restart writes to the target, and a worker
 	// started there would stop again at once.
@@ -1001,9 +1002,8 @@ func containerMissing(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan
 	return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 }
 
-// settleStartupFailure fails the session whose worker died before configuring
-// its harness. It returns the outcome that ends recovery when the record no
-// longer fails (Suppressed), and nil once the failure is recorded.
+// settleStartupFailure fences a dead launch before reporting a missing
+// workspace or recording a harness failure. A changed record suppresses it.
 func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
 	settling, err := core.UpgradeActivityUnlessDraining("worker startup failure settlement")
 	if err != nil {
@@ -1020,10 +1020,28 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
 		return nil, err
 	}
+	// A bare worker can discover the loss after the daemon's probe. On
+	// Windows it is the only probe. Settle the launch first, then let the
+	// usual missing-workspace transaction choose the remedy and state.
+	detail := failure.Message
+	if failure.WorkingDirectoryUnavailable() {
+		if state != core.SessionStateRunning && state != core.SessionStateDisconnected {
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+		}
+		if plan.Workspace != nil {
+			return &WorkerRecoveryOutcome{
+				Kind:             WorkerRecoveryOutcomeKindWorkspaceMissing,
+				WorkspaceMissing: plan.Workspace.Directory,
+				workspaceFailure: failure.Message,
+			}, nil
+		}
+		// A container or EC2 target has no bare workspace to mark lost.
+		detail = workerstaging.WorkspaceMissingDetail(sessionID)
+	}
 	// Only a live record fails here. A `Closing` record belongs to its close,
 	// which finishes from a worker started without its harness
 	// (`recover_interrupted_close_managed`, #1619).
-	failed, err := store.FailDeadWorkerStartup(sessionID, failure.Message, state, revision)
+	failed, err := store.FailDeadWorkerStartup(sessionID, detail, state, revision)
 	if err != nil {
 		return nil, err
 	}

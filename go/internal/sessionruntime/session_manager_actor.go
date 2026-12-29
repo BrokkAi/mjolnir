@@ -2245,8 +2245,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 			// Every viewer reads the detail, so it names no path; this line
 			// keeps the path in the daemon log, which the trace it points to
 			// shows.
-			slog.Warn("worker working directory is missing", "session_id", id, "path", outcome.WorkspaceMissing)
-			detail = WorkspaceMissingDetail(id)
+			slog.Warn("worker working directory is missing", "session_id", id, "path", outcome.WorkspaceMissing, "failure", outcome.workspaceFailure)
+			detail = workerstaging.WorkspaceMissingDetail(id)
 		}
 		for _, pending := range a.finalPending {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})
@@ -2268,16 +2268,6 @@ func (a *sessionActor) recoverWorker(cause error) {
 	}
 }
 
-// WorkspaceMissingDetail is what the actor reports when its worker's working
-// directory is missing. Whether Resume can rebuild the directory depends on a
-// recovery copy, which the daemon learns only when it records the loss, so
-// this names no remedy; RecordedWorkspaceMissingDetail does. Every viewer
-// reads it, so it names no path; the trace shows the daemon log's warning,
-// which does.
-func WorkspaceMissingDetail(sessionID string) string {
-	return fmt.Sprintf("the worker working directory is missing; run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+sessionID))
-}
-
 // RecordedWorkspaceMissingDetail words the remedy the store chose when it
 // recorded the failure. Only the trace may reveal the missing path.
 func RecordedWorkspaceMissingDetail(sessionID string, recovery store.WorkspaceRecovery) string {
@@ -2292,7 +2282,7 @@ func RecordedWorkspaceMissingDetail(sessionID string, recovery store.WorkspaceRe
 	case store.WorkspaceUnrecoverable:
 		detail = "the worker working directory is missing, and the session has no recovery copy to rebuild it from"
 	}
-	return fmt.Sprintf("%s; run `%s` on the computer that runs Mjolnir to see which directory is missing", detail, core.MjCommand("trace --session "+sessionID))
+	return workerstaging.WithWorkspaceTrace(sessionID, detail)
 }
 
 // isClearContext is whether command asks to clear the conversation, as a

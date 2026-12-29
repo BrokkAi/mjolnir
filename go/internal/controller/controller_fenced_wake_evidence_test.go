@@ -108,7 +108,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 	if matching && !moving {
 		want = core.SessionStateError
 	}
-	if matching && (settled == nil || !strings.Contains(settled.Error(), "workspace disappeared")) {
+	if matching && (settled == nil || !strings.Contains(settled.Error(), core.MjCommand("trace --session "+core.LatchRelaySession)) || strings.Contains(settled.Error(), "workspace disappeared")) {
 		t.Fatalf("settle error = %v, want the missing directory", settled)
 	}
 	if !known || state != want {
@@ -278,7 +278,7 @@ func TestLegacyParkedMoveFencedExit(t *testing.T) {
 				}
 			})
 			if tc.name == "matching" {
-				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), "workspace disappeared") {
+				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), core.MjCommand("trace --session "+id)) || strings.Contains(settled.Error(), "workspace disappeared") {
 					t.Errorf("want missing directory rollback, got %v %v", outcome, settled)
 				}
 				m.requireParkedOnSource(t)
@@ -368,7 +368,7 @@ func TestCrossHarnessParkedMoveFencedExit(t *testing.T) {
 			}
 			outcome, settled := m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), noNativeEvidenceExecutor{m.executor}, &backend, root)
 			if name == "missing-directory" {
-				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), "workspace disappeared") {
+				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), core.MjCommand("trace --session "+id)) || strings.Contains(settled.Error(), "workspace disappeared") {
 					t.Errorf("want missing directory rollback, got %v %v", outcome, settled)
 				}
 				m.requireParkedOnSource(t)
@@ -444,7 +444,7 @@ func testParkedMoveUnreadableExit(t *testing.T, journal, data string) {
 	requireNoError(t, os.WriteFile(path, []byte(data), 0600))
 	outcome, settled := settle()
 	if journal == "clean" || retry {
-		if outcome != failedWakeSettled || settled == nil || retry && !strings.Contains(settled.Error(), "workspace disappeared") {
+		if outcome != failedWakeSettled || settled == nil || retry && (!strings.Contains(settled.Error(), core.MjCommand("trace --session "+id)) || strings.Contains(settled.Error(), "workspace disappeared")) {
 			t.Fatalf("want rollback, got %v %v", outcome, settled)
 		}
 		m.requireParkedOnSource(t)

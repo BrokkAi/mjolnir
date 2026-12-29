@@ -1923,11 +1923,8 @@ func inspectFailedWake(sessionID string, boot failedWakeBoot, observeErr error, 
 	if matchingExit != nil && wakeExitMatchesLaunch(matchingExit, boot.ID) {
 		evidence.exit = matchingExit
 	}
-	if matchingExit != nil {
-		failure := matchingExit.HarnessStartupFailure
-		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
-			evidence.missingDirectory = failure
-		}
+	if matchingExit != nil && matchingExit.HarnessStartupFailure.WorkingDirectoryUnavailable() {
+		evidence.missingDirectory = workerstaging.ReportStartupFailure(sessionID, matchingExit.HarnessStartupFailure)
 	}
 	if moving {
 		failedBeforeOpen := evidence.missingDirectory != nil && evidence.exit != nil

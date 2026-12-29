@@ -18,6 +18,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// A host path stand-in that must reach the daemon log only.
+const privateWorkingDirectoryMarker = "private-worker-directory-marker"
+
 type failedWakeReadOnlyExecutor struct {
 	core.ProcessExecutor
 	wantDigest   string
@@ -60,7 +63,7 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		if !e.present {
 			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
-		return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`, e.launchID)), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":"startup failed","harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable"}}`, e.launchID, privateWorkingDirectoryMarker)), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	default:
 		return core.CommandOutput{}, fmt.Errorf("forbidden publication or store operation %q", command.Purpose)
 	}
@@ -136,6 +139,16 @@ func failedUnparkWindowsEvidence(t *testing.T, present, late bool) {
 	warnings := strings.Join(log.At(slog.LevelWarn), "\n")
 	if err == nil || executor.reads != 1 || downloads.Load() != 0 || (!present && !strings.Contains(warnings, "could not read the failed wake's worker exit record")) {
 		t.Fatalf("error=%v reads=%d downloads=%d warnings=%s", err, executor.reads, downloads.Load(), warnings)
+	}
+	if present {
+		trace := core.MjCommand("trace --session " + core.LatchRelaySession)
+		record, loadErr := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, loadErr)
+		if strings.Contains(err.Error(), privateWorkingDirectoryMarker) || !strings.Contains(err.Error(), trace) ||
+			record == nil || record.LastError == nil || strings.Contains(*record.LastError, privateWorkingDirectoryMarker) || !strings.Contains(*record.LastError, trace) ||
+			!strings.Contains(warnings, privateWorkingDirectoryMarker) {
+			t.Fatalf("error=%v record=%+v warnings=%s, want trace command in both, marker only in warning", err, record, warnings)
+		}
 	}
 	pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
 	requireNoError(t, err)

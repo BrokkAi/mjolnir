@@ -297,7 +297,7 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 		{"dead executor-cancelled matching exit", matching, false, true, core.OperationCancelled("operation cancelled while waiting for ACP runtime startup"), reason},
 		{"alive without exit", "", true, false, unreadable, ""},
 		{"alive matching exit", matching, true, false, unreadable, reason},
-		{"alive missing directory", missingDir, true, true, unreadable, "workspace disappeared"},
+		{"alive missing directory", missingDir, true, true, unreadable, core.MjCommand("trace --session " + id)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner, err := store.WorkerTestPermit(t.Context(), id, "unsettled wake")
@@ -338,7 +338,7 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 				if !errors.Is(failure, unreadable) {
 					t.Errorf("lost original store failure: %v", failure)
 				}
-			} else if failure == nil || !strings.Contains(failure.Error(), tc.wantCause) || strings.Contains(failure.Error(), "could not record failed wake") != tc.hideSessions || core.CancellationOnlyError(failure) {
+			} else if failure == nil || !strings.Contains(failure.Error(), tc.wantCause) || strings.Contains(failure.Error(), "workspace disappeared") || strings.Contains(failure.Error(), "could not record failed wake") != tc.hideSessions || core.CancellationOnlyError(failure) {
 				t.Errorf("want %q with recording failure %v and no cancellation, got %v", tc.wantCause, tc.hideSessions, failure)
 			}
 			saved, err := store.ReadDurableSessionRecord(id)

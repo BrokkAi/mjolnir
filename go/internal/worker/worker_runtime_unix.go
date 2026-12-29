@@ -1849,6 +1849,15 @@ func initializeChildQuotaRecovery(relay *DurableRelay, config *core.WorkerLaunch
 		!relay.jevDisabled
 }
 
+// Retain native disk-full classification without copying the OS diagnostic
+// into an ordinary exit reason, which reaches the retry notice verbatim.
+type workingDirectoryReadError struct{ cause error }
+
+func (e workingDirectoryReadError) Error() string {
+	return "the worker could not check its working directory"
+}
+func (e workingDirectoryReadError) Unwrap() error { return e.cause }
+
 // checkWorkingDirectory fails a worker start whose working directory cannot be
 // used, and records why. It gives the directory's file system until timeout to
 // answer. The check only reads, so one that is still waiting is left behind and
@@ -1860,7 +1869,7 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	defer stop()
 	info, err := fileReadOffRuntime(statCtx, step, func() (os.FileInfo, error) { return stat(cwd) })
 	if ctx.Err() != nil {
-		return fmt.Errorf("worker stopped while checking its working directory %s: %w", cwd, ctx.Err())
+		return fmt.Errorf("worker stopped while checking its working directory: %w", ctx.Err())
 	}
 	// Only a directory that is gone or is not a directory is permanent.
 	// Other errors, such as ESTALE or EIO from a network filesystem, or no
@@ -1884,8 +1893,12 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	message := fmt.Sprintf("worker working directory %s is unavailable: %s", cwd, problem)
 	RecordStartupFailure(root, step, message)
 	if !permanent {
-		return errors.New(message)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("worker working directory is unavailable: %s", problem)
+		}
+		return workingDirectoryReadError{cause: err}
 	}
+	// The daemon uses the marker for recovery and the message for the trace.
 	kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind, NoSpace: new(false)}
 }

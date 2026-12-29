@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // smLatchTarget is a relay target served by the latch stand-in relay of this
@@ -383,8 +384,8 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 		t.Fatalf("missing workspace was not reported: %v", err)
 	}
 	notice := view.Error.Message
-	if notice != WorkspaceMissingDetail(core.LeasedRelaySession) || !view.WorkspaceMissing {
-		t.Fatalf("view = %q (workspace missing %v), want %q marked as a missing workspace", notice, view.WorkspaceMissing, WorkspaceMissingDetail(core.LeasedRelaySession))
+	if notice != workerstaging.WorkspaceMissingDetail(core.LeasedRelaySession) || !view.WorkspaceMissing {
+		t.Fatalf("view = %q (workspace missing %v), want %q marked as a missing workspace", notice, view.WorkspaceMissing, workerstaging.WorkspaceMissingDetail(core.LeasedRelaySession))
 	}
 	trace := core.MjCommand("trace --session " + core.LeasedRelaySession)
 	if strings.Contains(notice, missing) || !strings.Contains(notice, trace) {

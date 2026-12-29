@@ -1459,6 +1459,13 @@ func noteNewSessionLaunchFailureIn(directory string, sessionID string, errorArg 
 	original := alternateErrorText(errorArg)
 	slog.Debug("session launch failed", "session_id", sessionID, "error", original)
 	path, err := persistLaunchFailureTo(directory, sessionID, original)
+	var failure core.WorkerHarnessStartupFailure
+	if errors.As(errorArg, &failure) && failure.WorkingDirectoryUnavailable() {
+		if err != nil {
+			slog.Warn("could not save the worker startup diagnostic", "session_id", sessionID, "error", err)
+		}
+		return workerstaging.WorkspaceMissingDetail(sessionID)
+	}
 	if err != nil {
 		return fmt.Sprintf("%s; saving the local diagnostic failed: %s", original, alternateErrorText(err))
 	}

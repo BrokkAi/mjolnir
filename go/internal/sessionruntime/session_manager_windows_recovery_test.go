@@ -521,10 +521,8 @@ func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 	}
 }
 
-func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
-	if !ownedRecoveryChild(t) {
-		return
-	}
+func windowsExitFixture(t *testing.T, host string) (*ownedRecoveryFixture, *observedRecoveryExecutor) {
+	t.Helper()
 	source := filepath.Join(t.TempDir(), "worker")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -532,7 +530,6 @@ func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
 	t.Setenv("MJ_WORKER_BINARY", source)
 	pinTestWindowsRecoverySource(t, source)
 
-	const host = "windows-localized-full"
 	target := core.TargetLocatorSshBare{Host: host, Workspace: "D:/work/" + core.LeasedRelaySession}
 	ssh := &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}
 	paths := core.SessionStoragePaths{
@@ -545,17 +542,66 @@ func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
 		WindowsProbeRoot:    paths.WorkerRoot,
 		Restart:             recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart")),
 	})
-	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "disk-launch", State: worker.LaunchAccepted}
-	stopped := time.Now().UTC().Add(-time.Minute)
+	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "current-launch", State: worker.LaunchAccepted}
 	probe := &observedRecoveryExecutor{
 		unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{published: true},
 		answers:                      []string{"dead", "dead", "dead", "dead", "dead", "dead"},
-		exit:                         fmt.Sprintf(`{"launch_id":"disk-launch","at":"%s","reason":"Espace disque insuffisant","harness_startup_failure":{"message":"Espace disque insuffisant","no_space":true}}`, stopped.Format(time.RFC3339)),
 	}
 	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		probe.CancellableProcessExecutor = executor
 		return probe
 	}
+	return owned, probe
+}
+
+func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	const directory = `D:\work\private-checkout`
+	const diagnostic = "worker working directory " + directory + " is unavailable: system error 3"
+	owned, probe := windowsExitFixture(t, "windows-missing-directory")
+	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Directory: directory}
+	exit := func(launch string) string {
+		return fmt.Sprintf(`{"launch_id":%q,"reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, launch, diagnostic, diagnostic)
+	}
+
+	// Stale evidence must not prevent a new launch.
+	probe.exit = exit("earlier-launch")
+	owned.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
+	owned.initial = owned.record
+	owned.initial.State = worker.LaunchAccepted
+	probe.restarted = false
+	probe.exit = exit(owned.initial.OperationID)
+
+	outcome, err := owned.run(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil {
+		t.Fatalf("session: %v", err)
+	}
+	if record.LastError != nil {
+		t.Errorf("worker diagnosis saved as LastError instead of awaiting the recovery-copy decision: %q", *record.LastError)
+	}
+	if outcome.Kind != WorkerRecoveryOutcomeKindWorkspaceMissing || outcome.WorkspaceMissing != directory || outcome.workspaceFailure != diagnostic || probe.restarted {
+		t.Fatalf("outcome = %+v, restarted = %v; want WorkspaceMissing", outcome, probe.restarted)
+	}
+	if intent, err := store.LoadWorkerRestart(core.LeasedRelaySession); err != nil || intent != nil {
+		t.Fatalf("restart left pending: %+v, %v", intent, err)
+	}
+}
+
+func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	const host = "windows-localized-full"
+	owned, probe := windowsExitFixture(t, host)
+	paths := owned.plan.Storage
+	stopped := time.Now().UTC().Add(-time.Minute)
+	probe.exit = fmt.Sprintf(`{"launch_id":"current-launch","at":"%s","reason":"Espace disque insuffisant","harness_startup_failure":{"message":"Espace disque insuffisant","no_space":true}}`, stopped.Format(time.RFC3339))
 	owned.expect(false, WorkerRecoveryOutcomeKindStorageFull)
 
 	home := `C:\Users\test`

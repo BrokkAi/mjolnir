@@ -186,6 +186,27 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	}
 }
 
+func TestWorkingDirectoryExitDistinguishesMissingFromUnreadable(t *testing.T) {
+	const cwd = "private-checkout"
+	for _, cause := range []error{os.ErrNotExist, os.ErrPermission, syscall.ENOSPC} {
+		root := t.TempDir()
+		err := checkWorkingDirectory(t.Context(), root, cwd, time.Minute, func(string) (os.FileInfo, error) {
+			return nil, &os.PathError{Op: "stat", Path: cwd, Err: cause}
+		})
+		if cause == os.ErrNotExist {
+			exit := checkExitRecordNoSpace(t, root, err, true, new(false))
+			if !exit.Failure.WorkingDirectoryUnavailable() || !strings.Contains(exit.Failure.Message, cwd) {
+				t.Fatalf("missing directory diagnostic = %+v", exit.Failure)
+			}
+		} else {
+			exit := checkExitRecordNoSpace(t, root, err, false, core.NativeNoSpace(cause))
+			if strings.Contains(exit.Reason, cwd) || strings.Contains(exit.Reason, cause.Error()) {
+				t.Fatalf("retry exposed the private diagnostic: %q", exit.Reason)
+			}
+		}
+	}
+}
+
 // A worker start whose working directory does not answer ends with an error
 // that says so and leaves the stuck read behind. It is not the permanent
 // failure of a directory that is gone, which would stop later starts (#2314).
@@ -220,8 +241,8 @@ func TestAStalledWorkingDirectoryEndsTheWorkerStart(t *testing.T) {
 				t.Fatal("the worker start waits for the stalled directory")
 			}
 			var permanent core.WorkerHarnessStartupFailure
-			if err == nil || errors.As(err, &permanent) || !strings.Contains(err.Error(), "/stalled") {
-				t.Fatalf("error = %#v, want an ordinary error that names the directory", err)
+			if err == nil || errors.As(err, &permanent) || strings.Contains(err.Error(), "/stalled") {
+				t.Fatalf("error = %#v, want an ordinary error without the directory", err)
 			}
 			record, readErr := os.ReadFile(filepath.Join(root, startupEvidenceFile()))
 			if readErr != nil {

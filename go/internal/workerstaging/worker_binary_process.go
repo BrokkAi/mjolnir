@@ -1001,13 +1001,10 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	diagnostic := probe.String()
 	if probe.Exit != nil && probe.Exit.HarnessStartupFailure != nil {
-		// The worker may have died after accepting the initial relay
-		// connection. Keep the probe text for diagnosis, and put the
-		// failure it recorded, untouched, outermost: its message and kind
-		// are what callers classify, and the exit reason around it can say
-		// something else.
+		// The marker can differ from the surrounding exit reason. Keep it
+		// outermost for callers to classify, with any private paths removed.
 		return &startupFailureContext{
-			failure: *probe.Exit.HarnessStartupFailure,
+			failure: *ReportStartupFailure(sessionID, probe.Exit.HarnessStartupFailure),
 			err:     fmt.Errorf("%s: %w", diagnostic, err),
 		}
 	}
@@ -1226,6 +1223,35 @@ func (r *WorkerExitRecord) ReportsNoSpace() bool {
 	return (failure != nil && core.ReportsNoSpace(failure.Message)) || core.ReportsNoSpace(r.Reason)
 }
 
+const missingWorkingDirectory = "the worker working directory is missing"
+
+// WorkspaceMissingDetail points to the private diagnostic. Only the store
+// deciding the session's fate knows whether a recovery copy can restore it.
+func WorkspaceMissingDetail(sessionID string) string {
+	return WithWorkspaceTrace(sessionID, missingWorkingDirectory)
+}
+
+// WithWorkspaceTrace adds the same trace command before and after the
+// recovery-copy decision.
+func WithWorkspaceTrace(sessionID, detail string) string {
+	return fmt.Sprintf("%s; run `%s` on the computer that runs Mjolnir to see which directory is missing", detail, core.MjCommand("trace --session "+sessionID))
+}
+
+// ReportStartupFailure keeps the marker but replaces the worker's private
+// directory and OS error before a lifecycle operation can publish either.
+func ReportStartupFailure(sessionID string, failure *core.WorkerHarnessStartupFailure) *core.WorkerHarnessStartupFailure {
+	if !failure.WorkingDirectoryUnavailable() {
+		return failure
+	}
+	slog.Warn("worker working directory is missing", "session_id", sessionID, "failure", failure.Message)
+	public := *failure
+	if public.NoSpace == nil {
+		public.NoSpace = new(failure.IsNoSpace())
+	}
+	public.Message = WorkspaceMissingDetail(sessionID)
+	return &public
+}
+
 // HarnessFailedToOpen is the marked failure of a harness that could not
 // open its session, which starting the same harness again would only
 // repeat. Nil when there is none.
@@ -1250,6 +1276,9 @@ func (r *WorkerExitRecord) HarnessFailedToOpen() *core.WorkerHarnessStartupFailu
 func (r *WorkerExitRecord) ClientCause() string {
 	if r == nil {
 		return ""
+	}
+	if r.HarnessStartupFailure.WorkingDirectoryUnavailable() {
+		return missingWorkingDirectory
 	}
 	if r.Refusal != nil {
 		if text := strings.TrimSpace(*r.Refusal); text != "" {
@@ -1288,6 +1317,9 @@ func (p *WorkerProbe) String() string {
 		return "the worker ownership is unknown: " + p.HolderError
 	}
 	if p.Exit != nil && !p.Alive() {
+		if p.Exit.HarnessStartupFailure.WorkingDirectoryUnavailable() {
+			return "the worker exited: " + missingWorkingDirectory
+		}
 		return "the worker exited: " + p.Exit.Reason
 	}
 	step, stepped := p.Step()

@@ -379,6 +379,17 @@ func TestNotingALaunchFailureWritesTheDiagnosticAndReturnsTheReason(t *testing.T
 	}
 }
 
+func TestMissingDirectoryLaunchFailurePointsToTraceInsteadOfHostPaths(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
+	kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
+	failure := core.WorkerHarnessStartupFailure{Kind: &kind, Message: "private marker"}
+	directory := t.TempDir()
+	detail := noteNewSessionLaunchFailureIn(directory, "session", failure)
+	if strings.Contains(detail, directory) || strings.Contains(detail, failure.Message) || !strings.Contains(detail, "mj --instance=-work trace --session session") {
+		t.Fatal(detail)
+	}
+}
+
 func TestPodmanInheritedGitSettingsUseGlobalScopeForEverySavedUser(t *testing.T) {
 	ssh := &core.SshTarget{
 		Destination: "worker@example.test",
