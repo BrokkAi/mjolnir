@@ -34,6 +34,20 @@
       "View": "Visualizar",
       "Window": "Janela"
     },
+    "move phase": {
+      "admitting the destination queue": "admissão da fila do destino",
+      "cancelled": "cancelada",
+      "capturing the source snapshot": "captura do instantâneo da origem",
+      "completed": "concluída",
+      "failed": "falhou",
+      "releasing in-place dispatch": "liberação do despacho no local",
+      "restoring the destination": "restauração do destino",
+      "retiring the source": "retirada da origem",
+      "settling the move": "finalização da movimentação",
+      "starting the destination worker": "inicialização do worker de destino",
+      "transferring the snapshot": "transferência do instantâneo",
+      "unknown phase": "fase desconhecida"
+    },
     "navigation": {
       "Primary": "Principal"
     },
@@ -1225,8 +1239,8 @@
     "Prepare move": "Preparar a movimentação",
     "Preparing is read-only. Nothing is stopped or provisioned until you confirm.": "A preparação é somente leitura. Nada é parado nem provisionado até você confirmar.",
     "Previous match": "Ocorrência anterior",
-    "Previous move %s.": "Movimentação anterior: %s.",
-    "Previous move %s: %s": "Movimentação anterior: %s: %s",
+    "Previous move: %s.": "Movimentação anterior: %s.",
+    "Previous move: %s. %s": "Movimentação anterior: %s. %s",
     "Previous session in the sidebar": "Sessão anterior na barra lateral",
     "Primary agents": "Agentes principais",
     "Priority": "Prioridade",
