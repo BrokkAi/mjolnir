@@ -594,7 +594,8 @@ func (t TargetBuildCache) validate(templateID string, host SshHostOs) error {
 			return l10n.NewError("target template %s build cache: %s", debugString(templateID), err)
 		}
 	}
-	if t.ToolsDirectory != nil && !IsAbsoluteForSSH(host, *t.ToolsDirectory) {
+	// Keep legacy absolute paths loadable. Placement checks Windows drive roots before use.
+	if t.ToolsDirectory != nil && !IsAbsolute(*t.ToolsDirectory) && !IsAbsoluteForSSH(host, *t.ToolsDirectory) {
 		return l10n.NewError("target template %s build cache tools_directory must be absolute", debugString(templateID))
 	}
 	if t.Directory != nil && !IsAbsolute(*t.Directory) {

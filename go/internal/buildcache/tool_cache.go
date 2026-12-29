@@ -63,6 +63,10 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	if settings != nil && settings.Enabled != nil && !*settings.Enabled {
 		return nil, nil
 	}
+	hostOS := template.HostOS()
+	if hostOS.IsWindows() && settings != nil && settings.ToolsDirectory != nil && !core.IsAbsoluteForSSH(hostOS, *settings.ToolsDirectory) {
+		return nil, fmt.Errorf("Windows build cache tools_directory %q must be an absolute path with a drive letter", *settings.ToolsDirectory)
+	}
 	host, err := CacheHostForPathTarget(template)
 	if err != nil {
 		return nil, err
@@ -88,7 +92,6 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	if homeErr != nil {
 		return nil, homeErr
 	}
-	hostOS := template.HostOS()
 	var directory string
 	if settings != nil && settings.ToolsDirectory != nil {
 		directory = core.TextForSSH(hostOS, *settings.ToolsDirectory)

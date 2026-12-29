@@ -5,10 +5,13 @@
 package core
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsStorageMeasuresMissingPathsAtAnExistingAncestor(t *testing.T) {
@@ -32,5 +35,44 @@ func TestWindowsStorageMeasuresMissingPathsAtAnExistingAncestor(t *testing.T) {
 	}
 	if !slices.Equal(filesystems[0].Paths, paths[:2]) {
 		t.Fatalf("%v", filesystems[0].Paths)
+	}
+}
+
+func TestWindowsToolCacheChecksBackingVolume(t *testing.T) {
+	root := t.TempDir()
+	cache, link := filepath.Join(root, "real"), filepath.Join(root, ".nx")
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallDirectoryLink(cache, link); err != nil {
+		t.Fatal(err)
+	}
+	final, err := finalDirectoryPath(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(final) != "real" {
+		t.Fatalf("resolved %s to %s", link, final)
+	}
+	if err := CheckToolCacheFilesystem(link); err != nil {
+		t.Fatalf("local junction: %v", err)
+	}
+	if err := CheckToolCacheFilesystem(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("accepted a failed lookup")
+	}
+	for _, kind := range []uint32{windows.DRIVE_FIXED, windows.DRIVE_REMOTE, windows.DRIVE_UNKNOWN, windows.DRIVE_NO_ROOT_DIR} {
+		// A mapped SMB share can present the same drive syntax as a local disk.
+		err := checkWindowsCacheDrive(final, func(*uint16) uint32 { return kind })
+		if (err == nil) != (kind == windows.DRIVE_FIXED) {
+			t.Errorf("drive type %d: %v", kind, err)
+		}
+	}
+	for _, share := range []string{`\\server\share\.nx`, `\\?\UNC\server\share\.nx`} {
+		if err := checkWindowsCacheDrive(share, func(*uint16) uint32 {
+			t.Fatal("queried a UNC drive")
+			return windows.DRIVE_FIXED
+		}); err == nil {
+			t.Errorf("accepted remote cache %q", share)
+		}
 	}
 }

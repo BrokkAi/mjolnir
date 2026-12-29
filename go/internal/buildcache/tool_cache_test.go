@@ -349,31 +349,37 @@ machine = "win"
 		name, settings, want string
 	}{
 		{"default", "", home + `\.cache\mjolnir\build`},
-		{"configured", `tools_directory = "D:/build cache"`, `D:\build cache`},
-		{"disabled", "enabled = false", ""},
-		{"relative", `tools_directory = "D:cache"`, ""},
+		{"configured", `tools_directory = "D:/cache"`, `D:\cache`},
+		{"spaces", `tools_directory = "D:/build cache"`, `D:\build cache`},
+		{"disabled", `enabled = false
+tools_directory = "/cache"`, ""},
+		{"legacy", `enabled = true
+tools_directory = "/cache"`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := fmt.Sprintf(source, core.ConfigVersion, tc.name, tc.settings)
 			config, err := core.ConfigLoadFromBytes("config.toml", []byte(data), true, nil)
-			if tc.name == "relative" {
-				if err == nil || !strings.Contains(err.Error(), "tools_directory") {
-					t.Fatalf("drive-relative cache validation: %v", err)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			executor := newHomeHost(t, home, core.SshHostOsWindows)
+			var notices []string
+			executor.notice = func(message string) { notices = append(notices, message) }
 			var mounts []core.AdditionalMount
 			got := ToolCachePrepare(&config, "builder", &mounts, executor)
 			if len(mounts) != 0 {
 				t.Fatalf("unexpected mounts: %v", mounts)
 			}
+			if tc.name == "legacy" {
+				if len(notices) != 1 || !strings.Contains(notices[0], "tools_directory") {
+					t.Fatalf("expected a cache path notice, got %v", notices)
+				}
+			} else if len(notices) != 0 {
+				t.Fatalf("unexpected notices: %v", notices)
+			}
 			if tc.want == "" {
 				if got != nil || len(executor.seen) != 0 {
-					t.Fatalf("disabled cache: %+v, commands %v", got, executor.seen)
+					t.Fatalf("unexpected cache: %+v, commands %v", got, executor.seen)
 				}
 				return
 			}

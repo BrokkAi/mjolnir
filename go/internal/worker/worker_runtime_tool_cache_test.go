@@ -1286,24 +1286,38 @@ func TestToolCacheGradleRemovesStaleUserSettings(t *testing.T) {
 func TestToolCacheMbxConfigurationMoves(t *testing.T) {
 	root := core.ShortTempDir(t)
 	lookup := filepath.Join(root, "lookup")
-	key := "XDG_CONFIG_HOME"
-	if runtime.GOOS == "windows" {
-		key = "AppData"
-	}
-	env := map[string]string{key: lookup}
+	directory := filepath.Join(lookup, "mbx")
+	first := filepath.Join(root, "first")
+	env := map[string]string{"XDG_CONFIG_HOME": lookup, "AppData": lookup}
 	for _, version := range []string{"first", "second", "third"} {
 		source := filepath.Join(root, version)
 		toolCacheMust(t, os.Mkdir(source, 0755))
 		toolCacheMust(t, os.WriteFile(filepath.Join(source, "config.toml"), []byte(version), 0644))
+		if runtime.GOOS == "windows" && version == "first" {
+			toolCacheMust(t, os.Mkdir(lookup, 0755))
+			toolCacheMust(t, core.InstallDirectoryLink(first, directory))
+		}
 		env["MJ_MBX_CONFIG_DIR"] = source
 		toolCacheMust(t, linkBuildCacheConfiguration(context.Background(), env))
-		data, err := os.ReadFile(filepath.Join(lookup, "mbx", "config.toml"))
-		toolCacheMust(t, err)
-		if string(data) != version {
-			t.Fatalf("mbx config = %q, want %q", data, version)
-		}
-		if version == "second" {
-			toolCacheMust(t, os.RemoveAll(source))
+		if runtime.GOOS == "windows" {
+			// The account junction must survive both live and dangling.
+			target, err := os.Readlink(directory)
+			toolCacheMust(t, err)
+			if target != first {
+				t.Fatalf("account junction after %s = %q, want %q", version, target, first)
+			}
+			if version == "second" {
+				toolCacheMust(t, os.RemoveAll(first))
+			}
+		} else {
+			data, err := os.ReadFile(filepath.Join(directory, "config.toml"))
+			toolCacheMust(t, err)
+			if string(data) != version {
+				t.Fatalf("mbx config = %q, want %q", data, version)
+			}
+			if version == "second" {
+				toolCacheMust(t, os.RemoveAll(source))
+			}
 		}
 	}
 }
@@ -1346,6 +1360,66 @@ func TestToolCacheRemovesStaleBuildLaunchers(t *testing.T) {
 				if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("stale launcher file %s: %v", path, err)
 				}
+			}
+		})
+	}
+}
+
+func TestToolCacheLaunchersStayUnderWorkerRoot(t *testing.T) {
+	login := core.ShortTempDir(t)
+	t.Chdir(login)
+	checkout := filepath.Join(login, "checkout")
+	profile := filepath.Join(login, "session profile")
+	tools := filepath.Join(login, "tools")
+	for _, dir := range []string{checkout, profile, tools} {
+		toolCacheMust(t, os.Mkdir(dir, 0o755))
+	}
+	for _, name := range []string{"MODULE.bazel", "build.gradle"} {
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, name), nil, 0o644))
+	}
+	env := toolCacheTestEnvironment(login, checkout)
+	env["PATH"], env["USERPROFILE"], env["HOME"] = tools, profile, profile
+	private := filepath.Join(".local", "share", "hel", "workers", "session", "tool-cache")
+	env["MJ_TOOL_CACHE_HOME"] = private
+	installTestBuildTool(t, env, tools, "bazel", "exit 0\n")
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	bin := env["MJ_BUILD_TOOL_BIN"]
+	if got := filepath.Dir(filepath.Dir(bin)); !launcherSamePath(got, filepath.Join(login, private)) {
+		t.Fatalf("launcher bin %q outside worker root", bin)
+	}
+	if got := env["MJ_ORIGINAL_GRADLE_USER_HOME"]; !launcherSamePath(got, filepath.Join(profile, ".gradle")) {
+		t.Fatalf("Gradle settings home = %q", got)
+	}
+	_, err := toolCacheTestRun(checkout, env, "bazel", "--version")
+	toolCacheMust(t, err)
+}
+
+func TestToolCacheRejectedFilesystemIsNotGranted(t *testing.T) {
+	for _, rejected := range []string{"MJ_TOOL_CACHE_DIR", "MJ_NX_HOME_DIR"} {
+		t.Run(rejected, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			env := toolCacheTestEnvironment(root, root)
+			bad := env[rejected]
+			shared, nx, private := env["MJ_TOOL_CACHE_DIR"], env["MJ_NX_HOME_DIR"], env["MJ_TOOL_CACHE_HOME"]
+			notices := restoreToolCacheRootsWith(env, func(path string) error {
+				if path == bad {
+					return errors.New("remote filesystem")
+				}
+				return nil
+			})
+			if len(notices) != 1 {
+				t.Fatalf("notices = %v", notices)
+			}
+			if _, ok := env[rejected]; ok {
+				t.Fatalf("%s still configured", rejected)
+			}
+			grants := resolveSessionDirectoriesWithHostMbx(&core.WorkerLaunchConfig{}, env, false)
+			want := []string{nx}
+			if rejected == "MJ_NX_HOME_DIR" {
+				want = []string{shared, private}
+			}
+			if !slices.Equal(grants.toolCache, want) || !slices.Equal(grants.additional, want) {
+				t.Fatalf("grants = %+v, want %v", grants, want)
 			}
 		})
 	}

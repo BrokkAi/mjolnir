@@ -48,6 +48,10 @@ var sharedToolCacheRoots = [...]struct {
 // makes a strict adapter refuse the session (#1939). The returned notices say
 // what the session runs without.
 func restoreToolCacheRoots(environment launcherEnvironment) []l10n.Message {
+	return restoreToolCacheRootsWith(environment, core.CheckToolCacheFilesystem)
+}
+
+func restoreToolCacheRootsWith(environment launcherEnvironment, checkFilesystem func(string) error) []l10n.Message {
 	var notices []l10n.Message
 	for _, root := range sharedToolCacheRoots {
 		path, ok := environment.get(root.variable)
@@ -55,6 +59,9 @@ func restoreToolCacheRoots(environment launcherEnvironment) []l10n.Message {
 			continue
 		}
 		err := restoreToolCacheRoot(path)
+		if err == nil {
+			err = checkFilesystem(path)
+		}
 		if err == nil {
 			continue
 		}
@@ -98,7 +105,13 @@ func toolCachePrepare(cwd string, environment launcherEnvironment) error {
 		return errors.New("native cache placement needs a private directory")
 	}
 	if !filepath.IsAbs(private) {
-		private = core.Join(home, private)
+		// A relative worker root is staged from the login directory. The
+		// session's HOME or USERPROFILE may be on another volume.
+		var err error
+		private, err = core.AbsolutePath(private)
+		if err != nil {
+			return fmt.Errorf("resolve private build cache: %w", err)
+		}
 	}
 	environment.set("MJ_TOOL_CACHE_HOME", private)
 	cwdDigest := sha256.Sum256([]byte(cwd))
@@ -790,13 +803,31 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 }
 
 func syncGradleInit(source, destination string) error {
-	if _, err := os.Stat(source); err == nil {
-		return linkConfiguration(source, destination)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Stat(source)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// Remove the stale name below.
+	case err != nil:
 		return err
+	case runtime.GOOS != "windows":
+		return linkConfiguration(source, destination)
+	case !info.IsDir():
+		data, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		return core.AtomicWriteExisting(destination, data)
+	default:
+		// Only the worker's private Gradle home contains directory links.
+		if target, err := os.Readlink(destination); err == nil && launcherSamePath(target, source) {
+			return nil
+		}
 	}
 	if err := os.Remove(destination); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	if info != nil {
+		return core.InstallDirectoryLink(source, destination)
 	}
 	return nil
 }
@@ -824,47 +855,7 @@ func hasGradleCacheProperty(text string) bool {
 	return false
 }
 
-func linkConfigurationDirectory(source, destination string) error {
-	// This worker only creates junctions, which Go reports as irregular
-	// files. Leave real directories and account-created symlinks alone.
-	if existing, err := os.Lstat(destination); err == nil {
-		if existing.Mode()&fs.ModeIrregular == 0 {
-			return fmt.Errorf("configuration directory %s already exists", destination)
-		}
-		target, err := os.Readlink(destination)
-		if err != nil {
-			return err
-		}
-		if launcherSamePath(target, source) {
-			return nil
-		}
-		if err := os.Remove(destination); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o777); err != nil {
-		return err
-	}
-	return core.InstallDirectoryLink(source, destination)
-}
-
 func linkConfiguration(source string, destination string) error {
-	if runtime.GOOS == "windows" {
-		info, err := os.Stat(source)
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return linkConfigurationDirectory(source, destination)
-		}
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return err
-		}
-		return core.AtomicWriteExisting(destination, data)
-	}
 	if target, err := os.Readlink(destination); err == nil && workerRuntimePathEqual(target, source) {
 		return nil
 	}

@@ -250,6 +250,7 @@ func TestMbxPathRejectsIncompleteVolumeJunctionTrace(t *testing.T) {
 
 func TestWindowsToolCacheUsesTheAccountEnvironment(t *testing.T) {
 	root := core.ShortTempDir(t)
+	t.Chdir(root)
 	checkout := filepath.Join(root, "checkout")
 	home := filepath.Join(root, "profile")
 	local := filepath.Join(root, "redirected local")
@@ -278,7 +279,7 @@ func TestWindowsToolCacheUsesTheAccountEnvironment(t *testing.T) {
 	toolCacheMust(t, toolCachePrepare(checkout, env))
 	for name, want := range map[string]string{
 		"LOCALAPPDATA": local, "APPDATA": roaming, "GOCACHE": cache, "GOFLAGS": "-trimpath=false",
-		"MJ_TOOL_CACHE_HOME": filepath.Join(home, "private"),
+		"MJ_TOOL_CACHE_HOME": filepath.Join(root, "private"),
 		"PATH":               env["MJ_BUILD_TOOL_BIN"] + ";" + tools,
 	} {
 		count := 0
@@ -313,16 +314,19 @@ func TestWindowsToolCacheUsesTheAccountEnvironment(t *testing.T) {
 
 func TestWindowsToolCacheKeepsExistingMbxConfiguration(t *testing.T) {
 	root := core.ShortTempDir(t)
-	user, shared := filepath.Join(root, "mbx"), filepath.Join(root, "shared")
-	for _, path := range []string{user, shared} {
-		toolCacheMust(t, os.MkdirAll(path, 0o755))
-		toolCacheMust(t, os.WriteFile(filepath.Join(path, "config.toml"), []byte(path), 0o644))
-	}
-	env := map[string]string{"AppData": root, "Mj_Mbx_Config_Dir": shared}
-	toolCacheMust(t, linkBuildCacheConfiguration(context.Background(), env))
-	data, err := os.ReadFile(filepath.Join(user, "config.toml"))
-	toolCacheMust(t, err)
-	if string(data) != user {
-		t.Fatal("account configuration overwritten")
+	user := filepath.Join(root, "mbx")
+	toolCacheMust(t, os.Mkdir(user, 0o755))
+	toolCacheMust(t, os.WriteFile(filepath.Join(user, "config.toml"), []byte("account"), 0o644))
+	for _, name := range []string{"first", "second"} {
+		shared := filepath.Join(root, name)
+		toolCacheMust(t, os.Mkdir(shared, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(shared, "config.toml"), []byte(name), 0o644))
+		env := map[string]string{"AppData": root, "Mj_Mbx_Config_Dir": shared}
+		toolCacheMust(t, linkBuildCacheConfiguration(context.Background(), env))
+		data, err := os.ReadFile(filepath.Join(user, "config.toml"))
+		toolCacheMust(t, err)
+		if string(data) != "account" {
+			t.Fatal("account configuration overwritten")
+		}
 	}
 }

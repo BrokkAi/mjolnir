@@ -151,7 +151,14 @@ func TestReviewerAndPrimaryHomesReadTheSameReplacedMachinePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, home := range []string{"primary", "reviewer"} {
-		body, err := os.ReadFile(filepath.Join(root, home, "mbx/config.toml"))
+		directory := filepath.Join(root, home, "mbx")
+		if runtime.GOOS == "windows" {
+			if _, err := os.Lstat(directory); !os.IsNotExist(err) {
+				t.Fatalf("expected no account mbx directory for %s, got %v", home, err)
+			}
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(directory, "config.toml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +180,9 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "mbx"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := core.InstallObstructingLink(filepath.Join(missing, "config.toml"), filepath.Join(home, "mbx/config.toml")); err != nil {
+	destination := filepath.Join(home, "mbx/config.toml")
+	stored, err := core.InstallObstructingLink(filepath.Join(missing, "config.toml"), destination)
+	if err != nil {
 		t.Fatal(err)
 	}
 	environment := map[string]string{
@@ -184,8 +193,12 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 	if err := linkBuildCacheConfiguration(context.Background(), environment); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "mbx/config.toml")); err == nil {
-		t.Fatal("no machine policy may be visible")
+	if runtime.GOOS == "windows" {
+		if target, err := os.Readlink(destination); err != nil || target != stored {
+			t.Fatalf("account link = %q, %v, want %q", target, err, stored)
+		}
+	} else if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatalf("expected stale policy link removed, got %v", err)
 	}
 }
 

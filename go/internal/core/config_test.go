@@ -4437,3 +4437,28 @@ func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsBuildCacheToolsDirectory(t *testing.T) {
+	const source = `version = %d
+[machines.win]
+kind = "ssh"
+host = "win.test"
+os = "windows"
+[machines.win.build_cache]
+tools_directory = "%s"
+[targets.builder]
+kind = "bare"
+machine = "win"
+`
+	for _, directory := range []string{"/cache", "D:/cache", "D:cache"} {
+		data := fmt.Sprintf(source, ConfigVersion, directory)
+		_, err := ConfigLoadFromBytes("config.toml", []byte(data), true, nil)
+		if directory == "D:cache" {
+			if err == nil || !strings.Contains(err.Error(), "tools_directory") {
+				t.Fatalf("drive-relative cache validation: %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("loading %q: %v", directory, err)
+		}
+	}
+}

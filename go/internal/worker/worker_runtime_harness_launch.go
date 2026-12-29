@@ -617,19 +617,17 @@ func needsNodeRuntime(_ context.Context, harness core.HarnessKind, _ map[string]
 // provisioning. Link their mbx lookup to machine policy too, without
 // changing XDG_CONFIG_HOME for any other program.
 func linkBuildCacheConfiguration(ctx context.Context, environment map[string]string) error {
+	// APPDATA belongs to the Windows account and is shared across sessions.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	sourceDirectory, ok := core.LookupEnvironment(environment, "MJ_MBX_CONFIG_DIR")
 	if !ok {
 		return nil
 	}
 	source := filepath.Join(sourceDirectory, "config.toml")
 	root, _ := core.LookupEnvironment(environment, "XDG_CONFIG_HOME")
-	if runtime.GOOS == "windows" {
-		root, _ = core.LookupEnvironment(environment, "APPDATA")
-		if !filepath.IsAbs(root) {
-			slog.Warn("no absolute APPDATA for shared mbx configuration; mbx uses its own defaults")
-			return nil
-		}
-	} else if root == "" {
+	if root == "" {
 		home, ok := core.LookupEnvironment(environment, "HOME")
 		if !ok {
 			return errors.New("mbx configuration needs HOME")
@@ -655,15 +653,6 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	if !metadata.Mode().IsRegular() {
 		removeStaleConfigurationLink(destination, source)
 		slog.Warn("shared machine mbx configuration is not a file; mbx uses its own defaults", "configuration", source)
-		return nil
-	}
-	if runtime.GOOS == "windows" {
-		// A directory junction follows atomic replacements of config.toml
-		// without the privilege needed for a file symlink. Never replace a
-		// Windows account's real mbx directory.
-		if err := linkConfigurationDirectory(sourceDirectory, directory); err != nil {
-			slog.Warn("shared mbx configuration is unavailable; retaining the account configuration", "configuration", directory, "error", err)
-		}
 		return nil
 	}
 	if err := os.MkdirAll(directory, 0o777); err != nil {
