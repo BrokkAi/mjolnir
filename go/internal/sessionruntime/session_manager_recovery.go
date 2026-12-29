@@ -728,9 +728,25 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
-		// A harness that failed to open for lack of space does not end
-		// recovery: the storage owner restarts it once space returns.
-		if startupFailure := exit.HarnessFailedToOpen(); startupFailure != nil {
+		startupFailure := exit.HarnessFailedToOpen()
+		if startupFailure == nil {
+			if missing, err := workspaceMissing(executor, &plan, observedRevision); err != nil {
+				return WorkerRecoveryOutcome{}, err
+			} else if missing != nil {
+				return *missing, nil
+			}
+		} else if startupFailure.WorkingDirectoryUnavailable() && plan.Workspace != nil {
+			// The launch record can outlive a missing directory. A restored
+			// checkout needs ordinary recovery without the obsolete cause.
+			present, err := workerstaging.DirectoryAvailable(&plan.LaunchLocator, plan.Workspace.Directory, executor)
+			if err != nil {
+				return WorkerRecoveryOutcome{}, err
+			}
+			if present {
+				exit, startupFailure = nil, nil
+			}
+		}
+		if startupFailure != nil {
 			if sessionID != nil && observedState != nil {
 				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision)
 				if err != nil {
@@ -741,11 +757,6 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 				}
 			}
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
-		}
-		if missing, err := workspaceMissing(executor, &plan, observedRevision); err != nil {
-			return WorkerRecoveryOutcome{}, err
-		} else if missing != nil {
-			return *missing, nil
 		}
 		if offer != nil && *offer != nil && !restartPending && observedState != nil && *observedState == core.SessionStateRunning {
 			check := *offer
@@ -984,9 +995,8 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 	}
 	if plan.WindowsProbeLocator != nil {
 		if _, windows := targets.WindowsTargetOf(plan.WindowsProbeLocator); windows {
-			// The worker checks its own working directory during startup and
-			// records a permanent failure if it is missing. The managed-target
-			// probe only knows POSIX SSH and cannot inspect a Windows path.
+			// On Windows the worker checks at startup. Recovery verifies
+			// a reported failure with the Windows directory probe.
 			return nil, nil
 		}
 	}
@@ -1052,15 +1062,14 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
 		return nil, err
 	}
-	// A bare worker can discover the loss after the daemon's probe. On
-	// Windows it is the only probe. Settle the launch first, then let the
-	// usual missing-workspace transaction choose the remedy and state.
 	detail := failure.Message
 	if failure.WorkingDirectoryUnavailable() {
 		if state != core.SessionStateRunning && state != core.SessionStateDisconnected {
 			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 		}
 		if plan.Workspace != nil {
+			// The live probe confirmed absence and the launch is settled.
+			// The store chooses the remedy from the recovery copy.
 			return &WorkerRecoveryOutcome{
 				Kind:             WorkerRecoveryOutcomeKindWorkspaceMissing,
 				WorkspaceMissing: plan.Workspace.Directory,

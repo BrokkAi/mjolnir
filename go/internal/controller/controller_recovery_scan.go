@@ -1749,7 +1749,7 @@ func adoptedContainerWorkspace(backend *core.TargetsTargetLocator, sessionID str
 	if err != nil {
 		return nil, err
 	}
-	present, err := directoryAvailable(backend, workspace, executor)
+	present, err := workerstaging.DirectoryAvailable(backend, workspace, executor)
 	if err != nil {
 		return nil, l10n.NewError("could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %s", sessionID, err)
 	}

@@ -107,7 +107,7 @@ func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, wo
 }
 
 // WindowsDirectoryExists checks a directory on a Windows target. A POSIX
-// target's directory is checked by the controller's directoryAvailable,
+// target's directory is checked by workerstaging.DirectoryAvailable,
 // whose probe tells an answer from a command that did not run (#2998).
 func (o Operations) WindowsDirectoryExists(executor core.CommandExecutor, directory string) (bool, error) {
 	windows, ok := WindowsTargetOf(o.locator)

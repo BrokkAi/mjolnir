@@ -415,6 +415,30 @@ func WorkerRecoveryCommand(locator *core.TargetsTargetLocator, workerRoot string
 	return directoryProbeCommand(locator, workerRoot, true).WithPurpose("probe Mjolnir worker root")
 }
 
+// DirectoryAvailable checks for a directory on the target.
+// Only a confirmed absence returns false without an error.
+func DirectoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		return targets.OperationsFor(backend, ControlWorker{}).WindowsDirectoryExists(executor, directory)
+	}
+	command := DirectoryPresenceCommand(backend, directory)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("cannot inspect retained directory %s: %s", core.RustDebugString(directory), core.LossyUTF8(output.Stderr))
+	}
+	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
+	case "present":
+		return true, nil
+	case "absent":
+		return false, nil
+	default:
+		return false, fmt.Errorf("unexpected directory presence response %s", core.RustDebugString(value))
+	}
+}
+
 // DirectoryPresenceCommand: positive directory presence/absence; lookup
 // failures, and a directory that cannot be read, remain errors.
 func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory string) core.CommandSpec {

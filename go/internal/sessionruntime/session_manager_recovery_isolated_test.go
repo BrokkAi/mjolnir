@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -230,6 +231,111 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 		if err := os.Remove(exitPath); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func markedDirectoryFailure(t *testing.T, directory string) (*ownedRecoveryFixture, string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owned := newOwnedRecoveryFixture(t, sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:     core.TargetLocatorLocalBare{WorkerRoot: root},
+		LivenessProbe:    smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
+		ReadExitFromRoot: true,
+	})
+	owned.deferRestart = true
+	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "current", State: worker.LaunchAccepted}
+	launch, err := json.Marshal(owned.initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := "worker working directory " + directory + " is unavailable: no such file"
+	exit := fmt.Sprintf(`{"launch_id":"current","reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, diagnostic, diagnostic)
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), launch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), []byte(exit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return owned, diagnostic
+}
+
+func TestPOSIXRecoveryRechecksMarkedWorkingDirectory(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	directory := filepath.Join(t.TempDir(), "private checkout")
+	owned, _ := markedDirectoryFailure(t, directory)
+	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
+	var observations []MissingTargetObservation
+	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
+		observations = append(observations, obs)
+		return true, nil, nil
+	}
+	before, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || before == nil {
+		t.Fatalf("session: %v", err)
+	}
+
+	// The same launch and session revision can outlive changes on disk.
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := owned.run(false)
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || !outcome.ExitCause.IsZero() || len(observations) != 0 {
+		t.Fatalf("restored directory: %+v, %v, observations %+v", outcome, err, observations)
+	}
+	if err := os.Remove(directory); err != nil {
+		t.Fatal(err)
+	}
+	// A dangling link fails -d but the parent listing cannot prove absence.
+	if err := os.Symlink("missing-destination", directory); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := owned.run(false); err == nil || len(observations) != 0 {
+		t.Fatalf("failed probe: %+v, %v, observations %+v", outcome, err, observations)
+	}
+	after, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || after == nil || after.UpdatedAt != before.UpdatedAt || after.State != before.State || !before.Target.SameResource(after.Target) || after.LastError != nil {
+		t.Fatalf("session changed after failed probe: %+v, %v", after, err)
+	}
+	if err := os.Remove(directory); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err = owned.run(false)
+	want := MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: before.UpdatedAt}
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindWorkspaceMissing || outcome.WorkspaceMissing != directory || len(observations) != 1 || observations[0] != want {
+		t.Fatalf("missing directory: %+v, %v, observations %+v, want %+v", outcome, err, observations, want)
+	}
+}
+
+func TestMarkedDirectoryFailureWithoutWorkspaceKeepsDiagnosticInDaemonLog(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	t.Setenv("MJ_INSTANCE", "directory-failure")
+	const directory = "/private/checkout"
+	owned, diagnostic := markedDirectoryFailure(t, directory)
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	defer slog.SetDefault(previous)
+	owned.expect(false, WorkerRecoveryOutcomeKindHarnessStartupFailed)
+	id := core.LeasedRelaySession
+	failed, err := store.ReadDurableSessionRecord(id)
+	if err != nil || failed == nil || failed.State != core.SessionStateError || failed.LastError == nil {
+		t.Fatalf("failed session: %+v, %v", failed, err)
+	}
+	trace := "mj --instance=directory-failure trace --session " + id
+	if strings.Contains(*failed.LastError, directory) || !strings.Contains(*failed.LastError, trace) {
+		t.Fatalf("last error names the path or lacks %q: %q", trace, *failed.LastError)
+	}
+	if logs.count("WARN", "") != 1 || logs.count("WARN", "session_id="+id+" ") != 1 || logs.count("WARN", diagnostic) != 1 {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		t.Fatalf("want one session warning with the original diagnostic: %s", logs.text.String())
 	}
 }
 

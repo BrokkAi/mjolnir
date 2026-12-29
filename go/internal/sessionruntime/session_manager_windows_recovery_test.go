@@ -37,6 +37,8 @@ type observedRecoveryExecutor struct {
 	probes, reads, publications int
 	denied                      bool
 	exit                        string
+	directoryStatus             string
+	directoryChecks             []string
 }
 
 func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -62,6 +64,13 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 		if strings.Contains(args, "windows-probe") {
 			if e.wantDigest != "" && !strings.Contains(args, e.wantDigest) {
 				return core.CommandOutput{}, errors.New("wrong recovery digest")
+			}
+			if strings.Contains(args, `"--mode" "directory"`) {
+				e.directoryChecks = append(e.directoryChecks, args)
+				if e.directoryStatus == "denied" {
+					return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\n\nhel-run-exit: 1\n")}, nil
+				}
+				return core.CommandOutput{Stdout: []byte(e.directoryStatus + "\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 			}
 			e.reads++
 			if !e.published {
@@ -579,16 +588,47 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	probe.restarted = false
 	probe.exit = exit(owned.initial.OperationID)
 
-	outcome, err := owned.run(false)
-	if err != nil {
-		t.Fatal(err)
+	if len(probe.directoryChecks) != 0 || observed != (MissingTargetObservation{}) {
+		t.Fatalf("stale launch triggered checks %v or observation %+v", probe.directoryChecks, observed)
 	}
 	record, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
 	if err != nil || record == nil {
 		t.Fatalf("session: %v", err)
 	}
-	if observed != (MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: record.UpdatedAt}) {
-		t.Errorf("missing workspace observation = %+v, want only the marker and revision %q", observed, record.UpdatedAt)
+	revision := record.UpdatedAt
+	// Replay the same accepted launch and exit while only the directory changes.
+	owned.deferRestart = true
+	check := func(status string) (WorkerRecoveryOutcome, error) {
+		t.Helper()
+		probe.directoryStatus = status
+		probe.directoryChecks = nil
+		probe.answers = []string{"dead", "dead"}
+		probe.probes = 0
+		outcome, err := owned.run(false)
+		if len(probe.directoryChecks) != 1 || !strings.Contains(probe.directoryChecks[0], `"--root" "`+directory+`"`) {
+			t.Fatalf("%s: directory checks = %q, err = %v", status, probe.directoryChecks, err)
+		}
+		if status != "absent" && (observed != (MissingTargetObservation{}) || probe.restarted || outcome.WorkspaceMissing != "" || outcome.workspaceFailure != "") {
+			t.Fatalf("%s: observation %+v, restarted %v, outcome %+v", status, observed, probe.restarted, outcome)
+		}
+		return outcome, err
+	}
+	if outcome, err := check("present"); err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause.English() != "" {
+		t.Fatalf("present: outcome %+v, error %v", outcome, err)
+	}
+	if _, err := check("denied"); err == nil || !strings.Contains(err.Error(), "access denied") {
+		t.Fatalf("denied: error %v", err)
+	}
+	outcome, err := check("absent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err = store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil || record.UpdatedAt != revision {
+		t.Fatalf("session changed from revision %q: %+v, %v", revision, record, err)
+	}
+	if observed != (MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: revision}) {
+		t.Errorf("missing workspace observation = %+v, want only the marker and revision %q", observed, revision)
 	}
 	if record.LastError != nil {
 		t.Errorf("worker diagnosis saved as LastError instead of awaiting the recovery-copy decision: %q", *record.LastError)
