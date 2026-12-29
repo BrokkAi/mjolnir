@@ -391,7 +391,7 @@ func (s *StagedProfile) stage(profile *core.HarnessProfile, site core.LaunchSite
 			return err
 		}
 		if logins != nil {
-			if err := core.AtomicWrite(pathJoin(destination, harness.CredentialFileName()), logins); err != nil {
+			if err := core.AtomicWriteSecret(pathJoin(destination, harness.CredentialFileName()), logins); err != nil {
 				return fmt.Errorf("stage OpenCode logins: %w", err)
 			}
 		}
@@ -455,7 +455,7 @@ func stageLoginCopy(harness core.HarnessKind, from, to string) error {
 	if bytes.Equal(copied, login) {
 		// Preserve ordinary file copies, including a malformed leftover that
 		// the authoritative Keychain login will replace on macOS.
-		return core.AtomicWrite(to, login)
+		return core.AtomicWriteSecret(to, login)
 	}
 	return core.WriteCredentialFile(harness, to, copied)
 }

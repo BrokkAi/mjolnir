@@ -2368,6 +2368,11 @@ type MuseQuotaEndpoints struct {
 	Auth string
 }
 
+const (
+	MuseMintBaseURLEnv = "TBH_MINT_BASE_URL"
+	MuseAuthBaseURLEnv = "TBH_AUTH_BASE_URL"
+)
+
 // MuseQuotaEndpointsOf: Muse's own TBH overrides take the profile environment
 // first, then the daemon environment, exactly as the quota adapter does.
 func MuseQuotaEndpointsOf(environment map[string]string) MuseQuotaEndpoints {
@@ -2381,8 +2386,8 @@ func MuseQuotaEndpointsOf(environment map[string]string) MuseQuotaEndpoints {
 		return fallback
 	}
 	return MuseQuotaEndpoints{
-		Mint: configured("TBH_MINT_BASE_URL", "https://api.meta.ai"),
-		Auth: configured("TBH_AUTH_BASE_URL", "https://auth.meta.com"),
+		Mint: configured(MuseMintBaseURLEnv, "https://api.meta.ai"),
+		Auth: configured(MuseAuthBaseURLEnv, "https://auth.meta.com"),
 	}
 }
 
@@ -2713,6 +2718,17 @@ func (h HarnessProfile) openCodeQuotaProvider() QuotaProvider {
 // unset.
 func NewHarnessProfile(kind HarnessKind, home string) HarnessProfile {
 	return HarnessProfile{Enabled: true, ThirdPartyModels: true, MjolnirGuardian: true, Kind: kind, Home: home}
+}
+
+// WithLocalHome resolves the controller-side home for local I/O. Keep
+// the configured spelling for storage and capability cache identities.
+func (h HarnessProfile) WithLocalHome() (*HarnessProfile, error) {
+	home, err := ExpandLocal(h.Home)
+	if err != nil {
+		return nil, err
+	}
+	h.Home = home
+	return &h, nil
 }
 
 func (h HarnessProfile) DiscoveryInputs() ProfileDiscoveryInputs {
@@ -3257,17 +3273,28 @@ func (h *HarnessProfile) resolveDshKey() {
 // to a provider with any of them without a stored login, and prefers a stored
 // login when it has both. Empty for another harness.
 func (h HarnessProfile) OpencodeEnvironmentLogins(site LaunchSite) []string {
-	logins := []string{}
+	logins, _ := h.OpencodeEnvironmentInputs(site, "")
+	return logins
+}
+
+// OpencodeEnvironmentInputs reads provider keys and substitutions from
+// the same home files and optional inline configuration.
+func (h HarnessProfile) OpencodeEnvironmentInputs(site LaunchSite, inline string) (logins, references []string) {
+	logins = []string{}
 	if h.Kind != HarnessKindOpenCode {
-		return logins
+		return logins, nil
+	}
+	inputs := openCodeEnvironmentRead(h.Home)
+	if inline != "" {
+		inputs.addConfiguration(inline)
 	}
 	// OpenCode tests each variable for truth, so an empty one is unset.
-	for _, name := range sortedKeys(openCodeEnvironmentRead(h.Home).keys) {
+	for _, name := range sortedKeys(inputs.keys) {
 		if value, ok := h.valueAt(name, site); ok && value != "" {
 			logins = append(logins, name)
 		}
 	}
-	return logins
+	return logins, sortedKeys(inputs.references)
 }
 
 // SuppliesAPIKey reports whether a harness at site gets a value for the API
@@ -3759,6 +3786,8 @@ func (e *openCodeEnvironment) addConfiguration(text string) {
 	}
 }
 
+const OpenAIBaseURLEnv = "OPENAI_BASE_URL"
+
 // CodexCredentialEnvironment is the variables through which Codex takes a
 // credential other than its own login file, or sends its requests somewhere
 // other than OpenAI.
@@ -3772,7 +3801,7 @@ var CodexCredentialEnvironment = [4]string{
 	"CODEX_ACCESS_TOKEN",
 	"CODEX_API_KEY",
 	"OPENAI_API_KEY",
-	"OPENAI_BASE_URL",
+	OpenAIBaseURLEnv,
 }
 
 // CodexLogin is how a Codex profile that talks to OpenAI itself signs in.

@@ -694,6 +694,31 @@ func TestReviewReasonSurvivesSummaryAndDetail(t *testing.T) {
 	}
 }
 
+func TestViewerStagingWarningLocalizedAndCleared(t *testing.T) {
+	snapshot := feedSnapshot(1)
+	french := l10n.For("fr")
+	clear, err := wireMetadata(&snapshot, 0, french)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.HasStagingWarning = true
+	warned, err := wireSnapshot(&snapshot, nil, 0, french)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "staging_warning"
+	want := french.F("Run `%s` on the daemon host to check temporary private data.", core.MjCommand("doctor"))
+	if got, _ := warned.Get(key); got != want {
+		t.Fatalf("snapshot warning = %v, want %q", got, want)
+	}
+	if got, _ := compareMetadata(clear, warned).Get(key); got != want {
+		t.Fatalf("delta warning = %v, want %q", got, want)
+	}
+	if got, _ := compareMetadata(warned, clear).Get(key); got != "" {
+		t.Fatalf("clear delta warning = %v, want explicit empty string", got)
+	}
+}
+
 func TestWireMetadataDeltaMatchesFullProjection(t *testing.T) {
 	empty := feedSnapshot(1)
 	full := feedSnapshot(2, feedRow(t, "a", "live"))
@@ -707,6 +732,7 @@ func TestWireMetadataDeltaMatchesFullProjection(t *testing.T) {
 	full.Capacity = []ViewerTargetCapacity{{ID: "local"}}
 	full.TargetAvailabilityNotes = []wiretypes.AvailabilityNote{{}}
 	full.LaunchFailures = []ViewerLaunchFailure{{ID: "failed"}}
+	full.HasStagingWarning = true
 	words := l10n.MsgC("transcript role", "Agent")
 	full.Notices = []wiretypes.RuntimeNotice{{ID: 1, Words: &words}}
 	full.Profiles = []ViewerProfile{{}}
@@ -716,6 +742,7 @@ func TestWireMetadataDeltaMatchesFullProjection(t *testing.T) {
 	full.LastSubagentPolicies = map[string]core.SubagentPolicy{"test": {Mode: core.SubagentPolicyNative}}
 	full.ProfileCapabilities = core.NewSharedSnapshot(core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{"test": {}}})
 	changed := full
+	changed.HasStagingWarning = false
 	changed.PriorityActivity = &core.PriorityActivity{Items: []core.PriorityItem{{Headline: "updated"}}}
 	changed.PriorityNotifications = &core.PriorityNotifications{Items: []core.PriorityItem{{Headline: "updated"}}}
 	for _, lang := range []l10n.Language{"en", "es"} {
