@@ -905,6 +905,113 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 	}
 }
 
+// A Suspend's intent on an Error or Lost session must keep the failure it
+// shows: a Destruction failure is how an interrupted destroy is told apart,
+// and the close can still roll back to the failure it started from.
+func TestSuspendIntentKeepsTheFailureOfAnErrorOrLostSession(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name  string
+		state core.SessionState
+		kind  core.SessionFailureKind
+	}{
+		{"error after a failed destroy", core.SessionStateError, core.SessionFailureDestruction},
+		{"lost after a failed close", core.SessionStateLost, core.SessionFailureClose},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := session("failure-"+string(tc.state), "project")
+			record.State = tc.state
+			record.SetLastFailure(tc.kind, "the failure to keep")
+			dtOK(t, SaveSession(&record))
+			consent := &core.SuspendConsent{}
+			save := func() {
+				t.Helper()
+				dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, nil, false, nil, core.CloseKindSuspend))
+			}
+			expect := func(state core.SessionState) {
+				t.Helper()
+				got := loadedSession(LoadSessionRecord(record.ID))
+				dtEqual(t, got.State, state)
+				dtEqual(t, got.LastError, dtPtr("the failure to keep"))
+				dtEqual(t, got.FailureKind(), tc.kind)
+			}
+			save()
+			expect(tc.state)
+			// The close then moves the row to Closing, and a repeated Suspend
+			// of that close keeps the failure too.
+			closing := loadedSession(LoadSessionRecord(record.ID))
+			closing.State = core.SessionStateClosing
+			dtOK(t, SaveLifecycleSession(&closing))
+			expect(core.SessionStateClosing)
+			save()
+			expect(core.SessionStateClosing)
+		})
+	}
+}
+
+// The store records which state a close was accepted from, so a close that
+// stops before it seals the relay can go back to that state, and nowhere else.
+func TestSuspendIntentRecordsTheStateTheCloseWasAcceptedFrom(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name    string
+		state   core.SessionState
+		moving  bool
+		consent *core.SuspendConsent
+		// source is the state the Closing row must report it came from; a
+		// Closing row with no recorded source reports Closing.
+		source core.SessionState
+	}{
+		{"running", core.SessionStateRunning, false, &core.SuspendConsent{}, core.SessionStateClosing},
+		{"parked owner", core.SessionStateParked, false, &core.SuspendConsent{}, core.SessionStateParked},
+		{"failed owner", core.SessionStateError, false, &core.SuspendConsent{}, core.SessionStateError},
+		{"lost owner", core.SessionStateLost, false, &core.SuspendConsent{}, core.SessionStateLost},
+		{"lost owner without consent", core.SessionStateLost, false, nil, core.SessionStateLost},
+		{"failed owner with unresolved move", core.SessionStateError, true, &core.SuspendConsent{}, core.SessionStateClosing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := session("source-"+strings.ReplaceAll(tc.name, " ", "-"), "project")
+			record.State = tc.state
+			dtOK(t, SaveSession(&record))
+			if tc.moving {
+				move := moveTestOperation(&record)
+				dtOK(t, SaveMoveOperation(&move))
+			}
+			save := func() {
+				t.Helper()
+				dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, tc.consent, nil, false, nil, core.CloseKindSuspend))
+			}
+			save()
+			got := loadedSession(LoadSessionRecord(record.ID))
+			if got.State != core.SessionStateClosing {
+				// A failed or lost owner stays as it is until the close
+				// publishes Closing, as prepareCheckpointStop does.
+				dtEqual(t, got.StateBeforeClose(), tc.state)
+				got.State = core.SessionStateClosing
+				dtOK(t, SaveLifecycleSession(&got))
+				got = loadedSession(LoadSessionRecord(record.ID))
+			}
+			dtEqual(t, got.State, core.SessionStateClosing)
+			dtEqual(t, got.StateBeforeClose(), tc.source)
+			// A repeated Suspend of the Closing row keeps the first source.
+			save()
+			repeated := loadedSession(LoadSessionRecord(record.ID))
+			dtEqual(t, repeated.StateBeforeClose(), tc.source)
+			// A row that leaves Closing forgets it.
+			got = loadedSession(LoadSessionRecord(record.ID))
+			got.State = core.SessionStateRunning
+			dtOK(t, SaveLifecycleSession(&got))
+			got = loadedSession(LoadSessionRecord(record.ID))
+			dtEqual(t, got.CloseSource, core.SessionState(""))
+			dtTrue(t, dtMust(LoadClosingConsent(record.ID)) == nil)
+		})
+	}
+}
+
 func TestClosingCancelRequested(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	writer := InstallIsolatedTestWriter()

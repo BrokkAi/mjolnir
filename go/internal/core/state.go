@@ -3416,6 +3416,22 @@ type SessionRecord struct {
 	// LifecycleGenerationPinned is lifecycle generation ownership, loaded
 	// from the store for daemon decisions.
 	LifecycleGenerationPinned bool `json:"-"`
+	// CloseSource is the state a Closing session had when its close was
+	// accepted: Parked, Error or Lost, and empty for any other source. The
+	// store loads it only for a Closing row and never writes it back; use
+	// StateBeforeClose.
+	CloseSource SessionState `json:"-"`
+}
+
+// StateBeforeClose is the state the session had when its current close was
+// accepted: the recorded source of a Closing row, and the state itself
+// otherwise. A Closing row without a recorded source stays Closing, because
+// its origin is unknown.
+func (r *SessionRecord) StateBeforeClose() SessionState {
+	if r.State == SessionStateClosing && r.CloseSource != "" {
+		return r.CloseSource
+	}
+	return r.State
 }
 
 // MirrorIdentity names an immutable mirror generation. Sealing a generation
