@@ -2432,7 +2432,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			return false, failure
 		}
 		if !originDelta.accepted() {
-			if err := originDelta.accept(executor, previous.State == core.SessionStateParked, owningSuspend); err != nil {
+			if err := originDelta.accept(executor, previous.StateBeforeClose() == core.SessionStateParked, owningSuspend); err != nil {
 				return false, err
 			}
 		}
@@ -3378,7 +3378,10 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if err := attempt.promoteRestart(); err != nil {
 			return false, err
 		}
-		if attempt.alreadyQuiescent() || attempt.accepted() {
+		// A Closing row accepted from Parked may have lost the daemon before
+		// its target ACCEPTED marker. It has no live relay to discover, so it
+		// takes the controlled suspend, which accepts with the parked identity.
+		if attempt.alreadyQuiescent() || attempt.accepted() || session.StateBeforeClose() == core.SessionStateParked {
 			return c.suspendSessionControlledWithManager(ctx, admission, sessionID, executor, manager, nil, SourceTargetDispositionDestroy, consent, beforeClose, takeReservationLease(heldReservation), capture, settlement, retry)
 		}
 	}
@@ -5816,14 +5819,15 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 }
 
 // The state a session goes back to when its close stops before sealing the
-// relay. `Closing` there is only the intent of this close, or of one
-// interrupted before it sealed the relay, and the relay is still open, so the
-// session is running.
+// relay: the state it had when the close was accepted. `Closing` with no
+// recorded source is only the intent of this close, or of one interrupted
+// before it sealed the relay, and the relay is still open, so the session is
+// running.
 func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
-	if previous.State == core.SessionStateClosing {
-		return core.SessionStateRunning
+	if source := previous.StateBeforeClose(); source != core.SessionStateClosing {
+		return source
 	}
-	return previous.State
+	return core.SessionStateRunning
 }
 
 func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, updatedAt string) {

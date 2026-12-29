@@ -72,6 +72,131 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 	}
 }
 
+// A close that stops before it seals the relay returns the session to the state
+// it had when the close was accepted. After a crash the controller reads only
+// the Closing row, so the store has to remember that state: Running would
+// erase a Lost session's confirmed-missing target (placement_loss), and would
+// restart a harness for a Parked one.
+func TestUnsealedCloseAfterACrashRestoresTheAcceptedState(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, tc := range []struct {
+		name string
+		// start is the state the session is saved in; missingTarget then
+		// records its target as missing, which makes it Lost without a
+		// checkpoint and Error with one.
+		start         core.SessionState
+		missingTarget bool
+		checkpoint    bool
+		want          core.SessionState
+	}{
+		{"running", core.SessionStateRunning, false, true, core.SessionStateRunning},
+		{"parked owner", core.SessionStateParked, false, true, core.SessionStateParked},
+		{"lost", core.SessionStateRunning, true, false, core.SessionStateLost},
+		{"error", core.SessionStateRunning, true, true, core.SessionStateError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "unsealed-" + strings.ReplaceAll(tc.name, " ", "-")
+			record := store.TestSession(id, "project")
+			record.State = tc.start
+			if !tc.checkpoint {
+				record.Checkpoint = nil
+			}
+			requireNoError(t, store.SaveSession(&record))
+			if tc.missingTarget {
+				got, marked, err := store.MarkSessionTargetMissing(id, "managed container is missing", now())
+				requireNoError(t, err)
+				if !marked || got != tc.want {
+					t.Fatalf("marked = %v, state %v, want %v", marked, got, tc.want)
+				}
+			}
+			requireNoError(t, store.SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, nil, false, nil, core.CloseKindSuspend))
+			// prepareCheckpointStop publishes Closing before the checkpoint.
+			closing, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			applyCloseCheckpointStarted(closing, now())
+			requireNoError(t, store.SaveLifecycleSession(closing))
+
+			// A new controller, after the crash, knows only the stored row.
+			reloaded, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if reloaded.State != core.SessionStateClosing {
+				t.Fatalf("state = %v, want Closing", reloaded.State)
+			}
+			if got := stateAfterUnsealedClose(reloaded); got != tc.want {
+				t.Fatalf("an unsealed close returns to %v, want %v", got, tc.want)
+			}
+			restored := *reloaded
+			applyCloseCheckpointFailure(&restored, reloaded, errors.New("interrupted"), now(), nil)
+			requireNoError(t, store.SaveLifecycleSession(&restored))
+			after, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if after.State != tc.want {
+				t.Fatalf("restored state = %v, want %v", after.State, tc.want)
+			}
+			wantLoss := core.SessionFailureKind("")
+			if tc.missingTarget {
+				wantLoss = core.SessionFailureTargetMissing
+			}
+			if after.PlacementLoss != wantLoss {
+				t.Fatalf("placement loss = %q, want %q", after.PlacementLoss, wantLoss)
+			}
+		})
+	}
+}
+
+// A daemon that exits after a Parked owner's intent moved it to Closing, and
+// before the target's ACCEPTED marker, recovers that close as a parked
+// suspend: it accepts the stop with the parked identity instead of discovering
+// a live relay for a session that has none, so a refusal re-parks it.
+func TestRecoveryOfAParkedOwnersCloseWithoutAcceptanceAcceptsAsParked(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := t.TempDir()
+	id := "parked-owner-recovery"
+	workerRoot := filepath.Join(directory, "workers", id)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	record := ManagedCloneSession(CommittedRepository(t), id)
+	record.State = core.SessionStateParked
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, store.SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, nil, false, nil, core.CloseKindSuspend))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, filepath.Join(directory, "profile"))
+	controller := Controller{Config: config, State: state}
+	if got := controller.State.Sessions.Index(id).State; got != core.SessionStateClosing {
+		t.Fatalf("state = %v, want Closing", got)
+	}
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	// The recovery accepts the stop as a parked one, and then fails to start
+	// the checkpoint worker this fixture has no script for. Its refusal puts a
+	// parked session back to Parked; a live acceptance would restart a harness
+	// or leave the session Closing.
+	_, recoverErr := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{}, &manager.Control,
+		&core.SuspendConsent{}, func(context.Context) error { return nil }, SuspendSettlementSuspend)
+	if recoverErr == nil {
+		t.Fatal("the recovery succeeded without a worker")
+	}
+	durable, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	if durable.State != core.SessionStateParked || controller.State.Sessions.Index(id).State != core.SessionStateParked {
+		t.Fatalf("after the refused recovery: durable %v, memory %v: %v", durable.State,
+			controller.State.Sessions.Index(id).State, alternateErrorText(recoverErr))
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
+
 func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
 	checkRollbackAfterPublication(t, false)
 }

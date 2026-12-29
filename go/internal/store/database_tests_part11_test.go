@@ -2794,7 +2794,15 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 			kind := core.CloseKindClose
 			expectedKind = &kind
 		}
+		// A parked owner's close remembers where it came from, so recovery
+		// restores a parked session rather than discovering a live relay.
+		source := step.expected
+		if step.id == "owner" {
+			source = core.SessionStateParked
+		}
 		for range 2 {
+			current := dtMust(LoadSessionRecord(step.id))
+			dtEqual(t, current.StateBeforeClose(), source, step.id)
 			snapshot := dtMust(ActorSubmissionCheck(step.id, nil))
 			dtTrue(t, snapshot.State != nil && *snapshot.State == step.expected, step.id)
 			dtEqual(t, snapshot.CloseKind, expectedKind, step.id)
