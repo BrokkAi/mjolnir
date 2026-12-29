@@ -85,6 +85,13 @@ func (e *connectionEntry) view(host, connection string) core.TargetStorageView {
 		_, missed := e.missed[fs.Mount]
 		return missed && fs.NoSpaceDetail == nil
 	})
+	// Date the display by its oldest visible reading. The board still
+	// orders incoming samples by the latest poll.
+	for _, fs := range view.Filesystems {
+		if last, missed := e.missed[fs.Mount]; missed {
+			*view.SampledAtEpochSeconds = min(*view.SampledAtEpochSeconds, last)
+		}
+	}
 	for path, failure := range e.pending {
 		if failure != nil {
 			view.HeldPaths = append(view.HeldPaths, path)
@@ -195,33 +202,28 @@ func (e *connectionEntry) carryMissedPaths(rows []core.FilesystemSpace, paths []
 	}
 	e.pending = pending
 	fresh := make(map[string]*core.FilesystemSpace, len(rows))
-	measured := map[string]bool{}
 	for i := range rows {
 		fresh[rows[i].Mount] = &rows[i]
 		for _, path := range rows[i].Paths {
-			key := core.NormalizeTargetPath(path, e.home)
-			measured[key] = true
-			delete(pending, key)
+			delete(pending, core.NormalizeTargetPath(path, e.home))
 		}
 	}
 	missed := make(map[string]uint64)
 	var retained []core.FilesystemSpace
 	for _, previous := range e.filesystems {
-		current := fresh[previous.Mount]
-		keep := false
+		var aliases []string
 		for _, path := range previous.Paths {
 			key := core.NormalizeTargetPath(path, e.home)
-			if _, missing := pending[key]; !missing {
-				continue
-			}
-			delete(pending, key)
-			if current != nil {
-				current.Paths = append(current.Paths, path)
-			} else {
-				keep = true
+			if _, missing := pending[key]; missing {
+				aliases = append(aliases, path)
+				delete(pending, key)
 			}
 		}
-		if !keep {
+		if len(aliases) == 0 {
+			continue
+		}
+		if current := fresh[previous.Mount]; current != nil {
+			current.Paths = append(current.Paths, aliases...)
 			continue
 		}
 		last, alreadyMissed := e.missed[previous.Mount]
@@ -229,10 +231,7 @@ func (e *connectionEntry) carryMissedPaths(rows []core.FilesystemSpace, paths []
 			last = *e.sampledAt
 		}
 		missed[previous.Mount] = last
-		// A direct reading on another mount replaces the old alias.
-		previous.Paths = slices.DeleteFunc(previous.Paths, func(path string) bool {
-			return measured[core.NormalizeTargetPath(path, e.home)]
-		})
+		previous.Paths = aliases
 		retained = append(retained, previous)
 	}
 	if len(retained) != 0 {

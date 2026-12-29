@@ -739,7 +739,7 @@ func TestPartialStorageCoverage(t *testing.T) {
 	partial := full
 	partial.Filesystems = slices.Clone(full.Filesystems[:1])
 	partial.Filesystems[0].Paths = []string{c, shared}
-	partial.UnmeasuredPaths = []string{d}
+	partial.UnmeasuredPaths = []string{d, alias}
 	record := func(sample core.HostStorageSample, at uint64) { RecordSamples([]core.HostStorageSample{sample}, at) }
 	check := func(t *testing.T, cFull, dFull bool) {
 		t.Helper()
@@ -822,6 +822,41 @@ func TestPartialStorageCoverage(t *testing.T) {
 		checkPaths(t, held, d)
 		checkPaths(t, held, c, d)
 	}
+	t.Run("retired alias cannot hold its missed sibling", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		record(full, 100)
+		retired := partial
+		retired.UnmeasuredPaths = []string{d}
+		record(retired, 130)
+		ObserveNoSpaceAt(host, "", new(alias), "retired", 110)
+		checkWork(t, false)
+		ObserveNoSpaceAt(host, "", new(d), "missed", 110)
+		checkWork(t, true)
+		checkPaths(t, false, alias)
+	})
+	t.Run("only visible retained mounts age the display", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		plan := []StorageKey{{Host: host}}
+		PublishStoragePlan(plan)
+		record(full, 100)
+		record(partial, 200)
+		view, _ := View(host, "")
+		if view.SampledAtEpochSeconds == nil || *view.SampledAtEpochSeconds != 200 || view.FilesystemFor(d) != nil {
+			t.Fatalf("hidden mount changed the latest reading: %+v", view)
+		}
+		ObserveNoSpaceAt(host, "", new(d), "late failure", 110)
+		PublishStoragePlan(plan)
+		view, _ = View(host, "")
+		if view.SampledAtEpochSeconds == nil || *view.SampledAtEpochSeconds != 100 || view.FilesystemFor(d) == nil {
+			t.Fatalf("display lost the held mount's reading date: %+v", view)
+		}
+		checkWork(t, true)
+		// Dating the display at 100 must not rewind the last accepted poll.
+		record(full, 150)
+		checkWork(t, true)
+		record(full, 201)
+		checkWork(t, false)
+	})
 	t.Run("late mixed failure holds only the missing path", func(t *testing.T) {
 		t.Setenv("MJ_DATA_DIR", t.TempDir())
 		plan := []StorageKey{{Host: host}}
