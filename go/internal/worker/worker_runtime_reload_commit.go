@@ -199,6 +199,11 @@ func syncReloadTree(path string) error {
 			}
 		}
 		return core.SyncDirectory(path)
+	// Windows flushes a file only through a handle with write access, and
+	// the Git setup tree holds launchers hard-linked to the running worker's
+	// image, which Windows will not open for writing. There the files are as
+	// durable as their writers left them: closed, so a worker crash keeps
+	// them, but not flushed against power loss.
 	case info.Mode().IsRegular() && runtime.GOOS != "windows":
 		return syncReloadFile(path)
 	}
@@ -323,38 +328,35 @@ func copyReloadOverlay(source, destination string) error {
 		if err != nil {
 			return err
 		}
-		if err := copyReloadFile(path, target, info.Mode().Perm()); err != nil {
+		if err := copyReloadFile(path, target, info.Mode().Perm()&0o700); err != nil {
 			return err
-		}
-		if runtime.GOOS != "windows" {
-			if err := os.Chmod(target, info.Mode().Perm()&0o700); err != nil {
-				return err
-			}
-			if err := syncReloadFile(target); err != nil {
-				return err
-			}
 		}
 	}
 	return core.SyncDirectory(destination)
 }
 
-// copyReloadFile is Rust's std::fs::copy: the contents and the source's
-// permissions.
+// copyReloadFile copies source's contents to a new private target, flushes
+// it and then gives it mode, all through the one write handle: the mode never
+// depends on the umask, and the flush runs while the file is still writable
+// (Windows' FlushFileBuffers needs a handle with write access).
 func copyReloadFile(source, target string, mode fs.FileMode) error {
 	input, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
-	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(output, input); err != nil {
-		output.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
+	_, err = io.Copy(output, input)
+	if err == nil {
+		err = output.Sync()
 	}
-	return output.Close()
+	if err == nil {
+		err = output.Chmod(mode)
+	}
+	return errors.Join(err, output.Close())
 }
 
 // applyCommittedReload promotes a committed candidate into the live profile
@@ -445,7 +447,10 @@ func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, ret
 				return manifest, err
 			}
 			for _, entry := range entries {
-				if !slices.Contains(protected, entry.Name()) {
+				// Windows names are case-insensitive, as in core.ClearWindowsProfile.
+				if !slices.ContainsFunc(protected, func(name string) bool {
+					return name == entry.Name() || (runtime.GOOS == "windows" && strings.EqualFold(name, entry.Name()))
+				}) {
 					if err := reloadRemove(filepath.Join(path, entry.Name())); err != nil {
 						return manifest, err
 					}
@@ -459,20 +464,18 @@ func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, ret
 	if err := copyReloadOverlay(filepath.Join(candidate, "profile"), home); err != nil {
 		return manifest, err
 	}
-	if runtime.GOOS != "windows" {
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, layout.settings))
-		if err != nil {
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, layout.settings))
+	if err != nil {
+		return manifest, err
+	}
+	startup, err := os.Getwd()
+	if err != nil {
+		return manifest, err
+	}
+	resolveRelativeHarnessHome(&launch, startup)
+	if launch.ProjectMemory != nil {
+		if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
 			return manifest, err
-		}
-		startup, err := os.Getwd()
-		if err != nil {
-			return manifest, err
-		}
-		resolveRelativeHarnessHome(&launch, startup)
-		if launch.ProjectMemory != nil {
-			if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
-				return manifest, err
-			}
 		}
 	}
 	if login := manifest.SharedLogin; login != nil {

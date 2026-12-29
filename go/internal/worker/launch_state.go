@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -93,12 +93,9 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		if err != nil {
 			return "", fmt.Errorf("read prior parked Move: %w", err)
 		}
-		var pending *core.PendingInPlaceReload
-		if runtime.GOOS != "windows" {
-			pending, err = readFencedReload(o.root)
-			if err != nil {
-				return "", err
-			}
+		pending, err := readFencedReload(o.root)
+		if err != nil {
+			return "", err
 		}
 		next := input
 		if pending != nil {
@@ -261,7 +258,7 @@ func readFencedReload(root string) (*core.PendingInPlaceReload, error) {
 }
 
 func removeIncludedReload(root, included string) error {
-	if included == "" || runtime.GOOS == "windows" {
+	if included == "" {
 		return nil
 	}
 	pending, err := readFencedReload(root)
@@ -280,14 +277,15 @@ func removeIncludedReload(root, included string) error {
 	if err := core.SyncDirectory(root); err != nil {
 		return err
 	}
+	// The reload is settled once its marker is gone. The candidate is
+	// garbage, so its retirement must not fail a completed profile switch
+	// (#1712); the next worker start sweeps a candidate left here.
 	candidates := filepath.Join(root, core.FencedReloadCandidatesDir)
 	from := filepath.Join(candidates, pending.CandidateID)
 	to := filepath.Join(candidates, retiredCandidateName(pending.CandidateID))
-	if err := os.Rename(from, to); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("retire included reload candidate: %w", err)
-	}
-	if err := core.SyncDirectory(candidates); err != nil {
-		return err
+	if err := retireAppliedCandidate(from, to); err != nil {
+		slog.Warn("could not retire the included reload candidate; the next worker start will sweep it",
+			"candidate", from, "retired", to, "error", err.Error())
 	}
 	return nil
 }
