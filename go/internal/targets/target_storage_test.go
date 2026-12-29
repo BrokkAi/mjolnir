@@ -803,20 +803,24 @@ func TestPartialStorageCoverage(t *testing.T) {
 			t.Fatal("optional path gained a measurement")
 		}
 	})
-	checkWork := func(t *testing.T, held bool) {
+	checkPaths := func(t *testing.T, want bool, paths ...string) {
 		t.Helper()
 		target := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-		for _, paths := range [][]string{{c}, {d}, {c, d}} {
-			want := held && slices.Contains(paths, d)
-			session := core.SessionStoragePaths{Host: host, WorkerRoot: paths[0], Others: paths[1:]}
-			if _, problem, blocked := WorkerRestartProblem(&session); blocked != want {
-				t.Fatalf("restart for %v blocked = %v, want %v: %s", paths, blocked, want, problem)
-			}
-			err := EnsureRoomFor(target, paths, func() (uint64, error) { return 1, nil }, "stage worker")
-			if (err != nil) != want || (err != nil && !IsStorageFull(err)) {
-				t.Fatalf("write to %v: %v, want storage refusal = %v", paths, err, want)
-			}
+		session := core.SessionStoragePaths{Host: host, WorkerRoot: paths[0], Others: paths[1:]}
+		if _, problem, blocked := WorkerRestartProblem(&session); blocked != want {
+			t.Fatalf("restart for %v blocked = %v, want %v: %s", paths, blocked, want, problem)
 		}
+		err := EnsureRoomFor(target, paths, func() (uint64, error) { return 1, nil }, "stage worker")
+		if (err != nil) != want || (err != nil && !IsStorageFull(err)) {
+			t.Fatalf("write to %v: %v, want storage refusal = %v", paths, err, want)
+		}
+	}
+
+	checkWork := func(t *testing.T, held bool) {
+		t.Helper()
+		checkPaths(t, false, c)
+		checkPaths(t, held, d)
+		checkPaths(t, held, c, d)
 	}
 	t.Run("late mixed failure holds only the missing path", func(t *testing.T) {
 		t.Setenv("MJ_DATA_DIR", t.TempDir())
@@ -857,5 +861,94 @@ func TestPartialStorageCoverage(t *testing.T) {
 		removed.UnmeasuredPaths = []string{`E:\missing`}
 		record(removed, 132)
 		checkWork(t, false)
+	})
+	const a, b = "/worker", "/projects"
+	root := core.FilesystemSpace{Mount: "/", Paths: []string{a}, AvailableBytes: 40 << 30}
+	projects := core.FilesystemSpace{Mount: b, Paths: []string{b}, AvailableBytes: 40 << 30}
+	linux := core.HostStorageSample{Host: host, Filesystems: []core.FilesystemSpace{root, projects}}
+	for _, tc := range []struct {
+		name string
+		free uint64
+	}{
+		{"shared mount recovers", 40 << 30},
+		{"shared mount remains full", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MJ_DATA_DIR", t.TempDir())
+			mount := root
+			mount.Paths = []string{a, b}
+			record(core.HostStorageSample{Host: host, Filesystems: []core.FilesystemSpace{mount}}, 100)
+			ObserveNoSpaceAt(host, "", new(b), "write failed", 110)
+			mount.Paths = []string{a}
+			mount.AvailableBytes = tc.free
+			one := core.HostStorageSample{Host: host, Filesystems: []core.FilesystemSpace{mount}, UnmeasuredPaths: []string{b}}
+			for _, at := range []uint64{124, 125, 126} {
+				record(one, at)
+				blocked := at < 125 || tc.free == 0
+				checkPaths(t, blocked, a)
+				checkPaths(t, blocked, b)
+				view, _ := View(host, "")
+				if fs := view.FilesystemFor(b); fs == nil || fs.Mount != mount.Mount || fs.AvailableBytes != tc.free {
+					t.Fatalf("at %d, missing alias did not follow the fresh reading: %+v", at, fs)
+				}
+			}
+			record(core.HostStorageSample{Host: host, Filesystems: []core.FilesystemSpace{mount, projects}}, 127)
+			checkPaths(t, tc.free == 0, a)
+			checkPaths(t, false, b)
+			view, _ := View(host, "")
+			if fs := view.FilesystemFor(b); fs == nil || fs.Mount != projects.Mount {
+				t.Fatalf("new mount did not take over the alias: %+v", fs)
+			}
+		})
+	}
+	t.Run("new missed child has no prior mount", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		record(linux, 100)
+		child := a + "/cache"
+		missing := linux
+		missing.UnmeasuredPaths = []string{child}
+		record(missing, 130)
+		ObserveNoSpaceAt(host, "", new(child), "late failure", 110)
+		record(missing, 131)
+		checkPaths(t, false, a)
+		checkPaths(t, true, child)
+		ObserveNoSpaceAt(host, "", new(child), "another failure", 132)
+		record(linux, 133)
+		checkPaths(t, false, a, child)
+	})
+	for _, tc := range []struct {
+		name  string
+		paths []string
+	}{
+		{"unplaced", []string{"/outside/file"}},
+		{"mixed", []string{"/outside/file", b}},
+	} {
+		for _, order := range []string{"before", "after"} {
+			t.Run(tc.name+" "+order+" first reading", func(t *testing.T) {
+				t.Setenv("MJ_DATA_DIR", t.TempDir())
+				if order == "after" {
+					record(linux, 120)
+				}
+				ObserveNoSpaceOn(host, "", tc.paths, "write failed", 110)
+				if order == "before" {
+					record(linux, 120)
+				}
+				checkPaths(t, len(tc.paths) == 1, a)
+				checkPaths(t, true, b)
+				record(linux, 124)
+				checkPaths(t, len(tc.paths) == 1, a)
+				checkPaths(t, true, b)
+				record(linux, 125)
+				checkPaths(t, false, a, b)
+			})
+		}
+	}
+	t.Run("plan removal releases unplaced failure", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		ObserveNoSpaceAt(host, "", new("/outside/file"), "write failed", 110)
+		record(linux, 124)
+		checkPaths(t, true, a)
+		PublishStoragePlan(nil)
+		checkPaths(t, false, a, b)
 	})
 }

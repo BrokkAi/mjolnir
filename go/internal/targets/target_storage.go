@@ -51,6 +51,13 @@ type noSpaceFailure struct {
 	detail string
 }
 
+// Until the first reading, keep each report's candidates together. Only
+// a report with no matching candidate holds the whole connection.
+type noSpaceReport struct {
+	paths   []string
+	failure noSpaceFailure
+}
+
 // connectionEntry is what the board knows of one connection on one host. It alone owns
 // that connection's home, measurement and holds.
 type connectionEntry struct {
@@ -62,8 +69,9 @@ type connectionEntry struct {
 	// missed records the last actual reading for still-requested mounts
 	// absent from the latest sample. Keep their rows for late failures only.
 	missed map[string]uint64
-	// pending maps each normalized unmeasured path to its latest failed
-	// write, if any. Before the first sample we only have the reported paths.
+	cold   []noSpaceReport
+	// pending maps each unmeasured path with no known mount to its
+	// latest failed write, if any.
 	pending map[string]*noSpaceFailure
 	// noSpace is failures attributed to one filesystem, by mount point.
 	noSpace map[string]noSpaceFailure
@@ -77,31 +85,25 @@ func (e *connectionEntry) view(host, connection string) core.TargetStorageView {
 		_, missed := e.missed[fs.Mount]
 		return missed && fs.NoSpaceDetail == nil
 	})
-	// Until we learn the login's home and routes, keep the existing
-	// connection-wide warning, without losing the names needed to place it.
-	latest := e.unattributed
 	for path, failure := range e.pending {
-		if failure == nil {
-			continue
-		}
-		if e.sampledAt != nil {
+		if failure != nil {
 			view.HeldPaths = append(view.HeldPaths, path)
-		} else if latest == nil || failure.at > latest.at || failure.at == latest.at && failure.detail > latest.detail {
-			latest = failure
 		}
-	}
-	if latest != nil && latest != e.unattributed {
-		view.UnattributedNoSpace = new(latest.detail)
 	}
 	slices.Sort(view.HeldPaths)
 	return view
 }
 
 func (e *connectionEntry) routingView(host, connection string) core.TargetStorageView {
+	latest := e.unattributed
+	for i := range e.cold {
+		if latest == nil || e.cold[i].failure.at >= latest.at {
+			latest = &e.cold[i].failure
+		}
+	}
 	var unattributed *string
-	if e.unattributed != nil {
-		detail := e.unattributed.detail
-		unattributed = &detail
+	if latest != nil {
+		unattributed = new(latest.detail)
 	}
 	var sampledAt *uint64
 	if e.sampledAt != nil {
@@ -132,29 +134,111 @@ func (e *connectionEntry) measuredSince(mount string, at uint64) bool {
 	return measured >= core.SaturatingAddUint64(at, noSpaceHoldSeconds)
 }
 
-// placeFailure applies the same rule to a delayed exit and to a pending
-// failure when a sample arrives. Only a reading of this candidate's own
-// filesystem can supersede it. Returns whether it matched and was recorded.
-func (e *connectionEntry) placeFailure(view *core.TargetStorageView, path string, failure *noSpaceFailure) (matched, recorded bool) {
-	if e.sampledAt != nil {
-		fs, missed := view.MatchStoragePath(path, maps.Keys(e.pending))
-		if fs != nil {
-			if e.measuredSince(fs.Mount, failure.at) || e.noSpace[fs.Mount].at > failure.at {
-				return true, false
+// observe places a whole report, whether it arrived before or after the
+// first reading. A matched but superseded candidate still counts as matched.
+func (e *connectionEntry) observe(view *core.TargetStorageView, paths []string, failure noSpaceFailure) bool {
+	if e.sampledAt == nil {
+		for i := range e.cold {
+			if slices.Equal(e.cold[i].paths, paths) {
+				if e.cold[i].failure.at > failure.at {
+					return false
+				}
+				e.cold[i].failure = failure
+				return true
 			}
-			e.noSpace[fs.Mount] = *failure
-			return true, true
 		}
-		path = missed
+		e.cold = append(e.cold, noSpaceReport{slices.Clone(paths), failure})
+		return true
 	}
-	if path == "" {
-		return false, false
+	matched, recorded := false, false
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		fs, missed := view.MatchStoragePath(core.NormalizeTargetPath(path, e.home), maps.Keys(e.pending))
+		switch {
+		case fs != nil:
+			matched = true
+			recorded = e.holdMount(fs.Mount, failure) || recorded
+		case missed != "":
+			matched = true
+			if last := e.pending[missed]; last == nil || last.at <= failure.at {
+				e.pending[missed] = &failure
+				recorded = true
+			}
+		}
 	}
-	if last := e.pending[path]; last != nil && last.at > failure.at {
-		return true, false
+	if !matched && !e.measuredSince("", failure.at) && (e.unattributed == nil || e.unattributed.at <= failure.at) {
+		e.unattributed = &failure
+		return true
 	}
-	e.pending[path] = failure
-	return true, true
+	return recorded
+}
+
+// Only a reading of this candidate's own filesystem can supersede it.
+func (e *connectionEntry) holdMount(mount string, failure noSpaceFailure) bool {
+	if e.measuredSince(mount, failure.at) || e.noSpace[mount].at > failure.at {
+		return false
+	}
+	e.noSpace[mount] = failure
+	return true
+}
+
+// carryMissedPaths separates path coverage from mount freshness. A missed
+// alias keeps its exact prior binding, never a guess from a parent directory.
+// A sibling on the same mount supplies fresh figures for both.
+func (e *connectionEntry) carryMissedPaths(rows []core.FilesystemSpace, paths []string) ([]core.FilesystemSpace, map[string]uint64) {
+	pending := make(map[string]*noSpaceFailure, len(paths))
+	for _, path := range paths {
+		key := core.NormalizeTargetPath(path, e.home)
+		pending[key] = e.pending[key]
+	}
+	e.pending = pending
+	fresh := make(map[string]*core.FilesystemSpace, len(rows))
+	measured := map[string]bool{}
+	for i := range rows {
+		fresh[rows[i].Mount] = &rows[i]
+		for _, path := range rows[i].Paths {
+			key := core.NormalizeTargetPath(path, e.home)
+			measured[key] = true
+			delete(pending, key)
+		}
+	}
+	missed := make(map[string]uint64)
+	var retained []core.FilesystemSpace
+	for _, previous := range e.filesystems {
+		current := fresh[previous.Mount]
+		keep := false
+		for _, path := range previous.Paths {
+			key := core.NormalizeTargetPath(path, e.home)
+			if _, missing := pending[key]; !missing {
+				continue
+			}
+			delete(pending, key)
+			if current != nil {
+				current.Paths = append(current.Paths, path)
+			} else {
+				keep = true
+			}
+		}
+		if !keep {
+			continue
+		}
+		last, alreadyMissed := e.missed[previous.Mount]
+		if !alreadyMissed {
+			last = *e.sampledAt
+		}
+		missed[previous.Mount] = last
+		// A direct reading on another mount replaces the old alias.
+		previous.Paths = slices.DeleteFunc(previous.Paths, func(path string) bool {
+			return measured[core.NormalizeTargetPath(path, e.home)]
+		})
+		retained = append(retained, previous)
+	}
+	if len(retained) != 0 {
+		rows = append(retained, rows...)
+	}
+	return rows, missed
 }
 
 func (e *connectionEntry) record(sample *core.HostStorageSample, sampledAt uint64) {
@@ -166,48 +250,31 @@ func (e *connectionEntry) record(sample *core.HostStorageSample, sampledAt uint6
 		e.home = &home
 	}
 	pending := e.pending
-	first := e.sampledAt == nil
-	e.pending = make(map[string]*noSpaceFailure, len(sample.UnmeasuredPaths))
-	for _, path := range sample.UnmeasuredPaths {
-		e.pending[core.NormalizeTargetPath(path, e.home)] = nil
-	}
 	rows := storageCloneFilesystems(sample.Filesystems)
 	var missed map[string]uint64
-	if len(sample.UnmeasuredPaths) != 0 && e.sampledAt != nil {
-		missed = make(map[string]uint64)
-		previous := e.routingView(sample.Host, sample.Connection)
-		var retained []core.FilesystemSpace
-		for _, path := range sample.UnmeasuredPaths {
-			fs := previous.FilesystemFor(path)
-			if fs == nil || slices.ContainsFunc(sample.Filesystems, func(row core.FilesystemSpace) bool { return row.Mount == fs.Mount }) {
-				continue
-			}
-			if _, kept := missed[fs.Mount]; kept {
-				continue
-			}
-			last, alreadyMissed := e.missed[fs.Mount]
-			if !alreadyMissed {
-				last = *e.sampledAt
-			}
-			missed[fs.Mount] = last
-			retained = append(retained, fs.FilesystemSpace)
-		}
-		// FilesystemFor breaks ties in favor of the last matching alias.
-		if len(retained) != 0 {
-			rows = append(retained, rows...)
-		}
+	if len(sample.UnmeasuredPaths) != 0 {
+		rows, missed = e.carryMissedPaths(rows, sample.UnmeasuredPaths)
+	} else {
+		e.pending = nil
 	}
 	e.filesystems, e.missed, e.sampledAt = rows, missed, &sampledAt
-	if len(pending) != 0 {
+	if len(e.cold) != 0 {
+		reports := e.cold
+		e.cold = nil
 		view := e.routingView(sample.Host, sample.Connection)
-		for path, failure := range pending {
-			if failure == nil {
-				continue
+		for _, report := range reports {
+			e.observe(&view, report.paths, report.failure)
+		}
+	}
+	// Transfer unresolved failures only for requested paths that returned.
+	// A retired path must not transfer its hold to a broader parent.
+	if len(pending) != 0 {
+		for _, row := range sample.Filesystems {
+			for _, path := range row.Paths {
+				if failure := pending[core.NormalizeTargetPath(path, e.home)]; failure != nil {
+					e.holdMount(row.Mount, *failure)
+				}
 			}
-			if first {
-				path = core.NormalizeTargetPath(path, e.home)
-			}
-			e.placeFailure(&view, path, failure)
 		}
 	}
 	for mount, failure := range e.noSpace {
@@ -488,7 +555,7 @@ func (b *board) entryFor(host, connection string) (entry *connectionEntry, attac
 	if known := b.hosts[host][connection]; known != nil {
 		return known, func() {}
 	}
-	entry = &connectionEntry{noSpace: map[string]noSpaceFailure{}, pending: map[string]*noSpaceFailure{}}
+	entry = &connectionEntry{noSpace: map[string]noSpaceFailure{}}
 	return entry, func() {
 		if b.hosts[host] == nil {
 			b.hosts[host] = map[string]*connectionEntry{}
@@ -551,24 +618,7 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 		entry, attach := b.entryFor(host, connection)
 		view := entry.routingView(host, connection)
 		before := b.hostViewsLocked(host)
-		failure := noSpaceFailure{at: at, detail: detail}
-		matched, recorded := false, false
-		for _, path := range paths {
-			if path == "" {
-				continue
-			}
-			if entry.sampledAt != nil {
-				path = core.NormalizeTargetPath(path, entry.home)
-			}
-			found, accepted := entry.placeFailure(&view, path, &failure)
-			matched = matched || found
-			recorded = recorded || accepted
-		}
-		if !matched && !entry.measuredSince("", at) && (entry.unattributed == nil || entry.unattributed.at <= at) {
-			entry.unattributed = &failure
-			recorded = true
-		}
-		if !recorded {
+		if !entry.observe(&view, paths, noSpaceFailure{at: at, detail: detail}) {
 			return false, true, false
 		}
 		attach()
