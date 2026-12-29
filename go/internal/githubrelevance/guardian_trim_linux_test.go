@@ -3,6 +3,7 @@ package githubrelevance
 import (
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,24 +39,29 @@ func TestGuardianNativeMemoryTrimReturnsFreedGlibcHeap(t *testing.T) {
 	// chunks come from an arena heap, as ORT's temporaries do.
 	const chunk, total = 64 << 10, 256 << 20
 	chunks := make([]uintptr, 0, total/chunk)
-	// Frees what a failed allocation loop leaves behind.
+	// A live 4 KiB pin after each chunk keeps every freed chunk between live
+	// allocations, so free() cannot shrink the heap under it even when a pin
+	// lands in an older free slot.
+	pins := make([]uintptr, 0, total/chunk)
+	// Frees the pins, and whatever chunks a failed allocation loop leaves.
 	defer func() {
-		for _, address := range chunks {
+		for _, address := range slices.Concat(chunks, pins) {
 			purego.SyscallN(free, address)
 		}
 	}()
-	for range total / chunk {
-		address, _, _ := purego.SyscallN(malloc, chunk)
+	allocate := func(size uintptr) uintptr {
+		address, _, _ := purego.SyscallN(malloc, size)
 		if address == 0 {
 			t.Fatal("malloc failed")
 		}
-		purego.SyscallN(memset, address, 1, chunk)
-		chunks = append(chunks, address)
+		return address
 	}
-	// A live allocation above the freed chunks keeps free() from shrinking
-	// the heap top.
-	live, _, _ := purego.SyscallN(malloc, 4096)
-	defer purego.SyscallN(free, live)
+	for range total / chunk {
+		address := allocate(chunk)
+		chunks = append(chunks, address)
+		purego.SyscallN(memset, address, 1, chunk)
+		pins = append(pins, allocate(4096))
+	}
 	for _, address := range chunks {
 		purego.SyscallN(free, address)
 	}
