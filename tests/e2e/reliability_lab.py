@@ -636,7 +636,6 @@ class Lab:
 
     def __init__(self, hel: pathlib.Path, scenario: str, seed: int, *, watchdog: bool = True):
         """Prepare a lab for one scenario, seed and `hel` binary."""
-        self.hel = hel.resolve()
         self.scenario = scenario
         self.seed = seed
         self.repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -693,11 +692,19 @@ class Lab:
         self.http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookie_jar))
         self.base_url = ""
         self.write_trace()
-        (self.root / "lab.json").write_text(
-            json.dumps({"hel": str(self.hel), "runtime_root": str(self.runtime_root)}, indent=2) + "\n"
-        )
+        self.select_binary(hel)
         if watchdog:
             self.arm_watchdog()
+
+    def select_binary(self, path: pathlib.Path) -> None:
+        """Keep the watchdog's process matching in sync with the driver."""
+        self.hel = path.resolve()
+        saved = self.root / "lab.json"
+        temporary = saved.with_suffix(".json.new")
+        temporary.write_text(
+            json.dumps({"hel": str(self.hel), "runtime_root": str(self.runtime_root)}, indent=2) + "\n"
+        )
+        temporary.replace(saved)
 
     @classmethod
     def reopen(cls, root: pathlib.Path) -> Lab:
@@ -1752,6 +1759,7 @@ pull_policy = "never"
     def run_live_checkpoints(self) -> None:
         """Exercise live mirror publication and recovery with a replayable order."""
         from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish, published_mirror, resume_session
+        from mirror_manifest import read_mirror
 
         port = self.prepare()
         origin = self.runtime_root / "origin.git"
@@ -1787,67 +1795,87 @@ pull_policy = "never"
         checkout = self.project / ".mj" / "clones" / session_id
         raw = self.project / "raw-sentinel"
         raw.write_text("untouched\n")
-        expected = "initial\n"
-        (checkout / "campaign.txt").write_text(expected)
-        self.git_output(["add", "campaign.txt"], checkout)
+        campaign = checkout / "campaign.txt"
+
+        def git_state() -> tuple[str, str, bytes]:
+            return (self.git_output(["rev-parse", "HEAD"], checkout),
+                    self.git_output(["ls-files", "--stage"], checkout),
+                    campaign.read_bytes())
 
         def verify() -> None:
             if raw.read_text() != "untouched\n":
                 raise ScenarioFailure("raw project was changed")
-            if (checkout / "campaign.txt").read_text() != expected:
-                raise ScenarioFailure("session work changed or was not restored")
+            actual = git_state()
+            if actual != expected:
+                raise ScenarioFailure(f"expected HEAD, index and file {expected!r}, got {actual!r}")
             published_mirror(self, session_id)
 
-        def generation() -> int:
-            published = published_mirror(self, session_id)
-            return published[0] if published else 0
+        def last_turn() -> dict:
+            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                row = db.execute("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id=?",
+                                 (session_id,)).fetchone()
+            return json.loads(row[0]) if row and row[0] else {}
 
-        def wait_published(after: int, cause: str) -> None:
-            """Require background sync to publish a generation newer than `after`."""
+        def wait_published(completed: int) -> None:
+            # An unrelated sync may advance the generation before this turn settles.
             deadline = time.monotonic() + TIMEOUT
-            while generation() <= after:
+            while True:
+                mirror = read_mirror(self.data, session_id, live=True)
+                ordinal = mirror[2]["worker_fields_ordinal"] if mirror else None
+                if ordinal is not None and ordinal >= completed:
+                    self.record_action("checkpoint", generation=mirror[0], completed=completed, worker=ordinal)
+                    return
                 if time.monotonic() >= deadline:
-                    raise ScenarioFailure(f"{cause} published no generation after {after}")
+                    raise ScenarioFailure(f"worker ordinal {ordinal} behind completed turn {completed}")
                 time.sleep(0.1)
 
-        def suspend_resume() -> None:
-            status, result = self.request("POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False})
-            if status != 202:
-                raise ScenarioFailure(f"suspend returned {status}: {result!r}")
-            wait_session(self, title, {"suspended"})
-            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
-            if not seal or seal[0] != seal[1]:
-                raise ScenarioFailure(f"suspended without matching seal: {seal!r}")
-            resume_session(self, session_id, workspace["id"])
-            wait_session(self, title, {"running"})
-
-        operations = ["turn", "commit", "suspend", "restart", "turn", "suspend"]
-        random.Random(self.seed).shuffle(operations)
-        for index, action in enumerate(operations):
-            if action == "turn":
-                prompt = f"campaign {self.seed} {index}"
-                before = generation()
-                self.submit_prompt(session_id, prompt)
-                deadline = time.monotonic() + TIMEOUT
-                while time.monotonic() < deadline:
+        def turn(prompt: str) -> None:
+            previous = last_turn().get("command_id")
+            self.submit_prompt(session_id, prompt)
+            deadline = time.monotonic() + TIMEOUT
+            while time.monotonic() < deadline:
+                outcome = last_turn()
+                if outcome and outcome["command_id"] != previous:
+                    if outcome["outcome"]["kind"] != "completed":
+                        raise ScenarioFailure(f"turn failed: {outcome!r}")
                     status, conversation = self.request("GET", f"/api/v1/conversations/{session_id}")
                     if status == 200 and isinstance(conversation, dict):
                         lines = [line for entry in conversation.get("entries", []) for line in entry.get("lines", [])]
                         if f"reliability reply: {prompt}" in lines:
-                            break
-                    time.sleep(0.1)
-                else:
-                    raise ScenarioFailure(f"turn did not complete: {prompt}")
-                self.wait_snapshot(lambda value: (self.session(value, session_id) or {}).get("chat_phase") == "idle", "campaign turn idle")
-                wait_published(before, f"turn {prompt!r}")
+                            wait_published(outcome["completed_ordinal"])
+                            return
+                time.sleep(0.1)
+            raise ScenarioFailure(f"turn did not complete: {prompt}")
+
+        def stage_and_edit(marker: str) -> None:
+            campaign.write_text(f"index {marker}\n")
+            self.git_output(["add", "campaign.txt"], checkout)
+            campaign.write_text(f"dirty {marker}\n")
+
+        stage_and_edit("initial")
+        expected = git_state()
+        operations = ["turn", "commit", "suspend", "restart", "turn", "suspend"]
+        random.Random(self.seed).shuffle(operations)
+        for index, action in enumerate(operations):
+            marker = f"{self.seed} {index}"
+            if action == "turn":
+                turn(f"campaign {marker}")
             elif action == "commit":
-                expected = f"commit {self.seed} {index}\n"
-                (checkout / "campaign.txt").write_text(expected)
+                campaign.write_text(f"commit {marker}\n")
                 self.git_output(["add", "campaign.txt"], checkout)
                 self.git_output(["-c", "user.name=Reliability Lab", "-c", "user.email=lab@example.invalid", "commit", "-m", "campaign"], checkout)
+                expected = git_state()
             elif action == "suspend":
-                suspend_resume()
+                stage_and_edit(marker)
+                expected = git_state()
+                self.suspend_when_quiet(session_id)
+                wait_session(self, title, {"suspended"})
+                mirror = read_mirror(self.data, session_id)
+                if not mirror or not mirror[3]:
+                    raise ScenarioFailure("suspended without matching seal")
+                if checkout.exists():
+                    raise ScenarioFailure(f"suspend retained checkout {checkout}")
+                resume_session(self, session_id, workspace["id"])
             else:
                 self.stop_daemon()
                 self.daemon_pid = None
@@ -1868,18 +1896,7 @@ pull_policy = "never"
         start_dashboard(self, "worker-restart", create_workspace=False)
         login_web(self, port)
         wait_session(self, title, {"running"})
-        recovery_prompt = f"worker recovery {self.seed}"
-        self.submit_prompt(session_id, recovery_prompt)
-        deadline = time.monotonic() + TIMEOUT
-        while time.monotonic() < deadline:
-            status, conversation = self.request("GET", f"/api/v1/conversations/{session_id}")
-            if status == 200 and isinstance(conversation, dict):
-                lines = [line for entry in conversation.get("entries", []) for line in entry.get("lines", [])]
-                if f"reliability reply: {recovery_prompt}" in lines:
-                    break
-            time.sleep(0.1)
-        else:
-            raise ScenarioFailure("worker did not respond after recovery")
+        turn(f"worker recovery {self.seed}")
         verify()
         self.record_action("move-unavailable", reason="fixture has one local target")
         finish(self)

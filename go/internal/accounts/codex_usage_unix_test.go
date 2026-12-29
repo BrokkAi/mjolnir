@@ -116,7 +116,7 @@ func TestTheQuotaProbeStartsCodexWithoutAnAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the fake codex ran: %v", err)
 	}
-	if string(got) != "unset|unset|unset|unset|error\n" {
+	if string(got) != "unset|unset|unset|unset|error,codex_login::auth::manager=warn\n" {
 		t.Fatalf("%q", got)
 	}
 }
