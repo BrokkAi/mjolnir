@@ -1832,14 +1832,17 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 	}
 	// cause is how the wake failed: what the worker of this launch left, or
-	// what observing it saw unless only the store stopped that. It is nil
-	// when nothing shows that the wake itself failed; a child then gets no
-	// last_error, which its parent would read as the child's failure.
+	// what observing it saw. A store failure or a cancellation says nothing
+	// about the worker, so this launch's exit record outranks either. cause
+	// is nil when only the store stopped the wake and nothing shows that the
+	// wake itself failed; a child then gets no last_error, which its parent
+	// would read as the child's failure.
+	observerOnly := storeStopped || core.CancellationOnlyError(observeErr)
 	var cause error
 	switch {
 	case missingDirectory != nil:
 		cause = *missingDirectory
-	case storeStopped && evidence.exit != nil:
+	case observerOnly && evidence.exit != nil:
 		detail := "the worker exited"
 		if reason := evidence.exit.ClientCause(); reason != "" {
 			detail += ": " + reason

@@ -275,6 +275,8 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 	defer db.Close()
 	unreadable := &store.LocalFailure{Cause: errors.New("disk I/O error")}
 	connection := errors.New("connection failed")
+	// Shutdown cancelled the readiness wait; that says nothing about the worker.
+	cancelled := fmt.Errorf("wait for the woken worker: %w", context.Canceled)
 	const (
 		matching   = `{"launch_id":"this-launch","reason":"startup failed"}`
 		stale      = `{"launch_id":"old","reason":"startup failed"}`
@@ -291,6 +293,7 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 		{"dead stale exit", stale, false, true, unreadable, ""},
 		{"dead matching exit", matching, false, true, unreadable, reason},
 		{"dead connection failure", matching, false, true, connection, connection.Error()},
+		{"dead cancelled matching exit", matching, false, true, cancelled, reason},
 		{"alive without exit", "", true, false, unreadable, ""},
 		{"alive matching exit", matching, true, false, unreadable, reason},
 		{"alive missing directory", missingDir, true, true, unreadable, "workspace disappeared"},
@@ -334,8 +337,8 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 				if !errors.Is(failure, unreadable) {
 					t.Errorf("lost original store failure: %v", failure)
 				}
-			} else if failure == nil || !strings.Contains(failure.Error(), tc.wantCause) || strings.Contains(failure.Error(), "could not record failed wake") != tc.hideSessions {
-				t.Errorf("want %q with recording failure %v, got %v", tc.wantCause, tc.hideSessions, failure)
+			} else if failure == nil || !strings.Contains(failure.Error(), tc.wantCause) || strings.Contains(failure.Error(), "could not record failed wake") != tc.hideSessions || core.CancellationOnlyError(failure) {
+				t.Errorf("want %q with recording failure %v and no cancellation, got %v", tc.wantCause, tc.hideSessions, failure)
 			}
 			saved, err := store.ReadDurableSessionRecord(id)
 			requireNoError(t, err)
