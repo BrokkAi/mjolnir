@@ -174,7 +174,12 @@ func TestProfileCredentialFingerprintReadsTheKeychainLoginUnderTokenPrecedence(t
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	read := func(security core.CommandExecutor) (string, error) {
-		return profileCredentialDigest(context.Background(), "profile", &profile, core.HarnessHostMacOs, security)
+		t.Helper()
+		digest, observable, err := profileCredentialDigest(context.Background(), "profile", &profile, core.HarnessHostMacOs, security)
+		if !observable {
+			t.Fatalf("native login should remain observable even if missing or unreadable (err = %v)", err)
+		}
+		return digest, err
 	}
 	holding := func(access string) core.CommandExecutor {
 		return FakeKeychainHolding([]byte(`{"claudeAiOauth":{"accessToken":"` + access + `"}}`))
@@ -216,12 +221,24 @@ func TestProfileCredentialFingerprintReportsCancellationInsteadOfADigest(t *test
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-key"})
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if digest, err := ProfileCredentialFingerprint(cancelled, "profile", &profile); !errors.Is(err, context.Canceled) || digest != "" {
+	if digest, _, err := ProfileCredentialFingerprint(cancelled, "profile", &profile); !errors.Is(err, context.Canceled) || digest != "" {
 		t.Fatalf("a cancelled context: %q, %v", digest, err)
 	}
 	keychain := FakeKeychainHolding([]byte(`{"claudeAiOauth":{"accessToken":"x"}}`))
 	claude := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
-	if _, err := profileCredentialDigest(cancelled, "profile", &claude, core.HarnessHostMacOs, keychain); !errors.Is(err, context.Canceled) || len(keychain.Calls()) != 0 {
+	if _, _, err := profileCredentialDigest(cancelled, "profile", &claude, core.HarnessHostMacOs, keychain); !errors.Is(err, context.Canceled) || len(keychain.Calls()) != 0 {
 		t.Fatalf("a cancelled context read the Keychain: %v, %d calls", err, len(keychain.Calls()))
+	}
+}
+
+func TestProfileCredentialFingerprintRequiresASuppliedAPIKey(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindDsh, t.TempDir())
+	for _, key := range []string{"", "  ", "sk-key"} {
+		profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": key})
+		digest, observable, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+		supplied := strings.TrimSpace(key) != ""
+		if err != nil || observable != supplied || (digest != "") != supplied {
+			t.Fatalf("supplied = %t: digest = %q, observable = %t, err = %v", supplied, digest, observable, err)
+		}
 	}
 }

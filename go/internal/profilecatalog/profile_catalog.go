@@ -272,6 +272,13 @@ const (
 type failureEpisode struct {
 	trigger     retryTrigger
 	credentials string
+	// A fresh home edit can correct a rejected endpoint even when the
+	// credentials are unchanged. The edit does not start a new log episode.
+	homeDigest *[32]byte
+}
+
+func (e failureEpisode) sameCause(other *failureEpisode) bool {
+	return other != nil && e.trigger == other.trigger && e.credentials == other.credentials
 }
 
 // attemptError is a failed attempt: its reason, whether a later attempt
@@ -285,12 +292,12 @@ type attemptError struct {
 	diagnostics string
 	// refusal is the refusal the failure carries, kept so a reader serving
 	// the cached message still reports it as the person's to fix.
-	refusal    *core.Refusal
-	episode    failureEpisode
-	homeDigest *[32]byte
+	refusal *core.Refusal
+	episode failureEpisode
 }
 
-func newAttemptError(err error, homeDigest *[32]byte) *attemptError {
+func newAttemptError(err error, homeDigest *[32]byte, login *string) *attemptError {
+	episode := failureEpisode{trigger: retryAfterDelay, homeDigest: homeDigest}
 	message, diagnostics := err.Error(), probeDiagnostics(err)
 	var refusal *core.Refusal
 	if found, ok := core.RefusalOf(err); ok {
@@ -304,22 +311,18 @@ func newAttemptError(err error, homeDigest *[32]byte) *attemptError {
 			safe := core.RefusalPreconditionMsg(sanitizedMessage)
 			refusal = &safe
 		}
-		return &attemptError{
-			message: sanitizedMessage.English(),
-			refusal: refusal,
-			episode: failureEpisode{trigger: retryAfterLogin},
+		message, diagnostics = sanitizedMessage.English(), ""
+		if login != nil {
+			episode.trigger, episode.credentials = retryAfterLogin, *login
 		}
-	}
-	trigger := retryAfterDelay
-	if DiscoveryIsUnsupported(err) {
-		trigger = retryUnsupported
+	} else if DiscoveryIsUnsupported(err) {
+		episode.trigger = retryUnsupported
 	}
 	return &attemptError{
 		message:     message,
 		diagnostics: diagnostics,
 		refusal:     refusal,
-		episode:     failureEpisode{trigger: trigger},
-		homeDigest:  homeDigest,
+		episode:     episode,
 	}
 }
 
@@ -383,7 +386,7 @@ const (
 )
 
 // entry is Rust's `Entry` enum: Pending(attempt), Ready(choices) or
-// Failed{attempt, error, refusal, home_digest, retry_at}.
+// Failed{attempt, error, refusal, retry_at}.
 type entry struct {
 	kind entryKind
 	// attempt is the owning attempt of a Pending or Failed entry.
@@ -396,9 +399,6 @@ type entry struct {
 	// reader serving the cached message still reports it as the person's to
 	// fix.
 	refusal *core.Refusal
-	// homeDigest is the catalog-input digest the failed attempt read before
-	// it ran. A home whose digest differs has been edited since.
-	homeDigest *[32]byte
 	// retryAt is when the owner's backoff probes again; nil when nothing will
 	// retry on its own.
 	retryAt *time.Time
@@ -510,11 +510,11 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 	}
 	previous := in.failures[key]
 	episode := failure.episode
-	repeated := previous != nil && *previous == episode
+	repeated := episode.sameCause(previous)
 	if episode.trigger == retryAfterLogin {
 		// Default and model refreshes can reject the same login together.
 		for other, ongoing := range in.failures {
-			if other.identity == key.identity && *ongoing == episode {
+			if other.identity == key.identity && episode.sameCause(ongoing) {
 				repeated = true
 				break
 			}
@@ -554,18 +554,18 @@ func (in *inner) probesAutomatically(def *definition) bool {
 func (in *inner) retryableFailures() []failedAttempt {
 	var failures []failedAttempt
 	for _, key := range sortedCacheKeys(in.entries) {
-		if e := in.entries[key]; e.kind == entryFailed && e.retryAt != nil {
-			failures = append(failures, failedAttempt{key: key, attempt: e.attempt})
+		if e := in.entries[key]; e.kind == entryFailed && (e.retryAt != nil || in.waitingForLogin(key)) {
+			failures = append(failures, failedAttempt{key: key, attempt: e.attempt, digest: in.failures[key].homeDigest})
 		}
 	}
 	return failures
 }
 
-// failedAttempt is a Failed entry's key and the attempt that failed (Rust: a
-// `(CacheKey, Attempt)` pair).
+// failedAttempt records the attempt and home observed before a watch pass.
 type failedAttempt struct {
 	key     cacheKey
 	attempt *probeAttempt
+	digest  *[32]byte
 }
 
 // convergedAtOneDigest reports whether every non-Failed entry of identity
@@ -1252,9 +1252,12 @@ func (c *ProfileCatalog) checkCredentials(ctx context.Context, named string) {
 
 func (c *ProfileCatalog) reprobeChangedLogin(ctx context.Context, identity string, def definition, observed map[cacheKey]*failureEpisode) {
 	profile := def.config.Profiles[def.id]
-	credentials, err := accounts.ProfileCredentialFingerprint(ctx, def.id, &profile)
+	credentials, observable, err := accounts.ProfileCredentialFingerprint(ctx, def.id, &profile)
 	if err != nil {
 		slog.Debug("could not check rejected profile credentials", "profile_id", def.id)
+		return
+	}
+	if !observable {
 		return
 	}
 	var started []startedAttempt
@@ -1303,15 +1306,15 @@ func (c *ProfileCatalog) RereadFailed(profileID string) {
 		unlock()
 		return
 	}
-	started := c.claimFailed(in, def, identity)
+	started := c.claimFailed(in, def, identity, nil)
 	unlock()
 	c.launchClaims(started)
 }
 
-func (c *ProfileCatalog) claimFailed(in *inner, def definition, identity string) []startedAttempt {
+func (c *ProfileCatalog) claimFailed(in *inner, def definition, identity string, skip func(cacheKey) bool) []startedAttempt {
 	var started []startedAttempt
 	for _, key := range sortedCacheKeys(in.entries) {
-		if key.identity != identity || in.entries[key].kind != entryFailed || in.waitingForLogin(key) {
+		if key.identity != identity || in.entries[key].kind != entryFailed || (skip != nil && skip(key)) {
 			continue
 		}
 		attempt := c.attempt(&def, key.modelOption())
@@ -1412,6 +1415,10 @@ func (c *ProfileCatalog) claimModels(in *inner, def *definition, identity string
 	return started
 }
 
+func (in *inner) expired(key cacheKey, choices *core.ProfileConfig) bool {
+	return !in.waitingForLogin(key) && !IsCurrent(choices)
+}
+
 // startRefreshing checks ready entries against the choice lifetime until
 // shutdown.
 func (c *ProfileCatalog) startRefreshing() {
@@ -1425,7 +1432,7 @@ func (c *ProfileCatalog) startRefreshing() {
 				return
 			case <-ticker.C:
 			}
-			c.refresh(func(_ cacheKey, choices *core.ProfileConfig) bool { return !IsCurrent(choices) })
+			c.refresh(c.inner.expired)
 		}
 	}()
 }
@@ -1481,21 +1488,19 @@ func (c *ProfileCatalog) watchHomes() {
 	}
 	stats := maps.Clone(in.homeStats)
 	settled := maps.Clone(in.homeSettled)
+	parked := map[cacheKey]*failureEpisode{}
 	served := []cacheKey{}
 	for _, key := range sortedCacheKeys(in.entries) {
 		if in.entries[key].kind == entryReady {
 			served = append(served, key)
-		}
-	}
-	// The digest each retryable failure read, as for settled.
-	type failedDigest struct {
-		identity string
-		digest   [32]byte
-	}
-	var failed []failedDigest
-	for _, key := range sortedCacheKeys(in.entries) {
-		if e := in.entries[key]; e.kind == entryFailed && e.homeDigest != nil && e.retryAt != nil {
-			failed = append(failed, failedDigest{identity: key.identity, digest: *e.homeDigest})
+			// For a parked refresh, compare against the home that rejected
+			// the login, even when the answer comes from an older home.
+			if in.waitingForLogin(key) {
+				parked[key] = in.failures[key]
+				if digest := parked[key].homeDigest; digest != nil {
+					settled[key] = *digest
+				}
+			}
 		}
 	}
 	observedFailures := in.retryableFailures()
@@ -1539,8 +1544,8 @@ func (c *ProfileCatalog) watchHomes() {
 						return true
 					}
 				}
-				for _, failure := range failed {
-					if failure.identity == identity && failure.digest != current.digest {
+				for _, failure := range observedFailures {
+					if failure.key.identity == identity && failure.digest != nil && *failure.digest != current.digest {
 						return true
 					}
 				}
@@ -1609,18 +1614,26 @@ func (c *ProfileCatalog) watchHomes() {
 		}
 		due[identity] = true
 	}
-	unlock()
+	var started []*refreshOwner
 	if len(due) > 0 {
-		// No window is armed here: the refreshing map already keeps the
-		// launched probes from doubling, and a failure re-arms with the
-		// digest it was correcting. Arming a successful launch would let the
-		// window suppress a lagging sibling that never failed.
-		c.refresh(func(key cacheKey, _ *core.ProfileConfig) bool { return due[key.identity] })
+		// A stale sibling cannot wake an unchanged rejected login, and
+		// this observation cannot replace a newer rejection.
+		started = c.claimRefreshes(in, func(key cacheKey, _ *core.ProfileConfig) bool {
+			if !due[key.identity] {
+				return false
+			}
+			if rejection := parked[key]; rejection != nil {
+				return rejection == in.failures[key] && (rejection.homeDigest == nil || *rejection.homeDigest != digestByIdentity[key.identity])
+			}
+			return !in.waitingForLogin(key)
+		}, false)
 	}
+	unlock()
+	c.launchRefreshes(started)
 	// A Failed entry serves no answer, so the pass above cannot see it go
 	// stale. One whose attempt read an older home than the edit just
-	// observed is replaced now; an unchanged home leaves it to its owner's
-	// backoff.
+	// observed is replaced now. An unchanged home leaves it waiting for
+	// its backoff or a change of login.
 	c.reprobeEditedFailures(observedFailures, digestByIdentity)
 	in, unlock = c.lock()
 	defer unlock()
@@ -1647,7 +1660,7 @@ func (c *ProfileCatalog) watchHomes() {
 // Only the home watch, which owns every observation of a profile home, calls
 // this; a reader serves the cached failure and never reads the home. A
 // re-probe that fails again records the digest it read, so an unchanged home
-// is not re-probed until its backoff elapses. Returns whether any started.
+// waits for backoff or a change of login. Returns whether any started.
 //
 // current was read from the home after observed was taken from the entries.
 // An entry replaced since, by a probe that read a newer home, no longer owns
@@ -1661,9 +1674,8 @@ func (c *ProfileCatalog) reprobeEditedFailures(observed []failedAttempt, current
 		if !ok || !e.owns(failure.attempt) {
 			continue
 		}
-		// Only failures on backoff retry for a home edit.
 		digest, known := current[failure.key.identity]
-		if e.kind == entryFailed && e.retryAt != nil && known && !(e.homeDigest != nil && *e.homeDigest == digest) {
+		if e.kind == entryFailed && known && (failure.digest == nil || *failure.digest != digest) {
 			keys = append(keys, failure.key)
 		}
 	}
@@ -1685,7 +1697,8 @@ func (c *ProfileCatalog) editRetryWait() time.Duration {
 	return c.homeEditRetryWait
 }
 
-// refresh probes again every ready entry that expired selects. Readers keep
+// refresh probes again every ready entry that expired selects under
+// the catalog lock. Readers keep
 // the entry until a probe succeeds; a failed probe leaves it in place and
 // records nothing. Returns the keys whose probes launched.
 func (c *ProfileCatalog) refresh(expired func(key cacheKey, choices *core.ProfileConfig) bool) []cacheKey {
@@ -1721,7 +1734,7 @@ func (c *ProfileCatalog) claimRefreshes(in *inner, expired func(key cacheKey, ch
 	for _, key := range sortedCacheKeys(in.entries) {
 		e := in.entries[key]
 		owner, refreshing := in.refreshing[key]
-		if e.kind == entryReady && !in.waitingForLogin(key) && expired(key, &e.choices) && (!refreshing || owner.cancellation.Err() != nil) {
+		if e.kind == entryReady && expired(key, &e.choices) && (!refreshing || owner.cancellation.Err() != nil) {
 			keys = append(keys, key)
 		}
 	}
@@ -1792,7 +1805,7 @@ func (c *ProfileCatalog) driveRefresh(owner *refreshOwner) {
 		// edit's, and the window must not suppress it. The window is cleared
 		// by the home watch when it observes every served entry settled,
 		// never by a probe.
-		armed := failure.homeDigest
+		armed := failure.episode.homeDigest
 		if armed == nil {
 			armed = in.settledDigest(key)
 		}
@@ -1913,22 +1926,18 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 			}
 		}
 		profile := config.Profiles[id]
-		credentials, readErr := accounts.ProfileCredentialFingerprint(cancellation, id, &profile)
-		if readErr != nil {
-			// An unreadable snapshot is distinct from a missing login. A
-			// subsequent successful read can then wake a rejected probe.
-			credentials = "unreadable"
-		}
-		failed := func(err error) *attemptError {
-			failure := newAttemptError(err, digestAtStart)
-			if failure.episode.trigger == retryAfterLogin {
-				failure.episode.credentials = credentials
+		var login *string
+		if credentials, observable, readErr := accounts.ProfileCredentialFingerprint(cancellation, id, &profile); observable {
+			// Distinguish an unreadable login from a missing one so a
+			// subsequent successful read can wake a rejected probe.
+			if readErr != nil {
+				credentials = "unreadable"
 			}
-			return failure
+			login = &credentials
 		}
 		discovery, err := probe()
 		if err != nil {
-			return probeOutcome{}, failed(err)
+			return probeOutcome{}, newAttemptError(err, digestAtStart, login)
 		}
 		// A cache-served answer predates the home edit the digest just
 		// captured: it settles nothing, so the watch keeps the entry pending
@@ -1939,7 +1948,7 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 		}
 		var hidden *attemptError
 		if discovery.Failure != nil {
-			hidden = failed(discovery.Failure)
+			hidden = newAttemptError(discovery.Failure, digestAtStart, login)
 		}
 		return probeOutcome{choices: discovery.Choices, homeDigest: settled, probed: discovery.Probed, failure: hidden}, nil
 	})
@@ -2000,12 +2009,11 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 				retryAt = &due
 			}
 			in.entries[key] = entry{
-				kind:       entryFailed,
-				attempt:    attempt,
-				err:        failure.message,
-				refusal:    failure.refusal,
-				homeDigest: failure.homeDigest,
-				retryAt:    retryAt,
+				kind:    entryFailed,
+				attempt: attempt,
+				err:     failure.message,
+				refusal: failure.refusal,
+				retryAt: retryAt,
 			}
 		}
 		unlock()
@@ -2177,9 +2185,9 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 	var refreshes []*refreshOwner
 	if !source.Profiles[id].Enabled {
 		// Disabled profiles have no background retries or refreshes.
-		started = append(started, c.claimFailed(in, in.definitions[identity], identity)...)
+		started = append(started, c.claimFailed(in, in.definitions[identity], identity, in.waitingForLogin)...)
 		refreshes = c.claimRefreshes(in, func(key cacheKey, choices *core.ProfileConfig) bool {
-			return key.identity == identity && !IsCurrent(choices)
+			return key.identity == identity && in.expired(key, choices)
 		}, true)
 	}
 	key := newCacheKey(identity, model)

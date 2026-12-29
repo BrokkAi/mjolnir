@@ -1480,7 +1480,7 @@ func TestAReadinessRefusalKeepsItsCauseInTheDiagnosticsNotTheMessage(t *testing.
 	if err == nil {
 		t.Fatal("a broken configuration was ready")
 	}
-	failure := newAttemptError(err, nil)
+	failure := newAttemptError(err, nil, nil)
 	if strings.Contains(failure.message, home) {
 		t.Errorf("the message names the home: %s", failure.message)
 	}
@@ -1490,6 +1490,15 @@ func TestAReadinessRefusalKeepsItsCauseInTheDiagnosticsNotTheMessage(t *testing.
 }
 
 func TestSyncRetriesRefusedAPIKeyOnlyAfterLiveSecretRotation(t *testing.T) {
+	testSecretRotation(t, "mcode", "MINIMAX_API_KEY")
+}
+
+func TestSyncRetriesCodexNativeLoginAfterSecretRotation(t *testing.T) {
+	testSecretRotation(t, "codex", "OPENAI_API_KEY")
+}
+
+func testSecretRotation(t *testing.T, kind, variable string) {
+	t.Helper()
 	log := core.NewCapturedLog()
 	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", t.Name(), t.TempDir(), log) {
 		return
@@ -1498,11 +1507,11 @@ func TestSyncRetriesRefusedAPIKeyOnlyAfterLiveSecretRotation(t *testing.T) {
 	path := filepath.Join(dir, "config.toml")
 	settings := fmt.Sprintf(`version = %d
 [profiles.p]
-kind = "mcode"
+kind = %q
 home = %q
 [profiles.p.environment]
-MINIMAX_API_KEY = { from_secret = "KEY" }
-`, core.ConfigVersion, t.TempDir())
+%s = { from_secret = "KEY" }
+`, core.ConfigVersion, kind, t.TempDir(), variable)
 	if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1515,10 +1524,15 @@ MINIMAX_API_KEY = { from_secret = "KEY" }
 		if err != nil {
 			t.Fatal("could not load test configuration")
 		}
-		if !config.Profiles["p"].AuthScheme().IsAPIKey() {
+		scheme := config.Profiles["p"].AuthScheme()
+		if kind == "codex" {
+			if _, ok := scheme.(core.AuthSchemeNativeLogin); !ok {
+				t.Fatal("expected built-in Codex login")
+			}
+		} else if !scheme.IsAPIKey() {
 			t.Fatal("expected API-key authentication")
 		}
-		if got, _ := config.Profiles["p"].Environment.Get("MINIMAX_API_KEY", core.ThisMachineOS()); got != value {
+		if got, _ := config.Profiles["p"].Environment.Get(variable, core.ThisMachineOS()); got != value {
 			t.Fatal("API key did not resolve")
 		}
 		return &config

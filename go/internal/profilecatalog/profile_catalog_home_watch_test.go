@@ -879,6 +879,35 @@ func TestDiscoveryRetryWaitsForNewCredentialsAfterLoginExpires(t *testing.T) {
 	})
 }
 
+func TestHomeEditRetriesRejectedLogin(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
+		writeHomeModel(t, root, "solo", "wrong")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return readHomeChoices(homes, id)
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 1, "the rejected configuration has not changed")
+		writeHomeModel(t, root, "solo", "corrected")
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "the configuration changed without a new login")
+		if !modelIs(currentModel(catalog, "solo"), "corrected") {
+			t.Fatal("the new configuration did not recover discovery")
+		}
+	})
+}
+
 // A login refusal must also pause refreshes while stale choices are served.
 func TestExpiredChoicesWaitForNewCredentialsAfterRefreshRefusal(t *testing.T) {
 	log := core.NewCapturedLog()
@@ -894,7 +923,7 @@ func TestExpiredChoicesWaitForNewCredentialsAfterRefreshRefusal(t *testing.T) {
 		catalog := withProbe(shutdown, func(profile string) ProbeRun {
 			return func(context.Context) (core.ProfileConfig, error) {
 				switch calls.Add(1) {
-				case 2, 3: // default and current model
+				case 2, 3, 4, 5: // default and current model, before and after the edit
 					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
 				}
 				choices, err := readHomeChoices(homes, profile)
@@ -910,18 +939,24 @@ func TestExpiredChoicesWaitForNewCredentialsAfterRefreshRefusal(t *testing.T) {
 		if got := strings.Count(strings.Join(log.At(slog.LevelWarn), "\n"), " message=profile discovery waiting for new credentials "); got != 1 {
 			t.Fatalf("two entries rejected the same login, got %d warnings", got)
 		}
-		writeHomeModel(t, root, "solo", "new")
 		time.Sleep(refreshCheckInterval)
 		synctest.Wait()
 		if !modelIs(currentModel(catalog, "solo"), "old") {
 			t.Fatal("the failed refresh must keep serving the old choices")
 		}
-		expectCalls(t, calls, 3, "neither the edit nor expiry retries rejected credentials")
+		expectCalls(t, calls, 3, "expiry alone cannot retry rejected credentials")
+		writeHomeModel(t, root, "solo", "new")
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 5, "a new configuration refreshes both entries")
+		time.Sleep(homeEditRetryWait + homeWatchInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 5, "the same rejected edit must not retry on a timer")
 
 		writeCodexAuthJSON(t, homes["solo"], "renewed")
 		time.Sleep(core.SyncInterval)
 		synctest.Wait()
-		expectCalls(t, calls, 5, "credential polling refreshed both entries")
+		expectCalls(t, calls, 7, "credential polling refreshed both entries")
 		if !modelIs(currentModel(catalog, "solo"), "new") {
 			t.Fatal("the refresh did not publish the edited model")
 		}

@@ -511,6 +511,72 @@ func TestExpiredLoginDoesNotRetryOnATimerWithUnchangedCredentials(t *testing.T) 
 	})
 }
 
+func TestCloudAuthFailureRetriesOnBackoff(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "cloud", Kind: core.HarnessKindClaude}})
+		profile := config.Profiles["cloud"]
+		profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"})
+		if _, ok := profile.AuthScheme().(core.AuthSchemeAws); !ok {
+			t.Fatal("expected Bedrock authentication")
+		}
+		config.Profiles["cloud"] = profile
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, core.RefusalPrecondition(expiredLoginProbeError + " synthetic-key")
+				}
+				return TestChoices(id), nil
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		key := newCacheKey(profile.CapabilitiesKey("cloud"), nil)
+		in, unlock := catalog.lock()
+		failed := in.entries[key]
+		unlock()
+		if failed.refusal == nil || strings.Contains(failed.refusal.Error(), "synthetic-key") || strings.Contains(failed.err, "synthetic-key") {
+			t.Fatal("expected a sanitized authentication refusal")
+		}
+		if failed.retryAt == nil {
+			t.Error("a cloud login cannot signal its renewal, expected backoff")
+		}
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 2, "retry after cloud credentials could have renewed")
+	})
+}
+
+func TestSessionChoicesRecoverRejectedLogin(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "session", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["session"]
+		source := fingerprint(&profile)
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if cached, ok := loadChoices(id, nil, source); ok {
+					return cached, nil
+				}
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		key := profile.CapabilitiesKey("session")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateFailed {
+			t.Fatal("expected local discovery to fail")
+		}
+		observed := TestChoices("session")
+		storeChoices("session", source, nil, &observed)
+		catalog.RereadFailed("session")
+		synctest.Wait()
+		got := catalog.Snapshot().Get().Profiles[key].Choices
+		if got.Kind != core.CapabilityStateReady || !sameChoices(got.Value, observed) {
+			t.Fatal("the session's cached choices did not recover the failed profile")
+		}
+	})
+}
+
 // A named read after sign-in must recover before the next background check.
 func TestExpiredLoginReprobesOnNamedReadWhenCredentialsChange(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
@@ -811,7 +877,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
 		}
-		unsupported := newAttemptError(DiscoveryUnsupported{}, nil)
+		unsupported := newAttemptError(DiscoveryUnsupported{}, nil, nil)
 		report := func(failure *attemptError) {
 			in, unlock := catalog.lock()
 			defer unlock()
@@ -828,7 +894,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		if _, ongoing := reported(); ongoing {
 			t.Fatal("the recovered probe left its failure episode open")
 		}
-		next := newAttemptError(errors.New("new failure"), nil)
+		next := newAttemptError(errors.New("new failure"), nil, nil)
 		report(next)
 		report(next)
 		report(nil)
