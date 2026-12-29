@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -827,12 +828,34 @@ echo dead
 	}
 }
 
+func stalePodmanSource(t *testing.T, mode string) (*controller.Controller, string) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	dir := fakeUpgradeEngine(t, id, "checkpoint-"+mode)
+	// Podman lists the container as running, but exec reports it dead.
+	parkedMust(t, os.Remove(filepath.Join(dir, "killed")))
+	ctl := fencedRecordedSource(t)
+	ctl.State.EnvironmentOwners.Insert(id, id)
+	ctl.Config.Bundles["project"] = store.LocalBundle(dir)
+	target, template := upgradeTestTarget(t, id)
+	ctl.Config.Targets["podman"] = template
+	parkedMust(t, ctl.Config.Save())
+	s := ctl.State.Sessions.GetMut(id)
+	s.TargetTemplateID = "podman"
+	s.Target = target
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	s.TargetRuntime = &runtime
+	s.NoProjectMemory = true
+	fencedSaveSession(t, s)
+	return &ctl, dir
+}
+
 // A stale Podman owner is first seen by checkpoint preparation, which runs
 // outside foreground admission. Only the stop and the restart that repair it
 // hold the session. The staging, the probe and the upload that follow run
 // outside it again, and the lifecycle's own work runs once.
 func TestStalePodmanCheckpointPreparation(t *testing.T) {
-	for _, mode := range []string{"reconciled", "stale-again"} {
+	for _, mode := range []string{"reconciled", "stale-again", "no-worker", "handoff"} {
 		t.Run(mode, func(t *testing.T) {
 			if isolatedTestStore(t, daemonTestsModule) {
 				pinUploadedWorker(t)
@@ -844,24 +867,11 @@ func TestStalePodmanCheckpointPreparation(t *testing.T) {
 
 func checkStalePodmanCheckpoint(t *testing.T, mode string) {
 	const id = core.LatchRelaySession
-	dir := fakeUpgradeEngine(t, id, "checkpoint-"+mode)
+	ctl, dir := stalePodmanSource(t, mode)
 	path := func(name string) string { return filepath.Join(dir, name) }
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
 	write := func(name string) { fencedMustNoError(t, "write "+name, os.WriteFile(path(name), nil, 0600)) }
 	count := func(name string) int { return bytes.Count(read(name), []byte("x")) }
-	// Podman lists the container as running, but exec reports it dead.
-	parkedMust(t, os.Remove(path("killed")))
-	ctl := fencedRecordedSource(t)
-	target, template := upgradeTestTarget(t, id)
-	ctl.Config.Targets["podman"] = template
-	parkedMust(t, ctl.Config.Save())
-	s := ctl.State.Sessions.GetMut(id)
-	s.TargetTemplateID = "podman"
-	s.Target = target
-	runtime := core.TargetRuntimeSettingsFromTemplate(template)
-	s.TargetRuntime = &runtime
-	s.NoProjectMemory = true
-	fencedSaveSession(t, s)
 	state := testRuntimeStateLoadingTheStore(t)
 	gate := state.sessionGate()
 	foreground := func() bool { return len(gate.ForegroundReservationLabels(id)) != 0 }
@@ -869,10 +879,20 @@ func checkStalePodmanCheckpoint(t *testing.T, mode string) {
 	start := lifecycleStartRequest("", nil, nil)
 	start.checkpointWorker = true
 	started, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindSuspend, start, nil,
-		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		func(ctx context.Context, state *RuntimeState, _ string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
 			calls.Add(1)
-			if !foreground() || !parkedFileExists(path("pin")) {
-				return nil, fmt.Errorf("checkpoint work needs foreground admission and the staged worker")
+			if !foreground() {
+				return nil, fmt.Errorf("checkpoint work needs foreground admission")
+			}
+			switch mode {
+			case "stale-again":
+				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
+				operation := controller.InPlaceOperation(ctl, controller.InPlaceDestinationProfile)
+				return nil, controller.SeedDeadWorkerMoveHold(ctx, ctl, &admission, &operation, &executor)
+			case "reconciled":
+				if !parkedFileExists(path("pin")) {
+					return nil, fmt.Errorf("checkpoint work needs the staged worker")
+				}
 			}
 			return daemonLifecycleResultDone{}, nil
 		})
@@ -907,25 +927,117 @@ func checkStalePodmanCheckpoint(t *testing.T, mode string) {
 		if marker != "upload" && parkedFileExists(path("upload")) {
 			t.Fatalf("upload before recovery at %s", marker)
 		}
+		if mode == "handoff" && marker == "stops" && !core.UpgradeGate().TryClose() {
+			t.Fatal("could not close handoff gate during recovery")
+		}
 		write(release)
 	}
 	step("first-probe", "first-probe.release", false)
 	step("stops", "stop.release", true)
-	step("starts", "start.release", true)
-	var want int32
+	var starts, uploads int
+	if mode == "reconciled" || mode == "stale-again" {
+		step("starts", "start.release", true)
+		starts = 1
+	}
 	if mode == "reconciled" {
 		step("upload", "release", false)
-		want = 1
+		uploads = 1
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
 	_, err = waitLifecycleOutcome(ctx, watch)
-	if mode == "reconciled" {
+	wantCalls := int32(1)
+	switch mode {
+	case "stale-again":
+		if err == nil || !strings.Contains(err.Error(), targets.ErrContainerNeedsRecovery.Error()) {
+			t.Errorf("checkpoint restart should report the second stale observation, got %v", err)
+		}
+	case "handoff":
+		wantCalls = 0
+		if !isUpgradeHandoffRefusal(err) {
+			t.Errorf("expected handoff refusal, got %v", err)
+		}
+	default:
 		parkedMust(t, err)
-	} else if err == nil || !strings.Contains(err.Error(), targets.ErrContainerNeedsRecovery.Error()) {
-		t.Errorf("second stale observation should end the attempt, got %v", err)
 	}
-	if count("stops") != 1 || count("starts") != 1 || count("upload") != int(want) || calls.Load() != want {
+	if count("stops") != 1 || count("starts") != starts || count("upload") != uploads || calls.Load() != wantCalls {
 		t.Errorf("stops %d, starts %d, uploads %d, work calls %d: %s", count("stops"), count("starts"), count("upload"), calls.Load(), read("log"))
+	}
+}
+
+// An uncertain source stop keeps the Move active. The next attempt needs
+// the first failure and any pending cancellation to decide how to settle it.
+func TestFailedSourceStopRecoverySettlesMoveAndKeepsCancellation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	pinUploadedWorker(t)
+	const id = core.LatchRelaySession
+	ctl, dir := stalePodmanSource(t, "move-failed")
+	for _, release := range []string{"first-probe.release", "stop.release"} {
+		parkedMust(t, os.WriteFile(filepath.Join(dir, release), nil, 0600))
+	}
+	session := ctl.State.Sessions.GetMut(id)
+	session.State = core.SessionStateClosing
+	fencedSaveSession(t, session)
+	operation := controller.SourceRecoveryOperation(session)
+	operation.CancellationRequested = true
+	fencedSaveMove(t, &operation)
+	state := testRuntimeStateLoadingTheStore(t)
+	// The daemon's own recovery lifecycle for an unfinished cross-target Move
+	// (recoverMoves), without the automatic retry that follows it.
+	start := lifecycleStartRequest("", nil, nil)
+	start.origin = core.LifecycleOriginAutomatic
+	start.phase = lifecyclePhaseExecuting{}
+	start.moveOperationID = &operation.OperationID
+	start.checkpointWorker = true
+	var recovered atomic.Int32
+	started, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindMove, start, nil,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+			outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
+				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+					recovered.Add(1)
+					return loaded.RecoverMoveManagedControlled(ctx, &admission, operation, executor, manager, state.moveWorker(&loaded, sessionID, operation.OperationID, control, nil, func() {}))
+				})
+			if err != nil {
+				return nil, err
+			}
+			return daemonLifecycleResultMove{value: outcome}, nil
+		})
+	fencedMustNoError(t, "admit the Move recovery", err)
+	defer started.acceptance.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	result, err := waitLifecycleOutcome(ctx, started.result)
+	if recovered.Load() != 1 {
+		t.Fatalf("the Move recovery ran %d times (result %#v, error %v), want once", recovered.Load(), result, err)
+	}
+	moved, isMove := result.(daemonLifecycleResultMove)
+	if err != nil || !isMove || moved.value.Outcome != "interrupted" || moved.value.Error == nil {
+		t.Fatalf("the recovery ended with %#v, error %v, want an interrupted Move with a recovery error", result, err)
+	}
+
+	saved := fencedMustLoadMove(t)
+	if saved.OperationID != operation.OperationID {
+		t.Fatalf("the saved Move is %q, want %q", saved.OperationID, operation.OperationID)
+	}
+	if saved.Error == nil || *saved.Error == "" || *saved.Error != *moved.value.Error {
+		t.Errorf("the Move did not persist the reported recovery error %q", *moved.value.Error)
+	}
+	if !saved.CancellationRequested {
+		t.Error("the requested cancellation was dropped while the stop is uncertain")
+	}
+	if !saved.IsActive() {
+		t.Errorf("the Move was settled as %v although the source stop is uncertain", saved.Phase)
+	}
+	durable, err := store.ReadDurableSessionRecord(id)
+	fencedMustNoError(t, "read the durable session", err)
+	if durable == nil || durable.State != core.SessionStateClosing {
+		t.Errorf("the session left Closing although the stop is uncertain: %+v", durable)
+	}
+	stops, err := os.ReadFile(filepath.Join(dir, "stops"))
+	parkedMust(t, err)
+	if string(stops) != "x\n" || parkedFileExists(filepath.Join(dir, "starts")) || parkedFileExists(filepath.Join(dir, "upload")) {
+		t.Fatalf("expected one failed stop without restart or upload, got stops %q", stops)
 	}
 }

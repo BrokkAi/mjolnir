@@ -1918,26 +1918,28 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		if t.checkpointWorker && !t.settling {
 			checkpoint := wake
 			wake = nil
-			if checkpoint != nil && errors.Is(checkpoint.Err, targets.ErrContainerNeedsRecovery) {
-				// Reconcile at most once, before work has made any changes.
-				// The next pass stages the binary outside this permit.
-				if t.recoveredContainer {
-					return lifecycleOutcome{err: checkpoint.Err}
-				}
+			if checkpoint != nil && errors.Is(checkpoint.Err, targets.ErrContainerNeedsRecovery) && !t.recoveredContainer {
+				// Reconcile once. The lifecycle still owns settlement on failure,
+				// even when it can finish without a checkpoint worker.
 				t.recoveredContainer = true
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
-					return lifecycleOutcome{err: err}
+					checkpoint.Err = err
+				} else {
+					executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
+					outcome, err := loaded.RecoverCheckpointContainer(workerOwner, t.moveOperationID, checkpoint.Backend, &executor)
+					switch {
+					case err != nil:
+						if !executor.HoldsUpgradeAdmission() || executor.ShutdownInterrupted() {
+							return lifecycleOutcome{err: err}
+						}
+						checkpoint.Err = err
+					case outcome == core.TargetRecoveryOutcomeStarted || outcome == core.TargetRecoveryOutcomeAlreadyRunning:
+						return lifecycleOutcome{err: &lifecyclePreparation{prepare: t.prepareCheckpointWorker}}
+					default:
+						checkpoint = nil
+					}
 				}
-				executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
-				outcome, err := loaded.RecoverCheckpointContainer(workerOwner, t.moveOperationID, checkpoint.Backend, &executor)
-				if err != nil {
-					return lifecycleOutcome{err: err}
-				}
-				if outcome == core.TargetRecoveryOutcomeStarted || outcome == core.TargetRecoveryOutcomeAlreadyRunning {
-					return lifecycleOutcome{err: &lifecyclePreparation{prepare: t.prepareCheckpointWorker}}
-				}
-				checkpoint = nil
 			}
 			ctx = controller.WithCheckpointWorker(ctx, sessionID, checkpoint)
 		}

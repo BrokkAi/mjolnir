@@ -24,9 +24,14 @@ case "$MJ_TEST_MODE $*" in
         fi
         echo "Error: OCI runtime error: crun: container not running" >&2
         exit 126 ;;
+    checkpoint-move-failed" exec "*) echo "container not running" >&2; exit 126 ;;
     checkpoint-*" stop --time 0 "*)
         echo x >>stops
         hold stop.release
+        case "$MJ_TEST_MODE" in
+            checkpoint-move-failed|checkpoint-no-worker|checkpoint-handoff)
+                echo "failed to stop stale container" >&2; exit 125 ;;
+        esac
         touch killed
         exit ;;
     checkpoint-*" start "*)
