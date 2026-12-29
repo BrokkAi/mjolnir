@@ -5586,7 +5586,15 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 	}
 	if request.UseExisting && request.TargetID == "" && request.Directory == "" {
 		defer admission.Release()
-		created, err := a.createProject(ctx, configured, request, admission)
+		// The lookup is restartable. Its drain watcher must end before a
+		// successful save could be mistaken for a refused request.
+		lookup := func(_ context.Context, executor core.CancellableProcessExecutor) (core.CreatedProject, error) {
+			return configured.CreateProjectRepository(request, &executor)
+		}
+		created, err := prepareBeforeAdmission(ctx, nil, nil, projectCreationTimeout, lookup)
+		if err == nil {
+			created, err = a.saveProject(ctx, created, request.UseExisting, nil)
+		}
 		err = creationPreparationError(err)
 		if err != nil && ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
 			return result{}, ctx.Err()
@@ -5598,29 +5606,24 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 	detached := context.WithoutCancel(ctx)
 	joined, joinErr := core.Spawn(func() result {
 		defer admission.Release()
-		return answer(a.createProject(detached, configured, request, admission))
+		executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout).WithCancellation(detached)
+		created, err := configured.CreateProjectRepository(request, &executor)
+		if err != nil || created.Directory != nil {
+			return answer(created, err)
+		}
+		return answer(a.saveProject(detached, created, request.UseExisting, admission))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
 
-// createProject creates the repository and, unless it was cloned into a
-// folder, saves it as a project for isolated sessions.
-func (a *ApiBackend) createProject(ctx context.Context, configured controller.Controller, request core.CreateProjectRequest, admission *core.UpgradeWork) (core.CreatedProject, error) {
-	executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout).WithCancellation(ctx)
-	created, err := configured.CreateProjectRepository(request, &executor)
-	if err != nil || created.Directory != nil {
-		return created, err
-	}
-	// Only an actual GitHub creation commits us to saving through handoff.
-	var creation *core.UpgradeWork
-	if !request.UseExisting {
-		creation = admission
-	}
+// saveProject saves a folderless repository for isolated sessions. Only a
+// newly created GitHub repository carries its admission through the save.
+func (a *ApiBackend) saveProject(ctx context.Context, created core.CreatedProject, useExisting bool, creation *core.UpgradeWork) (core.CreatedProject, error) {
 	// As a URL, because a folder on this computer can have the same
 	// relative path as `owner/name`.
 	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true, creation)
 	if err != nil {
-		if request.UseExisting && (isUpgradeHandoffRefusal(err) || ctx.Err() != nil) {
+		if useExisting && (isUpgradeHandoffRefusal(err) || ctx.Err() != nil) {
 			return core.CreatedProject{}, err
 		}
 		// bundleFailure logs the save's own error, which can name host paths.

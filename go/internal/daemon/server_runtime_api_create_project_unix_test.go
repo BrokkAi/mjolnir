@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -276,14 +277,8 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 	}
 }
 
-func TestExistingRepositoryCloneKeepsAdmissionAfterDisconnect(t *testing.T) {
-	if !inIsolatedParkedTest(t) {
-		return
-	}
-	_, _, state := restoreFixture(t, func(config *core.Config, _ string) {
-		config.Targets["here"] = core.TargetTemplateLocalBare{}
-	})
-	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+func withBlockedProjectGH(t *testing.T, verb string, run func() error, blocked func(<-chan error)) {
+	t.Helper()
 	programs := t.TempDir()
 	gate := filepath.Join(programs, "release")
 	if err := syscall.Mkfifo(gate, 0o600); err != nil {
@@ -296,13 +291,15 @@ func TestExistingRepositoryCloneKeepsAdmissionAfterDisconnect(t *testing.T) {
 	defer release.Close()
 	const gh = `#!/bin/sh
 set -eu
+if [ "$1 $2" = "repo $BLOCK_VERB" ]; then
+	touch "$GH_CONTROL/started"
+	read -r _ < "$GH_CONTROL/release"
+fi
 case "$1 $2" in
 "repo view") echo me/fresh ;;
 "repo clone")
 	[ "$3" = me/fresh ]
 	mkdir -p "$4/.git"
-	touch "$CLONE_CONTROL/started"
-	read -r _ < "$CLONE_CONTROL/release"
 	echo fresh > "$4/README" ;;
 *) exit 2 ;;
 esac
@@ -310,8 +307,73 @@ esac
 	if err := os.WriteFile(filepath.Join(programs, "gh"), []byte(gh), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CLONE_CONTROL", programs)
+	t.Setenv("BLOCK_VERB", verb)
+	t.Setenv("GH_CONTROL", programs)
 	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	defer func() {
+		if _, err := release.WriteString("finish\n"); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+	eventually(t, "gh starts repo "+verb, func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("project creation returned before repo %s: %v", verb, err)
+		default:
+		}
+		_, err := os.Stat(filepath.Join(programs, "started"))
+		return err == nil
+	})
+	blocked(done)
+}
+
+func TestExistingRepositoryLookupStopsWhenUpgradeDrains(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	_, _, state := restoreFixture(t, func(*core.Config, string) {})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	before := restoreConfigContents(t)
+	gate := core.UpgradeGate()
+	defer gate.ExpireDrainForTest()
+	admission, err := core.UpgradeActivity("project creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBlockedProjectGH(t, "view", func() error {
+		result, err := backend.CreateProject(t.Context(), core.CreateProjectRequest{Repository: "fresh", UseExisting: true}, admission)
+		if err != nil {
+			return fmt.Errorf("connected request failed: %w", err)
+		}
+		if !result.Failed || !isUpgradeHandoffRefusal(result.Err) {
+			return fmt.Errorf("want typed handoff refusal, got %#v", result)
+		}
+		return nil
+	}, func(done <-chan error) {
+		if gate.TryClose() || !gate.IsDraining() {
+			t.Fatal("upgrade did not enter drain during repository lookup")
+		}
+		if err := waitForResult(t, done, "draining repository lookup"); err != nil {
+			t.Fatal(err)
+		}
+		if labels := core.UpgradeActiveLabels(); slices.Contains(labels, "project creation") {
+			t.Fatalf("admission leaked after refused lookup: %v", labels)
+		}
+		assertNoRestoreRegistration(t, before)
+	})
+}
+
+func TestExistingRepositoryCloneKeepsAdmissionAfterDisconnect(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	_, _, state := restoreFixture(t, func(config *core.Config, _ string) {
+		config.Targets["here"] = core.TargetTemplateLocalBare{}
+	})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 	admission, err := core.UpgradeActivity("project creation")
 	if err != nil {
 		t.Fatal(err)
@@ -319,31 +381,15 @@ esac
 	ctx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
 	dir := filepath.Join(t.TempDir(), "fresh")
-	done := make(chan error, 1)
-	go func() {
+	withBlockedProjectGH(t, "clone", func() error {
 		result, err := backend.CreateProject(ctx, core.CreateProjectRequest{
 			Repository: "fresh", UseExisting: true, TargetID: "here", Directory: dir,
 		}, admission)
 		if err == nil && result.Failed {
 			err = result.Err
 		}
-		done <- err
-	}()
-	func() {
-		defer func() {
-			if _, err := release.WriteString("finish\n"); err != nil {
-				t.Fatal(err)
-			}
-		}()
-		eventually(t, "gh starts cloning", func() bool {
-			select {
-			case err := <-done:
-				t.Fatalf("project creation returned before clone: %v", err)
-			default:
-			}
-			_, err := os.Stat(filepath.Join(programs, "started"))
-			return err == nil
-		})
+		return err
+	}, func(done <-chan error) {
 		disconnect()
 		if err := waitForResult(t, done, "disconnected project creation"); err == nil {
 			t.Error("disconnected request succeeded while clone was blocked")
@@ -351,7 +397,7 @@ esac
 		if labels := core.UpgradeActiveLabels(); !slices.Contains(labels, "project creation") {
 			t.Errorf("admission released during clone: %v", labels)
 		}
-	}()
+	})
 	eventually(t, "project creation releases admission", func() bool {
 		return !slices.Contains(core.UpgradeActiveLabels(), "project creation")
 	})
