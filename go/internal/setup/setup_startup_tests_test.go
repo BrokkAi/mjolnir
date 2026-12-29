@@ -312,12 +312,15 @@ func TestADetectedDshProfileTakesItsKeyFromSecretsTomlWhenItIsThere(t *testing.T
 }
 
 func TestSetupWithoutAnAgentOrRepositoryStillCompletesOnce(t *testing.T) {
-	directory := t.TempDir()
+	directory := filepath.Join(t.TempDir(), "data")
 	path := filepath.Join(directory, "config.toml")
 	report, ran, err := runSetupWithDiscovery(path, directory, notCancelled, func() {},
 		func() ([]DiscoveredHome, *string, error) { return []DiscoveredHome{}, nil, nil })
 	if err != nil || !ran {
 		t.Fatalf("%v %v", ran, err)
+	}
+	if err := core.CheckOwnerOnlyPath(directory, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if got := report.Summary(); !slices.Equal(got, []string{"No coding agent found yet. Mjolnir can install one and sign you in."}) {
 		t.Fatalf("%q", got)

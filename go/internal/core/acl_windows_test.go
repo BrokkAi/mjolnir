@@ -451,3 +451,8 @@ func TestWindowsACLDatabaseRecoveryFilesKeepTheirContents(t *testing.T) {
 		t.Fatalf("created a missing journal: %v", err)
 	}
 }
+
+func shareSecretForTest(t *testing.T, path string) {
+	t.Helper()
+	aclTestSet(t, path, "(A;;FA;;;"+aclTestUser(t)+")(A;;FR;;;BU)")
+}
