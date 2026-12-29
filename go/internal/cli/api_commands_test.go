@@ -1471,12 +1471,13 @@ func TestAWaitSaysHowTheTurnEndedInTheWordsMjSessionsUses(t *testing.T) {
 	})
 	waitingForAnswer.Session.ID = "session-1"
 	// Hard-won: DSH campaign E-2: a prompt timeout hid the pending permission request and its response options.
-	if !slices.ContainsFunc(waitReportLines(&waitingForAnswer), func(line string) bool {
-		return strings.Contains(line, "mj elicitations --session session-1") &&
-			strings.Contains(line, "mj respond --session session-1") &&
-			strings.Contains(line, "mj prompt --return-on-input")
-	}) {
-		t.Errorf("%q", waitReportLines(&waitingForAnswer))
+	for _, tc := range []struct{ instance, prefix string }{{"", "mj"}, {"-work", "mj --instance=-work"}} {
+		t.Setenv(core.InstanceEnv, tc.instance)
+		lines := waitReportLines(&waitingForAnswer)
+		want := fmt.Sprintf("input is pending; inspect it with `%[1]s elicitations --session session-1`, answer with `%[1]s respond --session session-1 --elicitation <id> '<json>'`, or use `%[1]s prompt --return-on-input`", tc.prefix)
+		if !slices.Contains(lines, want) {
+			t.Errorf("missing %q in %q", want, lines)
+		}
 	}
 	encoded, err := core.SerdeJSON(finished)
 	if err != nil {
@@ -1600,6 +1601,7 @@ func TestEveryLaunchRefusalNamesTheFlagsInEveryLanguage(t *testing.T) {
 // --history`, which then failed with "no prompt to restore from".
 // Hard-won: 94305629: a never-prompted archived session was offered a resume that always failed.
 func TestAnArchivedRowIsOfferedAResumeOnlyWhenItHasSomethingToRestore(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	row := func(nothingToRestore bool) client.WikiSessionInfo {
 		return client.WikiSessionInfo{
 			WikiID:           "w1",
@@ -1631,6 +1633,7 @@ func TestAnArchivedRowIsOfferedAResumeOnlyWhenItHasSomethingToRestore(t *testing
 // input or reaches the daemon (this call has no prompt text, so anything
 // past the refusal stops at asking for it).
 func TestAPromptFromInsideASessionIsRefusedBeforeItIsSent(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
 	parsed, ok := mustParse(t, "prompt", "--session", "peer-1").(commandPrompt)
 	if !ok {
 		t.Fatal("expected the prompt subcommand")
@@ -1639,7 +1642,7 @@ func TestAPromptFromInsideASessionIsRefusedBeforeItIsSent(t *testing.T) {
 	if err == nil {
 		t.Fatal("the prompt was sent")
 	}
-	if want := "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`."; err.Error() != want {
+	if want := "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj --instance=-work message`, then follow with `mj --instance=-work wait`."; err.Error() != want {
 		t.Errorf("error = %q", err.Error())
 	}
 }
@@ -2257,6 +2260,7 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 }
 
 func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	now := uint64(1_800_000_000)
 	window := func(label string, remaining *uint8, used, limit *int64, resetsIn *uint64) wiretypes.QuotaWindow {
 		var resetsAt *int64
@@ -2381,6 +2385,10 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 	output += "\n=== mj quota forecast ===\n" + forecast(false)
 	output += "\n=== mj quota forecast --json ===\n" + forecast(true)
 	core.AssertGolden(t, "testdata", "api-quota", output)
+	t.Setenv(core.InstanceEnv, "-work")
+	if row := render(stringPointer("agy-new"), false, false); !strings.Contains(row, "`mj --instance=-work quota --refresh`") {
+		t.Fatal(row)
+	}
 }
 
 func TestQuotaRenderShowsWeeklyReserveAndSolverWarning(t *testing.T) {
@@ -2569,6 +2577,7 @@ func TestAPIHostsMatchesCLIGolden(t *testing.T) {
 }
 
 func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	refusal := core.FormatUntrackedRefusal(6, []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"})
 	delta, state := uint64(1024*64), uint64(4096)
 	dryRunClean := formatSuspendDryRun(&core.SuspendPreflight{

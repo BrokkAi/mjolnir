@@ -1089,6 +1089,8 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](ctx context.Context
 	}
 	var schemaVersion uint32
 	switch {
+	case input.canonicalSession.Mailbox != nil && len(input.canonicalSession.Mailbox.ScheduledWakes) > 0:
+		schemaVersion = core.ArchiveSchemaVersionScheduledWakes
 	case carriesReplyWords(input.canonicalSession):
 		schemaVersion = core.ArchiveSchemaVersionReplyWords
 	case carriesNoticeWords(input.canonicalSession):
@@ -2329,6 +2331,13 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires a reply with its words",
 					core.ArchiveSchemaVersionReplyWords)
 			}
+			hasSchedules := snapshot.Mailbox != nil && len(snapshot.Mailbox.ScheduledWakes) > 0
+			if manifest.SchemaVersion < core.ArchiveSchemaVersionScheduledWakes && hasSchedules {
+				return verifiedZipContents{}, fmt.Errorf("scheduled wakes require archive schema %d", core.ArchiveSchemaVersionScheduledWakes)
+			}
+			if manifest.SchemaVersion == core.ArchiveSchemaVersionScheduledWakes && !hasSchedules {
+				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires scheduled wakes", core.ArchiveSchemaVersionScheduledWakes)
+			}
 			if canonicalSession != nil {
 				return verifiedZipContents{}, errors.New("archive contains duplicate canonical session payloads")
 			}
@@ -2508,7 +2517,8 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 		core.ArchiveSchemaVersionQuotaInput,
 		core.ArchiveSchemaVersionUncertainSteering,
 		core.ArchiveSchemaVersionNoticeWords,
-		core.ArchiveSchemaVersionReplyWords:
+		core.ArchiveSchemaVersionReplyWords,
+		core.ArchiveSchemaVersionScheduledWakes:
 	default:
 		return core.ArchiveManifest{}, fmt.Errorf("incompatible Mjolnir archive schema %d; this build requires schema %d",
 			header.SchemaVersion, core.ArchiveSchemaVersion)
@@ -2638,6 +2648,7 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 		schema == core.ArchiveSchemaVersionUncertainSteering ||
 		schema == core.ArchiveSchemaVersionNoticeWords ||
 		schema == core.ArchiveSchemaVersionReplyWords ||
+		schema == core.ArchiveSchemaVersionScheduledWakes ||
 		schema == core.ArchiveSchemaVersionPromptContext ||
 		schema == core.ArchiveSchemaVersionNativeUse ||
 		schema == core.ArchiveSchemaVersionMailbox ||

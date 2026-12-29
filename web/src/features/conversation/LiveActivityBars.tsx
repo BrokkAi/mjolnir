@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { Ban, ChevronRight, ListOrdered, SquareTerminal, X } from 'lucide-react';
+import { useEffect, useReducer, useState, type ReactNode } from 'react';
+import { Ban, CalendarClock, ChevronRight, ListOrdered, SquareTerminal, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import type { ViewerSession } from '../../api/types';
-import { serverNow, useSessionStore } from '../../stores/useSessionStore';
+import { useServerNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { describeError, formatSince } from './format';
+import { describeError, formatDuration, formatSince } from './format';
 import { t, tc, tf } from '../../l10n';
 
 /**
@@ -13,6 +13,8 @@ import { t, tc, tf } from '../../l10n';
  * review the daemon is running. Each control acts on its own row and reports
  * its own failure there. Background tasks are the agent's own, often long-lived
  * (dev servers, watchers), so they stay folded to their heading until opened.
+ * Scheduled wakes are future events the agent set up, not running work: they
+ * are listed apart, read-only, and never count as busy.
  */
 
 export interface LiveActivityBarsProps {
@@ -122,8 +124,16 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
   const shells = session.active_user_shells ?? [];
   const tasks = session.background_tasks ?? [];
   const queued = session.queued_prompts ?? [];
+  const wakes = session.scheduled_wakes ?? [];
   const review = session.turn_review;
-  const now = serverNow();
+  const now = useServerNow();
+  const hasWakes = wakes.length > 0;
+  const [, tick] = useReducer(value => value + 1, 0);
+  useEffect(() => {
+    if (!hasWakes) return;
+    const timer = window.setInterval(tick, 1_000);
+    return () => window.clearInterval(timer);
+  }, [hasWakes]);
 
   const openReviewer = (childId: string) => {
     useUiStore.getState().navigate({
@@ -134,7 +144,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
     });
   };
 
-  if (shells.length === 0 && tasks.length === 0 && queued.length === 0 && !review) return null;
+  if (shells.length === 0 && tasks.length === 0 && queued.length === 0 && !hasWakes && !review) return null;
 
   return (
     <div className="max-h-live-activity shrink-0 overflow-y-auto overscroll-contain border-b border-line bg-surface" data-testid="live-activity-bars">
@@ -292,6 +302,29 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                 })}
               </ul>
             )}
+          </section>
+        )}
+
+        {hasWakes && (
+          <section className="py-1.5">
+            <SectionHeading icon={<CalendarClock className="size-3.5" aria-hidden />}>
+              {tf('Scheduled wakes (%d)', wakes.length)}
+            </SectionHeading>
+            <ul className="mt-1 space-y-1">
+              {wakes.map(wake => {
+                const remaining = wake.next_fire_at_ms - now;
+                return (
+                  <li key={wake.id} className="flex items-center gap-2 rounded-md border border-line bg-bg/50 px-2 py-1">
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-snug text-fg">
+                      {wake.description}
+                    </span>
+                    <span className="shrink-0 text-[10.5px] tabular-nums text-muted">
+                      {remaining > 0 ? tf('Next in %s', formatDuration(remaining)) : t('Due now')}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
           </section>
         )}
       </div>

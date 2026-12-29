@@ -178,7 +178,7 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 			return busy.String()
 		}
 	}
-	if reason := r.unjournaledParkBlocker(); reason != "" {
+	if reason := r.localParkBlocker(); reason != "" {
 		return reason
 	}
 	inquiry := r.snapshot.CurrentParkInquiry()
@@ -194,14 +194,14 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 	return r.parkIdleTimeBlocker(request.minIdleMs)
 }
 
-// unjournaledParkBlocker is why work that the journal does not show forbids
-// every park, or "".
-func (r *DurableRelay) unjournaledParkBlocker() string {
+// localParkBlocker checks worker state at both park reservation and commit.
+func (r *DurableRelay) localParkBlocker() string {
 	if r.sessionTerminals > 0 {
 		return fmt.Sprintf("%d session terminal(s) are open", r.sessionTerminals)
 	}
-	if r.scheduledWakes > 0 {
-		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", r.scheduledWakes)
+	// Parking would stop the worker's timer until unrelated input resumes the session.
+	if count := len(r.snapshot.ScheduledWakes); count > 0 {
+		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", count)
 	}
 	return ""
 }
@@ -226,7 +226,7 @@ func (r *DurableRelay) parkCommitBlocker(request *core.RelayRequestRequestQuiesc
 	if busy := state.IdleFor(&context).FirstBlocker(); busy != nil {
 		return busy.String()
 	}
-	return r.unjournaledParkBlocker()
+	return r.localParkBlocker()
 }
 
 // parkQuestionBlocker is why the agent may not be asked what it waits for, or
