@@ -202,7 +202,7 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 	if slices.ContainsFunc(saved, func(record ec2Record) bool {
 		return record.Target == target && record.State != ec2RecordStateCleanedUp
 	}) {
-		return l10n.Errorf("an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying", core.RustDebugString(target))
+		return l10n.Errorf("an earlier create for %s remains; use %s, then destroy its operation before retrying", core.RustDebugString(target), core.MjCommand("ec2 list"))
 	}
 	types := args.instanceType
 	if len(args.types) != 0 {

@@ -53,7 +53,7 @@ func installWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 	if windows.Local() {
 		return installLocalWindowsMemorySeed(sessionID, destination, stream, attempt)
 	}
-	archive, err := os.CreateTemp("", "mj-memory-seed-*.tar")
+	archive, err := core.CreateOwnerOnlyTemp("", "mj-memory-seed-")
 	if err != nil {
 		return fmt.Errorf("create project memory seed input: %w", err)
 	}

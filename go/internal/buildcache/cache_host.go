@@ -14,14 +14,12 @@ package buildcache
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -70,12 +68,10 @@ const homePurpose = "resolve remote home directory"
 func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, error) {
 	if output.Status != 0 {
 		detail := trimmedLossy(output.Stderr)
-		if os.IsWindows() && bytes.Contains(output.Stderr, []byte{0}) && len(output.Stderr)%2 == 0 {
-			units := make([]uint16, len(output.Stderr)/2)
-			for i := range units {
-				units[i] = binary.LittleEndian.Uint16(output.Stderr[i*2:])
+		if os.IsWindows() && bytes.Contains(output.Stderr, []byte{0}) {
+			if text, ok := core.DecodeUTF16LE(output.Stderr); ok {
+				detail = strings.TrimSpace(text)
 			}
-			detail = strings.TrimSpace(string(utf16.Decode(units)))
 		}
 		return "", fmt.Errorf("Could not resolve remote home: %s", detail)
 	}
@@ -105,15 +101,11 @@ func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, err
 		if start < 0 {
 			return "", errors.New("Remote USERPROFILE is missing or empty")
 		}
-		data := output.Stdout[start:]
-		if len(data)%2 != 0 {
+		text, ok := core.DecodeUTF16LE(output.Stdout[start:])
+		if !ok {
 			return "", errors.New("Remote home is not valid UTF-16LE")
 		}
-		units := make([]uint16, len(data)/2)
-		for i := range units {
-			units[i] = binary.LittleEndian.Uint16(data[i*2:])
-		}
-		home, _, _ = strings.Cut(string(utf16.Decode(units)), "\r\n")
+		home, _, _ = strings.Cut(text, "\r\n")
 		if home == "" {
 			return "", errors.New("Remote USERPROFILE is missing or empty")
 		}
@@ -157,22 +149,64 @@ func (h CacheHost) IsLocal() bool { return h.SSH == nil }
 // ResolveTargetInputPath resolves the login home on the machine that owns an
 // editable path.
 func ResolveTargetInputPath(target core.TargetTemplate, path string, executor core.CommandExecutor) (string, error) {
-	needsHome, err := core.NeedsHome(path)
+	return resolveInputPath(target.SSHConnection(), path, executor)
+}
+
+// ResolveMachineInputPath resolves the login home on a configured machine, for
+// the Settings screen's path fields. An EC2 instance does not exist until a
+// session starts, so the only home it can resolve for one is this machine's.
+func ResolveMachineInputPath(machine core.Machine, path string, executor core.CommandExecutor) (string, error) {
+	var ssh *core.SshConnection
+	if machine, ok := machine.(core.MachineSsh); ok {
+		ssh = &machine.SSH
+	}
+	return resolveInputPath(ssh, path, executor)
+}
+
+// resolveInputPath expands a leading `~` in path to the login home of the
+// host ssh names, or of this machine for nil. It reads `~` by that host's
+// separators before preparing the connection, so a path without one never
+// depends on the connection's configuration.
+func resolveInputPath(ssh *core.SshConnection, path string, executor core.CommandExecutor) (string, error) {
+	os := core.ThisMachineOS()
+	if ssh != nil {
+		os = ssh.Os
+	}
+	needsHome, err := core.NeedsHomeForSSH(os, path)
 	if err != nil {
 		return "", err
 	}
 	if !needsHome {
 		return path, nil
 	}
-	host, err := CacheHostForPathTarget(target)
-	if err != nil {
-		return "", err
+	host := CacheHost{}
+	if ssh != nil {
+		if host, err = cacheHostForSSHInput(*ssh); err != nil {
+			return "", err
+		}
 	}
 	home, err := host.Home(executor)
 	if err != nil {
 		return "", err
 	}
-	return core.ExpandHome(path, &home)
+	return host.ExpandHome(path, &home)
+}
+
+// NeedsHome is core.NeedsHome read by this host's separators: an SSH host's
+// own, whatever this controller is.
+func (h CacheHost) NeedsHome(path string) (bool, error) {
+	if h.SSH == nil {
+		return core.NeedsHome(path)
+	}
+	return core.NeedsHomeForSSH(h.SSH.Os, path)
+}
+
+// ExpandHome is core.ExpandHome read and joined by this host's separators.
+func (h CacheHost) ExpandHome(path string, home *string) (string, error) {
+	if h.SSH == nil {
+		return core.ExpandHome(path, home)
+	}
+	return core.ExpandHomeForSSH(h.SSH.Os, path, home)
 }
 
 // HostPlatform is a cache host's operating system, which decides which of
@@ -188,9 +222,7 @@ const (
 	// neither run a macOS executable nor rely on the Mac's filesystems for
 	// shared locks.
 	HostPlatformDarwin
-	// HostPlatformWindows: a Windows controller. It has no `uname` to ask,
-	// runs no bare workers, and its container engine runs in a VM this
-	// machine's paths do not reach.
+	// HostPlatformWindows: a local or SSH Windows host, with no `uname` to ask.
 	HostPlatformWindows
 )
 

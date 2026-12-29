@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -477,5 +478,110 @@ func TestKeptWorktreeNoticeSurvivesSessionRemoval(t *testing.T) {
 				t.Fatalf("missing registration or incorrect cleanup instructions in %q", text)
 			}
 		})
+	}
+}
+
+// A stopped session whose Podman container Suspend kept, because no recovery
+// copy covers its checkout, restarts that container on Resume instead of
+// refusing: the stop's wire files are removed, the session is recorded in
+// Error with its target, and its environment is active again. The repair that
+// follows starts the container and removes the wire files in the same pass;
+// the fake host cannot stage a worker, so that repair ends in a failure that
+// keeps the environment.
+func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	var container core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
+	target := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}, ContainerTemplate: container}
+	profileHome := t.TempDir()
+	resumeMust(t, os.WriteFile(filepath.Join(profileHome, "auth.json"), []byte("{}"), 0o600))
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["remote"] = target
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+		github := "https://github.com/example/p1.git"
+		config.Bundles["project"] = core.ProjectBundle{
+			PrimaryRepo:  "app",
+			Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		}
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := runtimeTestSession(strings.Repeat("1", 32), core.DefaultWorkspaceID, core.SessionStateStopped)
+	session.TargetTemplateID = "remote"
+	settings := core.TargetRuntimeSettingsFromTemplate(target)
+	session.TargetRuntime = &settings
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	session.SetLastFailure(core.SessionFailureDeferredCleanupKeptCheckout, "deferred target cleanup failed: kept")
+	resumeSaveSession(t, &session)
+	environment, err := store.SessionEnvironment(session.ID)
+	resumeMust(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	resumeMust(t, err)
+
+	// A Podman host with the session's one container, stopped until started.
+	host := t.TempDir()
+	log := filepath.Join(host, "commands")
+	for _, state := range []string{"exited", "running"} {
+		listing := podmanTestListing(containerID, session.ID, state)
+		inspect := fmt.Sprintf(`[{"Id":"%064x","Name":"/%s","Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":%q}}]`, 1, containerID, core.ManagedLabel, core.SessionLabel, session.ID, state)
+		resumeMust(t, os.WriteFile(filepath.Join(host, "listing-"+state), listing, 0o600))
+		resumeMust(t, os.WriteFile(filepath.Join(host, "inspect-"+state), []byte(inspect), 0o600))
+	}
+	resumeMust(t, os.WriteFile(filepath.Join(host, "state"), []byte("exited\n"), 0o600))
+	t.Setenv("KEPT_HOST", host)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	core.InstallFakeCommand(bin, "ssh", `#!/bin/sh
+for arg do remote=$arg; done
+echo "$remote" >> "$KEPT_HOST/commands"
+state=$(cat "$KEPT_HOST/state")
+case "$remote" in
+ *"{{json .Mounts}}"*) echo '[]' ;;
+ *"'container' 'ls'"*) cat "$KEPT_HOST/listing-$state" ;;
+ *"'container' 'inspect'"*) cat "$KEPT_HOST/inspect-$state" ;;
+ *"'start' '"*) echo running > "$KEPT_HOST/state" ;;
+ *"'rm' '-f'"*|*"'sh' '-c' ':'"*) ;;
+ *"worker liveness"*) echo dead ;;
+ *"resume-checkout-recovery.json"*) echo recoverable ;;
+ *"present"*) echo present ;;
+ *) echo "unexpected command: $remote" >&2; exit 1 ;;
+esac
+`)
+
+	state := testRuntimeStateLoadingTheStore(t)
+	resumeErr := state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
+
+	// The host's script creates its log when the first command reaches it.
+	commands, readErr := os.ReadFile(log)
+	if !errors.Is(readErr, os.ErrNotExist) {
+		resumeMust(t, readErr)
+	}
+	if resumeErr != nil && (strings.Contains(resumeErr.Error(), "deferred target cleanup failed") || strings.Contains(resumeErr.Error(), session.KeptCheckoutRefusal().Error())) {
+		t.Fatalf("Resume refused a kept target it can restart: %v\ncommands:\n%s", resumeErr, commands)
+	}
+	started, err := os.ReadFile(filepath.Join(host, "state"))
+	resumeMust(t, err)
+	if strings.TrimSpace(string(started)) != "running" {
+		t.Fatalf("the stopped container was not started; commands:\n%s", commands)
+	}
+	// The repair starts the container, then removes the stop's wire files.
+	if removed, startedAt := strings.Index(string(commands), "'rm' '-f'"), strings.Index(string(commands), "'podman' 'start'"); removed < 0 || removed < startedAt {
+		t.Fatalf("the stop's wire files were not removed after the start; commands:\n%s", commands)
+	}
+	stored := resumeDurableRecord(t, session.ID)
+	// The fake host cannot stage a worker, so the repair that follows the
+	// reopen ends in a failure that keeps the environment: Error, same target.
+	if stored.State != core.SessionStateError || !reflect.DeepEqual(stored.Target, session.Target) {
+		t.Fatalf("stored record = %s, target %#v; want Error with the kept target", stored.State, stored.Target)
+	}
+	reopened, err := store.SessionEnvironment(session.ID)
+	resumeMust(t, err)
+	if reopened.ID != environment.ID || reopened.Phase != store.EnvironmentPhaseActive {
+		t.Fatalf("environment = %+v, want %s active", reopened, environment.ID)
 	}
 }

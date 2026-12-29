@@ -3,8 +3,10 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +121,40 @@ func TestScheduledWakeCommitTransfersOwnershipToMailbox(t *testing.T) {
 				t.Fatalf("finished job still scheduled: %+v", jobs)
 			}
 		})
+	}
+}
+
+// A recurring cron with no next occurrence is retired by its last wake. The
+// ERROR that says so is logged once, when that retirement is durable, not at
+// each attempt of a wake that is refused or fails to commit and is retried.
+func TestCronWithoutNextOccurrenceLogsErrorOnceAfterRetirement(t *testing.T) {
+	logs := newRuntimeRelayCapturedLog()
+	t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+	const message = `msg="cron has no next occurrence; retiring after this wake"`
+	now := time.Now()
+	job := core.ScheduledWake{ID: "never", Cron: "0 0 31 2 *", Recurring: true, Prompt: "never", NextFireAtMs: now.Add(-time.Minute).UnixMilli()}
+	r := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	defer r.Shutdown()
+	next := r.snapshot.Clone()
+	next.ScheduledWakes = []core.ScheduledWake{job}
+	rtNoErr(r.commitSnapshot(next))
+
+	r.injectCommitWriteFault()
+	if sent, err := r.fireScheduledWake(job, now); err == nil || sent {
+		t.Fatalf("failed write sent=%v err=%v", sent, err)
+	}
+	if output, _ := logs.current(); strings.Contains(output, message) || len(r.snapshot.ScheduledWakes) != 1 {
+		t.Fatalf("a wake that did not commit reported a retirement: schedules=%v log=%s", r.snapshot.ScheduledWakes, output)
+	}
+	if !rtMust(r.fireScheduledWake(job, now)) {
+		t.Fatal("the retried wake did not fire")
+	}
+	output, _ := logs.current()
+	if got := strings.Count(output, message); got != 1 || !strings.Contains(output, "level=ERROR "+message) {
+		t.Errorf("logged the retirement %d times, want one ERROR: %s", got, output)
+	}
+	if len(r.snapshot.ScheduledWakes) != 0 || len(r.snapshot.PendingMailboxEvents) != 1 {
+		t.Errorf("after the retry schedules=%v mail=%v", r.snapshot.ScheduledWakes, r.snapshot.PendingMailboxEvents)
 	}
 }
 

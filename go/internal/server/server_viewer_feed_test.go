@@ -694,6 +694,39 @@ func TestReviewReasonSurvivesSummaryAndDetail(t *testing.T) {
 	}
 }
 
+func TestViewerStorageDetailPerReader(t *testing.T) {
+	french := l10n.For("fr")
+	fr := testFeed{feed: viewerFeed{language: french}}
+	var en testFeed
+	for i, key := range []string{"snapshot", "metadata"} {
+		view := &core.TargetStorageView{Host: "local", Filesystems: []core.FilesystemView{{
+			FilesystemSpace: core.FilesystemSpace{Mount: "/", AvailableBytes: uint64(i)},
+			Condition:       core.StorageConditionFull,
+		}}}
+		words := view.ExplanationWords(&view.Filesystems[0])
+		if words.In(french) == words.English() {
+			t.Fatal("fixture needs a translated storage detail")
+		}
+		snapshot := feedSnapshot(uint64(i + 1))
+		snapshot.Capacity = []ViewerTargetCapacity{{ID: "local", Storage: ViewerTargetStorageList([]*core.TargetStorageView{view}, false)}}
+		check := func(feed *testFeed, want string) {
+			t.Helper()
+			frames, err := feed.update(snapshot)
+			frame := decodeFrame(t, mustEncode(t, frames, err)[0])
+			rows := frame[key].(map[string]any)["capacity"].([]any)
+			storage := rows[0].(map[string]any)["storage"].([]any)
+			if got := storage[0].(map[string]any)["detail"]; got != want {
+				t.Errorf("%s detail = %v, want %q", key, got, want)
+			}
+		}
+		check(&fr, words.In(french))
+		if got := *snapshot.Capacity[0].Storage[0].Detail; got != words.English() {
+			t.Fatalf("%s changed source detail to %q", key, got)
+		}
+		check(&en, words.English())
+	}
+}
+
 func TestViewerStagingWarningLocalizedAndCleared(t *testing.T) {
 	snapshot := feedSnapshot(1)
 	french := l10n.For("fr")

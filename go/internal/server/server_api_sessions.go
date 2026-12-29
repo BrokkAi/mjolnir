@@ -347,21 +347,24 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, ApiFailureBadRequestf("harness requires a model")
 		}
 	}
-	backend, err := backend(state)
+	launch, err := state.sessionLaunch(ctx)
 	if err != nil {
-		return nil, err
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	if request.Prompt != nil {
 		if err := validatePromptText(*request.Prompt, false); err != nil {
 			return nil, err
 		}
 	}
-	profileHint, initialTarget, err := resolveLaunch(ctx, state, &request)
+	backend := launch.Backend
+	if backend == nil {
+		return nil, apiErrorControllerUnavailable()
+	}
+	profileHint, target, err := resolveLaunch(ctx, state, launch.View, &request)
 	if err != nil {
 		return nil, err
 	}
-	targetID := initialTarget.ID
-	initialBare := initialTarget.RequiresProjectDirectory
+	targetID := target.ID
 	// An unnamed profile plus a named model is the CLI's model-first path.
 	// Consider every configured, usable profile; a saved default profile is
 	// only the ordering anchor for candidates without a usable draw weight.
@@ -440,28 +443,13 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	}
-	bare := false
-	{
-		// Profile and model discovery can take seconds, and a settings save
-		// meanwhile can remove the target or make it bare. Read the target
-		// again before looking for a checkout on the controller host.
-		view, err := currentViewerSnapshot(state)
-		if err != nil {
-			return nil, err
-		}
-		target, err := requireLaunchableTarget(view, targetID)
-		if err != nil {
-			return nil, err
-		}
-		if request.BundleID == nil && request.ProjectDirectory != nil && initialBare != target.RequiresProjectDirectory {
-			return nil, ApiFailureConflictf("Target %s changed where the project directory is resolved. Check the target and retry the request.", targetID)
-		}
-		if (request.Cpus != nil || request.MemoryBytes != nil) && target.ResourceAllocationKind != core.ResourceAllocationKindContainer {
-			return nil, ApiFailureBadRequestf(
-				"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
-		}
-		bare = target.RequiresProjectDirectory
+	// Directory interpretation belongs to the same target as registration.
+	bare := target.RequiresProjectDirectory
+	if (request.Cpus != nil || request.MemoryBytes != nil) && target.ResourceAllocationKind != core.ResourceAllocationKindContainer {
+		return nil, ApiFailureBadRequestf(
+			"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
 	}
+
 	var bundleID, source string
 	stripped := false
 	// An initially bare directory belongs to the target, possibly over SSH.
@@ -492,7 +480,8 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, ApiFailureBadRequestf("`at` requires `bundle_id`: it checks out the bundle's primary repository")
 	}
 	resourceAllocation, sizeOverride := requestedContainerSize(request.Cpus, request.MemoryBytes)
-	var action ControllerAction = ControllerActionNew{
+	created := ControllerActionNew{
+		LaunchConfig:             launch.Config,
 		DirectoryLaunch:          directoryLaunch,
 		DiscoveredSource:         source,
 		GitURLCredentialsRemoved: stripped,
@@ -523,14 +512,13 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		DirtyAck:                 nil,
 	}
 	if modelSelection != nil {
-		created := action.(ControllerActionNew)
 		created.ExpectedHarness = &modelSelection.SelectedHarness
 		created.DelegationFallback = modelSelection.DelegationFallback
-		action = created
 	}
-	if err := validateActionLive(ctx, state, action); err != nil {
+	if err := launch.validate(ctx, created); err != nil {
 		return nil, err
 	}
+	var action ControllerAction = created
 	identifyRawProject(&action)
 
 	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
@@ -619,11 +607,7 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // A saved default can name something the user has since deleted. That is
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
-func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target *ViewerTarget, err error) {
-	snapshot, err := currentViewerSnapshot(state)
-	if err != nil {
-		return nil, nil, err
-	}
+func resolveLaunch(ctx context.Context, state *serverState, snapshot *ViewerSnapshot, request *StartSessionRequest) (profile *string, target *ViewerTarget, err error) {
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
 	autoPrimary := request.ProfileID == nil && request.Model == nil && request.Effort == nil && snapshot.PrimaryConfigured
@@ -838,7 +822,7 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	case sessionruntime.ViewerLifecycleCategoryStarting:
 		return "this session is still starting; it does not need to be resumed"
 	case sessionruntime.ViewerLifecycleCategoryLive:
-		return "this session is already running; to restart it, suspend it first (`mj suspend`), then resume it"
+		return "this session is already running; to restart it, suspend it first (`" + core.MjCommand("suspend") + "`), then resume it"
 	default:
 		// Suspended and Failed.
 		if !session.HasResumeSource() {

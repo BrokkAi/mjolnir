@@ -36,6 +36,12 @@ func TestWindowsMemorySeedPublishesCompleteStreamAndRejectsTruncation(t *testing
 	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 1, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := core.CheckOwnerOnlyPath(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.CheckOwnerOnlyPath(filepath.Join(destination, "nested", "note.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	got, err := os.ReadFile(filepath.Join(destination, "nested", "note.md"))
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("published data length=%d: %v", len(got), err)

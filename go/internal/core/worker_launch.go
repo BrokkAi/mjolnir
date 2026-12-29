@@ -250,7 +250,7 @@ const SessionMessageMCPEnv = "MJ_SESSION_MESSAGE_MCP"
 const MemoryMcpServer = "mj-memory"
 
 // SessionProjectToolsRoots is controller-authored JSON checkout roots for
-// container-only project tool installation. The worker consumes this
+// project tools in containers and on Windows. The worker consumes this
 // directive before starting a harness.
 const SessionProjectToolsRoots = "MJ_SESSION_PROJECT_TOOLS_ROOTS"
 
@@ -1249,46 +1249,11 @@ func WorkerLaunchConfigRead(path string) (WorkerLaunchConfig, error) {
 }
 
 func (c *WorkerLaunchConfig) Write(path string) error {
-	parent := filepath.Dir(path)
-	if err := os.MkdirAll(parent, 0o777); err != nil {
-		return err
-	}
 	body, err := SerdeJSONPretty(c)
 	if err != nil {
 		return err
 	}
-	id, err := NewCommandID("write")
-	if err != nil {
-		return err
-	}
-	temporary := filepath.Join(parent, ".launch-"+id+".tmp")
-	created := false
-	err = func() error {
-		file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		created = true
-		if _, err := file.Write(body); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-		if err := file.Sync(); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-		if err := file.Close(); err != nil {
-			return err
-		}
-		if err := os.Rename(temporary, path); err != nil {
-			return err
-		}
-		return SyncDirectory(parent)
-	}()
-	if err != nil && created {
-		_ = os.Remove(temporary)
-	}
-	return err
+	return AtomicWrite(path, body)
 }
 
 // WorkerExecutableDigest is the content address of a worker executable.

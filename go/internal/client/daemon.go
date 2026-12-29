@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"time"
 
@@ -121,34 +120,7 @@ func WriteAPIEndpointTo(path string, metadata *APIEndpointMetadata) error {
 	if err != nil {
 		return err
 	}
-	// os.CreateTemp creates the file with mode 0600 on Unix, as Rust's
-	// NamedTempFile does.
-	file, err := os.CreateTemp(parent, ".tmp")
-	if err != nil {
-		return err
-	}
-	temporary := file.Name()
-	if _, err = file.Write(body); err == nil {
-		err = file.Sync()
-	}
-	if closed := file.Close(); err == nil {
-		err = closed
-	}
-	if err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			_ = os.Remove(temporary)
-			return fmt.Errorf("replace %s: %w", path, err)
-		}
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("publish %s: %w", path, err)
-	}
-	return nil
+	return core.AtomicWriteExisting(path, body)
 }
 
 // RemoveAPIEndpointIfMatching removes api-endpoint.json when matches accepts
@@ -2435,6 +2407,10 @@ func (c *DaemonClient) Endpoint(ctx context.Context) (DaemonEndpoint, error) {
 }
 
 func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIEndpointMetadata, error) {
+	return matchingLocalAPIEndpoint(c.metadata.Pid, identity)
+}
+
+func matchingLocalAPIEndpoint(pid uint32, identity *DaemonIdentity) (*APIEndpointMetadata, error) {
 	if identity.InstanceID == "" {
 		return nil, nil
 	}
@@ -2442,7 +2418,7 @@ func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIE
 	if err != nil {
 		return nil, err
 	}
-	if endpoint == nil || endpoint.Pid != c.metadata.Pid || endpoint.InstanceID != identity.InstanceID ||
+	if endpoint == nil || endpoint.Pid != pid || endpoint.InstanceID != identity.InstanceID ||
 		endpoint.Token == "" {
 		return nil, nil
 	}
@@ -2452,14 +2428,25 @@ func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIE
 // DirectAPIEndpoint is the daemon's direct HTTP API base URL and bearer
 // token, or ok false when it has published none this client can reach.
 func (c *DaemonClient) DirectAPIEndpoint(identity *DaemonIdentity) (baseURL, token string, ok bool, err error) {
-	if connector := c.Connector(); connector != nil && connector.IsSSH() {
-		if c.sshLease == nil {
+	return directAPIEndpoint(c.isSSH(), c.sshLease, c.metadata.Pid, identity)
+}
+
+func (c *DaemonClient) isSSH() bool {
+	connector := c.Connector()
+	return connector != nil && connector.IsSSH()
+}
+
+// directAPIEndpoint is DirectAPIEndpoint for a connection described by its
+// parts, so a background task can resolve it after the client has gone.
+func directAPIEndpoint(ssh bool, lease *SshLease, pid uint32, identity *DaemonIdentity) (baseURL, token string, ok bool, err error) {
+	if ssh {
+		if lease == nil {
 			return "", "", false, nil
 		}
-		baseURL, token, ok = c.sshLease.APIEndpoint()
+		baseURL, token, ok = lease.APIEndpoint()
 		return baseURL, token, ok, nil
 	}
-	endpoint, err := c.matchingLocalAPIEndpoint(identity)
+	endpoint, err := matchingLocalAPIEndpoint(pid, identity)
 	if err != nil || endpoint == nil {
 		return "", "", false, err
 	}
@@ -2631,6 +2618,11 @@ func (c *DaemonClient) LaunchIdentity(ctx context.Context) (*string, error) {
 func (c *DaemonClient) Identity(ctx context.Context) (DaemonIdentity, error) {
 	reply, err := c.Request(ctx, DaemonActionIdentity{})
 	matched, err := daemonExpect[DaemonReplyIdentity](reply, err, "unexpected daemon identity reply")
+	if err == nil {
+		// The connection reached a daemon this process may hand its crashes
+		// to; Request has already followed any upgrade refusal.
+		observeDaemon(crashEndpoint{identity: matched.Identity, ssh: c.isSSH(), lease: c.sshLease, pid: c.metadata.Pid})
+	}
 	return matched.Identity, err
 }
 
@@ -3483,8 +3475,12 @@ const (
 	forgottenMountSourcesProtocol = moveDrawSettingsProtocol + 1
 	// Older clients reject container_resize in a Move preparation.
 	moveResizeProtocol = forgottenMountSourcesProtocol + 1
-	ProtocolVersion    = moveResizeProtocol
-	MaxFrameBytes      = 8 * 1024 * 1024
+	// decisionImageProtocol: a Decision Card's evidence may hold image
+	// blocks, which an older terminal's strict decoder rejects, losing the
+	// whole decision stream.
+	decisionImageProtocol = moveResizeProtocol + 1
+	ProtocolVersion       = decisionImageProtocol
+	MaxFrameBytes         = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

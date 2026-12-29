@@ -8,6 +8,7 @@ package daemon
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -60,6 +61,23 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	}})
 	full := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
 	for row := range full.Sessions.Iter() {
+		for language, want := range map[l10n.Language]string{
+			"en": "disk full", "es": "disco lleno", "fr": "disque plein", "pt-BR": "disco cheio",
+		} {
+			l := l10n.For(language)
+			wire, err := server.WireRowOf(row, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, _ := wire.Row.Get("storage_problem")
+			problem, _ := value.(string)
+			if !strings.Contains(strings.ToLower(problem), want) || !strings.Contains(problem, "local") || strings.Contains(problem, exhausted) {
+				t.Errorf("%s: storage_problem = %v, want %q and host local without the raw error", language, value, want)
+			}
+			if api := server.ApiSessionFromViewer(row, l); api.StorageProblem == nil || *api.StorageProblem != problem {
+				t.Errorf("%s: API and viewer disagree about storage_problem for %s", language, row.ID)
+			}
+		}
 		if !row.Capabilities.ChangeWorkspace || row.StorageProblem == nil || *row.StorageProblem != "disk full: local ran out of disk space: a write failed for lack of space" {
 			t.Fatalf("full: row %s change_workspace = %v, storage problem = %v", row.ID, row.Capabilities.ChangeWorkspace, row.StorageProblem)
 		}
@@ -100,6 +118,9 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	runtimeArg.Metadata.Storage = core.SharedSnapshot[[]core.TargetStorageView]{}
 	freed := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
 	for row := range freed.Sessions.Iter() {
+		if api := server.ApiSessionFromViewer(row, l10n.For("es")); api.StorageProblem != nil {
+			t.Fatalf("freed: API row %s still has storage problem %q", row.ID, *api.StorageProblem)
+		}
 		if row.StorageProblem != nil {
 			t.Fatalf("freed: row %s still has storage problem %q", row.ID, *row.StorageProblem)
 		}
@@ -108,6 +129,35 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 		if row.StorageProblem == nil {
 			t.Fatalf("an earlier published snapshot changed: row %s lost its storage problem", row.ID)
 		}
+	}
+
+	withoutHeldPaths := core.TargetStorageView{
+		Host:        core.LocalStorageHost,
+		Filesystems: []core.FilesystemView{},
+	}
+	emptyHeldPaths := withoutHeldPaths
+	emptyHeldPaths.HeldPaths = []string{}
+	if storageProblemInputsDiffer([]core.TargetStorageView{withoutHeldPaths}, []core.TargetStorageView{emptyHeldPaths}) {
+		t.Fatal("an empty held-path list changed storage problem inputs")
+	}
+	runtimeArg.Revision++
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{emptyHeldPaths})
+	publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	server.TakeViewerRowVisits()
+
+	withHeldPath := withoutHeldPaths
+	withHeldPath.HeldPaths = []string{core.LocalPathFixture("/worker/one")}
+	runtimeArg.Revision++
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{withHeldPath})
+	held := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if visits := server.TakeViewerRowVisits(); visits != 1 {
+		t.Fatalf("a held-path-only change visited %d rows, want 1", visits)
+	}
+	if row := held.Sessions.Rows.GetShared("one"); row == nil || row.StorageProblem == nil {
+		t.Fatalf("the session with an unresolved held path was not refreshed: row = %+v", row)
+	}
+	if row := held.Sessions.Rows.GetShared("two"); row == nil || row.StorageProblem != nil {
+		t.Fatalf("the session without a held path was affected: row = %+v", row)
 	}
 }
 

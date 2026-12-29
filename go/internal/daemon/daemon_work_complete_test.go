@@ -25,7 +25,7 @@ func TestWorkCompleteStampEligibility(t *testing.T) {
 	projection.Sessions.Remove("s")
 	stampWorkComplete(&projection, notices)
 	var history runtimeHistory
-	history.projectPriority(&projection, &core.ActivityFeed{Entries: liveActivity(&projection)})
+	history.projectPriority(&projection, &core.ActivityFeed{Entries: liveActivity(&projection)}, nil)
 	if len(projection.PriorityNotifications.Items) != 1 || len(projection.PriorityActivity.Items) != 1 || projection.PriorityActivity.Items[0].Historical || !projection.PriorityNotifications.Items[0].Actions.AckWorkOnOpen {
 		t.Fatalf("parked Work Complete: %+v %+v", projection.PriorityNotifications, projection.PriorityActivity)
 	}

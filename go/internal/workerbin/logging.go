@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -49,7 +50,7 @@ func installStderrLogging() error {
 	if !stderrLoggingInstalled.CompareAndSwap(false, true) {
 		return errors.New("install Mjolnir stderr subscriber: a global default trace dispatcher has already been set")
 	}
-	slog.SetDefault(slog.New(handler))
+	slog.SetDefault(slog.New(telemetry.NewHandler(handler, telemetry.QueueWorkerLog, core.BuildIdentity{BuildID: core.BuildID()}, "worker")))
 	if filterError != nil {
 		slog.Warn("ignored invalid RUST_LOG filter", "error", filterError)
 	}

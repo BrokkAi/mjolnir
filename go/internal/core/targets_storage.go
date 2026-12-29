@@ -8,7 +8,7 @@
 //
 // Free space is kept per filesystem: a host can have a full `~/Projects`
 // beside a healthy `/`, and a write is judged by the filesystem it lands on.
-// Paths are target text (POSIX on every target Mjolnir writes to), so they
+// Paths are target text, independent of the controller's own OS, so they
 // are interpreted here, at that boundary, and nowhere else.
 
 package core
@@ -17,7 +17,9 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"math"
 	"path/filepath"
@@ -26,9 +28,33 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// IsNoSpace classifies a write while the native error is still available.
+// A path or diagnostic in the message must not override a different errno.
+// Subprocesses and older workers can supply only text.
+func IsNoSpace(err error) bool {
+	if full := NativeNoSpace(err); full != nil {
+		return *full
+	}
+	return err != nil && ReportsNoSpace(err.Error())
+}
+
+// NativeNoSpace returns the verdict to persist with a worker exit, or nil
+// when no native error is available and the reader must use the diagnostic.
+func NativeNoSpace(err error) *bool {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || isWindowsDiskFull(err) {
+		return new(true)
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return new(false)
+	}
+	return nil
+}
 
 // ReportsNoSpace reports whether text says that a write failed for lack of
 // space.
@@ -47,6 +73,7 @@ import (
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
+		windowsDiskFullMessage.MatchString(lower) ||
 		strings.Contains(lower, "os error 28)") ||
 		strings.Contains(lower, "disk quota exceeded") {
 		return true
@@ -56,7 +83,7 @@ func ReportsNoSpace(text string) bool {
 	}
 	words := strings.FieldsFunc(lower, func(character rune) bool {
 		return !(character < 0x80 && (character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
-			character >= '0' && character <= '9' || strings.ContainsRune("_-./", character)))
+			character >= '0' && character <= '9' || strings.ContainsRune(`_-./\`, character)))
 	})
 	for _, word := range words {
 		if word == "enospc" || word == "edquot" {
@@ -65,6 +92,10 @@ func ReportsNoSpace(text string) bool {
 	}
 	return false
 }
+
+// Match the Windows system messages at a sentence boundary. A path or
+// a diagnostic such as "the disk is fully encrypted" is not a failed write.
+var windowsDiskFullMessage = regexp.MustCompile(`(?m)(?:^|[\s:"'(])(?:there is not enough space on the disk|the disk is full)(?:\.(?:\s|$)|\.?["')]|\r?$| \(os error )`)
 
 // tarShortWrite is how GNU tar reports a write that fitted only in part. It
 // gives no reason. The last `tar: ` before the report starts the name, and tar
@@ -272,11 +303,17 @@ func (p *SessionStoragePaths) ViewIn(views []TargetStorageView) *TargetStorageVi
 // ProblemIn is the sentence for a full filesystem the worker or its harness
 // writes to, from the board views.
 func (p *SessionStoragePaths) ProblemIn(views []TargetStorageView) (string, bool) {
+	words, ok := p.ProblemWordsIn(views)
+	return words.English(), ok
+}
+
+// ProblemWordsIn gives ProblemIn's sentence in the reader's language.
+func (p *SessionStoragePaths) ProblemWordsIn(views []TargetStorageView) (l10n.Message, bool) {
 	view := p.ViewIn(views)
 	if view == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return view.ProblemFor(p.All())
+	return view.problemWordsFor(p.All())
 }
 
 // SessionStorage is the storage paths of session, whose checkout is the one
@@ -299,7 +336,22 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 		projectDirectory = &directory
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
-	paths.Connection = sessionStorageConnection(session, config)
+	locator, err := RecordedBackendLocator(session.Target, session.ID, session.TargetTemplateID, session.TargetRuntime, session.MachineID, config)
+	if err == nil {
+		paths.Connection = StorageConnectionOf(locator.SSH)
+		if locator.SSH != nil && locator.SSH.Os.IsWindows() {
+			paths.Others = slices.DeleteFunc(paths.Others, func(p string) bool { return p == TemporaryDirectory })
+			if projectDirectory != nil {
+				paths.Others = append(paths.Others, *projectDirectory)
+			}
+			site := ProfileOnlySite(SshHostOsWindows)
+			if session.TargetRuntime != nil {
+				site.Environment = session.TargetRuntime.Environment
+			}
+			env := config.Profiles[session.LastProfile].EnvironmentAt(site)
+			paths.Others = append(paths.Others, WindowsHarnessStoragePaths(env)...)
+		}
+	}
 	// A borrowing session writes to the directories its owner's environment
 	// attaches.
 	owner := cmp.Or(checkout.Owner(), session)
@@ -308,17 +360,6 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
 	return paths, nil
-}
-
-// sessionStorageConnection is the connection session's commands run through
-// under config, the composition targets.BackendLocator uses. It is empty when
-// the session runs on this machine or resolves to no connection.
-func sessionStorageConnection(session *SessionRecord, config *Config) string {
-	locator, err := RecordedBackendLocator(session.Target, session.ID, session.TargetTemplateID, session.TargetRuntime, session.MachineID, config)
-	if err != nil {
-		return ""
-	}
-	return StorageConnectionOf(locator.SSH)
 }
 
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target
@@ -441,11 +482,67 @@ func LocalHomePath(relative string) string {
 	return filepath.Join(home, relative)
 }
 
+// Only generated storage aliases refer to the SSH login environment.
+// '*' cannot start a literal Windows filename, while '%' can.
+const windowsStorageLoginPrefix = "*"
+
+// GetTempPath tries each name in order in the merged environment. A TEMP
+// override still loses to a nonempty login TMP. Keep the unresolved choices
+// together as a single alias until the probe reads that login. A pipe cannot
+// occur in a Windows path.
+func windowsTemporaryPath(overrides map[string]string) string {
+	var choices []string
+	for _, key := range []string{"TMP", "TEMP", "USERPROFILE", "SYSTEMROOT"} {
+		value, set := LookupEnvironmentForTarget(overrides, key, SshHostOsWindows)
+		if !set {
+			choices = append(choices, windowsStorageLoginPrefix+key)
+		} else if value != "" {
+			choices = append(choices, value)
+			break
+		}
+	}
+	return strings.Join(choices, "|")
+}
+
+func windowsStoragePath(path string, login map[string]string) string {
+	for candidate := range strings.SplitSeq(path, "|") {
+		if ref, ok := strings.CutPrefix(candidate, windowsStorageLoginPrefix); ok {
+			key, rest, _ := strings.Cut(TextForSSH(SshHostOsWindows, ref), `\`)
+			base := login[key]
+			if base == "" {
+				continue
+			}
+			candidate = JoinForSSH(SshHostOsWindows, base, rest)
+		}
+		return windowsStorageAbsolute(candidate, login["USERPROFILE"])
+	}
+	return ""
+}
+
+func windowsStorageAbsolute(path, home string) string {
+	path = WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
+	if windowsPathIsAbsolute(path) || strings.HasPrefix(path, `\`) || strings.HasPrefix(path, windowsStorageLoginPrefix) {
+		return path
+	}
+	path, _ = cutHomeForSSH(SshHostOsWindows, path)
+	path = strings.TrimPrefix(path, `.\`)
+	if path == "~" || path == "." {
+		path = ""
+	}
+	return JoinForSSH(SshHostOsWindows, home, path)
+}
+
 // NormalizeTargetPath is a target path as the board compares it: absolute
 // against home, without a trailing slash. `~/x` and `x` are home-relative, as
 // for ssh and scp.
 func NormalizeTargetPath(path string, home *string) string {
 	path = strings.TrimSpace(path)
+	// The SSH login identifies the target's path syntax, even on a POSIX
+	// controller. Keep Windows absolute paths independent of that login.
+	if home != nil && IsAbsoluteForSSH(SshHostOsWindows, *home) {
+		path = windowsStorageAbsolute(path, *home)
+		return strings.ToLower(strings.ReplaceAll(strings.TrimRight(path, `\`), `\`, "/"))
+	}
 	var joined string
 	if strings.HasPrefix(path, "/") {
 		joined = path
@@ -729,6 +826,9 @@ type HostStorageSample struct {
 	// Home is the probing user's home, against which relative paths are read.
 	Home        *string           `json:"home"`
 	Filesystems []FilesystemSpace `json:"filesystems"`
+	// UnmeasuredPaths names requested paths missing from a partial sample.
+	// The board must not use readings elsewhere to clear their holds.
+	UnmeasuredPaths []string `json:"-"`
 }
 
 // MarshalJSON writes Filesystems as [] when empty, as serde does.
@@ -835,6 +935,9 @@ type TargetStorageView struct {
 	Home                  *string          `json:"home"`
 	Filesystems           []FilesystemView `json:"filesystems"`
 	SampledAtEpochSeconds *uint64          `json:"sampled_at_epoch_seconds"`
+	// HeldPaths are normalized paths with a failed write but no known
+	// filesystem. Missing measurements alone never hold a path.
+	HeldPaths []string `json:"held_paths,omitempty"`
 	// UnattributedNoSpace is a write that failed for lack of space without
 	// naming where. Every filesystem on the host counts as full until the
 	// measurement it triggered says which one is.
@@ -884,22 +987,43 @@ func TargetStorageViewEvaluate(
 	}
 }
 
-// FilesystemFor is the filesystem path lands on: the one holding the longest
-// measured path that contains it.
-func (v *TargetStorageView) FilesystemFor(path string) *FilesystemView {
-	path = NormalizeTargetPath(path, v.Home)
+// MatchStoragePath selects the longest whole-component match among
+// measured aliases and normalized paths awaiting a measurement. A known
+// filesystem wins a tie. The caller normalizes path against the view's home.
+func (v *TargetStorageView) MatchStoragePath(path string, pending iter.Seq[string]) (*FilesystemView, string) {
 	var best *FilesystemView
+	var missed string
 	bestLength := -1
+	for base := range pending {
+		if len(base) > bestLength && pathWithin(path, base) {
+			missed, bestLength = base, len(base)
+		}
+	}
 	for i := range v.Filesystems {
 		filesystem := &v.Filesystems[i]
 		for _, base := range filesystem.Paths {
-			// Rust's max_by_key keeps the last of equal maxima.
-			if pathWithin(path, base) && len(base) >= bestLength {
-				best, bestLength = filesystem, len(base)
+			if v.Home != nil && IsAbsoluteForSSH(SshHostOsWindows, *v.Home) {
+				base = NormalizeTargetPath(base, v.Home)
+			}
+			if len(base) >= bestLength && pathWithin(path, base) {
+				best, bestLength, missed = filesystem, len(base), ""
 			}
 		}
 	}
-	return best
+	return best, missed
+}
+
+// WriteLanding reports whether the board can judge a write. A hold can
+// block the write even when the filesystem is still unknown.
+func (v *TargetStorageView) WriteLanding(path string) (*FilesystemView, bool) {
+	fs, held := v.MatchStoragePath(NormalizeTargetPath(path, v.Home), slices.Values(v.HeldPaths))
+	return fs, fs != nil || held != "" || v.UnattributedNoSpace != nil
+}
+
+// FilesystemFor is the measured filesystem path lands on, if known.
+func (v *TargetStorageView) FilesystemFor(path string) *FilesystemView {
+	fs, _ := v.WriteLanding(path)
+	return fs
 }
 
 // WorstFor is the worst filesystem among those paths land on.
@@ -967,20 +1091,28 @@ func (v *TargetStorageView) failedWriteDetail(filesystem *FilesystemView) *strin
 // write there, or on the host when no measurement placed it, failed for lack
 // of space, without the write's raw error.
 func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
-	text := fmt.Sprintf("%s has %s free on %s", v.Host, FormatBytes(filesystem.AvailableBytes), filesystem.Mount)
+	return v.ExplanationWords(filesystem).English()
+}
+
+// ExplanationWords keeps the disk measurement and any write failure in one localizable explanation.
+func (v *TargetStorageView) ExplanationWords(filesystem *FilesystemView) l10n.Message {
+	free := FormatBytes(filesystem.AvailableBytes)
+	var text l10n.Message
 	if filesystem.QuotaLimited {
-		text += " within its disk quota"
+		text = l10n.Msg("%s has %s free on %s within its disk quota", v.Host, free, filesystem.Mount)
+	} else {
+		text = l10n.Msg("%s has %s free on %s", v.Host, free, filesystem.Mount)
 	}
 	if filesystem.ReservedBytes >= WriteReserveBytes {
-		text += fmt.Sprintf(" (the filesystem reserves %s more for root)", FormatBytes(filesystem.ReservedBytes))
+		text = l10n.Msg("%s (the filesystem reserves %s more for root)", text, FormatBytes(filesystem.ReservedBytes))
 	}
 	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes {
 		switch {
 		case filesystem.NoSpaceDetail != nil:
-			text += "; a write there failed for lack of space"
+			text = l10n.Msg("%s; a write there failed for lack of space", text)
 		case v.UnattributedNoSpace != nil:
 			// No measurement placed the failure, so it names the host, not this mount.
-			text += fmt.Sprintf("; a write on %s failed for lack of space", v.Host)
+			text = l10n.Msg("%s; a write on %s failed for lack of space", text, v.Host)
 		}
 	}
 	return text
@@ -1031,24 +1163,29 @@ func (v *TargetStorageView) ShortStatus() string {
 // ProblemFor is "disk full: precision-3260 has 0 B free on /home …" when one
 // of paths lands on a full filesystem.
 func (v *TargetStorageView) ProblemFor(paths []string) (string, bool) {
-	if filesystem := v.FullFor(paths); filesystem != nil {
-		return "disk full: " + v.Explanation(filesystem), true
-	}
-	// A failure no measurement has placed yet holds every path.
-	explanation, ok := v.unattributedExplanation()
-	if !ok || !slices.ContainsFunc(paths, func(path string) bool { return path != "" }) {
-		return "", false
-	}
-	return "disk full: " + explanation, true
+	words, ok := v.problemWordsFor(paths)
+	return words.English(), ok
 }
 
-// unattributedExplanation is "host ran out of disk space: …" for a failure no
-// measurement has placed on a filesystem yet.
-func (v *TargetStorageView) unattributedExplanation() (string, bool) {
-	if v.UnattributedNoSpace == nil {
-		return "", false
+func (v *TargetStorageView) problemWordsFor(paths []string) (l10n.Message, bool) {
+	if filesystem := v.FullFor(paths); filesystem != nil {
+		return l10n.Msg("disk full: %s", v.ExplanationWords(filesystem)), true
 	}
-	return v.Host + " ran out of disk space: a write failed for lack of space", true
+	if v.UnattributedNoSpace != nil || len(v.HeldPaths) != 0 {
+		for _, path := range paths {
+			if path == "" {
+				continue
+			}
+			if fs, known := v.WriteLanding(path); known && fs == nil {
+				return l10n.Msg("disk full: %s", v.failedWriteExplanationWords()), true
+			}
+		}
+	}
+	return l10n.Message{}, false
+}
+
+func (v *TargetStorageView) failedWriteExplanationWords() l10n.Message {
+	return l10n.Msg("%s ran out of disk space: a write failed for lack of space", v.Host)
 }
 
 // RefuseWrite is the refusal for a write of bytes (zero when the size is
@@ -1070,7 +1207,7 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	var explanation string
 	var words l10n.Message
 	local := v.onDaemonHost()
-	filesystem := v.FilesystemFor(path)
+	filesystem, known := v.WriteLanding(path)
 	if filesystem != nil {
 		if filesystem.Condition != StorageConditionFull && filesystem.AvailableBytes >= needed {
 			return Refusal{}, false
@@ -1091,11 +1228,10 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 			words = l10n.Msg("A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.", v.Host, free, reserve)
 		}
 	} else {
-		unattributed, ok := v.unattributedExplanation()
-		if !ok {
+		if !known {
 			return Refusal{}, false
 		}
-		explanation = unattributed
+		explanation = v.failedWriteExplanationWords().English()
 		words = v.failedWriteWords()
 	}
 	size := ""
@@ -1129,8 +1265,12 @@ func (v *TargetStorageView) failedWriteWords() l10n.Message {
 // CapacityStorageViews keeps the last measurements of a fleet's planned
 // connections across timeouts. Other logins to the same host may see
 // different filesystems and quotas.
-func CapacityStorageViews(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage, views []TargetStorageView) []*TargetStorageView {
-	if usage == nil {
+func CapacityStorageViews(target *DeploymentCapacityTarget, state *TargetCapacityState, views []TargetStorageView) []*TargetStorageView {
+	// A host can answer with storage alone. Until this route has answered,
+	// keep hiding old readings across a change of connection.
+	hostAnswered := target.Kind == DeploymentCapacityKindHost && len(target.StorageProbes) != 0 &&
+		(len(target.Probes) == 0 || state.HasAnswered())
+	if state.Usage == nil && !hostAnswered {
 		return nil
 	}
 	if target.Kind == DeploymentCapacityKindHost {
@@ -1210,20 +1350,32 @@ func groupStorageViews(views []TargetStorageView, include func(*TargetStorageVie
 	return out
 }
 
+// oldestStorageSample dates a display by the oldest reading it includes.
+// A successful probe through one login cannot refresh another login's figures.
+func oldestStorageSample(views []*TargetStorageView) *uint64 {
+	var oldest *uint64
+	for _, view := range views {
+		if at := view.SampledAtEpochSeconds; at != nil && (oldest == nil || *at < *oldest) {
+			oldest = at
+		}
+	}
+	return oldest
+}
+
 // mergeConnectionViews is HostStorageViews' merge of one host's connection
 // views.
 func mergeConnectionViews(connections []*TargetStorageView) TargetStorageView {
-	merged := TargetStorageView{Host: connections[0].Host, Filesystems: []FilesystemView{}}
+	merged := TargetStorageView{
+		Host:                  connections[0].Host,
+		Filesystems:           []FilesystemView{},
+		SampledAtEpochSeconds: oldestStorageSample(connections),
+	}
 	for _, view := range connections {
 		if merged.Home == nil {
 			merged.Home = view.Home
 		}
 		if merged.UnattributedNoSpace == nil {
 			merged.UnattributedNoSpace = view.UnattributedNoSpace
-		}
-		if view.SampledAtEpochSeconds != nil && (merged.SampledAtEpochSeconds == nil || *view.SampledAtEpochSeconds > *merged.SampledAtEpochSeconds) {
-			sampled := *view.SampledAtEpochSeconds
-			merged.SampledAtEpochSeconds = &sampled
 		}
 		for _, filesystem := range view.Filesystems {
 			filesystem.Paths = slices.Clone(filesystem.Paths)
@@ -1290,7 +1442,7 @@ for hel_path in "$@"; do
 done
 `
 
-// ParseStorageLines parses StorageProbeScript output into the probing user's
+// ParseStorageLines parses the POSIX storage probe output into the probing user's
 // home and one entry per filesystem, each listing the measured paths on it.
 func ParseStorageLines(output []byte) (home *string, filesystems []FilesystemSpace) {
 	text := targetsLossyText(output)
@@ -1413,8 +1565,14 @@ func quotaRoomBytes(row string, now *uint64) (string, uint64, bool) {
 	return mount, roomKiB * 1024, true
 }
 
+// SameStorageTarget compares probe sources. Two targets can share an
+// SSH transport but need different commands for their configured OS.
+func SameStorageTarget(left, right SshTarget) bool {
+	return left.Os == right.Os && SameSshTarget(&left, &right)
+}
+
 // StorageConnectionOf names the SSH connection a storage probe or command
-// reaches: the hex SHA-256 of its connection key, the destination and every
+// reaches: the hex SHA-256 of its OS and connection key, the destination and every
 // `ssh` argument, so two targets that differ in any of them (a `-o HostName`,
 // a port, a configuration file) are different connections, each with its own
 // home, quota and disk. It is opaque: it holds none of the key's text, so it
@@ -1423,7 +1581,13 @@ func StorageConnectionOf(ssh *SshTarget) string {
 	if ssh == nil {
 		return ""
 	}
-	digest := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+	key := connectionKey(ssh, SshTrafficClassControl)
+	// Keep existing POSIX keys. Windows can share the transport but measures
+	// different paths with a different probe.
+	if ssh.Os.IsWindows() {
+		key = "windows\x00" + key
+	}
+	digest := sha256.Sum256([]byte(key))
 	return LowerHex(digest[:])
 }
 

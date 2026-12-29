@@ -303,7 +303,7 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	// The agent moved on by itself, so a pending resume is moot. The new turn
 	// gets its own check when it ends, which schedules again if the quota
 	// still blocks it.
-	if recovery := snapshot.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
+	if snapshot.Continuation.QuotaRecovery.Armed() {
 		snapshot.Continuation.QuotaRecovery = nil
 	}
 	// Codex also reports native starts inside our own prompts; only a start
@@ -385,9 +385,10 @@ func (s *RelaySnapshot) ApplySessionRestarted() {
 	snapshot.AssessmentQuestions = []string{}
 	snapshot.PendingElicitations = nil
 	snapshot.Goal.Restart()
-	hadTurn := snapshot.HarnessTurn != nil
 	snapshot.HarnessTurn = nil
-	if hadTurn && snapshot.ActivePrompt == nil && snapshot.Execution == RelayExecutionStateRunning {
+	// A restart can land between the end of one native turn and the
+	// start of its successor. Only surviving work can still own Running.
+	if snapshot.Execution == RelayExecutionStateRunning && !snapshot.TurnInProgress() && !snapshot.ClearContextInProgress() {
 		snapshot.Execution = RelayExecutionStateIdle
 	}
 

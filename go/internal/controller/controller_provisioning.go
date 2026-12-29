@@ -1278,18 +1278,7 @@ func (c *Controller) rememberLaunchDirectory(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	var directory *string
-	switch effective := checkout.Effective().(type) {
-	case core.CheckoutManagedWorktree:
-		source := effective.Worktree.SourceProjectDirectory
-		directory = &source
-	case core.CheckoutAttached:
-		path := effective.Path
-		directory = &path
-	case core.CheckoutManagedWorkspace:
-	case core.CheckoutBorrowed:
-		panic("effective checkout resolves borrowing")
-	}
+	directory := core.SourceProjectDirectory(checkout)
 	var host *string
 	if targetTemplateID != nil {
 		switch template := c.Config.Targets[*targetTemplateID].(type) {
@@ -2122,6 +2111,10 @@ func (s *stagedExecutor[E]) CancellationRequested() bool {
 // Rust: `CommandExecutor::shutdown_interrupted`.
 func (s *stagedExecutor[E]) ShutdownInterrupted() bool {
 	return s.inner.ShutdownInterrupted()
+}
+
+func (s *stagedExecutor[E]) HoldsUpgradeAdmission() bool {
+	return s.inner.HoldsUpgradeAdmission()
 }
 
 // Rust: `CommandExecutor::stage_started`.

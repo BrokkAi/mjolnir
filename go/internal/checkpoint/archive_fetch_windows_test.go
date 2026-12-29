@@ -47,3 +47,19 @@ func TestKeepListingIgnoresLetterCaseButNotLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateFetchSpoolDisappearsOnClose(t *testing.T) {
+	file, err := fetchAnonymousFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.CheckOwnerOnlyFile(file); err != nil {
+		t.Error(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file.Name()); !os.IsNotExist(err) {
+		t.Fatalf("closed spool: %v", err)
+	}
+}

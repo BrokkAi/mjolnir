@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -1017,7 +1018,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 					// failed setup.
 					problems, err := daemonClient.RunDoctor(ctx)
 					if err != nil {
-						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", client.FailureText(err))}
+						problems = []string{l10n.F("Could not check prerequisites: %s. Run `%s` to check them.", client.FailureText(err), core.MjCommand("doctor"))}
 					}
 					return &problems, nil
 				})
@@ -1846,15 +1847,15 @@ func spawnClipboardWrite(text string, updates *async.Unbounded[dashboardIoUpdate
 	)
 }
 
-// spawnOpenVerification opens an account verification page off the render
+// spawnOpenBrowser opens a URL off the render
 // loop: the launcher can wait on the browser process.
-func spawnOpenVerification(url string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnOpenBrowser(url, operation, copied string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnIO(
-		"open the account verification page",
+		operation,
 		updates,
 		func() (struct{}, error) { return unit(browser.OpenURL(url)) },
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateVerificationOpened{url: url, err: err}
+			return dashboardIoUpdateBrowserOpened{copied: copied, url: url, err: err}
 		},
 	)
 }
@@ -2702,5 +2703,18 @@ func (c *dashboardContext) finishActivityRead(update dashboardIoUpdateActivityRe
 	}
 	if c.shutdownRequestedAt == nil && r.desired > r.saved {
 		c.acknowledgeActivity(r.desired)
+	}
+}
+
+func (c *dashboardContext) loadDecisionImages() {
+	if c.shutdownRequestedAt != nil {
+		return
+	}
+	for _, req := range c.dashboard.TakeDecisionImageRequests() {
+		spawnAsyncIO("load decision image", c.dashboardIoTx, func(context.Context) (image.Image, error) {
+			return actionHTTPRequest(req.Context, client.ConnectExisting, func(api *client.HttpDaemonClient) (image.Image, error) {
+				return req.Load(api)
+			})
+		}, func(pixels image.Image, err error) dashboardIoUpdate { return dashboardIoUpdateImage{req, pixels, err} })
 	}
 }

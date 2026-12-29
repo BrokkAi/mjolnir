@@ -576,12 +576,16 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
-	if d.focus == FocusPriorityButton {
-		span := stream.spans[active]
-		if span.reply >= 0 {
-			layout := stream.cards[active].layout
-			state.scroll = context.revealButton(layout.rows, layout.reply, span.start, state.scroll, height)
-		}
+	decisionID := ""
+	if card := deck[active].decision; card != nil {
+		decisionID = card.DecisionID
+	}
+	span, laid := stream.spans[active], stream.cards[active].layout
+	switch {
+	case laid.image >= 0 && d.notifications.decisions.images.takeReveal(decisionID):
+		state.scroll = min(span.start+laid.image, maxScroll)
+	case d.focus == FocusPriorityButton && span.reply >= 0 && !d.zoomHoldsView(decisionID):
+		state.scroll = context.revealButton(laid.rows, laid.reply, span.start, state.scroll, height)
 	}
 	state.bottomPinned = state.scroll == maxScroll
 

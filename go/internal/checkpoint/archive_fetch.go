@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -38,6 +39,8 @@ type FetchMode struct {
 	// Keep refuses a path that is not in a session keep directory or that a
 	// symlink leads out of one.
 	Keep bool
+	// MaxBytes, when nonzero, permits only regular files of at most this many bytes.
+	MaxBytes uint64
 }
 
 func (m FetchMode) paged() bool {
@@ -56,6 +59,9 @@ func fetchPage[T any](mode FetchMode, items []T) []T {
 }
 
 func (m FetchMode) InvalidReason() l10n.Message {
+	if m.List && m.MaxBytes != 0 {
+		return l10n.Msg("max-bytes cannot be combined with list=true")
+	}
 	if !m.List && m.paged() {
 		return l10n.Msg("sort, offset and limit require list=true")
 	}
@@ -334,7 +340,7 @@ func fetchedPathReadFrom(file *os.File) (*FetchedPath, error) {
 // destination; only rebuildable transport scratch lives here.
 func CreateFetchSpool() (*os.File, error) {
 	directory := core.CurrentDataLayout().FetchSpoolDir()
-	if err := os.MkdirAll(directory, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
 		return nil, fmt.Errorf("create fetch spool directory: %w", err)
 	}
 	file, err := fetchAnonymousFile(directory)
@@ -691,6 +697,9 @@ func fetchSessionPath(path, requested string, roots, temp []string, mode FetchMo
 	}
 	defer target.close()
 	display := target.display()
+	if mode.MaxBytes != 0 && !target.info.Mode().IsRegular() {
+		return nil, sessionRefused("%s is not a regular file", refusalPath(path, requested))
+	}
 	var kind FetchedKind
 	switch {
 	case mode.List:
@@ -699,12 +708,29 @@ func fetchSessionPath(path, requested string, roots, temp []string, mode FetchMo
 		}
 		kind = FetchedKindListing
 	case target.info.Mode().IsRegular():
-		file, _, err := openRegularFile(target.dir, target.name, target.info)
+		file, opened, err := openRegularFile(target.dir, target.name, target.info)
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
 		}
-		_, err = io.Copy(payload, file)
-		file.Close() //nolint:errcheck // read-only handle
+		defer file.Close() //nolint:errcheck // read-only handle
+		var source io.Reader = file
+		tooLarge := func() error {
+			return sessionRefused("%s exceeds the %d-byte limit", refusalPath(path, requested), mode.MaxBytes)
+		}
+		if mode.MaxBytes != 0 {
+			if uint64(opened.Size()) > mode.MaxBytes {
+				return nil, tooLarge()
+			}
+			if err := core.ReachTestHook("fetch_file_size_checked"); err != nil {
+				return nil, SessionExportErrorFailed{err}
+			}
+			// Read one extra byte to detect growth after Stat. File offsets are signed.
+			source = io.LimitReader(file, int64(min(mode.MaxBytes, math.MaxInt64-1))+1)
+		}
+		n, err := io.Copy(payload, source)
+		if mode.MaxBytes != 0 && uint64(n) > mode.MaxBytes {
+			return nil, tooLarge()
+		}
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("read %s: %w", display, err)}
 		}

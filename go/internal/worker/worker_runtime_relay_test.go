@@ -235,15 +235,6 @@ func runtimeRelayTextBlock(text string) acpschema.ContentBlock {
 	return acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}
 }
 
-func runtimeRelayFileMode(t *testing.T, path string) os.FileMode {
-	t.Helper()
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.Mode().Perm()
-}
-
 func runtimeRelayReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -1456,8 +1447,8 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 		if got := runtimeRelayReadFile(t, path); !bytes.Equal(got, awsBytes) {
 			t.Fatal("the shared credentials file does not hold the installed credentials")
 		}
-		if mode := runtimeRelayFileMode(t, path); testHasOwnerOnlyModes() && mode != 0o600 {
-			t.Fatalf("shared credentials mode = %o", mode)
+		if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+			t.Fatal(err)
 		}
 
 		// An upgraded worker can have the same credentials as the host but
@@ -1494,8 +1485,8 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 				t.Fatalf("%s: repaired credentials are absent: %#v", step.name, state)
 			}
 			for _, name := range []string{"aws-config", "aws-empty-credentials"} {
-				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); testHasOwnerOnlyModes() && mode != 0o600 {
-					t.Fatalf("%s mode = %o", name, mode)
+				if err := core.CheckOwnerOnlyPath(filepath.Join(temp, name), 0o600); err != nil {
+					t.Fatal(err)
 				}
 			}
 			configuration, err := credentials.Configuration(temp)
@@ -1608,8 +1599,8 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 	if got := runtimeRelayReadFile(t, loginPath); !bytes.Equal(got, login.Encode()) {
 		t.Fatalf("login file = %q", got)
 	}
-	if mode := runtimeRelayFileMode(t, loginPath); testHasOwnerOnlyModes() && mode != 0o600 {
-		t.Fatalf("login mode = %o", mode)
+	if err := core.CheckOwnerOnlyPath(loginPath, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	removed = delegationExchange(t, lines, client, core.RelayRequestRemoveSlopcopLogin{})
 	if state, ok := removed.(core.RelayResponsePayloadCredentialState); !ok || state.Present {
@@ -1739,7 +1730,6 @@ func TestIncompatibleProtocolCannotReadOrMutateCredentials(t *testing.T) {
 }
 
 func TestInstalledCredentialsAreOwnerOnly(t *testing.T) {
-	skipOnWindows(t, windowsLacksOwnerOnlyModes)
 	home := t.TempDir()
 	config := launchConfig(home)
 	endpoint, err := credentialEndpoint(&config)
@@ -1747,8 +1737,8 @@ func TestInstalledCredentialsAreOwnerOnly(t *testing.T) {
 	_, err = credentialRequest(context.Background(), endpoint, installRequest(codexCredentials("2026-08-05T02:51:00Z")))
 	runtimeRelayMust(t, err)
 
-	if mode := runtimeRelayFileMode(t, filepath.Join(home, "auth.json")); mode != 0o600 {
-		t.Fatalf("mode = %o", mode)
+	if err := core.CheckOwnerOnlyPath(filepath.Join(home, "auth.json"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

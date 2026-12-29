@@ -194,10 +194,10 @@ func AppendStagedInstructions(harness core.HarnessKind, destination string, text
 	default:
 		return rustIOError(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("create directory for staged harness instructions %s: %w", path, rustIOError(err))
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
+	file, _, err := core.OpenOwnerOnlyAppend(path)
 	if err != nil {
 		return fmt.Errorf("open staged harness instructions %s: %w", path, rustIOError(err))
 	}
@@ -333,7 +333,7 @@ func installCopyFile(source string, destination string) error {
 		return errors.New("the source path is neither a regular file nor a symlink to a regular file")
 	}
 	mode := info.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
-	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+	output, err := core.TruncateOwnerOnlyFile(destination)
 	if err != nil {
 		return err
 	}
@@ -379,7 +379,7 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 	}
 	if metadata.Mode().IsRegular() {
 		if parent := filepath.Dir(destination); parent != destination {
-			if err := os.MkdirAll(parent, 0o777); err != nil {
+			if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 				return fmt.Errorf("create staged profile directory %s: %w", parent, rustIOError(err))
 			}
 		}
@@ -404,7 +404,7 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 		branch[path] = struct{}{}
 	}
 	branch[canonical] = struct{}{}
-	if err := os.MkdirAll(destination, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(destination); err != nil {
 		return fmt.Errorf("create staged profile directory %s: %w", destination, rustIOError(err))
 	}
 	directory, err := os.Open(source)
@@ -1286,7 +1286,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 					return fmt.Errorf("unlink the earlier session's profile home link %s: %w", profileHome, rustIOError(err))
 				}
 			}
-			if err := os.MkdirAll(profileHome, 0o777); err != nil {
+			if err := core.CreateOwnerOnlyDirectory(profileHome); err != nil {
 				return fmt.Errorf("create isolated local profile: %w", rustIOError(err))
 			}
 			if err := InstallLocalProfileStage(profileStage, profileHome, staged.SharedLogin); err != nil {
@@ -1641,6 +1641,15 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 		return err
 	}
 	path := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		path = windowsText(path)
+		if windows.Local() {
+			return targets.RemoveWindowsTree(path)
+		}
+		args := []string{"windows-cleanup", "--root", windowsText(workerRoot), "--path", path}
+		_, err = targets.ExecuteChecked(executor, windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, args).WithPurpose("remove reload candidate"))
+		return err
+	}
 	_, err = targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
 		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
 	return err

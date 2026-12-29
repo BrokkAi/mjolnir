@@ -7,7 +7,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -258,16 +261,9 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 	}
 	announced := map[string]struct{}{}
 	notices := func() []string {
-		t.Helper()
-		guard := f.state.notices.Lock()
-		defer f.state.notices.Unlock()
-		texts := []string{}
-		for _, entry := range *guard {
-			if strings.HasPrefix(entry.notice.Text, "Disk full") {
-				texts = append(texts, entry.notice.Text)
-			}
-		}
-		return texts
+		return slices.DeleteFunc(noticeTextsIn(f.state, l10n.For("en")), func(text string) bool {
+			return !strings.HasPrefix(text, "Disk full")
+		})
 	}
 	targets.RecordSamples([]core.HostStorageSample{home(connections[a], true)}, 100)
 	announceFullHosts(f.state, announced)
@@ -276,6 +272,12 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 	got := notices()
 	if len(got) != 2 || !strings.Contains(got[0], "target-a: ") || !strings.Contains(got[1], "target-b: ") {
 		t.Fatalf("quota notices = %q, want one naming target-a, then one naming target-b", got)
+	}
+	french := strings.Join(noticeTextsIn(f.state, l10n.For("fr")), "\n")
+	for _, target := range []string{"target-a", "target-b"} {
+		if !strings.Contains(french, "Disque plein : "+target+" : build dispose de 0 B d'espace libre sur /home dans la limite de son quota de disque") {
+			t.Errorf("missing localized quota notice for %s in %q", target, french)
+		}
 	}
 	for _, text := range got {
 		for _, connection := range connections {
@@ -602,4 +604,64 @@ func ptrText(text *string) string {
 		return "none"
 	}
 	return *text
+}
+
+// #3291: publishing the probe plan discarded Windows SSH full-disk holds.
+func TestWindowsSSHStoragePlanKeepsFullDiskHolds(t *testing.T) {
+	isolateTestStore(t)
+	configured := core.SshConnection{Host: "configured.test", Os: core.SshHostOsWindows}
+	retained := core.SshConnection{Host: "retained.test", Os: core.SshHostOsWindows}
+	config := capacityConfig(map[string]core.TargetTemplate{"win": core.TargetTemplateSshBare{SSH: configured}})
+	records := core.NewStateState()
+	session := liveSessionOn("live", "removed", core.TargetLocatorSshBare{Host: retained.Host, Workspace: `C:\work\live`}, "")
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: retained})
+	session.TargetRuntime = &runtime
+	records.Sessions.Insert(session.ID, session)
+	records.EnvironmentOwners.Insert(session.ID, session.ID)
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: records})
+	probes, _ := async.NewWatch(capacityProbeSet{})
+	readings, _ := async.NewWatch(capacityReadings{})
+
+	for _, ssh := range []core.SshConnection{configured, retained} {
+		t.Run(ssh.Host, func(t *testing.T) {
+			route := core.SshTargetFromSshConnection(&ssh)
+			connection := core.StorageConnectionOf(&route)
+			host := core.StorageHostOfDestination(&route.Destination)
+			targets.ObserveNoSpaceAt(host, connection, nil, "No space left on device", 110)
+			requireHeld(t, host, connection, true)
+			refreshProbeTargets(state, probes, readings, nil)
+			requireHeld(t, host, connection, true)
+			plan := probes.Borrow().targets
+			index := slices.IndexFunc(plan, func(entry core.DeploymentCapacityTarget) bool {
+				return len(entry.StorageProbes) == 1 && entry.StorageProbes[0].StorageConnection() == connection
+			})
+			if index < 0 {
+				t.Fatalf("missing dedicated storage probe for %s in %s", host, summary(plan))
+			}
+			entry := plan[index]
+			if len(entry.Probes) != 1 || !entry.Probes[0].IsWindowsCommand() || entry.Probes[0].StorageConnection() != connection {
+				t.Fatalf("missing Windows capacity probe on %s", host)
+			}
+			report := func(at, free uint64, want core.StorageCondition) {
+				t.Helper()
+				sample := core.HostStorageSample{Host: host, Connection: connection, Filesystems: []core.FilesystemSpace{
+					{Mount: `C:\`, Paths: []string{`C:\work`}, TotalBytes: 100 << 30, AvailableBytes: free},
+				}}
+				recordCapacityUpdate(readings, &capacityPollUpdate{target: entry, Storage: []core.HostStorageSample{sample}, StorageSampledAtEpochSeconds: at})
+				view, _ := targets.View(host, connection)
+				var state core.TargetCapacityState
+				state.Apply(nil, nil, at, 1) // The host has no published helper yet.
+				row := core.NewHostCapacityRow(&entry, &state, []core.TargetStorageView{view})
+				if row.HasReading || row.OnDemand || len(row.Filesystems) != 1 || row.Filesystems[0].Condition != want {
+					t.Fatalf("at %d got %+v, want storage alone with condition %s", at, row, want)
+				}
+			}
+			report(100, 40<<30, core.StorageConditionFull)
+			requireHeld(t, host, connection, true)
+			report(130, core.WriteReserveBytes-1, core.StorageConditionFull)
+			requireHeld(t, host, connection, false)
+			report(140, 2<<30, core.StorageConditionLow)
+			report(150, 40<<30, core.StorageConditionOk)
+		})
+	}
 }

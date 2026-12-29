@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -117,14 +116,8 @@ func TestRevocationsPruneExpiredEntriesAndPreserveLongerExpiries(t *testing.T) {
 	if saved["new"] < now+7200 {
 		t.Fatalf("new = %d, want at least %d", saved["new"], now+7200)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("mode = %o, want 600", info.Mode().Perm())
-		}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -475,14 +468,8 @@ func TestPersistedCookieKeySurvivesARestartAndStaysOwnerOnly(t *testing.T) {
 	if string(stored) != string(first) {
 		t.Fatal("the stored key differs from the returned one")
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("mode = %o, want 600", info.Mode().Perm())
-		}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	// Two server processes started from the same key file honour each other's
@@ -583,6 +570,9 @@ func TestCorruptCookieKeyIsRegeneratedInsteadOfBlockingStartup(t *testing.T) {
 	if string(stored) != string(key) {
 		t.Fatal("the stored key differs from the regenerated one")
 	}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	again, err := targets.LoadOrCreateCookieKey(path)
 	if err != nil {
 		t.Fatal(err)
@@ -675,5 +665,51 @@ func TestTheApiRefusesAnUnauthenticatedCallerAndStillNamesItsVersion(t *testing.
 	response = getWith(app, "/api/v1/sessions", map[string]string{"Authorization": "Bearer wrong-token"})
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("a wrong token = %d, want 401", response.Code)
+	}
+}
+
+func TestExistingAPITokenStaysPrivateWithoutRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	const want = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(path, []byte(want), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadOrCreateAPIToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatal("valid API token was replaced")
+	}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCorruptAPITokenIsRegeneratedInsteadOfBlockingStartup(t *testing.T) {
+	for name, value := range map[string]string{
+		"short":        "short",
+		"invalid UTF8": strings.Repeat("\xff", 32),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "api-token")
+			if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			token, err := LoadOrCreateAPIToken(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(token) != 2*apiTokenBytes {
+				t.Fatalf("replacement token length = %d", len(token))
+			}
+			if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			again, err := LoadOrCreateAPIToken(path)
+			if err != nil || again != token {
+				t.Fatalf("replacement token did not survive reload: %v", err)
+			}
+		})
 	}
 }

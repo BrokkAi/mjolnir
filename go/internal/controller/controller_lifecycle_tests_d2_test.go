@@ -352,11 +352,16 @@ func (f *waitForStopUncancelledTargetFake) ExecuteWithoutDeadline(command *core.
 }
 
 func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
 	ctx := t.Context()
 
 	sessionID := "0123456789abcdef0123456789abcde5"
-	clone := "/remote/clones/cancel-test"
+	clone := "/remote/repo/.mj/clones/" + sessionID
 	session := store.CheckpointTestSession(sessionID)
+	session.State = core.SessionStateClosing
 	session.TargetTemplateID = "ssh-bare"
 	session.Target = core.TargetLocatorSshBare{Host: "remote.example", Workspace: clone, WorkerID: &sessionID}
 	session.ProjectDirectory = &clone
@@ -364,6 +369,7 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 	config := core.DefaultConfig()
 	config.Targets["ssh-bare"] = lifecycleDSSHBareTemplate("remote.example", "user")
 	controller := lifecycleDController(config, session)
+	PersistControllerFixture(&controller)
 
 	operation := "origin-delta-suspend-cancel-1"
 	targetFake := newWaitForStopUncancelledTargetFake()

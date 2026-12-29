@@ -314,7 +314,7 @@ func Proxy(ctx context.Context, root string) error {
 		os.Exit(0)
 	}
 	// The client reads this proxy's stderr into its own log.
-	slog.Error("relay proxy stopped with an error", "operation", "proxy", "error", outcome.Error())
+	slog.Error("relay proxy stopped with an error", "error", outcome.Error())
 	os.Exit(1)
 	return nil
 }

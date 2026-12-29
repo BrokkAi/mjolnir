@@ -44,13 +44,11 @@ func Decide(cfg core.TelemetryConfig, configErr error, getenv func(string) strin
 	case !cfg.Enabled:
 		d.Reason = "disabled in configuration"
 		d.ReasonCode = ReasonDisabledInConfiguration
-	case getenv("DO_NOT_TRACK") != "" && getenv("DO_NOT_TRACK") != "0":
-		d.Reason = "DO_NOT_TRACK"
-		d.ReasonCode = ReasonDoNotTrack
-	case getenv("CI") != "" && getenv("CI") != "false":
-		d.Reason = "CI"
-		d.ReasonCode = ReasonCI
 	default:
+		if code, reason, veto := environmentVeto(getenv); veto {
+			d.ReasonCode, d.Reason = code, reason
+			break
+		}
 		d.Collect = true
 		switch {
 		case development && getenv("MJ_TELEMETRY_DSN") != "":
@@ -182,4 +180,19 @@ func CurrentStatus(dataDir string) Status {
 		status.PendingEvents = &pending
 	}
 	return status
+}
+
+func environmentVeto(getenv func(string) string) (Reason, string, bool) {
+	if v := getenv("DO_NOT_TRACK"); v != "" && v != "0" {
+		return ReasonDoNotTrack, "DO_NOT_TRACK", true
+	}
+	if v := getenv("CI"); v != "" && v != "false" {
+		return ReasonCI, "CI", true
+	}
+	return "", "", false
+}
+
+func EnvironmentVetoes(getenv func(string) string) bool {
+	_, _, veto := environmentVeto(getenv)
+	return veto
 }

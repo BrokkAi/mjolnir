@@ -28,13 +28,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// supportsToolCache is whether the worker points build tools at its shared
-// caches (toolCachePrepare) and links the build cache configuration: Unix
-// workers only, because both assume POSIX launchers and symlinks (#1293).
-func supportsToolCache() bool {
-	return runtime.GOOS != "windows"
-}
-
 // evidenceLaunchID is set once by worker run before startup preparation.
 var evidenceLaunchID string
 
@@ -263,19 +256,20 @@ func homeFromProcess() (string, bool) {
 	return homeFrom(os.LookupEnv)
 }
 
-func restoreMbxLauncher(root string, home *string, environment map[string]string) error {
-	if _, present := environment[core.SessionMbxBinEnv]; !present {
-		if _, cached := environment["MBX_SHIMS_DIR"]; cached {
+func restoreMbxLauncher(root string, home *string, environment launcherEnvironment) error {
+	bin, present := environment.get(core.SessionMbxBinEnv)
+	if !present {
+		if _, cached := environment.get("MBX_SHIMS_DIR"); cached {
 			// Paths join and become absolute as Rust's Path::join and
 			// std::path::absolute do, keeping `..` components rather than
 			// cleaning them away as filepath.Join and filepath.Abs would.
-			bin := core.Join(root, "bin")
-			if info, err := os.Stat(bin); err == nil && info.IsDir() {
-				environment[core.SessionMbxBinEnv] = bin
+			candidate := core.Join(root, "bin")
+			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+				bin = candidate
 			}
 		}
 	}
-	if bin := environment[core.SessionMbxBinEnv]; bin != "" {
+	if bin != "" {
 		if !filepath.IsAbs(bin) {
 			if home != nil && filepath.IsAbs(*home) {
 				bin = core.Join(*home, bin)
@@ -287,13 +281,13 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 				return fmt.Errorf("resolve mbx launcher directory: %w", err)
 			}
 			bin = absolute
-			environment[core.SessionMbxBinEnv] = bin
 		}
+		environment.set(core.SessionMbxBinEnv, bin)
 		// Entries compare as paths, as Rust's PathBuf equality does, so a
 		// spelling with a trailing slash is the same directory; joining
 		// refuses an entry holding the separator, as join_paths does.
 		entries := []string{bin}
-		inherited, _ := core.LookupEnvironment(environment, "PATH")
+		inherited, _ := environment.get("PATH")
 		for _, entry := range filepath.SplitList(inherited) {
 			if !workerRuntimePathEqual(entry, bin) {
 				entries = append(entries, entry)
@@ -303,7 +297,7 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 		if err != nil {
 			return err
 		}
-		core.SetEnvironmentForTarget(environment, "PATH", path, core.ThisMachineOS())
+		environment.set("PATH", path)
 	}
 	return nil
 }
@@ -354,28 +348,32 @@ func (s *AcpSupervisorSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AcpSupervisorSpecFrom is Rust's `From<&WorkerLaunchConfig>`.
-func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
+// Project recipes and the harness must exclude the same inherited variables.
+func launchExcludedEnvironment(config *core.WorkerLaunchConfig, inherited map[string]string) []string {
 	excluded := slices.Clone(config.ExcludedEnvironment)
 	excluded = append(excluded, core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment)
+	excluded = gitConfigExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
+	if config.NoGithubCredentials {
+		excluded = credentialFreeExclusions(excluded)
+	}
+	return sessionGitConfigExclusions(excluded, config.Environment)
+}
+
+// AcpSupervisorSpecFrom is Rust's `From<&WorkerLaunchConfig>`.
+func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	inherited := map[string]string{}
 	for _, entry := range os.Environ() {
 		if name, value, ok := strings.Cut(entry, "="); ok {
 			inherited[name] = value
 		}
 	}
-	excluded = gitConfigExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
-	if config.NoGithubCredentials {
-		excluded = credentialFreeExclusions(excluded)
-	}
-	excluded = sessionGitConfigExclusions(excluded, config.Environment)
 	environment := make(map[string]string, len(config.Environment))
 	applyEnvOverrides(environment, config.Environment)
 	return AcpSupervisorSpec{
 		Command:             config.BridgeCommand,
 		Args:                slices.Clone(config.BridgeArgs),
 		Environment:         environment,
-		ExcludedEnvironment: excluded,
+		ExcludedEnvironment: launchExcludedEnvironment(config, inherited),
 		Cwd:                 config.Cwd,
 	}
 }

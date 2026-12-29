@@ -150,7 +150,7 @@ func linkLauncher(self, target string) error {
 			return nil
 		}
 		// A setup directory written again by a newer worker.
-		if err := os.Remove(target); err != nil {
+		if err := removeLauncherLink(target); err != nil {
 			return fmt.Errorf("replace session launcher %s: %w", target, err)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -167,7 +167,10 @@ func linkLauncher(self, target string) error {
 func LauncherName(program string) (string, bool) {
 	name := filepath.Base(program)
 	if runtime.GOOS == "windows" {
-		name = strings.ToLower(strings.TrimSuffix(strings.ToLower(name), ".exe"))
+		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
+		if BuildToolLauncher(name) {
+			return name, true
+		}
 	}
 	switch name {
 	case launcherGh, launcherGit, launcherGitSSH, launcherSlopcop:
@@ -220,6 +223,9 @@ func (l *launcher) run(args []string) int {
 		return l.runGitSSH(args)
 	case launcherSlopcop:
 		return l.runSlopcop(args)
+	}
+	if BuildToolLauncher(l.name) {
+		return l.runBuildTool(args)
 	}
 	return l.fail(errors.New("is not a session launcher"))
 }

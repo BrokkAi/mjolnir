@@ -59,4 +59,10 @@ func TestWindowsReloadCandidateWritesManifestLocally(t *testing.T) {
 	if body, err := os.ReadFile(path); err != nil || string(body) != "candidate" {
 		t.Fatalf("manifest = %q, %v", body, err)
 	}
+	if err := RemoveReloadCandidate(&workerTestExecutor{}, locator, root, "candidate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("candidate after removal: %v", err)
+	}
 }

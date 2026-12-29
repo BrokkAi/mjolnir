@@ -290,3 +290,34 @@ func TestHeadlessAntigravityAcpLoginFallsBackToProfileScopedTerminalLogin(t *tes
 		t.Fatalf("default marker = %q", kept)
 	}
 }
+
+// A failed harness login ends `mj` with the harness's status and output,
+// and leaves no crash file: only a crash keeps one.
+func TestCliFailedLoginExitsWithItsStatusAndNoCrashFile(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "mj-config")
+	dataDir := filepath.Join(root, "mj-data")
+	tools := filepath.Join(root, "tools")
+	profileHome := profileHomeFor(root, core.HarnessKindCodex)
+	mustMkdirAll(t, configDir, dataDir, tools, profileHome)
+	mustWrite(t, filepath.Join(configDir, "config.toml"),
+		[]byte(fmt.Sprintf("version = 23\n\n[profiles.codex-a]\nkind = \"codex\"\nhome = \"%s\"\n", profileHome)), 0o666)
+	core.InstallFakeCommand(tools, "codex", "#!/bin/sh\necho harness-stdout\necho harness-stderr >&2\nexit 23\n")
+
+	output, err := core.RunWithInput(isolatedLoginCommand(t, root, configDir, dataDir, tools,
+		"--instance", "login-isolation", "login", "--profile", "codex-a", "--cli"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := output.Status.ExitCode(); code != 23 {
+		t.Fatalf("exit %d, want 23: stdout=%s stderr=%s", code, output.Stdout, output.Stderr)
+	}
+	// mj adds no report of its own to the harness's error output.
+	if !strings.Contains(string(output.Stdout), "\nharness-stdout\n") || string(output.Stderr) != "harness-stderr\n" {
+		t.Fatalf("stdout=%q stderr=%q", output.Stdout, output.Stderr)
+	}
+	files, err := filepath.Glob(filepath.Join(core.DataLayoutAt(dataDir).LogsDir(), "*.crash"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("crash files %v %v", files, err)
+	}
+}

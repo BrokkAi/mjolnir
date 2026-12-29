@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -62,13 +61,10 @@ func (p QueueRestorePolicy) DefersMail() bool {
 	return p == QueueRestorePolicyDefer || p == QueueRestorePolicyDiscardDeferringMail
 }
 
-func (p QueueRestorePolicy) keepsQueue() bool {
+// KeepsQueue reports whether the restore keeps the queued prompts.
+func (p QueueRestorePolicy) KeepsQueue() bool {
 	return p == QueueRestorePolicyRestore || p == QueueRestorePolicyDefer
 }
-
-// KeepsQueue reports whether the restore keeps the queued prompts (Rust:
-// `QueueRestorePolicy::keeps_queue`, called from mj-controller).
-func (p QueueRestorePolicy) KeepsQueue() bool { return p.keepsQueue() }
 
 // UnmarshalJSON accepts only the snake_case variant names, as serde does.
 func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
@@ -89,7 +85,7 @@ func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
 func (p QueueRestorePolicy) RestoredQueue(canonical *core.CanonicalSessionSnapshot) ([]core.CanonicalQueuedPrompt, *core.CanonicalUncertainSteering) {
 	prompts := []core.CanonicalQueuedPrompt{}
 	var hold *core.CanonicalUncertainSteering
-	if p.keepsQueue() && canonical.UncertainSteering != nil {
+	if p.KeepsQueue() && canonical.UncertainSteering != nil {
 		steering := *canonical.UncertainSteering
 		hold = &steering
 	}
@@ -136,34 +132,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	}
 	seed.QueuedPrompts, seed.UncertainSteering = queuePolicy.RestoredQueue(canonical)
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
-	if archived := canonical.Mailbox; archived != nil {
-		mailbox := core.CanonicalMailbox{
-			ScheduledWakes:       core.DeepClone(archived.ScheduledWakes),
-			DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
-			ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
-			FinishedKeyPins:      maps.Clone(archived.FinishedKeyPins),
-		}
-		if !queuePolicy.DefersMail() {
-			mailbox.PendingEvents = slices.Clone(archived.PendingEvents)
-		}
-		var retained []json.RawMessage
-		if !queuePolicy.keepsQueue() {
-			for _, queued := range canonical.QueuedPrompts {
-				retained = append(retained, archived.QuotaInput.Claimed[queued.CommandID]...)
-				retained = append(retained, archived.QuotaInput.Steered[queued.CommandID]...)
-			}
-		}
-		mailbox.QuotaInput.Pending = append(retained, archived.QuotaInput.Pending...)
-		if queuePolicy.keepsQueue() {
-			mailbox.QuotaInput.Steered = maps.Clone(archived.QuotaInput.Steered)
-			mailbox.QuotaInput.FrozenPromptContexts = maps.Clone(archived.QuotaInput.FrozenPromptContexts)
-			mailbox.QuotaInput.Claimed = maps.Clone(archived.QuotaInput.Claimed)
-			mailbox.PromptContexts = maps.Clone(archived.PromptContexts)
-		}
-		if !mailbox.IsEmpty() {
-			seed.Mailbox = &mailbox
-		}
-	}
+	seed.Mailbox = canonical.RestoredMailbox(queuePolicy.KeepsQueue(), queuePolicy.DefersMail())
 	if nativeContinuity && canonical.NativeUseEvidence != nil {
 		evidence := *canonical.NativeUseEvidence
 		seed.NativeUseEvidence = &evidence
@@ -172,7 +141,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	if canonical.PendingPromptContext != nil {
 		pendingContext = &core.PendingPromptContext{Text: *canonical.PendingPromptContext}
 	}
-	if mailbox := canonical.Mailbox; !queuePolicy.keepsQueue() && mailbox != nil {
+	if mailbox := canonical.Mailbox; !queuePolicy.KeepsQueue() && mailbox != nil {
 		for index := len(canonical.QueuedPrompts) - 1; index >= 0; index-- {
 			if context, ok := mailbox.QuotaInput.FrozenPromptContexts[canonical.QueuedPrompts[index].CommandID]; ok {
 				core.PrependPendingPromptContext(&pendingContext, context)
@@ -354,7 +323,7 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 			}
 		}
 	}
-	if err := os.MkdirAll(spec.RelayRoot, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(spec.RelayRoot); err != nil {
 		return nil, err
 	}
 	if err := core.ClearNativeSessionIdentity(spec.RelayRoot); err != nil {
@@ -637,7 +606,7 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 	if err := ensureNoSymlinkAncestors(root, relative); err != nil {
 		return false, err
 	}
-	if err := os.MkdirAll(root, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return false, err
 	}
 	destination := core.Join(root, relative)
@@ -656,7 +625,7 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 	if err != nil {
 		return false, err
 	}
-	temporary, err := os.CreateTemp(root, ".tmp*")
+	temporary, err := core.CreateOwnerOnlyTemp(root, ".tmp")
 	if err != nil {
 		return false, err
 	}
@@ -765,7 +734,7 @@ func restoreSqliteFamilies(archive *VerifiedArchive, payloadReader *CheckpointPa
 func restoreSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, database *core.PayloadDescriptor, archivedSidecars []*core.PayloadDescriptor, missingOnly bool) (bool, error) {
 	harness := archive.Manifest.Session.HarnessKind
 	relativePath := database.Role.RelativePath
-	scratch, err := os.MkdirTemp("", ".tmp*")
+	scratch, err := core.CreateOwnerOnlyTempDir("", ".tmp")
 	if err != nil {
 		return false, err
 	}
@@ -1163,7 +1132,7 @@ func SpoolOriginDeltaSnapshotUnless(archivePath string, manifest *core.ArchiveMa
 		if descriptor == nil {
 			return nil, errors.New("origin delta pack descriptor is missing")
 		}
-		temporary, err := os.CreateTemp("", ".tmp")
+		temporary, err := core.CreateOwnerOnlyTemp("", ".tmp")
 		if err != nil {
 			return nil, fmt.Errorf("create temporary origin delta pack file: %w", err)
 		}
@@ -1838,7 +1807,7 @@ func preparePrivateDestination(root string, relative string) (string, error) {
 		return "", err
 	}
 	if parent, ok := checkpointParent(path); ok {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
+		if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 			return "", fmt.Errorf("create directory %s: %w", parent, err)
 		}
 		// MkdirAll walks through symlinked directories, so re-inspect the
@@ -1859,23 +1828,18 @@ func preparePrivateDestination(root string, relative string) (string, error) {
 	return path, nil
 }
 
-// checkpointPrivatePerm is the permission a private file is created with:
-// the owner's bits of mode on Unix. Elsewhere Rust sets no mode, so the file
-// is created writable.
-func checkpointPrivatePerm(mode uint32) fs.FileMode {
-	if runtime.GOOS == "windows" {
-		return 0o666
-	}
-	return fs.FileMode(mode & 0o700)
-}
-
 func writePrivateWith[T any](root string, relative string, mode uint32, write func(*os.File) (T, error)) (T, error) {
 	var zero T
 	path, err := preparePrivateDestination(root, relative)
 	if err != nil {
 		return zero, err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|checkpointNoFollow, checkpointPrivatePerm(mode))
+	var file *os.File
+	if runtime.GOOS == "windows" {
+		file, err = core.TruncateOwnerOnlyFile(path)
+	} else {
+		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|checkpointNoFollow, fs.FileMode(mode&0o700))
+	}
 	if err != nil {
 		return zero, fmt.Errorf("write %s: %w", path, err)
 	}
@@ -1911,7 +1875,7 @@ func publishMissingPrivateFile(path string, mode uint32, write func(*os.File) er
 	if !ok {
 		return false, errors.New("recovery file has no parent")
 	}
-	temporary, err := os.CreateTemp(parent, ".tmp*")
+	temporary, err := core.CreateOwnerOnlyTemp(parent, ".tmp")
 	if err != nil {
 		return false, err
 	}

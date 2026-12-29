@@ -93,6 +93,12 @@ type PriorityNotifications struct {
 	Items             []PriorityItem `json:"items"`
 	Count             int            `json:"count"`
 	WaitingSessionIDs []string       `json:"waiting_session_ids"`
+	// UnlistedItems still wait, but Items leaves them out while their session
+	// cannot show them: its worker is unreachable or has not reported yet,
+	// the session has failed, or, for a form, a lifecycle operation holds the
+	// session. Each keeps the ID it has in Items. Count and WaitingSessionIDs
+	// cover Items only.
+	UnlistedItems []PriorityItem `json:"unlisted_items,omitempty"`
 }
 type PriorityActivity struct {
 	Incarnation    string         `json:"incarnation"`
@@ -137,10 +143,16 @@ func PriorityResponseItemID(id string) string { return "response:" + id }
 // FormSlotKey identifies the reusable slot of a pending form across routing
 // changes, normalizing reviewer question IDs in one place.
 func FormSlotKey(holder string, native bool, requestID string) string {
+	return fmt.Sprintf("%q:%t:%q", holder, native, CanonicalFormRequestID(holder, native, requestID))
+}
+
+// CanonicalFormRequestID is the ID the holder itself gives the request: the
+// review host's mirror routes a reviewer's question under its own ID.
+func CanonicalFormRequestID(holder string, native bool, requestID string) string {
 	if role, inner, ok := ParseReviewerQuestionID(requestID); !native && ok && role == holder {
-		requestID = inner
+		return inner
 	}
-	return fmt.Sprintf("%q:%t:%q", holder, native, requestID)
+	return requestID
 }
 
 // FormOccurrenceChanged reports whether two observations of the same form slot
@@ -207,12 +219,17 @@ func (n *PriorityNotifications) In(l l10n.Localizer) *PriorityNotifications {
 	if n == nil {
 		return nil
 	}
-	items := priorityItemsIn(n.Items, l)
-	if items == nil {
+	items, unlisted := priorityItemsIn(n.Items, l), priorityItemsIn(n.UnlistedItems, l)
+	if items == nil && unlisted == nil {
 		return n
 	}
 	worded := *n
-	worded.Items = items
+	if items != nil {
+		worded.Items = items
+	}
+	if unlisted != nil {
+		worded.UnlistedItems = unlisted
+	}
 	return &worded
 }
 
@@ -262,6 +279,7 @@ func (n *PriorityNotifications) Drawn() *PriorityNotifications {
 	}
 	drawn := *n
 	drawn.Items = priorityItemsDrawn(n.Items)
+	drawn.UnlistedItems = priorityItemsDrawn(n.UnlistedItems)
 	return &drawn
 }
 
@@ -363,7 +381,14 @@ type PriorityProjectionInput struct {
 	Sessions        map[string]PriorityProjectionSession
 	Cards           []DecisionCard
 	Forms           []ActivityFeedEntry
-	Feed            *ActivityFeed
+	// WaitingForms and OpenWork still wait though Forms and the sessions'
+	// WorkComplete may leave them out: the forms a worker last reported or,
+	// before it reports after a restart, the store still holds pending, and
+	// the finished work nobody has acknowledged, by session. Those that Items
+	// does not list become UnlistedItems.
+	WaitingForms []ActivityFeedEntry
+	OpenWork     map[string]WorkCompleteNotice
+	Feed         *ActivityFeed
 	// RecordedSeq is the Activity sequence an event was first recorded at, or 0
 	// when it is not recorded yet. The daemon records an event once, so the
 	// sequence outlives a list that drops the item and shows it again.
@@ -410,26 +435,11 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		if !ok || s.Record.Archived || !s.DecisionVisible {
 			continue
 		}
-		kind := PriorityKindElicitation
-		if f.Native {
-			kind = PriorityKindNative
-		}
-		occ := f.OccurrenceSeq
-		if occ == 0 {
-			occ = f.Seq
-		}
-		id := PriorityFormItemID(kind, f.Holder, f.Native, f.RequestID, occ)
-		if occ == 0 && f.CreatedAtMs > 0 {
-			id = fmt.Sprintf("%s:t:%d", id, f.CreatedAtMs)
-		}
-		if _, dup := positions[id]; dup {
+		item := priorityFormItem(f, recorded(f))
+		if _, dup := positions[item.ID]; dup {
 			continue
 		}
-		message := ""
-		if f.FormMessage != nil {
-			message = *f.FormMessage
-		}
-		add(PriorityItem{ID: id, Seq: recorded(f), SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message, Words: f.FormWords}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
+		add(item)
 		liveForms[FormSlotKey(f.Holder, f.Native, f.RequestID)] = f
 	}
 	if in.Feed != nil {
@@ -475,7 +485,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		}
 		s := in.Sessions[sid]
 		w := s.WorkComplete
-		if s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || s.IsSubagent || !s.Record.State.CanShowWorkComplete() || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
+		if !s.followsUpWork() || !s.Record.State.CanShowWorkComplete() || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
 			continue
 		}
 		suppressed := false
@@ -488,30 +498,19 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		if suppressed {
 			continue
 		}
-		createdAt := w.IdleSinceMs
-		if w.ReplyID != "" && w.CompletedAtMs > 0 {
-			createdAt = w.CompletedAtMs
-		}
-		id := PriorityTurnItemID(sid, w.EpisodeID)
-		var ref *PriorityMessageRef
-		if w.ReplyID != "" {
-			id = PriorityReplyItemID(sid, w.ReplyID)
-			ref = &PriorityMessageRef{MessageID: w.ReplyID, Revision: s.ContentRevisions[w.ReplyID]}
-		}
-		seq := recorded(ActivityFeedEntry{Kind: ActivityWorkComplete, SessionID: sid, EpisodeID: w.EpisodeID})
-		actions := PriorityActions{QuickReply: true, Suspend: true, Dismiss: true, IgnoreFollowUps: true, AckWorkOnOpen: true, Skip: true, OpenSession: true}
-		if i, found := positions[id]; found {
+		work := priorityWorkItem(s, sid, w, recorded)
+		if i, found := positions[work.ID]; found {
 			item := &groups[sid][i]
 			item.Reasons = addPriorityReason(item.Reasons, PriorityReasonWorkComplete)
-			item.EpisodeID = w.EpisodeID
-			item.Seq = minPositive(item.Seq, seq)
-			item.CreatedAtMs = minPositive(item.CreatedAtMs, createdAt)
-			item.Actions = actions
-			if ref != nil && item.Message != nil {
-				item.Message.Revision = max(item.Message.Revision, ref.Revision)
+			item.EpisodeID = work.EpisodeID
+			item.Seq = minPositive(item.Seq, work.Seq)
+			item.CreatedAtMs = minPositive(item.CreatedAtMs, work.CreatedAtMs)
+			item.Actions = work.Actions
+			if work.Message != nil && item.Message != nil {
+				item.Message.Revision = max(item.Message.Revision, work.Message.Revision)
 			}
 		} else {
-			add(PriorityItem{ID: id, Seq: seq, SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: createdAt, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Message: ref, Actions: actions})
+			add(work)
 		}
 	}
 	ids := make([]string, 0, len(groups))
@@ -549,8 +548,105 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		d.WaitingSessionIDs = append(d.WaitingSessionIDs, id)
 	}
 	d.Count = len(d.Items)
+	d.UnlistedItems = priorityUnlisted(in, d.Items, positions, recorded)
 	projectPriorityActivity(&a, in, open, liveForms)
 	return d, a
+}
+
+// priorityFormItem is the Notifications item of form f, recorded at seq.
+func priorityFormItem(f ActivityFeedEntry, seq uint64) PriorityItem {
+	occ := f.OccurrenceSeq
+	if occ == 0 {
+		occ = f.Seq
+	}
+	kind := PriorityKindElicitation
+	if f.Native {
+		kind = PriorityKindNative
+	}
+	id := PriorityFormItemID(kind, f.Holder, f.Native, f.RequestID, occ)
+	if occ == 0 && f.CreatedAtMs > 0 {
+		id = fmt.Sprintf("%s:t:%d", id, f.CreatedAtMs)
+	}
+	message := ""
+	if f.FormMessage != nil {
+		message = *f.FormMessage
+	}
+	return PriorityItem{ID: id, Seq: seq, SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message, Words: f.FormWords}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}}
+}
+
+// priorityWorkItem is the Notifications item of session s's finished work w,
+// whose session ID is sid.
+func priorityWorkItem(s PriorityProjectionSession, sid string, w *WorkCompleteNotice, recorded func(ActivityFeedEntry) uint64) PriorityItem {
+	item := PriorityItem{ID: PriorityTurnItemID(sid, w.EpisodeID), Seq: recorded(ActivityFeedEntry{Kind: ActivityWorkComplete, SessionID: sid, EpisodeID: w.EpisodeID}), SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: w.IdleSinceMs, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Actions: PriorityActions{QuickReply: true, Suspend: true, Dismiss: true, IgnoreFollowUps: true, AckWorkOnOpen: true, Skip: true, OpenSession: true}}
+	if w.ReplyID != "" {
+		item.ID = PriorityReplyItemID(sid, w.ReplyID)
+		item.Message = &PriorityMessageRef{MessageID: w.ReplyID, Revision: s.ContentRevisions[w.ReplyID]}
+		if w.CompletedAtMs > 0 {
+			item.CreatedAtMs = w.CompletedAtMs
+		}
+	}
+	return item
+}
+
+// followsUpWork is whether Notifications shows the session's finished work at
+// all: not when the session is hidden, archived, muted or a sub-agent, or its
+// finished work is ignored.
+func (s *PriorityProjectionSession) followsUpWork() bool {
+	return !s.Record.Archived && s.DecisionVisible && !s.Record.NotificationsIgnored && !s.Record.WorkCompleteIgnored && !s.IsSubagent
+}
+
+// cannotReport is whether a session in this state cannot say what it holds:
+// its worker is unreachable or has not reported yet, or the session has
+// failed.
+func (a SessionAttention) cannotReport() bool {
+	return a == SessionAttentionFailed || a == SessionAttentionUnreachable || a == SessionAttentionUnknown
+}
+
+// priorityUnlisted is what in.WaitingForms and in.OpenWork hold that the
+// listed items, whose IDs key listedIDs, leave out. Each is built as Items
+// would show it. Notifications' own rules still apply: hidden and archived
+// sessions show no form, a session's finished work waits only while the
+// session cannot report and Notifications would otherwise follow it up, and
+// a question supersedes finished work.
+func priorityUnlisted(in PriorityProjectionInput, listed []PriorityItem, listedIDs map[string]int, recorded func(ActivityFeedEntry) uint64) []PriorityItem {
+	var items []PriorityItem
+	taken := map[string]bool{}
+	asks := map[string]bool{}
+	for _, item := range listed {
+		if item.GroupTier == 0 {
+			asks[item.SessionID] = true
+		}
+	}
+	keep := func(item PriorityItem) bool {
+		if _, dup := listedIDs[item.ID]; dup || taken[item.ID] {
+			return false
+		}
+		taken[item.ID] = true
+		items = append(items, item)
+		return true
+	}
+	shown := func(id string) bool {
+		s, ok := in.Sessions[id]
+		return ok && !s.Record.Archived && s.DecisionVisible
+	}
+	for _, f := range in.WaitingForms {
+		// Items lists a form only while both its sessions can show it.
+		if shown(f.SessionID) && shown(f.Holder) && keep(priorityFormItem(f, recorded(f))) {
+			asks[f.SessionID] = true
+		}
+	}
+	for sid, w := range in.OpenWork {
+		if s, ok := in.Sessions[sid]; ok && s.followsUpWork() && s.Attention.cannotReport() && !asks[sid] {
+			keep(priorityWorkItem(s, sid, &w, recorded))
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAtMs != items[j].CreatedAtMs {
+			return items[i].CreatedAtMs > items[j].CreatedAtMs
+		}
+		return items[i].ID < items[j].ID
+	})
+	return items
 }
 
 func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, open map[string]bool, liveForms map[string]ActivityFeedEntry) {

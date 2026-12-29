@@ -270,6 +270,7 @@ func TestRecoverMoveFinalCaptureErrorReceiptRollsBackWithoutRequest(t *testing.T
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	requireNoError(t, store.SaveMoveOperation(&operation))
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	admission := store.SessionAdmission(id)

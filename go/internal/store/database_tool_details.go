@@ -125,15 +125,8 @@ func appendEncodedToolDetails(dataDir, sessionID string, bodies []encodedToolDet
 	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
 		return nil, err
 	}
-	created := false
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if errors.Is(err, os.ErrNotExist) {
-		file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("create tool details %s: %w", path, err)
-		}
-		created = true
-	} else if err != nil {
+	file, created, err := core.OpenOwnerOnlyAppend(path)
+	if err != nil {
 		return nil, fmt.Errorf("open tool details %s: %w", path, err)
 	}
 	defer file.Close() //nolint:errcheck // closed and checked on the success path

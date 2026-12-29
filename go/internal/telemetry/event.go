@@ -109,6 +109,9 @@ type Decision struct {
 	Reason      string
 	ReasonCode  Reason
 	Consent     string
+	// InstanceID identifies this daemon to its clients, which bind their
+	// crash files to it: a digest of the store's stable instance ID.
+	InstanceID string
 }
 
 // Capture is the capture level the decision allows.

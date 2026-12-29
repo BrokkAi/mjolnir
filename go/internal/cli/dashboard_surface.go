@@ -130,6 +130,7 @@ func copyAndReport(dashboard *tui.DashboardState, text, notice string, overSSH b
 // no terminal output. That is why the loop does not track which mutations
 // were visible; it only paces how often background changes are drawn.
 func (c *dashboardContext) draw() error {
+	defer c.loadDecisionImages()
 	// The cards follow the conversations a frame draws. When this frame
 	// changed that set, draw once more so the screen shows the cards that
 	// input already acts on. The second frame draws the same set.

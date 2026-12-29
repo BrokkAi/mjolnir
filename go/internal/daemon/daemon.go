@@ -334,8 +334,9 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
-	shutdown context.Context
-	activity activityOwner
+	decisionArtifactsWake chan struct{}
+	shutdown              context.Context
+	activity              activityOwner
 	// activityFlush and workComplete each admit one writer at a time: the
 	// tracker, or a park that needs a session's facts stored (settlePublishedSession).
 	activityFlush sync.Mutex
@@ -725,7 +726,9 @@ type startupQueue struct {
 	// cancel ends the drain; cancelCtx is the context the drain runs under.
 	cancelCtx context.Context
 	cancel    context.CancelFunc
-	task      *core.JoinHandle[struct{}]
+	// task's result is the worker's answer that the drain had not saved
+	// when it ended (runStartupQueue).
+	task *core.JoinHandle[*store.StartupAnswer]
 }
 
 type lifecycleProgress struct {

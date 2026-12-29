@@ -114,6 +114,7 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 		operation.RecoverySession != nil,
 		operation.CheckpointRetained(),
 		suspendGeneration != nil,
+		operation.Error != nil,
 	) {
 		return *operation, true, nil
 	}
@@ -287,10 +288,8 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		controllerArg := owner.controller()
 		source := controllerArg.State.Sessions.GetShared(selection.SessionID)
 		if source == nil {
-			// Say the id is unknown, not that a Move is in a bad state; a
-			// prefix is the usual cause (#1899).
-			return sourceFacts{}, core.RefusalUnusablef(
-				"there is no session %s; Move takes a session's full id, which `mj sessions --all` shows", selection.SessionID)
+			// The HTTP API resolved a prefix; the session can still be gone.
+			return sourceFacts{}, core.RefusalUnusablef("target session %s does not exist or was destroyed", selection.SessionID)
 		}
 		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
 		return sourceFacts{
@@ -530,17 +529,19 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 	return r.admitMoveSession(ctx, request, &control, nil)
 }
 
-// moveWorker asks for the worker of a parked Move and says how the same Move
-// goes on once it is prepared. The next pass keeps what the Move was accepted
-// with: loaded's configuration, source (nil when a recovery started it, which
-// arms its own retry) and the EC2 guard that release gives back. The saved records are read again,
-// because the session was free in between.
+// moveWorker asks for the worker a Move needs before it owns the session (a
+// parked Move's wake, a Windows in-place reload's project memory helper) and
+// says how the same Move goes on once it is prepared. The next pass keeps what
+// the Move was accepted with: loaded's configuration, source (nil when a
+// recovery started it, which arms its own retry) and the EC2 guard that
+// release gives back. The saved records are read again, because the session
+// was free in between.
 func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord, release func()) controller.LifecycleWorker {
 	return controller.LifecycleWorker{Request: &lifecyclePreparation{
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, id)
-				return loaded.PrepareWake(ctx, id, &executor), nil
+				return loaded.PrepareMoveWorker(ctx, id, &executor), nil
 			})
 		},
 		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {

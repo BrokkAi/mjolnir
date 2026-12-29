@@ -620,11 +620,12 @@ func (p *MovePreparation) RecoveryHint() (string, bool) {
 	if recovery.LiveCheckpoint {
 		kind = "live checkpoint"
 	}
+	resume := "resume --session " + p.Selection.SessionID + " --target "
 	var destination string
 	if target := p.Selection.TargetTemplateID; target != nil && *target != p.SourceTargetTemplateID {
-		destination = fmt.Sprintf("Run `mj resume --session %s --target %s`.", p.Selection.SessionID, *target)
+		destination = fmt.Sprintf("Run `%s`.", MjCommand(resume+*target))
 	} else {
-		destination = fmt.Sprintf("Run `mj resume --session %s --target <target>` with a target other than %s.", p.Selection.SessionID, p.SourceTargetTemplateID)
+		destination = fmt.Sprintf("Run `%s` with a target other than %s.", MjCommand(resume+"<target>"), p.SourceTargetTemplateID)
 	}
 	return fmt.Sprintf("Source host is gone. Resume will restore from the %s taken at %s; later work is not included. %s",
 		kind, recovery.CreatedAt, destination), true

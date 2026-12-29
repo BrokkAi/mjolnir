@@ -90,11 +90,7 @@ func notChecked(id string, reason string) DoctorCheck {
 }
 
 func catalogModelsCommand(id string) string {
-	profile := "--profile " + id
-	if strings.HasPrefix(id, "-") {
-		profile = "--profile=" + id
-	}
-	return core.MjCommand("models " + profile + " --unrestricted")
+	return core.MjCommand("models " + core.MjProfileOption(id) + " --unrestricted")
 }
 
 func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.ProfileConfig) DoctorCheck {

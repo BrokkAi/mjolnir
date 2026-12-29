@@ -149,6 +149,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			previous.RecoverySession != nil,
 			previous.CheckpointRetained(),
 			generation != nil,
+			previous.Error != nil,
 		) {
 			return none, errors.New("Move source stop is still being reconciled; wait for recovery or cancel the Move")
 		}
@@ -317,6 +318,9 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	}
 	selection = resolved.Selection
 	inPlace, resolvedByDefault := resolved.InPlace, resolved.ResolvedByDefault
+	if err := c.EnsureWindowsMoveInPlace(source.ID, &targetID, inPlace); err != nil {
+		return none, err
+	}
 	if c.State.MoveKeepsTarget(source.ID) && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
@@ -465,6 +469,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 	} else if launches && source.State == core.SessionStateParked && core.TargetLocatorIsBare(source.Target) {
 		if err := c.CheckLaunchWorkerSource(targetID, sourceRecord.BundleID, executor); err != nil {
+			return none, err
+		}
+	}
+	// An accepted parked Move wakes the session in its own target. Refuse
+	// here what that wake would refuse, so a dry run says so and a refused
+	// Move leaves nothing behind.
+	if launches && inPlace && source.State == core.SessionStateParked {
+		backend, _, err := c.workerPlacement(ctx, source.ID)
+		if err != nil {
+			return none, err
+		}
+		if _, err := c.parkedTargetToStart(source.ID, &backend, executor); err != nil {
 			return none, err
 		}
 	}

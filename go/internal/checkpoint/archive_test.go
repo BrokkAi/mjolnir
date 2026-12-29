@@ -536,14 +536,8 @@ func TestArchiveRoundTripVerifiesMultiRepoPayloadsAndMode(t *testing.T) {
 	if !slices.Equal(read, want) {
 		t.Fatalf("checkpoint bundles = %q", read)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("archive mode %o", info.Mode().Perm())
-		}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -3426,7 +3420,7 @@ func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *
 		}
 		if requested[0] != "" {
 			archiveAssertErrorContains(t, err, "docs/draft.md")
-			archiveAssertErrorContains(t, err, "mj fetch")
+			archiveAssertErrorContains(t, err, core.MjCommand("fetch"))
 		}
 	}
 	if after := objectFiles(t, root); !slices.Equal(after, before) {
@@ -3637,7 +3631,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(reason.Error(), "no commits beyond the session base") || !strings.Contains(reason.Error(), "mj export --kind patch") {
+	if !strings.Contains(reason.Error(), "no commits beyond the session base") || !strings.Contains(reason.Error(), core.MjCommand("export --kind patch")) {
 		t.Fatalf("%s", reason)
 	}
 	git(work, "fetch", "-q", "origin")
@@ -3646,7 +3640,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(reason.Error(), "no commits beyond origin") || !strings.Contains(reason.Error(), "mj export --kind patch") {
+	if !strings.Contains(reason.Error(), "no commits beyond origin") || !strings.Contains(reason.Error(), core.MjCommand("export --kind patch")) {
 		t.Fatalf("%s", reason)
 	}
 }
@@ -4099,7 +4093,6 @@ func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.
 // refusal says how to choose one; `mj export` takes no base, so a bundle's
 // refusal does not offer that.
 func TestAPrunedSessionBaseIsRefusedWithAWayToProceed(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	initializeRepository(t, root)
 	commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
@@ -4108,12 +4101,15 @@ func TestAPrunedSessionBaseIsRefusedWithAWayToProceed(t *testing.T) {
 	git(root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
 	git(root, "gc", "-q", "--prune=now")
 
-	_, diffFailure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
-	if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(refusal.Error(), "mj diff --base") {
-		t.Fatalf("diff failure = %#v", diffFailure)
+	for instance, command := range map[string]string{"": "mj", "-work": "mj --instance=-work"} {
+		t.Setenv(core.InstanceEnv, instance)
+		_, diffFailure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
+		if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(refusal.Error(), "`"+command+" diff --base <commit>`") {
+			t.Fatalf("diff failure = %#v", diffFailure)
+		}
 	}
 	_, bundleFailure := SessionBundleBytes(SystemGit{}, root, &base, nil, true, nil)
-	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(refusal.Error(), "mj diff --base") {
+	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(refusal.Error(), "diff --base") {
 		t.Fatalf("bundle failure = %#v", bundleFailure)
 	}
 }
@@ -4803,6 +4799,9 @@ func TestPurgeReportsOnDiskBytesForACompressibleUntrackedPayload(t *testing.T) {
 		report.BytesReclaimed >= uncompressed {
 		t.Fatalf("reclaimed %d, old %d, new %d, uncompressed %d", report.BytesReclaimed, oldLen, newLen, uncompressed)
 	}
+	if err := core.CheckOwnerOnlyPath(destination, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPurgeReportsOriginDeltaAndStillRewritesAMixedArchive(t *testing.T) {
@@ -5022,11 +5021,8 @@ func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(
 	}
 
 	source := filepath.Join(directory, "sharded-bundle.hel.zip")
-	temporary, err := os.CreateTemp(directory, ".tmp")
+	temporary, err := core.CreateOwnerOnlyTemp(directory, ".tmp")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := restrictArchivePermissions(temporary.Name()); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeZip(context.Background(), temporary, directory, &manifest, payloads); err != nil {
@@ -5039,9 +5035,6 @@ func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(
 		t.Fatal(err)
 	}
 	if err := os.Rename(temporary.Name(), source); err != nil {
-		t.Fatal(err)
-	}
-	if err := restrictArchivePermissions(source); err != nil {
 		t.Fatal(err)
 	}
 	verified := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(source))

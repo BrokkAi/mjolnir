@@ -239,6 +239,7 @@ func TestDrainingLapsesWhenTheHandoffStopsAsking(t *testing.T) {
 
 // Hard-won: bcbba06e: daemon restart interrupted accepted destroys and restored sessions as running.
 func TestAHandoffWaitsForADestroyUntilTheBoundAndThenAbandonsItWithAWarning(t *testing.T) {
+	t.Setenv(InstanceEnv, "-work")
 	log := NewCapturedLog()
 	// The bound is long and the wait is backdated rather than slept, so
 	// machine load cannot make the first assertions run past the bound.
@@ -277,10 +278,10 @@ func TestAHandoffWaitsForADestroyUntilTheBoundAndThenAbandonsItWithAWarning(t *t
 	}
 	named := false
 	for _, line := range log.At(slog.LevelWarn) {
-		named = named || strings.Contains(line, "aaaa1111")
+		named = named || (strings.Contains(line, "aaaa1111") && strings.Contains(line, "mj --instance=-work destroy --session <id>"))
 	}
 	if !named {
-		t.Fatalf("the warning names the abandoned session: %q", log.At(slog.LevelWarn))
+		t.Fatalf("the warning must name the session and retry command: %q", log.At(slog.LevelWarn))
 	}
 	destroy.Release()
 }

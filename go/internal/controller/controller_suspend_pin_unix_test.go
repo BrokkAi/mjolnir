@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,33 +19,38 @@ import (
 
 type suspendPinExecutor struct {
 	core.ProcessExecutor
-	probe                                func()
-	yielded, probed, interrupt, shutdown bool
+	interrupt                 bool
+	yielded, probed, shutdown atomic.Bool
 }
 
-func (e *suspendPinExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+type suspendPinProbe struct {
+	core.CommandExecutor
+	probe func()
+}
+
+func (e *suspendPinProbe) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
 	if cmd.Purpose == "resolve project checkout" {
 		e.probe()
 	}
-	return e.ProcessExecutor.Execute(cmd)
+	return e.CommandExecutor.Execute(cmd)
 }
 
-func (e *suspendPinExecutor) ShutdownInterrupted() bool { return e.shutdown }
+func (e *suspendPinExecutor) ShutdownInterrupted() bool { return e.shutdown.Load() }
 
-func (e *suspendPinExecutor) CancellationRequestedWithoutDeadline() bool { return e.shutdown }
+func (e *suspendPinExecutor) CancellationRequestedWithoutDeadline() bool { return e.shutdown.Load() }
 
 func (e *suspendPinExecutor) BeginResumableWork() error {
-	if e.shutdown {
+	if e.shutdown.Load() {
 		return errors.New("handoff closed admission")
 	}
-	e.yielded = true
+	e.yielded.Store(true)
 	return nil
 }
 
 func (e *suspendPinExecutor) EndResumableWork(string) error {
-	e.yielded = false
-	if e.interrupt && e.probed {
-		e.shutdown = true
+	e.yielded.Store(false)
+	if e.interrupt && e.probed.Load() {
+		e.shutdown.Store(true)
 		return errors.New("handoff closed admission")
 	}
 	return nil
@@ -104,7 +110,8 @@ func TestHistoryOnlyEligibilityBeforeSuspendPin(t *testing.T) {
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	daemon := captureWorkerManager(t, ctx, backend, id, func(_ string, repos *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		if repos == nil {
-			return sessionruntime.SyncInputsFromRepositories(nil), nil
+			// A background sync would publish a native-only generation over the prior mirror.
+			return sessionruntime.SyncInputs{}, errors.New("background live sync is disabled for this test")
 		}
 		if len(*repos) == 0 && !preparing.Load() {
 			checkPriorGit("before final sync")
@@ -119,23 +126,31 @@ func TestHistoryOnlyEligibilityBeforeSuspendPin(t *testing.T) {
 	})
 	checkUnpinned := func(when string) {
 		pin, err := store.LoadSuspendGeneration(id)
-		requireNoError(t, err)
+		if err != nil {
+			t.Errorf("%s: load suspend generation: %v", when, err)
+			return
+		}
 		if pin != nil {
 			t.Errorf("%s: unexpected pin %+v", when, pin)
 		}
 	}
 	executor := &suspendPinExecutor{interrupt: mode != "rollback"}
-	executor.probe = func() {
-		if preparing.Load() && !executor.probed {
-			executor.probed = true
+	probe := func() {
+		if preparing.Load() && executor.probed.CompareAndSwap(false, true) {
 			// Shutdown during a successful plain-folder probe must also veto publication.
-			executor.shutdown = mode == "shutdown"
-			if !executor.yielded {
+			executor.shutdown.Store(mode == "shutdown")
+			if !executor.yielded.Load() {
 				t.Error("final probe held upgrade admission")
 			}
 			checkPriorGit("at final probe")
 			checkUnpinned("at final probe")
 		}
+	}
+	// Each isolated child observes its own publication probe, not preflight.
+	original := newHistoryOnlyPublishProbe
+	t.Cleanup(func() { newHistoryOnlyPublishProbe = original })
+	newHistoryOnlyPublishProbe = func(wait context.Context) core.CommandExecutor {
+		return &suspendPinProbe{CommandExecutor: original(wait), probe: probe}
 	}
 	manager := daemon()
 	admission := store.SessionAdmission(id)
@@ -143,11 +158,11 @@ func TestHistoryOnlyEligibilityBeforeSuspendPin(t *testing.T) {
 	consent := &core.SuspendConsent{HistoryOnly: true}
 	_, err := ctl.SuspendSessionManagedControlled(ctx, &admission, id, executor, &manager.Control, consent, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 	requireNoError(t, manager.Shutdown.Shutdown(ctx))
-	if !executor.probed {
+	if !executor.probed.Load() {
 		t.Fatalf("no final probe (preparing=%t): %v", preparing.Load(), err)
 	}
 	if executor.interrupt {
-		if !executor.shutdown || err == nil {
+		if !executor.shutdown.Load() || err == nil {
 			t.Fatalf("expected handoff: %v", err)
 		}
 		checkPriorGit("after handoff")

@@ -40,7 +40,7 @@ func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 	}
 }
 
-func TestAWindowsHostIsProbedAndAPosixSettingForOneNamesTheFix(t *testing.T) {
+func TestWindowsHostDetectionAndRecordedPlatformMismatch(t *testing.T) {
 	// A host that answers the way `cmd.exe` does: `uname` is not a command,
 	// and cmd reports the processor architecture Windows names.
 	var commands []string
@@ -74,15 +74,63 @@ func TestAWindowsHostIsProbedAndAPosixSettingForOneNamesTheFix(t *testing.T) {
 	// Configured as POSIX, `uname` fails once, cmd answers once.
 	commands = nil
 	ssh.Os = core.SshHostOsPosix
-	_, err = ProbeSSHPlatform(host, &ssh)
-	if err == nil {
-		t.Fatal("expected an error")
+	detected, err := DetectSSHPlatform(host, &ssh)
+	if err != nil || detected != platform || len(commands) != 2 {
+		t.Fatalf("%v %v %v", detected, err, commands)
 	}
-	if message := err.Error(); !strings.Contains(message, `os = "windows"`) || !strings.Contains(message, "config.toml") {
-		t.Fatal(message)
+	commands = nil
+	_, err = ProbeSSHPlatform(host, &ssh)
+	var mismatch *WindowsHostRecordedAsPosixError
+	if !errors.As(err, &mismatch) || mismatch.Platform != platform || strings.Contains(err.Error(), "config.toml") || strings.Contains(err.Error(), "os = ") {
+		t.Fatal(err)
 	}
 	if len(commands) != 2 {
 		t.Fatal(commands)
+	}
+
+	for _, test := range []struct {
+		uname     string
+		diagnosis string
+	}{
+		{"MINGW64_NT-10.0 x86_64", "MINGW64_NT"},
+		{"", "operating system None"},
+		{"AMD64", "invalid target platform"},
+		{"ARM64", "invalid target platform"},
+		{"Windows x86_64", "invalid target platform"},
+		{"Linux x86_64", ""},
+		{"Darwin arm64", ""},
+	} {
+		for _, reply := range []string{"AMD64", "%PROCESSOR_ARCHITECTURE%"} {
+			calls := 0
+			ex := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				calls++
+				if command.Args[len(command.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+					return core.CommandOutput{Stdout: []byte(reply)}, nil
+				}
+				return core.CommandOutput{Stdout: []byte(test.uname)}, nil
+			}}
+			got, err := DetectSSHPlatform(ex, &ssh)
+			if test.diagnosis == "" {
+				if calls != 1 || err != nil || got.Os == TargetOsWindows {
+					t.Fatal(test, calls, got, err)
+				}
+			} else if calls != 2 || (reply == "AMD64" && (err != nil || got != platform)) || (reply != "AMD64" && (err == nil || !strings.Contains(err.Error(), test.diagnosis))) {
+				t.Fatal(test, reply, calls, got, err)
+			}
+		}
+	}
+	for _, failure := range []error{nil, context.Canceled, &core.CommandTimedOut{Program: "ssh"}} {
+		calls := 0
+		answers := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			calls++
+			if failure != nil {
+				return core.CommandOutput{}, failure
+			}
+			return core.CommandOutput{Status: core.SSHTransportExitStatus, Stderr: []byte("Connection refused")}, nil
+		}}
+		if _, err := DetectSSHPlatform(answers, &ssh); err == nil || calls != 1 || (failure != nil && err != failure) {
+			t.Fatal(calls, err)
+		}
 	}
 }
 

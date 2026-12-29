@@ -1111,6 +1111,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "install_file_attachment"
 	case RelayRequestReadFileAttachment:
 		return "read_file_attachment"
+	case RelayRequestWorkerLogReports:
+		return "worker_log_reports"
 	case RelayRequestCrashReports:
 		return "crash_reports"
 	case RelayRequestCpuUsage:
@@ -1219,6 +1221,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayAwsCredentialsRemovalProtocol
 	case RelayRequestSlopcopLoginState, RelayRequestInstallSlopcopLogin, RelayRequestRemoveSlopcopLogin:
 		return RelaySlopcopLoginProtocol
+	case RelayRequestWorkerLogReports:
+		return RelayWorkerLogReportsProtocol
 	case RelayRequestCrashReports:
 		return RelayCrashReportsProtocol
 	case RelayRequestCpuUsage:
@@ -3177,6 +3181,17 @@ func (v *RelayRequestProjectMemoryTransfer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type RelayRequestWorkerLogReports struct {
+	Acknowledge []string `json:"acknowledge"`
+	After       string   `json:"after,omitempty"`
+}
+
+func (RelayRequestWorkerLogReports) isRelayRequest() {}
+func (v RelayRequestWorkerLogReports) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayRequestWorkerLogReports
+	return relayWriteAdjacent(enc, "method", "params", "worker_log_reports", plain(v))
+}
+
 type RelayRequestCrashReports struct {
 	Acknowledge []string `json:"acknowledge"`
 	After       string   `json:"after,omitempty"`
@@ -3801,6 +3816,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"install_project_memory_snapshot": relayRequiredVariant[RelayRequestInstallProjectMemorySnapshot, RelayRequest](),
 	"replace_project_memory_tree":     relayRequiredVariant[RelayRequestReplaceProjectMemoryTree, RelayRequest](),
 	"project_memory_transfer":         relayRequiredVariant[RelayRequestProjectMemoryTransfer, RelayRequest](),
+	"worker_log_reports":              relayRequiredVariant[RelayRequestWorkerLogReports, RelayRequest](),
 	"crash_reports":                   relayRequiredVariant[RelayRequestCrashReports, RelayRequest](),
 	"cpu_usage":                       relayRequiredVariant[RelayRequestCpuUsage, RelayRequest](),
 	"session_terminal":                relayRequiredVariant[RelayRequestSessionTerminal, RelayRequest](),
@@ -4073,6 +4089,20 @@ func unmarshalRelayResponseBodyJSON(data []byte) (RelayResponseBody, error) {
 type RelayResponsePayload interface {
 	jsonv2.MarshalerTo
 	isRelayResponsePayload()
+}
+
+// RelayResponsePayloadLiveSyncProgress is an interim reply on a bulk
+// connection. It has the request ID and protocol of the pending sync call.
+type RelayResponsePayloadLiveSyncProgress struct {
+	// Sequence advances with completed work in this request. Updates may be coalesced.
+	Sequence uint64 `json:"sequence"`
+}
+
+func (RelayResponsePayloadLiveSyncProgress) isRelayResponsePayload() {}
+
+func (v RelayResponsePayloadLiveSyncProgress) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayResponsePayloadLiveSyncProgress
+	return relayWriteAdjacent(enc, "type", "data", "live_sync_progress", plain(v))
 }
 
 // RelayResponsePayloadSyncPrepared answers PrepareSync.
@@ -4911,6 +4941,33 @@ type RelayCrashReport struct {
 	Attempt string `json:"attempt"`
 	Sample  string `json:"sample"`
 }
+type RelayWorkerLogReport struct {
+	Nonce        string            `json:"nonce"`
+	Capture      string            `json:"capture"`
+	Consent      string            `json:"consent"`
+	Version      string            `json:"version"`
+	Revision     string            `json:"revision"`
+	Channel      string            `json:"channel"`
+	OS           string            `json:"os"`
+	Arch         string            `json:"arch"`
+	Timestamp    string            `json:"timestamp"`
+	Function     string            `json:"function"`
+	File         string            `json:"file"`
+	Line         int               `json:"line"`
+	ErrorClasses []string          `json:"error_classes"`
+	Fields       map[string]string `json:"fields"`
+}
+type RelayResponsePayloadWorkerLogReports struct {
+	Reports      []RelayWorkerLogReport `json:"reports"`
+	Acknowledged []string               `json:"acknowledged"`
+}
+
+func (RelayResponsePayloadWorkerLogReports) isRelayResponsePayload() {}
+func (v RelayResponsePayloadWorkerLogReports) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayResponsePayloadWorkerLogReports
+	return relayWriteAdjacent(enc, "type", "data", "worker_log_reports", plain(v))
+}
+
 type RelayResponsePayloadCrashReports struct {
 	Reports      []RelayCrashReport `json:"reports"`
 	Acknowledged []string           `json:"acknowledged"`
@@ -5282,6 +5339,7 @@ func (v RelayResponsePayloadReviewRepositories) MarshalJSONTo(enc *jsontext.Enco
 var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayResponsePayload, error){
 	"keep_s3_scanned":           relayContentVariant[RelayResponsePayloadKeepS3Scanned, RelayResponsePayload]("data", false),
 	"keep_s3_uploaded":          relayContentVariant[RelayResponsePayloadKeepS3Uploaded, RelayResponsePayload]("data", false),
+	"live_sync_progress":        relayContentVariant[RelayResponsePayloadLiveSyncProgress, RelayResponsePayload]("data", false),
 	"sync_prepared":             relayContentVariant[RelayResponsePayloadSyncPrepared, RelayResponsePayload]("data", false),
 	"sync_range":                relayContentVariant[RelayResponsePayloadSyncRange, RelayResponsePayload]("data", false),
 	"sync_released":             relayVariant[RelayResponsePayloadSyncReleased, RelayResponsePayload](false),
@@ -5343,6 +5401,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"project_memory_snapshot_installed":        relayVariant[RelayResponsePayloadProjectMemorySnapshotInstalled, RelayResponsePayload](false),
 	"project_memory_tree_replaced":             relayVariant[RelayResponsePayloadProjectMemoryTreeReplaced, RelayResponsePayload](false),
 	"project_memory_transfer":                  relayVariant[RelayResponsePayloadProjectMemoryTransfer, RelayResponsePayload](false),
+	"worker_log_reports":                       relayVariant[RelayResponsePayloadWorkerLogReports, RelayResponsePayload](false),
 	"crash_reports":                            relayVariant[RelayResponsePayloadCrashReports, RelayResponsePayload](false),
 	"cpu_usage":                                relayVariant[RelayResponsePayloadCpuUsage, RelayResponsePayload](false),
 	"session_terminal":                         relayVariant[RelayResponsePayloadSessionTerminal, RelayResponsePayload](false),

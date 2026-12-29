@@ -1617,7 +1617,7 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 			}
 		}
 	}
-	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
+	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use %s or %s.", core.MjCommand("suspend --without-checkpoint --yes"), core.MjCommand("destroy")).Final().Wrap(err)
 }
 
 func localAttachedCheckout(session *core.SessionRecord, config *core.Config) bool {

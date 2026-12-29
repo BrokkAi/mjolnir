@@ -1015,7 +1015,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 					var dead bool
 					probe := resumableOffWorker(&executor, "check suspend worker liveness", func() error {
 						var probeErr error
-						dead, probeErr = loaded.SuspendWorkerConfirmedDead(sessionID, &executor)
+						dead, probeErr = loaded.WorkerConfirmedDead(sessionID, &executor)
 						return probeErr
 					})
 					switch {
@@ -1282,138 +1282,65 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 // Every child must be stopped before the parent can retire shared files.
 // A failed stop leaves its logical and physical ownership available for retry.
 func (r *RuntimeState) stopBorrowedWorkers(ctx context.Context, parentSessionID string) error {
-	// Whether a child is still waiting on processes it started is the
-	// worker's to say, so it is read from the live sessions first.
-	children := withOwner(r, func(owner *runtimeStateOwner) []string {
-		return slices.Clone(owner.controller().State.ActiveBorrowers(parentSessionID))
+	// Liveness can change while probing. Only the second durable read
+	// decides the stops and notices. New children have unknown liveness.
+	bound, err := blocking(ctx, func() ([]core.BoundSubagent, error) {
+		return store.BoundSubagents(parentSessionID)
 	})
-	liveness := map[string]core.Liveness{}
-	for _, childID := range children {
-		liveness[childID] = r.workLiveness(ctx, childID)
+	if err != nil {
+		return fmt.Errorf("list sub-agents for liveness probes: %w", err)
+	}
+	_, probes := core.BorrowerStops(parentSessionID, bound)
+	liveness := make(map[string]core.Liveness, len(probes))
+	for _, child := range probes {
+		liveness[child.ID] = r.workLiveness(ctx, child.ID)
 	}
 	type listing struct {
-		stopped []core.StoppedSubagent
-		roots   []string
+		roots         []string
+		notHandedBack int
 	}
 	listed, err := blocking(ctx, func() (listing, error) {
-		loaded, err := controller.ControllerLoad()
+		bound, err := store.BoundSubagents(parentSessionID)
 		if err != nil {
 			return listing{}, err
 		}
-		peers, err := store.BoundEnvironmentMemberIDs(parentSessionID)
-		if err != nil {
-			return listing{}, err
-		}
-		// One durable view, loaded after the probes, decides both whom this
-		// stops and whom the parent's notice names; liveness is looked up in
-		// the probe map and is Unknown for a child that was not probed. A child
-		// registered during the probes is stopped and named; one that stopped
-		// itself is neither.
-		livenessOf := func(childID string) core.Liveness {
-			if known, probed := liveness[childID]; probed {
-				return known
-			}
-			return core.Liveness{}
-		}
-		var stopped []core.StoppedSubagent
-		for _, childID := range loaded.State.ActiveBorrowers(parentSessionID) {
-			// A supported borrower under a retired parent has no
-			// typed relation. The durable walk below finds its parent
-			// and StopSubagent recurses to the borrower.
-			if !slices.Contains(peers, childID) || !loaded.State.Subagents.ContainsKey(childID) {
-				continue
-			}
-			childLiveness := livenessOf(childID)
-			one, err := controller.StoppedSubagent(&loaded.State, childID, &childLiveness)
-			if err != nil {
-				return listing{}, err
-			}
-			stopped = append(stopped, one)
-		}
+		roots, notices := core.BorrowerStops(parentSessionID, bound)
 		poolChildren, err := store.OraclePoolChildren(parentSessionID)
 		if err != nil {
 			return listing{}, err
 		}
-		pooled := make(map[string]struct{}, len(poolChildren))
+		pooled := make(map[string]bool, len(poolChildren))
 		for _, child := range poolChildren {
-			pooled[child.Relation.ChildSessionID] = struct{}{}
+			pooled[child.Relation.ChildSessionID] = true
 		}
-		parents := map[string]string{}
-		oracles := map[string]struct{}{}
-		for _, child := range stopped {
-			parents[child.ChildSessionID] = loaded.State.Subagents.Index(child.ChildSessionID).ParentSessionID
-			if relation := loaded.State.Subagents.GetShared(child.ChildSessionID); relation != nil && relation.Kind == core.SubagentKindOracle {
-				oracles[child.ChildSessionID] = struct{}{}
-			}
-		}
-		// Retired workers still have durable bindings and relations,
-		// even though they have no typed record for the parent notice.
-		// A child registered since the snapshot has a live record and
-		// is named in the notice like the others.
-		frontier := []string{parentSessionID}
-		seen := map[string]struct{}{parentSessionID: {}}
-		for len(frontier) > 0 {
-			current := frontier[len(frontier)-1]
-			frontier = frontier[:len(frontier)-1]
-			relations, err := store.ListSubagentsAmong(current, peers)
+		result := listing{roots: roots}
+		var announced []core.StoppedSubagent
+		var announceOracle bool
+		for _, child := range notices {
+			probe := liveness[child.ID]
+			one, err := controller.StoppedSubagent(child.ID, child.Title, &probe)
 			if err != nil {
 				return listing{}, err
 			}
-			for _, relation := range relations {
-				childID := relation.ChildSessionID
-				if _, duplicate := seen[childID]; duplicate {
-					continue
-				}
-				seen[childID] = struct{}{}
-				if !loaded.State.Sessions.ContainsKey(childID) {
-					parents[childID] = current
-					record, err := store.ReadDurableSessionRecord(childID)
-					if err != nil {
-						return listing{}, err
-					}
-					if record != nil && record.State.IsActive() {
-						if relation.Kind == core.SubagentKindOracle {
-							oracles[childID] = struct{}{}
-						}
-						childLiveness := livenessOf(childID)
-						one, err := controller.StoppedSubagentTitled(childID, record.MessageName(), &childLiveness)
-						if err != nil {
-							return listing{}, err
-						}
-						stopped = append(stopped, one)
-					}
-				}
-				frontier = append(frontier, childID)
+			if !one.HandedBack {
+				result.notHandedBack++
+			}
+			if child.Kind == core.SubagentKindOracle {
+				announceOracle = announceOracle || !pooled[child.ID]
+			} else {
+				announced = append(announced, one)
 			}
 		}
-		// The primary hears that its oracle was stopped, but never its
-		// session ID or prompt: the oracle is listed by a fixed entry.
-		var announced []core.StoppedSubagent
-		for _, child := range stopped {
-			if _, oracle := oracles[child.ChildSessionID]; !oracle {
-				announced = append(announced, child)
-			}
-		}
-		for childID := range oracles {
-			if _, pool := pooled[childID]; !pool {
-				announced = append(announced, core.StoppedSubagentOracle())
-				break
-			}
+		// Never expose an oracle's ID or prompt to the primary.
+		if announceOracle {
+			announced = append(announced, core.StoppedSubagentOracle())
 		}
 		if len(announced) > 0 {
 			if err := store.RecordStoppedSubagents(parentSessionID, announced); err != nil {
 				return listing{}, err
 			}
 		}
-		var roots []string
-		for id, parent := range parents {
-			if _, nested := parents[parent]; !nested {
-				roots = append(roots, id)
-			}
-		}
-		// A BTreeMap iterates by key.
-		slices.Sort(roots)
-		return listing{stopped: stopped, roots: roots}, nil
+		return result, nil
 	})
 	if err != nil {
 		return fmt.Errorf("list the sub-agents this suspend stops: %w", err)
@@ -1421,13 +1348,7 @@ func (r *RuntimeState) stopBorrowedWorkers(ctx context.Context, parentSessionID 
 	if len(listed.roots) == 0 {
 		return nil
 	}
-	notHandedBack := 0
-	for _, child := range listed.stopped {
-		if !child.HandedBack {
-			notHandedBack++
-		}
-	}
-	slog.Info("stopping sub-agents before suspending their parent", "session_id", parentSessionID, "child_roots", len(listed.roots), "not_handed_back", notHandedBack)
+	slog.Info("stopping sub-agents before suspending their parent", "session_id", parentSessionID, "child_roots", len(listed.roots), "not_handed_back", listed.notHandedBack)
 	if err := r.stopSubagents(ctx, listed.roots, lifecycleKindStopSubagent, nil); err != nil {
 		return fmt.Errorf("stop sub-agents before suspending their parent: %w", err)
 	}

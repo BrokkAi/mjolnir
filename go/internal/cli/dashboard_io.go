@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"maps"
 	"slices"
@@ -814,11 +815,18 @@ type dashboardIoUpdateClipboardText struct {
 // successful copy is already on screen.
 type dashboardIoUpdateClipboardWritten struct{ err error }
 
-// dashboardIoUpdateVerificationOpened: the browser was started on an account
-// verification page, or was not.
-type dashboardIoUpdateVerificationOpened struct {
-	url string
-	err error
+type dashboardIoUpdateImage struct {
+	req    tui.DecisionImageRequest
+	pixels image.Image
+	err    error
+}
+
+func (dashboardIoUpdateImage) isDashboardIoUpdate() {}
+
+type dashboardIoUpdateBrowserOpened struct {
+	copied string
+	url    string
+	err    error
 }
 
 func (dashboardIoUpdateResumeRows) isDashboardIoUpdate()                    {}
@@ -924,7 +932,7 @@ func (dashboardIoUpdateSetupPathResolved) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateProjectValidation) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateClipboardText) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateClipboardWritten) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateVerificationOpened) isDashboardIoUpdate()            {}
+func (dashboardIoUpdateBrowserOpened) isDashboardIoUpdate()                 {}
 
 // activeLifecycleOperation is a lifecycle operation this dashboard started
 // and is still waiting on.
@@ -1807,9 +1815,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			update.request.unanswered = true
 			c.advanceQuotaProbes()
 		}
+	case dashboardIoUpdateImage:
+		c.dashboard.ApplyDecisionImage(update.req, update.pixels, update.err)
 	case dashboardIoUpdateWebAccess:
 		if update.generation == c.webRequestGeneration {
-			c.dashboard.ApplyWebAccess(update.access)
+			if link := c.dashboard.ApplyWebAccess(update.access); link != "" {
+				c.openOrCopy(link, "open the image in the web viewer", l10n.T("Copied image link"), l10n.T("Opening image in browser…"))
+			}
 		}
 	case dashboardIoUpdateResumeCandidates:
 		if c.dashboard.ApplyResumeCandidates(update.discoveryID, update.candidates, update.err) {
@@ -1918,8 +1930,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		switch {
 		case update.err != nil:
 			c.dashboard.WelcomeChecked([]string{l10n.F(
-				"Setup could not finish: %s. Run `mj doctor` to check the installation, and restart `mj` to retry.",
-				client.FailureText(update.err),
+				"Setup could not finish: %s. Run `%s` to check the installation, and restart `%s` to retry.",
+				client.FailureText(update.err), core.MjCommand("doctor"), core.MjCommand(""),
 			)})
 		case update.checked:
 			c.dashboard.WelcomeChecked(update.problems)
@@ -1964,12 +1976,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err != nil {
 			c.dashboard.SetFailureNotice(l10n.F("Copy to the system clipboard failed: %s", update.err.Error()))
 		}
-	case dashboardIoUpdateVerificationOpened:
+	case dashboardIoUpdateBrowserOpened:
 		if update.err == nil {
 			return
 		}
-		if err := c.copyText(update.url, copiedVerificationLinkNotice()); err != nil {
-			slog.Warn("copying the account verification link failed", "error", err.Error())
+		if err := c.copyText(update.url, update.copied); err != nil {
+			slog.Warn("copying the browser link failed", "error", err.Error())
 		}
 	case dashboardIoUpdateClipboardText:
 		c.clipboardReadInFlight = false

@@ -49,6 +49,7 @@ type cardContent struct {
 	// which would keep every card in that list. The copies of decision and
 	// request are shallow, because nothing edits what is published.
 	decision *core.DecisionCard
+	previews []*decisionImage
 	request  *core.ElicitationRequest
 	draft    *chat.ElicitationDraft
 }
@@ -56,6 +57,8 @@ type cardContent struct {
 // cardContentFacts are the content inputs compared with ==, so a new one is
 // always compared.
 type cardContentFacts struct {
+	imageHeight int
+	zoom        bool
 	cardSurface
 	prefix, text string
 	// Markdown before and after the message, including the joining newlines.
@@ -110,7 +113,7 @@ type cardSurface struct {
 func (in *cardContent) equal(other *cardContent) bool {
 	sameRequest := in.request == other.request || in.request != nil && other.request != nil && in.request.Equal(other.request)
 	sameDraft := in.draft == other.draft || in.draft != nil && other.draft != nil && in.draft.Equal(other.draft)
-	return in.cardContentFacts == other.cardContentFacts && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
+	return in.cardContentFacts == other.cardContentFacts && slices.Equal(in.previews, other.previews) && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
 }
 
 func (in *cardInputs) equal(other *cardInputs) bool {
@@ -123,6 +126,8 @@ type cardLayout struct {
 	rows   []streamRow
 	// reply is the card's Quick reply row, or -1.
 	reply int
+	// image is the card's first row of image pixels, or -1.
+	image int
 	// content is the content the card last showed, or nil. A live form takes
 	// its place without dropping it; shownContent says whether it is current.
 	content *laidContent
@@ -181,7 +186,7 @@ func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
 		previous.inputs = inputs
 		return previous
 	}
-	l := &cardLayout{inputs: inputs, reply: -1}
+	l := &cardLayout{inputs: inputs, reply: -1, image: -1}
 	if previous != nil {
 		l.content = previous.content
 	}
@@ -326,6 +331,11 @@ func (c *streamContext) decisionInputs(entry *NotificationEntry) cardInputs {
 	state.ensure()
 	card := *entry.decision
 	in.decision = &card
+	in.previews = state.images.prepare(&card, c.conversation || c.isActive(entry), c.width, 2*c.viewport.Dy())
+	if len(in.previews) > 0 {
+		in.imageHeight = c.viewport.Dy()
+		in.zoom = state.images.zoom == card.DecisionID && (c.conversation || c.isActive(entry))
+	}
 	in.selected = state.selected[card.DecisionID]
 	if open := state.expanded[card.DecisionID]; len(open) > 0 {
 		expanded := make([]byte, len(card.ContextQA))
@@ -411,9 +421,15 @@ func (l *cardLayout) buildDecision() {
 // addDecisionRows registers options and context items when drawn.
 func (l *cardLayout) addDecisionRows(rows []decisionRow) {
 	for _, body := range rows {
+		if l.image < 0 && len(body.strips) > 0 {
+			l.image = len(l.rows)
+		}
 		enabled := body.control != nil && (body.control.Kind == decisionControlQA || !l.inputs.blocked)
 		l.appendRow(streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
+			for _, strip := range body.strips {
+				strip.draw(frame.Buffer(), row)
+			}
 			if body.control != nil {
 				target := *body.control
 				target.Conversation = c.conversation
@@ -1184,6 +1200,7 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	panel := chat.Panel(focused).WithPadding(chat.Padding{Left: 1, Right: 1})
 	ctx := newStreamContext(d, panel.Inner(available).Dx(), focused)
 	ctx.conversation = true
+	_, ctx.viewport = chat.SplitConversation(available, available.Dy())
 	entry := d.decisionEntry(card)
 	if focused {
 		ctx.active = entry.key()
@@ -1200,7 +1217,10 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	body.Max.Y -= len(footer)
 	pane.rows, pane.height = len(rows), body.Dy()
 	pane.top = min(max(0, pane.top), pane.rows-pane.height)
-	if d.focus == FocusDecisionButton {
+	switch {
+	case layout.image >= 0 && d.notifications.decisions.images.takeReveal(card.DecisionID):
+		pane.top = max(0, min(layout.image, pane.rows-pane.height))
+	case d.focus == FocusDecisionButton && !d.zoomHoldsView(card.DecisionID):
 		pane.top = ctx.revealButton(rows, min(layout.reply, len(rows)), 0, pane.top, pane.height)
 	}
 	frame.RenderWidget(panel, area)

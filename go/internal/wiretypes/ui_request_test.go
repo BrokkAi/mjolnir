@@ -4,10 +4,18 @@ package wiretypes
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestNoDashboardRefusalNamesTheInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
+	if reason := (UiRequestRefusalNoDashboard{}).Error(); !strings.Contains(reason, "start `mj --instance=-work`") {
+		t.Fatal(reason)
+	}
+}
 
 func uiTestRequest(incarnation string, id uint64) UiRequest {
 	return UiRequest{

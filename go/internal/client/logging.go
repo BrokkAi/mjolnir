@@ -260,14 +260,12 @@ func (f *deferredLogFile) Write(bytes []byte) (int, error) {
 func (f *deferredLogFile) initialize() error {
 	if f.file == nil {
 		if parent := filepath.Dir(f.path); parent != f.path {
-			if err := os.MkdirAll(parent, 0o777); err != nil {
+			if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 				return err
 			}
 		}
-		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
-		if errors.Is(err, fs.ErrExist) {
-			file, err = os.OpenFile(f.path, os.O_WRONLY|os.O_APPEND, 0o600)
-		} else if err == nil {
+		file, created, err := core.OpenOwnerOnlyAppend(f.path)
+		if created {
 			f.remainingHeader = core.DiagnosticLogHeader
 		}
 		if err != nil {
@@ -394,7 +392,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	}
 	var finalHandler slog.Handler = handler
 	if kind == ProcessKindDaemon {
-		finalHandler = telemetry.NewHandler(handler, telemetry.QueueActive, core.BuildIdentity{BuildID: core.BuildID()})
+		finalHandler = telemetry.NewHandler(handler, telemetry.QueueActive, core.BuildIdentity{BuildID: core.BuildID()}, "daemon")
 	}
 	slog.SetDefault(slog.New(finalHandler))
 	// Preserve existing RUST_LOG filters after moving this module to

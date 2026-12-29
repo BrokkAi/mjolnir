@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -81,15 +82,25 @@ func userHomeAsSet() (string, bool) {
 // NeedsHome is whether an input requests home expansion. Named users are not
 // supported.
 func NeedsHome(path string) (bool, error) {
-	components := pathComponents(path)
-	if len(components) == 0 {
-		return false, nil
+	return NeedsHomeForSSH(ThisMachineOS(), path)
+}
+
+// NeedsHomeForSSH is NeedsHome for a path on an SSH host running os, read by
+// that host's separators whatever this controller is: a Windows host also
+// takes `~\`, and on a POSIX host `\` is an ordinary character.
+func NeedsHomeForSSH(os SshHostOs, path string) (bool, error) {
+	separators := "/"
+	if os.IsWindows() {
+		separators = `/\`
 	}
-	first := components[0]
-	if first.text == "~" {
+	first := path
+	if end := strings.IndexAny(path, separators); end >= 0 {
+		first = path[:end]
+	}
+	if first == "~" {
 		return true, nil
 	}
-	if first.kind == pathComponentNormal && strings.HasPrefix(first.text, "~") {
+	if strings.HasPrefix(first, "~") {
 		return false, RefusalUnusablef("Named-user paths are unsupported; use ~/ or an explicit path.")
 	}
 	return false, nil
@@ -105,21 +116,66 @@ func ExpandHome(path string, home *string) (string, error) {
 	if !needs {
 		return path, nil
 	}
-	if home == nil {
-		return "", errors.New("Cannot expand ~: the home directory is unavailable.")
+	if err := usableHome(home); err != nil {
+		return "", err
 	}
-	if !IsProjectAbsolute(*home) {
-		return "", errors.New("Cannot expand ~: the home directory must be absolute.")
-	}
-	rest := ""
-	for _, component := range pathComponents(path)[1:] {
-		rest = rustPathPush(rest, component.text)
-	}
+	components := pathComponents(path)[1:]
 	// A Windows target's home joins with `\`, whatever this controller is.
 	if IsWindowsAbsolute(*home) {
-		return JoinForSSH(SshHostOsWindows, *home, rest), nil
+		rest := make([]string, 0, len(components))
+		for _, component := range components {
+			rest = append(rest, component.text)
+		}
+		return joinBelowHomeForSSH(SshHostOsWindows, *home, rest)
+	}
+	rest := ""
+	for _, component := range components {
+		rest = rustPathPush(rest, component.text)
 	}
 	return Join(*home, rest), nil
+}
+
+// ExpandHomeForSSH is ExpandHome for a path on an SSH host running os, read
+// and joined by that host's separators (see NeedsHomeForSSH).
+func ExpandHomeForSSH(os SshHostOs, path string, home *string) (string, error) {
+	needs, err := NeedsHomeForSSH(os, path)
+	if err != nil {
+		return "", err
+	}
+	if !needs {
+		return path, nil
+	}
+	if err := usableHome(home); err != nil {
+		return "", err
+	}
+	return joinBelowHomeForSSH(os, *home, namedComponentsForSSH(os, path)[1:])
+}
+
+// joinBelowHomeForSSH joins the components after `~` onto home by os's
+// separators. On Windows none may hold a `:`: JoinForSSH would let a drive
+// (`~/D:/repo`) replace home, and a stream is no directory.
+func joinBelowHomeForSSH(os SshHostOs, home string, rest []string) (string, error) {
+	if len(rest) == 0 {
+		return home, nil
+	}
+	if os.IsWindows() && slices.ContainsFunc(rest, func(component string) bool { return strings.Contains(component, ":") }) {
+		return "", refuseDriveBelowHome()
+	}
+	return JoinForSSH(os, home, strings.Join(rest, "/")), nil
+}
+
+func refuseDriveBelowHome() error {
+	return RefusalUnusablef("Path below ~ must not name a drive or alternate stream.")
+}
+
+func usableHome(home *string) error {
+	if home == nil {
+		return errors.New("Cannot expand ~: the home directory is unavailable.")
+	}
+	if !IsProjectAbsolute(*home) {
+		return errors.New("Cannot expand ~: the home directory must be absolute.")
+	}
+	return nil
 }
 
 // ExpandLocal is ExpandHome with this user's home. It asks for the home only
@@ -143,7 +199,18 @@ func ValidateAbsoluteInput(path string) error {
 	if !IsProjectAbsolute(path) {
 		needs, err := NeedsHome(path)
 		if err != nil {
-			return err
+			// So does a Windows target's `~\`, read by that target's
+			// separators.
+			if windowsHome, _ := NeedsHomeForSSH(SshHostOsWindows, path); !windowsHome {
+				return err
+			}
+			if HasParentDirForSSH(SshHostOsWindows, path) {
+				return RefusalUnusablef("Path must not contain '..'.")
+			}
+			if strings.Contains(path, ":") {
+				return refuseDriveBelowHome()
+			}
+			return nil
 		}
 		if !needs {
 			return RefusalUnusablef("Enter an absolute path or a path starting with ~/.")

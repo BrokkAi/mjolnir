@@ -39,6 +39,9 @@ func (r *RuntimeState) ProposeDecision(ctx context.Context, in store.ProposeDeci
 		}
 		if err == nil {
 			r.publishRevision()
+			if out.NewArtifacts {
+				r.wakeDecisionArtifacts()
+			}
 		}
 		return out, err
 	})
@@ -48,8 +51,11 @@ func (r *RuntimeState) AppendDecisionContext(ctx context.Context, in store.Appen
 		out, err := store.AppendDecisionContext(in)
 		if err == nil {
 			r.publishRevision()
+			if out.NewArtifacts {
+				r.wakeDecisionArtifacts()
+			}
 		}
-		return out, err
+		return out.Card, err
 	})
 }
 func (r *RuntimeState) WithdrawDecision(ctx context.Context, sessionID, decisionID string) (store.WithdrawDecisionOutcome, error) {
@@ -115,4 +121,17 @@ func (r *RuntimeState) RespondDecision(ctx context.Context, in store.RespondDeci
 		}
 		return out, err
 	})
+}
+
+// DecisionArtifact is the stored copy of an image on an open card.
+func (r *RuntimeState) DecisionArtifact(ctx context.Context, sessionID, decisionID, artifactID string) ([]byte, string, error) {
+	type artifact struct {
+		data     []byte
+		mimeType string
+	}
+	found, err := apiBlocking(ctx, "load decision artifact", func() (artifact, error) {
+		data, mimeType, err := store.LoadDecisionArtifact(sessionID, decisionID, artifactID)
+		return artifact{data, mimeType}, err
+	})
+	return found.data, found.mimeType, err
 }

@@ -269,6 +269,12 @@ type QuotaRecovery struct {
 	Submitted          bool   `json:"submitted"`
 }
 
+// Armed reports whether an unsubmitted recovery is recorded.
+// An abstention has no timer but can still be interrupted.
+func (r *QuotaRecovery) Armed() bool {
+	return r != nil && !r.Submitted
+}
+
 type EvidenceMessage struct {
 	ID   string `json:"id"`
 	Role string `json:"role"`

@@ -14,6 +14,10 @@ func TestLiveClientStagingSurvivesAnOlderDaemonSweep(t *testing.T) {
 	stage, err := CreateSecretStaging()
 	must(t, err)
 	defer stage.Drop()
+	must(t, CheckOwnerOnlyPath(filepath.Dir(stage.Path), 0o700))
+	must(t, CheckOwnerOnlyPath(stage.Path, 0o700))
+	_, err = InspectSecretStaging()
+	must(t, err)
 	login := filepath.Join(stage.Path, "login")
 	must(t, os.WriteFile(login, []byte("live"), 0o600))
 

@@ -36,11 +36,12 @@ type Handler struct {
 	inner    slog.Handler
 	sink     func(Event)
 	identity core.BuildIdentity
+	process  string
 	attrs    []slog.Attr
 }
 
-func NewHandler(inner slog.Handler, sink func(Event), identity core.BuildIdentity) *Handler {
-	return &Handler{inner: inner, sink: sink, identity: identity}
+func NewHandler(inner slog.Handler, sink func(Event), identity core.BuildIdentity, process string) *Handler {
+	return &Handler{inner: inner, sink: sink, identity: identity, process: process}
 }
 func (h *Handler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.inner.Enabled(ctx, level)
@@ -128,39 +129,67 @@ func (h *Handler) Handle(ctx context.Context, record slog.Record) error {
 	}
 	slices.Sort(names)
 	version, revision, _ := strings.Cut(h.identity.BuildID, "+")
-	h.sink(Event{EventID: hex.EncodeToString(id[:]), Timestamp: record.Time.UTC().Format(time.RFC3339), Platform: "go", Level: "error", Release: "mjolnir@" + version, Environment: buildChannel(), Message: pkg + "." + fn, Fingerprint: []string{"log", pkg, fn}, Tags: EventTags{Schema: "1", Process: "daemon", OS: runtime.GOOS, Arch: runtime.GOARCH, Revision: revision}, Contexts: &EventContexts{Mj: LogContext{File: filepath.Base(frame.File), Line: frame.Line, ErrorClasses: names, Fields: fields}}})
+	h.sink(newLogEvent(Event{
+		EventID: hex.EncodeToString(id[:]), Timestamp: record.Time.UTC().Format(time.RFC3339),
+		Release: "mjolnir@" + version, Environment: buildChannel(),
+		Tags: EventTags{Process: h.process, OS: runtime.GOOS, Arch: runtime.GOARCH, Revision: revision},
+	}, pkg, fn, LogContext{File: filepath.Base(frame.File), Line: frame.Line, ErrorClasses: names, Fields: fields}))
 	return err
+}
+
+func newLogEvent(e Event, pkg, fn string, site LogContext) Event {
+	e.Platform = "go"
+	e.Level = "error"
+	e.Tags.Schema = "1"
+	e.Message = pkg + "." + fn
+	e.Fingerprint = []string{"log", pkg, fn}
+	e.Contexts = &EventContexts{Mj: site}
+	return e
+}
+
+type errorClass struct {
+	name   string
+	causes []error
+}
+
+const otherClass = "other"
+
+var errorClasses = []errorClass{
+	{"cancelled", []error{context.Canceled, core.ErrOperationCancelled}},
+	{"deadline", []error{context.DeadlineExceeded, os.ErrDeadlineExceeded}},
+	{"not_exist", []error{fs.ErrNotExist}},
+	{"exist", []error{fs.ErrExist}},
+	{"permission", []error{fs.ErrPermission}},
+	{"closed", []error{net.ErrClosed, os.ErrClosed}},
+	{"eof", []error{io.EOF, io.ErrUnexpectedEOF}},
+	{"ENOSPC", []error{syscall.ENOSPC}},
+	{"EDQUOT", []error{syscall.EDQUOT}},
+	{"EROFS", []error{syscall.EROFS}},
+	{"EACCES", []error{syscall.EACCES}},
+	{"EPERM", []error{syscall.EPERM}},
+	{"ENOENT", []error{syscall.ENOENT}},
+	{"EEXIST", []error{syscall.EEXIST}},
+	{"EBUSY", []error{syscall.EBUSY}},
+	{"EMFILE", []error{syscall.EMFILE}},
+	{"ENFILE", []error{syscall.ENFILE}},
+	{"EPIPE", []error{syscall.EPIPE}},
+	{"ECONNREFUSED", []error{syscall.ECONNREFUSED}},
+	{"ECONNRESET", []error{syscall.ECONNRESET}},
+	{"ETIMEDOUT", []error{syscall.ETIMEDOUT}},
+	{"EHOSTUNREACH", []error{syscall.EHOSTUNREACH}},
+	{"ENETUNREACH", []error{syscall.ENETUNREACH}},
 }
 
 func classifyError(err error, classes map[string]bool) {
 	matched := false
-	add := func(name string, yes bool) {
-		if yes {
-			classes[name] = true
+	for _, item := range errorClasses {
+		var ne net.Error
+		if slices.ContainsFunc(item.causes, func(cause error) bool { return errors.Is(err, cause) }) || (item.name == "deadline" && errors.As(err, &ne) && ne.Timeout()) {
+			classes[item.name] = true
 			matched = true
 		}
 	}
-	add("cancelled", errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled))
-	var ne net.Error
-	add("deadline", errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()))
-	add("not_exist", errors.Is(err, fs.ErrNotExist))
-	add("exist", errors.Is(err, fs.ErrExist))
-	add("permission", errors.Is(err, fs.ErrPermission))
-	add("closed", errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed))
-	add("eof", errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
-	for _, item := range errnoClasses {
-		add(item.name, errors.Is(err, item.err))
-	}
 	if !matched {
-		classes["other"] = true
+		classes[otherClass] = true
 	}
-}
-
-type errnoClass struct {
-	name string
-	err  syscall.Errno
-}
-
-var errnoClasses = []errnoClass{
-	{"ENOSPC", syscall.ENOSPC}, {"EDQUOT", syscall.EDQUOT}, {"EROFS", syscall.EROFS}, {"EACCES", syscall.EACCES}, {"EPERM", syscall.EPERM}, {"ENOENT", syscall.ENOENT}, {"EEXIST", syscall.EEXIST}, {"EBUSY", syscall.EBUSY}, {"EMFILE", syscall.EMFILE}, {"ENFILE", syscall.ENFILE}, {"EPIPE", syscall.EPIPE}, {"ECONNREFUSED", syscall.ECONNREFUSED}, {"ECONNRESET", syscall.ECONNRESET}, {"ETIMEDOUT", syscall.ETIMEDOUT}, {"EHOSTUNREACH", syscall.EHOSTUNREACH}, {"ENETUNREACH", syscall.ENETUNREACH},
 }

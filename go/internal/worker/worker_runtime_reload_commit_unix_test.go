@@ -227,13 +227,7 @@ func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
-				t.Fatalf("%s cut %d: receipt mode %o", kind, cut, mode)
-			}
+			requireOwnerOnly(t, path, 0o600)
 			for range 2 {
 				if err := ackRetiredLogin(root, "move", core.CredentialFingerprint(grant(true))); err != nil {
 					t.Fatal(err)
@@ -331,8 +325,24 @@ func TestReloadCommitPrecommitFailureCannotPinAnOldGrantForRetry(t *testing.T) {
 	}
 }
 
+// applyLoginReload checks the expected outcome and reports whether the
+// login was installed. Windows refuses a manifest requesting a Unix link.
+func applyLoginReload(t *testing.T, root string, pending *core.PendingInPlaceReload, shared bool) bool {
+	t.Helper()
+	_, err := applyCommittedReload(root, pending)
+	if shared && runtime.GOOS == "windows" {
+		if err == nil || err.Error() != "shared reload login requires Unix symlinks" {
+			t.Fatalf("shared login refusal: %v", err)
+		}
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
 func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	for _, shared := range []bool{false, true} {
 		root := t.TempDir()
 		pending := reloadCommitFixture(t, root)
@@ -369,7 +379,9 @@ func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *test
 		if err := json.Unmarshal([]byte(reloadCommitRead(t, filepath.Join(candidate, "manifest.json"))), &manifest); err != nil {
 			t.Fatal(err)
 		}
-		if !shared {
+		if shared {
+			manifest.SharedLogin = reloadSharedLogin(root)
+		} else {
 			manifest.SharedLogin = nil
 		}
 		encoded, err = json.Marshal(manifest)
@@ -380,8 +392,8 @@ func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *test
 		if err := commitPendingReload(root, &pending); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := applyCommittedReload(root, &pending); err != nil {
-			t.Fatal(err)
+		if !applyLoginReload(t, root, &pending, shared) {
+			continue
 		}
 		logins, err := readRetiredLogins(root)
 		if err != nil {
@@ -475,9 +487,6 @@ func TestReloadCommitLegacyWalNeverCapturesAPartiallyPromotedDestinationAsSource
 }
 
 func TestConfiguredLaunchSnapshotsCommittedReload(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex,
 		[]byte(`{"tokens":{"account_id":"old"}}`), []byte(`{"tokens":{"account_id":"new"}}`))
@@ -521,9 +530,6 @@ func TestConfiguredLaunchSnapshotsCommittedReload(t *testing.T) {
 }
 
 func TestConfiguredLaunchRetryAfterReloadBeforeRecord(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex,
 		[]byte(`{"tokens":{"account_id":"old"}}`), []byte(`{"tokens":{"account_id":"new"}}`))
@@ -578,9 +584,6 @@ func TestConfiguredLaunchRetryAfterReloadBeforeRecord(t *testing.T) {
 }
 
 func TestIncludedReloadMarkerRemovedBeforeCandidateRetirement(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	marker, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: "reload", CandidateID: "candidate"})
 	if err != nil {
@@ -589,19 +592,74 @@ func TestIncludedReloadMarkerRemovedBeforeCandidateRetirement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, core.FencedPendingReloadFile), marker, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// The missing candidates directory makes directory sync fail after marker removal.
-	if err := removeIncludedReload(root, "reload"); err == nil {
-		t.Fatal("expected retirement failure")
+	// An occupied retirement name makes the rename fail after the marker is
+	// removed; the settled reload must not fail for it (#1712).
+	candidates := filepath.Join(root, core.FencedReloadCandidatesDir)
+	if err := os.MkdirAll(filepath.Join(candidates, "candidate"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory: Windows renames a directory over a file.
+	occupied := filepath.Join(candidates, retiredCandidateName("candidate"))
+	if err := os.MkdirAll(occupied, 0700); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(occupied, "keep"), "occupied")
+	if err := removeIncludedReload(root, "reload"); err != nil {
+		t.Fatalf("a failed candidate retirement failed the settled reload: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "candidate")); err != nil {
+		t.Fatalf("the unretired candidate is left for the startup sweep: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, core.FencedPendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("marker remains: %v", err)
 	}
 }
 
-func TestAcceptancePreservesIncludedReloadMarker(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
+// Windows flushes a file only through a handle with write access: a
+// read-only staged file must still flush and keep its mode, and a hard link
+// to the running worker's own image, which Windows will not open for
+// writing, is left alone.
+func TestReloadTreeSyncFlushesReadOnlyFilesAndSkipsTheWorkerImage(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
+	// Beside the executable, so the hard link stays on its volume.
+	tree, err := os.MkdirTemp(filepath.Dir(executable), "reload-sync-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tree) })
+	readOnly := filepath.Join(tree, "profile", "read-only")
+	if err := os.MkdirAll(filepath.Dir(readOnly), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, readOnly, "staged")
+	if err := os.Chmod(readOnly, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o600) })
+	before, err := os.Stat(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testLinkWorkerImage(t, filepath.Join(tree, "bin", "git.exe"))
+	if err := syncReloadTree(tree); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode() != before.Mode() {
+		t.Fatalf("read-only file mode %v, was %v", after.Mode(), before.Mode())
+	}
+}
+
+func TestAcceptancePreservesIncludedReloadMarker(t *testing.T) {
 	root := t.TempDir()
 	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-prior", BuildID: "build-a", BootInputs: "prior-inputs"})
 	var result LaunchResult
@@ -642,9 +700,6 @@ func TestAcceptancePreservesIncludedReloadMarker(t *testing.T) {
 }
 
 func TestPublicationIgnoresIncludedReloadMarkerAfterAcceptance(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-prior", BuildID: "build-a", BootInputs: "prior-inputs", IncludedReloadID: "reload-operation"})
 	owner, err := WorkerRootOwnerAcquire(root)
@@ -681,9 +736,6 @@ func TestPublicationIgnoresIncludedReloadMarkerAfterAcceptance(t *testing.T) {
 }
 
 func TestAcceptancePreservesMarkerAfterCandidateRetired(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-prior", BuildID: "build-a", BootInputs: "prior-inputs", IncludedReloadID: "reload-operation"})
 	if err := os.MkdirAll(filepath.Join(root, core.FencedReloadCandidatesDir, retiredCandidateName("candidate")), 0700); err != nil {
@@ -711,9 +763,6 @@ func TestAcceptancePreservesMarkerAfterCandidateRetired(t *testing.T) {
 }
 
 func TestCutoverCommittedReloadWinsSentSettings(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex,
 		[]byte(`{"tokens":{"account_id":"old"}}`), []byte(`{"tokens":{"account_id":"new"}}`))
@@ -740,9 +789,6 @@ func TestCutoverCommittedReloadWinsSentSettings(t *testing.T) {
 }
 
 func TestCutoverResumesAfterMovingLegacyCandidate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows workers do not roll forward reloads at startup")
-	}
 	root := t.TempDir()
 	pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex,
 		[]byte(`{"tokens":{"account_id":"old"}}`), []byte(`{"tokens":{"account_id":"new"}}`))
@@ -856,7 +902,6 @@ func reloadCommitCopiedFixture(t *testing.T, root string, kind core.HarnessKind,
 }
 
 func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi, core.HarnessKindClaude} {
 		for _, shared := range []bool{false, true} {
 			root := t.TempDir()
@@ -885,8 +930,8 @@ func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
 			if err := commitPendingReload(root, &pending); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := applyCommittedReload(root, &pending); err != nil {
-				t.Fatal(err)
+			if !applyLoginReload(t, root, &pending, shared) {
+				continue
 			}
 			path := filepath.Join(root, "home", relative)
 			if shared {
@@ -905,19 +950,11 @@ func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
 			if got := reloadCommitRead(t, path); got != string(core.CredentialCopyForHarness(kind, login)) {
 				t.Fatalf("%s: restored %s", kind, got)
 			}
-			info, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
-				t.Fatalf("%s: login mode %o", kind, mode)
-			}
-			info, err = os.Stat(filepath.Dir(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o700 {
-				t.Fatalf("%s: login directory mode %o", kind, mode)
+			requireOwnerOnly(t, path, 0o600)
+			// The fixture made the home before the reload, so Windows keeps
+			// its ACL; a directory the reload made below it is private.
+			if directory := filepath.Dir(path); directory != filepath.Join(root, "home") || runtime.GOOS != "windows" {
+				requireOwnerOnly(t, directory, 0o700)
 			}
 		}
 	}
@@ -1058,6 +1095,10 @@ func TestReloadCommitRetiredPagesFitFramesAndAdvanceEvenWithATinyBudget(t *testi
 	}
 }
 
+func reloadSharedLogin(root string) *core.ReloadSharedLogin {
+	return &core.ReloadSharedLogin{RelativeMarker: "auth.json", SourcePath: filepath.Join(root, "shared-auth")}
+}
+
 func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 	t.Helper()
 	home := filepath.Join(root, "home")
@@ -1086,11 +1127,11 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 		TargetProfileHome: home,
 		ClearPaths:        []string{"config.toml", "skills", "auth.json"},
 		ProtectedPaths:    []string{"skills/.system"},
-		SharedLogin: &core.ReloadSharedLogin{
-			RelativeMarker: "auth.json",
-			SourcePath:     filepath.Join(root, "shared-auth"),
-		},
-		ClearGithubToken: true,
+		ClearGithubToken:  true,
+	}
+	// Only local bare workers receive a linked login.
+	if runtime.GOOS != "windows" {
+		manifest.SharedLogin = reloadSharedLogin(root)
 	}
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
@@ -1111,7 +1152,6 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 
 // Hard-won: 075843136: in-place Move restaged canonical memory over unsynced replica edits
 func TestReloadCommitPreservesUnsyncedProjectMemoryEditAndDeletion(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	home := filepath.Join(root, "home")
@@ -1194,7 +1234,6 @@ func reloadWaitForDirEmpty(t *testing.T, path string) {
 // session put in Error, because removing the consumed candidate returned
 // ENOTEMPTY after the destination profile and launch were already published.
 func TestCommittedReloadRetiresTheCandidateForTheWorkerGC(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	if err := commitPendingReload(root, &pending); err != nil {
@@ -1237,7 +1276,6 @@ func TestCommittedReloadRetiresTheCandidateForTheWorkerGC(t *testing.T) {
 }
 
 func TestAFailedCandidateRetirementDoesNotUnsettleTheCommittedReload(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	if err := commitPendingReload(root, &pending); err != nil {
@@ -1405,7 +1443,6 @@ func TestAbandonedCandidatesLeaveTheLiveNamespaceBeforeCleanup(t *testing.T) {
 }
 
 func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	external := t.TempDir()
@@ -1430,13 +1467,8 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 	if info.Mode()&fs.ModeSymlink != 0 {
 		t.Fatal("the home is still a link")
 	}
-	info, err = os.Stat(filepath.Join(root, "home"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := info.Mode().Perm(); mode != 0o700 {
-		t.Fatalf("home mode %o", mode)
-	}
+	// The reload made this home where the link was.
+	requireOwnerOnly(t, filepath.Join(root, "home"), 0o700)
 	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
 		t.Fatal(got)
 	}
@@ -1449,7 +1481,6 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 }
 
 func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	relay, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
@@ -1555,7 +1586,6 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 }
 
 func TestReloadCommitResolvesRelativeSSHProfileHomeFromStartupDirectory(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -1593,10 +1623,12 @@ func TestReloadCommitResolvesRelativeSSHProfileHomeFromStartupDirectory(t *testi
 }
 
 func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchPromotion(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	for cut := range 3 {
 		root := t.TempDir()
 		pending := reloadCommitFixture(t, root)
+		if runtime.GOOS == "windows" {
+			reloadCommitWrite(t, filepath.Join(root, "reload-candidates/candidate/profile/auth.json"), "shared login")
+		}
 		expectedLaunch := reloadCommitRead(t, filepath.Join(root, "reload-candidates/candidate/launch.json"))
 		if err := os.MkdirAll(filepath.Join(root, "reload-candidates/orphan"), 0o777); err != nil {
 			t.Fatal(err)
@@ -1643,16 +1675,10 @@ func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchP
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			t.Fatalf("cut %d: the shared login is not a link", cut)
+		if linked := info.Mode()&fs.ModeSymlink != 0; linked != (runtime.GOOS != "windows") {
+			t.Fatalf("cut %d: login linked = %t", cut, linked)
 		}
-		info, err = os.Stat(filepath.Join(root, "launch.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o600 {
-			t.Fatalf("cut %d: launch.json mode %o", cut, mode)
-		}
+		requireOwnerOnly(t, filepath.Join(root, "launch.json"), 0o600)
 		if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("cut %d: the write-ahead record survived: %v", cut, err)
 		}
@@ -1870,9 +1896,6 @@ func TestReloadCommitARetiredLoginOfAnotherIdentityNeverReadsTheDestination(t *t
 }
 
 func TestLegacyReloadCutoverResumesAfterInterruption(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows does not apply committed reloads at publication")
-	}
 	for _, afterMoves := range []bool{false, true} {
 		t.Run(fmt.Sprintf("after_moves=%t", afterMoves), func(t *testing.T) {
 			root := t.TempDir()

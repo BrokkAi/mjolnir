@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -32,52 +33,132 @@ import (
 // worker fields and their ordinal are captured under the relay lock; staging
 // and range reads run off it.
 //
-// While a preparation stages, the connection's next frame (frames) is
-// watched: a frame then, or ctx ending, stops the staging. The frame is
-// returned for the caller to act on, and the response is not to be sent.
-func liveSyncResponse(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, active **preparedSync, frames <-chan connectionFrame) (core.RelayResponseEnvelope, *connectionFrame) {
-	code := core.RelayErrorCodeInvalidRequest
-	if _, prepare := envelope.Request.(core.RelayRequestPrepareSync); prepare {
-		code = core.RelayErrorCodeInvalidState
-	}
-	rejection := RelayReadValue(relay, func(observer *DurableRelay) core.RelayResponseBody {
+// The blocking task exclusively borrows active until it is joined, including
+// on disconnect. The connection remains the only writer.
+func liveSyncResponse(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, active **preparedSync, frames <-chan connectionFrame, stream net.Conn, sessionID string) (core.RelayResponseEnvelope, *connectionFrame) {
+	response := core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion}
+	response.Body = RelayReadValue(relay, func(observer *DurableRelay) core.RelayResponseBody {
 		return observer.envelopeRejection(&envelope)
 	})
-	var body core.RelayResponseBody
-	var interrupted *connectionFrame
-	if rejection != nil {
-		body = rejection
-	} else {
-		var payload core.RelayResponsePayload
-		var err error
+	if response.Body != nil {
+		return response, nil
+	}
+	payload, interrupted, err := runLiveSync(ctx, response, frames, stream, sessionID, core.RelayRequestMethodName(envelope.Request), func(ctx context.Context) (core.RelayResponsePayload, error) {
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestPrepareSync:
-			payload, interrupted, err = prepareLiveSyncRequest(ctx, relay, request, active, frames)
+			return prepareLiveSyncRequest(ctx, relay, request, active)
 		case core.RelayRequestReadSyncRange:
-			payload, err = readLiveSyncRequest(request, active)
+			if *active == nil {
+				return nil, errors.New("unknown prepare id")
+			}
+			return readLiveSync(ctx, *active, request.PrepareID, request.File, request.Offset, request.Len)
 		case core.RelayRequestReleaseSync:
-			payload, err = releaseLiveSyncRequest(request, active)
-		case core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestCrashReports, core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
+			if *active == nil {
+				return nil, errors.New("unknown prepare id")
+			}
+			// The permit stays until the removal finishes. A cancelled or
+			// failed release keeps the sync for the connection's deferred drop.
+			payload, err := releaseLiveSync(ctx, *active, request.PrepareID)
+			if err == nil {
+				(*active).permit.release()
+				*active = nil
+			}
+			return payload, err
+		case core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestWorkerLogReports, core.RelayRequestCrashReports, core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 			panic("a live sync response was asked for another request")
 		}
-		if err != nil {
-			body = compactionError(code, err.Error())
-		} else {
-			body = core.RelayResponseBodyOk{Payload: payload}
+		panic("unknown live sync request")
+	})
+	if err != nil {
+		code := core.RelayErrorCodeInvalidRequest
+		if _, prepare := envelope.Request.(core.RelayRequestPrepareSync); prepare {
+			code = core.RelayErrorCodeInvalidState
 		}
+		response.Body = compactionError(code, err.Error())
+	} else {
+		response.Body = core.RelayResponseBodyOk{Payload: payload}
 	}
-	return core.RelayResponseEnvelope{
-		RequestID:       envelope.RequestID,
-		ProtocolVersion: envelope.ProtocolVersion,
-		Body:            body,
-	}, interrupted
+	return response, interrupted
 }
 
-func prepareLiveSyncRequest(ctx context.Context, relay *RelayCell, request core.RelayRequestPrepareSync, active **preparedSync, frames <-chan connectionFrame) (core.RelayResponsePayload, *connectionFrame, error) {
+// runLiveSync runs work off the connection's loop and waits for it, however it
+// ends. While it runs, a progress frame goes out every interval in which the
+// work advanced. The write never waits for the peer: a full socket buffer
+// ends the connection like any other write failure, so the frames channel
+// still decides the disconnect.
+func runLiveSync(ctx context.Context, response core.RelayResponseEnvelope, frames <-chan connectionFrame, stream net.Conn, sessionID, operation string, work func(context.Context) (core.RelayResponsePayload, error)) (core.RelayResponsePayload, *connectionFrame, error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	// Genuine work increments completed; the ticker only reads it.
+	var completed atomic.Uint64
+	var tick <-chan time.Time
+	if response.ProtocolVersion >= core.RelayLiveSyncProgressProtocol {
+		ctx = core.WithLiveSyncProgress(ctx, func() { completed.Add(1) })
+		ticker := time.NewTicker(core.LiveSyncProgressInterval)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+	type result struct {
+		payload core.RelayResponsePayload
+		err     error
+	}
+	task := core.SpawnBlocking(func() result {
+		if err := ctx.Err(); err != nil {
+			return result{err: err}
+		}
+		payload, err := work(ctx)
+		return result{payload, err}
+	})
+	var interrupted *connectionFrame
+	var sent uint64
+waiting:
+	for {
+		select {
+		case <-task.Done():
+			break waiting
+		case frame := <-frames:
+			interrupted = &frame
+			break waiting
+		case <-ctx.Done():
+			break waiting
+		case <-tick:
+			sequence := completed.Load()
+			if sequence == sent {
+				continue
+			}
+			progress := response
+			progress.Body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadLiveSyncProgress{Sequence: sequence}}
+			delivered, err := tryWriteLoggedResponse(stream, &progress, sessionID, operation)
+			if err == nil && !delivered {
+				err = fmt.Errorf("peer did not read %s progress", operation)
+			}
+			if err != nil {
+				interrupted = &connectionFrame{err: err}
+				break waiting
+			}
+			sent = sequence
+		}
+	}
+	// Never detach staging or cleanup. A successful prepare racing a disconnect
+	// is released by the connection's deferred drop once this join returns.
+	stop()
+	got, err := task.Join(context.Background())
+	if err != nil {
+		return nil, interrupted, err
+	}
+	return got.payload, interrupted, got.err
+}
+
+func prepareLiveSyncRequest(ctx context.Context, relay *RelayCell, request core.RelayRequestPrepareSync, active **preparedSync) (core.RelayResponsePayload, error) {
 	if !relay.liveSync.TryLock() {
-		return nil, nil, errors.New("a live sync is already prepared")
+		return nil, errors.New("a live sync is already prepared")
 	}
 	permit := newLiveSyncPermit(&relay.liveSync)
+	defer func() {
+		if *active == nil {
+			permit.release()
+		}
+	}()
 	type capture struct {
 		fields   core.SyncWorkerFields
 		root     string
@@ -91,106 +172,11 @@ func prepareLiveSyncRequest(ctx context.Context, relay *RelayCell, request core.
 		return capture{fields, observer.Root(), observer.OperationalState().NativeSessionID}, nil
 	})
 	if err != nil {
-		permit.release()
-		return nil, nil, err
-	}
-	fields, root, nativeID := captured.fields, captured.root, captured.nativeID
-	type prepared struct {
-		sync    *preparedSync
-		payload core.RelayResponsePayload
-		err     error
-	}
-	// The permit and the staging belong to the blocking task from here:
-	// it releases them itself when it fails or is stopped.
-	staging, stop := context.WithCancel(ctx)
-	defer stop()
-	task := core.SpawnBlocking(func() prepared {
-		sync, payload, err := prepareLiveSync(staging, root, request.Known, request.Repositories, request.ReportDirectories, fields, nativeID, permit)
-		return prepared{sync, payload, err}
-	})
-	// The daemon sends nothing more until it has the response, so a frame
-	// now is the connection ending (or breaking the protocol): nobody is
-	// left to read the sync, and its Git capture is stopped.
-	var interrupted *connectionFrame
-	select {
-	case <-task.Done():
-	case frame := <-frames:
-		interrupted = &frame
-		stop()
-	case <-ctx.Done():
-		stop()
-	}
-	// The task is waited for even when stopped, so the lock is free and the
-	// staging gone once this returns: the next preparation can neither be
-	// refused by nor overlap the one abandoned here.
-	result, err := task.Join(context.Background())
-	if err != nil {
-		// The task panicked, after its own cleanup, or never ran, holding
-		// nothing but the permit. A permit releases once.
-		permit.release()
-		return nil, interrupted, err
-	}
-	if result.err != nil {
-		return nil, interrupted, result.err
-	}
-	if interrupted != nil || ctx.Err() != nil {
-		// The staging finished as the connection went: nobody will read it.
-		result.sync.drop()
-		return nil, interrupted, errors.New("the live sync connection ended during preparation")
-	}
-	*active = result.sync
-	return result.payload, nil, nil
-}
-
-func readLiveSyncRequest(request core.RelayRequestReadSyncRange, active **preparedSync) (core.RelayResponsePayload, error) {
-	prepared := *active
-	if prepared == nil {
-		return nil, errors.New("unknown prepare id")
-	}
-	*active = nil
-	type read struct {
-		payload core.RelayResponsePayload
-		err     error
-	}
-	result, err := core.SpawnBlocking(func() read {
-		payload, err := readLiveSync(prepared, request.PrepareID, request.File, request.Offset, request.Len)
-		return read{payload, err}
-	}).Join(context.Background())
-	if err != nil {
-		// The task stopped with the sync in hand: Rust drops it as the task
-		// unwinds.
-		prepared.drop()
 		return nil, err
 	}
+	prepared, payload, err := prepareLiveSync(ctx, captured.root, request.Known, request.Repositories, request.ReportDirectories, captured.fields, captured.nativeID, permit)
 	*active = prepared
-	return result.payload, result.err
-}
-
-func releaseLiveSyncRequest(request core.RelayRequestReleaseSync, active **preparedSync) (core.RelayResponsePayload, error) {
-	prepared := *active
-	if prepared == nil {
-		return nil, errors.New("unknown prepare id")
-	}
-	*active = nil
-	type released struct {
-		retained *preparedSync
-		payload  core.RelayResponsePayload
-		err      error
-	}
-	result, err := core.SpawnBlocking(func() released {
-		payload, err := releaseLiveSync(prepared, request.PrepareID)
-		if err != nil {
-			return released{retained: prepared, err: err}
-		}
-		prepared.drop()
-		return released{payload: payload}
-	}).Join(context.Background())
-	if err != nil {
-		prepared.drop()
-		return nil, err
-	}
-	*active = result.retained
-	return result.payload, result.err
+	return payload, err
 }
 
 // isEmptyDrain is whether the request is a well-formed mailbox drain the
@@ -1687,15 +1673,20 @@ func githubTokenStatePayload(snapshot *core.GithubTokenSnapshot) core.RelayRespo
 // encodeResponse is one response frame: its JSON, as serde_json writes it,
 // and a newline.
 func encodeResponse(response *core.RelayResponseEnvelope) ([]byte, error) {
+	data, err := encodeFrame(response)
+	if len(data) > core.MaxFrameBytes {
+		return nil, errors.New("relay response frame is too large")
+	}
+	return data, err
+}
+
+func encodeFrame(value any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
 	// Encode ends the frame with its newline.
-	if err := encoder.Encode(response); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
-	}
-	if encoded.Len() > core.MaxFrameBytes {
-		return nil, errors.New("relay response frame is too large")
 	}
 	return encoded.Bytes(), nil
 }

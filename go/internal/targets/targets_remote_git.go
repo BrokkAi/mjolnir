@@ -181,3 +181,7 @@ func (e *RemoteGitExecutor) CancellationRequested() bool {
 func (e *RemoteGitExecutor) ShutdownInterrupted() bool {
 	return e.Executor.ShutdownInterrupted()
 }
+
+func (e *RemoteGitExecutor) HoldsUpgradeAdmission() bool {
+	return e.Executor.HoldsUpgradeAdmission()
+}

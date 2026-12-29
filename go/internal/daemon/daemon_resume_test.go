@@ -513,7 +513,7 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 }
 
 // Hard-won: #3184: Resume exposed an internal cleanup failure without saying where to recover the checkout.
-func TestResumeNamesTheStoppedCheckoutToCopyBeforeDestroy(t *testing.T) {
+func TestResumeOfAKeptCheckoutOnAnUnreachableHostKeepsItWithoutACleanupFailure(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -536,12 +536,21 @@ func TestResumeNamesTheStoppedCheckoutToCopyBeforeDestroy(t *testing.T) {
 	resumeSaveSession(t, &session)
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
-	if want := session.KeptCheckoutRefusal().Error(); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Resume = %v, want guidance %q", err, want)
+	// Resume restarts a kept target in place, so the target's host must be
+	// reachable. When it is not, Resume says so and keeps everything; it does
+	// not report the cleanup it ran first as a failure.
+	if err == nil || !strings.Contains(err.Error(), "Everything was kept. Retry Resume when the target is reachable.") {
+		t.Fatalf("Resume = %v, want the retry guidance for an unreachable target", err)
+	}
+	if strings.Contains(err.Error(), "deferred target cleanup failed") {
+		t.Fatalf("Resume exposed an internal cleanup failure: %v", err)
 	}
 	stored := resumeDurableRecord(t, session.ID)
 	if stored.State != core.SessionStateStopped || !reflect.DeepEqual(stored.Target, session.Target) {
 		t.Fatalf("Resume left %s with target %#v, want the stopped container retained", stored.State, stored.Target)
+	}
+	if stored.LastError != nil {
+		t.Fatalf("Resume recorded the failure %q on a session it left as it was", *stored.LastError)
 	}
 }
 
@@ -1989,7 +1998,7 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 	root := t.TempDir()
 	ctx := t.Context()
 
-	for _, variant := range []string{"supported", "retired"} {
+	for _, variant := range []string{"supported", "retired", "close-borrower"} {
 		session := func(role string) core.SessionRecord {
 			id := variant + "-" + role
 			record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
@@ -2003,11 +2012,13 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 		independent := session("independent-grandchild")
 		workerRoot := func(id string) string { return filepath.Join(root, id) }
 		stoppedMarker := func(id string) string { return filepath.Join(root, id+".stopped") }
-		for _, id := range []string{borrowerSession.ID, independent.ID} {
+		installWorker := func(id string) {
 			directory := workerRoot(id)
 			resumeMust(t, os.MkdirAll(directory, 0o777))
 			core.InstallScriptOnlyFake(directory, "hel", "#!/bin/sh\n[ \"$3\" != --help ] || exit 0\ntouch \"$4.stopped\"\n")
 		}
+		installWorker(borrowerSession.ID)
+		installWorker(independent.ID)
 		data := filepath.Join(workerRoot(independent.ID), "work")
 		resumeMust(t, os.WriteFile(data, []byte("independent work"), 0o666))
 
@@ -2029,6 +2040,38 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 		}
 		if before.ID == shared.ID {
 			t.Fatalf("%s: the independent grandchild shares its ancestors' environment", variant)
+		}
+		if variant == "close-borrower" {
+			stopped := session("stopped-grandchild")
+			stopped.State = core.SessionStateStopped
+			relation := runtimeTestSubagent(stopped.ID, borrowerSession.ID)
+			resumeMust(t, store.SaveSubagentSession(&stopped, &relation))
+			installWorker(bound.ID)
+			installWorker(stopped.ID)
+			installWorker(sibling.ID)
+
+			state := testRuntimeStateLoadingTheStore(t)
+			resumeMust(t, state.stopSubagentsBeforeClose(borrowerSession.ID, nil, false)(ctx))
+			if _, err := os.Stat(stoppedMarker(bound.ID)); err != nil || resumeDurableRecord(t, bound.ID) != nil {
+				t.Errorf("borrower's active child was not stopped and removed (stop marker: %v)", err)
+			}
+			notice, err := store.LoadStoppedSubagents(borrowerSession.ID)
+			resumeMust(t, err)
+			if len(notice) != 1 || notice[0].ChildSessionID != bound.ID {
+				t.Errorf("borrower's notice = %+v, want only %s", notice, bound.ID)
+			}
+			for _, kept := range []core.SessionRecord{stopped, sibling, independent, borrowerSession} {
+				if record := resumeDurableRecord(t, kept.ID); record == nil || record.State != kept.State {
+					t.Errorf("%s did not remain %v", kept.ID, kept.State)
+				}
+				if _, err := os.Stat(stoppedMarker(kept.ID)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("unexpected stop of %s: %v", kept.ID, err)
+				}
+				if _, err := os.Stat(workerRoot(kept.ID)); err != nil {
+					t.Error(err)
+				}
+			}
+			continue
 		}
 		resumeMust(t, store.RetireTestHarness(borrowerSession.ID))
 		if variant == "retired" {
@@ -2056,6 +2099,12 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 		}
 
 		resumeMust(t, state.stopSubagentsBeforeClose(parent.ID, nil, false)(ctx))
+
+		notice, err := store.LoadStoppedSubagents(parent.ID)
+		resumeMust(t, err)
+		if len(notice) != 1 || notice[0].ChildSessionID != sibling.ID {
+			t.Errorf("%s: notice = %+v, want only the supported sibling", variant, notice)
+		}
 
 		if _, err := os.Stat(stoppedMarker(borrowerSession.ID)); err != nil {
 			t.Fatalf("%s: the parent's close did not stop the retired borrower: %v", variant, err)
@@ -2352,6 +2401,166 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 	capacity.Drop()
 	if !reflect.DeepEqual(capacity.allocation, container(3, 9)) {
 		t.Fatalf("requested allocation = %#v, want %#v", capacity.allocation, container(3, 9))
+	}
+}
+
+// A stopped session that still holds its target after
+// CleanupStoppedTargetForResume restarts that container, so admission leases
+// the size it is charged at (its applied size), not the request's or the
+// record's. When the applied size is unknown, and for a failed session, a
+// stopped one without a target and every other resume, the lease takes the
+// request's size first.
+func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	podman, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
+	resumeMust(t, err)
+	config.Targets["podman"] = podman
+	bundleCPUs, bundleMemory := "20", "64g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Resume in place capacity")
+	resumeMust(t, err)
+	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
+		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
+	}
+	recorded, applied, requested := container(5, 10), container(7, 14), container(3, 9)
+	for _, tc := range []struct {
+		name     string
+		state    core.SessionState
+		hasPlace bool
+		// settings is the applied snapshot of the container, nil for none.
+		settings *core.ContainerSettings
+		// request is the size the request asks for, nil for none.
+		request core.SessionResourceAllocation
+		want    core.SessionResourceAllocation
+	}{
+		{"stopped with its target", core.SessionStateStopped, true, &core.ContainerSettings{ResourceAllocation: applied}, requested, applied},
+		{"stopped with its target and no request", core.SessionStateStopped, true, &core.ContainerSettings{ResourceAllocation: applied}, nil, applied},
+		{"stopped with its target and an unknown applied size", core.SessionStateStopped, true, &core.ContainerSettings{}, requested, requested},
+		{"stopped with its target and no snapshot", core.SessionStateStopped, true, nil, requested, recorded},
+		{"failed with its target", core.SessionStateError, true, &core.ContainerSettings{ResourceAllocation: applied}, requested, requested},
+		{"failed with its target and no request", core.SessionStateError, true, &core.ContainerSettings{ResourceAllocation: applied}, nil, recorded},
+		{"stopped without a target", core.SessionStateStopped, false, nil, requested, requested},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := strings.NewReplacer(" ", "-", ",", "").Replace(tc.name)
+			session := runtimeTestSession(id, workspace.ID, tc.state)
+			session.BundleID = "sized"
+			session.TargetTemplateID = "podman"
+			session.ResourceAllocation = recorded
+			if tc.hasPlace {
+				containerID, err := core.ResourceName(id)
+				resumeMust(t, err)
+				session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				runtime := core.TargetRuntimeSettingsFromTemplate(podman)
+				runtime.ContainerSettings = tc.settings
+				session.TargetRuntime = &runtime
+			}
+			resumeSaveSession(t, &session)
+			state := testRuntimeStateLoadingTheStore(t)
+
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+				SessionID:          session.ID,
+				WorkspaceID:        workspace.ID,
+				ProfileID:          session.LastProfile,
+				TargetTemplateID:   "podman",
+				ResourceAllocation: tc.request,
+			})
+			resumeMust(t, err)
+			capacity.Drop()
+			if !reflect.DeepEqual(capacity.allocation, tc.want) {
+				t.Fatalf("reserved allocation = %#v, want %#v", capacity.allocation, tc.want)
+			}
+		})
+	}
+}
+
+// A reopened kept target is an Error session whose container record already
+// charges the pool before its container starts. Resume retried after that
+// (the start failed, or the daemon handed off) replaces its own charge, so a
+// hard-limit pool that holds the container once admits it again; a larger
+// request, which Resume in place cannot give the same container, still faces
+// the pool without the old charge and is refused.
+func TestReserveResumeContainerCapacityDoesNotChargeAReopenedContainerTwice(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	enforced := true
+	config.Targets["strict"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Hard pool retry")
+	resumeMust(t, err)
+	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
+		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
+	}
+	session := runtimeTestSession("hard-pool-retry", workspace.ID, core.SessionStateError)
+	session.TargetTemplateID = "strict"
+	session.ResourceAllocation = container(2, 10)
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateFollowingStore(t)
+
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{{
+		ID: "local", Host: "local", TargetIDs: []string{"strict"}, Kind: core.DeploymentCapacityKindHost, Local: true,
+	}}})
+	reading := defaultCapacityReading()
+	reading.latest.Usage = &core.DeploymentCapacityUsage{
+		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 16 << 30, LogicalCores: 4, Storage: []core.HostStorageSample{},
+	}
+	_, states := async.NewWatch(capacityReadings{"local": reading})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+
+	// The host keeps a reserve back, so 16 GiB of RAM leaves 12.8 GiB: room
+	// for the 10 GiB container once, not twice.
+	for _, tc := range []struct {
+		name    string
+		request core.SessionResourceAllocation
+		refused bool
+	}{
+		{"the container's own size", nil, false},
+		{"the same size requested", container(2, 10), false},
+		{"a larger restore", container(2, 14), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+				SessionID:          session.ID,
+				WorkspaceID:        workspace.ID,
+				ProfileID:          session.LastProfile,
+				TargetTemplateID:   "strict",
+				ResourceAllocation: tc.request,
+			})
+			if tc.refused {
+				if refusal, ok := core.RefusalOf(err); !ok || refusal.Message() == "" {
+					t.Fatalf("a request the pool cannot hold was admitted: %v", err)
+				}
+				return
+			}
+			resumeMust(t, err)
+			capacity.Drop()
+		})
 	}
 }
 

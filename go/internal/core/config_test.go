@@ -2702,7 +2702,7 @@ func TestLegacyBuildBudgetsAreIgnoredWithoutChangingHostPlacement(t *testing.T) 
 		if err := cache.UnmarshalJSON(data); err != nil {
 			t.Fatal(err)
 		}
-		if err := cache.validate("builder"); err != nil {
+		if err := cache.validate("builder", SshHostOsPosix); err != nil {
 			t.Fatal(err)
 		}
 		if cache.Enabled == nil || *cache.Enabled || cache.Directory == nil || *cache.Directory != "/cache" || cache.MaxTotalSize != nil {
@@ -4435,5 +4435,33 @@ func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWindowsBuildCacheToolsDirectory(t *testing.T) {
+	const source = `version = %d
+[machines.win]
+kind = "ssh"
+host = "win.test"
+os = "windows"
+[machines.win.build_cache]
+tools_directory = "%s"
+[targets.builder]
+kind = "bare"
+machine = "win"
+`
+	// A Windows tools_directory needs a drive letter: a network or verbatim
+	// path (TOML-escaped here) is refused like a drive-relative one.
+	refused := []string{"D:cache", `\\\\server\\share\\cache`, `\\\\?\\D:\\cache`}
+	for _, directory := range append([]string{"/cache", "D:/cache"}, refused...) {
+		data := fmt.Sprintf(source, ConfigVersion, directory)
+		_, err := ConfigLoadFromBytes("config.toml", []byte(data), true, nil)
+		if slices.Contains(refused, directory) {
+			if err == nil || !strings.Contains(err.Error(), "tools_directory") {
+				t.Fatalf("%q cache validation: %v", directory, err)
+			}
+		} else if err != nil {
+			t.Errorf("loading %q: %v", directory, err)
+		}
 	}
 }

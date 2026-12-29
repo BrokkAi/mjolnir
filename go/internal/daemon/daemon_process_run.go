@@ -281,6 +281,12 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 			spool = opened
 		}
 	}
+	// Clients bind their crash files to this daemon's stable identity.
+	if storeInstanceID, err := store.DaemonInstanceID(); err != nil {
+		slog.Warn("could not read the daemon instance ID; not taking client crashes this run", "error", err)
+	} else {
+		decision.InstanceID = telemetry.ClientCrashInstanceID(storeInstanceID)
+	}
 	telemetry.SetStartDecision(decision)
 	slog.Info("telemetry decided", "collect", decision.Collect, "upload", decision.Upload, "reason", decision.Reason)
 	if spool != nil {
@@ -461,6 +467,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	if err != nil {
 		return fmt.Errorf("list pending tree removals: %w", err)
 	}
+	// Before this daemon can serve a card: drop the image copies no open card
+	// holds, and keep the pending ones for the copies to start once serving.
+	if err := store.SweepDecisionArtifacts(); err != nil {
+		return fmt.Errorf("recover decision card images: %w", err)
+	}
 	// Freeze worker sources before any session can be created or upgraded.
 	// Copying binaries belongs on a blocking task, never the runtime event loop.
 	if _, err := blockingTask(ctx, "worker source snapshot task failed", func() (struct{}, error) {
@@ -520,7 +531,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			}
 		}
 		if len(outstanding) > 0 {
-			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
+			slog.Warn("retired-harness sessions still own environments",
+				"details_command", core.MjCommand("doctor"), "remove_command", core.MjCommand("destroy --session <id>"),
 				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
 		}
 		for index := range retired {
@@ -1380,6 +1392,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		slog.Info("the daemon is serving")
 		startupWork.Release()
 		ec2Replacement.startStartupRecovery()
+		goLogged("decision artifact copier", state.runDecisionArtifacts)
 
 		// The accept goroutine hands each connection straight to its own
 		// client task, so a slow session publication in the serving loop

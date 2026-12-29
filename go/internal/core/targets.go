@@ -372,6 +372,9 @@ type CommandSpec struct {
 	// windows says which operating system's command line this is (see
 	// WindowsCommand). Executor-local, never persisted in command plans.
 	windows WindowsCommand
+	// windowsStoragePaths are the inputs to the second SSH command, resolved
+	// against the login reported by the first. They never enter argv.
+	windowsStoragePaths []string
 	// windowsHost is what a Windows controller runs in place of this command's
 	// script when it drives its own computer (see OnThisHost); an SSH host
 	// runs the command line. Executor-local, never persisted in command plans.
@@ -1012,8 +1015,7 @@ func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
 }
 
 func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
-	return c.SSH.Destination == other.SSH.Destination &&
-		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs)
+	return SameStorageTarget(c.SSH, other.SSH)
 }
 
 // HostCapacityIdentity is the stable host probe inputs excluding live
@@ -1552,6 +1554,9 @@ type CommandExecutor interface {
 	// waits for every admission, so call it holding no other admission of
 	// this lifecycle.
 	EndResumableWork(label string) error
+	// HoldsUpgradeAdmission reports the current lifecycle grant. It is
+	// false during a yield and remains false if readmission fails.
+	HoldsUpgradeAdmission() bool
 
 	// ExecuteWithStdin fails when input fails, but the consumer can see EOF
 	// first. It must check completeness (size, hash, parsing, or an archive
@@ -1732,6 +1737,7 @@ func (CommandExecutorDefaults) ReserveMoveDestination() string                  
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }
 func (CommandExecutorDefaults) YieldAdmissionIfResumable() bool                        { return false }
 func (CommandExecutorDefaults) ShutdownInterrupted() bool                              { return false }
+func (CommandExecutorDefaults) HoldsUpgradeAdmission() bool                            { return true }
 func (CommandExecutorDefaults) EndResumableWork(string) error                          { return nil }
 func (CommandExecutorDefaults) ExecuteWithStdin(*CommandSpec, io.Reader) (CommandOutput, error) {
 	return CommandOutput{}, errors.New("this command executor does not support streamed stdin")
@@ -1874,6 +1880,8 @@ func (w *WithoutDeadline) YieldAdmissionIfResumable() bool {
 
 func (w *WithoutDeadline) ShutdownInterrupted() bool { return w.executor.ShutdownInterrupted() }
 
+func (w *WithoutDeadline) HoldsUpgradeAdmission() bool { return w.executor.HoldsUpgradeAdmission() }
+
 func (w *WithoutDeadline) EndResumableWork(label string) error {
 	return w.executor.EndResumableWork(label)
 }
@@ -1970,6 +1978,8 @@ func (v *ShutdownOnly) YieldAdmissionIfResumable() bool {
 
 func (v *ShutdownOnly) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
 
+func (v *ShutdownOnly) HoldsUpgradeAdmission() bool { return v.executor.HoldsUpgradeAdmission() }
+
 func (v *ShutdownOnly) EndResumableWork(label string) error {
 	return v.executor.EndResumableWork(label)
 }
@@ -2048,6 +2058,8 @@ func (v *CleanupTimeout) YieldAdmissionIfResumable() bool {
 }
 
 func (v *CleanupTimeout) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *CleanupTimeout) HoldsUpgradeAdmission() bool { return v.executor.HoldsUpgradeAdmission() }
 
 func (v *CleanupTimeout) EndResumableWork(label string) error {
 	return v.executor.EndResumableWork(label)
@@ -5661,6 +5673,11 @@ func (e ContainerEndpoint) ExecCommand(class SshTrafficClass, args []string) Com
 
 // WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.
 func WindowsWorkerDataRoot() string { return `.local\share\hel` }
+
+// WindowsWorkerStoreRoot is the home-relative worker store on Windows SSH.
+func WindowsWorkerStoreRoot() string {
+	return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), "worker-binaries")
+}
 
 // WorkerRoot is the worker root of a session on its target.
 func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error) {

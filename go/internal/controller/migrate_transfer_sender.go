@@ -94,8 +94,9 @@ const streamBufferBytes = 256 * 1024
 // What the source's `mj migrate` hands to the transfer engine.
 type SenderPlan struct {
 	migrationSourceLayout
-	HomeCopies         []HomeCopy
-	MigrateSessionwiki bool
+	destinationInstance string
+	HomeCopies          []HomeCopy
+	MigrateSessionwiki  bool
 	// Stream each database unpinned first when B holds none, so the pinned
 	// pass has little left to send.
 	WarmBasePass bool
@@ -491,11 +492,11 @@ func (s *Sender[R, W]) Phase2(ctx context.Context, phase1 Phase1, hooks CutoverH
 	}
 	reply, _, err := s.link.request(ctx, RequestCommitPublication{Value: &commit})
 	if err != nil {
-		return SenderOutcome{}, uncertain(err)
+		return SenderOutcome{}, s.plan.uncertain(err)
 	}
 	ackReply, ok := reply.(ResponseCommitPublicationAck)
 	if !ok {
-		return SenderOutcome{}, uncertain(fmt.Errorf("unexpected reply %+v", reply))
+		return SenderOutcome{}, s.plan.uncertain(fmt.Errorf("unexpected reply %+v", reply))
 	}
 	switch ack := ackReply.Value.(type) {
 	case CommitPublicationAckActivated:
@@ -512,7 +513,7 @@ func (s *Sender[R, W]) Phase2(ctx context.Context, phase1 Phase1, hooks CutoverH
 		return SenderOutcome{}, senderRestoreSource(ctx, hooks, &state,
 			fmt.Errorf("the destination could not activate the migration: %s", ack.Error))
 	}
-	return SenderOutcome{}, uncertain(fmt.Errorf("unexpected reply %+v", ackReply.Value))
+	return SenderOutcome{}, s.plan.uncertain(fmt.Errorf("unexpected reply %+v", ackReply.Value))
 }
 
 func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks CutoverHooks, state *cutoverState) (CommitPublication, error) {
@@ -1023,8 +1024,8 @@ type cutoverState struct {
 	fenced bool
 }
 
-func uncertain(errorArg error) error {
-	return fmt.Errorf("the destination may or may not have activated the migration; this host stays fenced. Run `mj daemon status` on the destination before taking any manual action: %w", errorArg)
+func (p *SenderPlan) uncertain(err error) error {
+	return fmt.Errorf("the destination may or may not have activated the migration; this host stays fenced. Run `%s` on the destination before taking any manual action: %w", core.MjCommandForInstance(p.destinationInstance, "daemon status"), err)
 }
 
 // Undo the cutover on A after a failure that happened before B committed.

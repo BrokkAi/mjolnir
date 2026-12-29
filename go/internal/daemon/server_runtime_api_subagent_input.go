@@ -147,7 +147,7 @@ func parentUnsealedMoveGuidance(ctx context.Context, child string, errorArg erro
 		// Keep the original error — for a close it carries the lifecycle
 		// reference — and add the guidance after it, instead of
 		// replacing the reference-bearing text outright.
-		return fmt.Errorf("%w. The child is already in Error and no longer blocks parent handback once any pending finish settles. A human must run `mj resume` with its current profile and target, or `mj destroy --session %s`, instead of retrying close", errorArg, child)
+		return fmt.Errorf("%w. The child is already in Error and no longer blocks parent handback once any pending finish settles. A human must run `%s` with its current profile and target, or `%s`, instead of retrying close", errorArg, core.MjCommand("resume"), core.MjCommand("destroy --session "+child))
 	}
 	return errorArg
 }
@@ -706,12 +706,12 @@ func (a *ApiBackend) sessionMessageStartupReceipt(ctx context.Context, target st
 		return server.SessionMessageResponse{}, false, sessionMessageIdentityConflict()
 	}
 	switch existing.Phase {
-	case "failed", "rejecting":
+	case "failed":
 		if existing.Error != nil {
 			return server.SessionMessageResponse{}, false, errors.New(*existing.Error)
 		}
 		return server.SessionMessageResponse{}, false, errors.New("the message was not delivered")
-	case "pending", "delivering", "accepted", "cancelling":
+	case "pending", "rejecting", "delivering", "accepted", "cancelling":
 		return queuedSessionMessageResponse(target), true, nil
 	case "done", "dismissed":
 		return server.SessionMessageResponse{}, false, errors.New("the message was already settled but its delivery receipt is missing")

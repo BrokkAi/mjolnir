@@ -66,26 +66,28 @@ func MachineRuntimeIDs(draft any, machineID string) []string {
 }
 
 // AddProbedRuntimes adds to draft the runtimes probe found on its machine
-// that the machine does not run yet, and returns their ids. current is the
-// draft as a configuration, and gains them too, so a next machine is decided
-// against what this one added. A probe that did not answer, or that answered
+// that the machine does not run yet. It returns the draft-specific probe and
+// added ids. current is the draft as a configuration and gains the runtimes
+// too, so the next machine is decided against what this one added.
+// A probe that did not answer, or that answered
 // for a connection the draft no longer has, adds nothing.
 //
 // An answer is about the connection it was asked over. Settings that are not
 // the connection (the workspace directory, the build cache) may change while
 // the machine answers; the runtimes are stored as running on the machine and
 // take those from it, so the answer still applies.
-func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.MachineRuntimeProbe) ([]string, error) {
-	projected, ok := settingsHere().probeForDraft(current, *probe)
+func AddProbedRuntimes(draft *any, current *core.Config, probe wiretypes.MachineRuntimeProbe) (wiretypes.MachineRuntimeProbe, []string, error) {
+	projected, ok := settingsHere().probeForDraft(draft, current, probe)
 	if !ok {
-		return nil, nil
+		return probe, nil, nil
 	}
-	return addProjectedRuntimes(draft, current, projected)
+	added, err := addProjectedRuntimes(draft, current, projected)
+	return projected, added, err
 }
 
 // Keep the host answer reusable across edits. Only the copy for this draft
 // knows whether Bare can use the current workspace directory.
-func (s SettingsText) probeForDraft(current *core.Config, probe wiretypes.MachineRuntimeProbe) (wiretypes.MachineRuntimeProbe, bool) {
+func (s SettingsText) probeForDraft(draft *any, current *core.Config, probe wiretypes.MachineRuntimeProbe) (wiretypes.MachineRuntimeProbe, bool) {
 	asked, ssh := probe.Machine.(core.MachineSsh)
 	if !ssh {
 		return probe, true
@@ -95,18 +97,33 @@ func (s SettingsText) probeForDraft(current *core.Config, probe wiretypes.Machin
 		return wiretypes.MachineRuntimeProbe{}, false
 	}
 	probe.Machine = now
-	answer, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
+	host, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
 	if !ok {
 		return probe, true
 	}
-	candidates := answer.Runtimes
+	answer := host
+	answer.WindowsRecorded = false
 	answer.Runtimes = nil
 	answer.Rejected = slices.Clip(answer.Rejected)
-	for _, candidate := range candidates {
+	for _, candidate := range host.Runtimes {
 		if bare, ok := candidate.Second.(core.TargetTemplateSshBare); ok {
-			if err := now.WorkspacePrefixError(probe.MachineID); err != nil {
+			var err error
+			promoting := bare.SSH.Os.IsWindows() && now.SSH.Os.IsPosix()
+			if promoting {
+				var changed bool
+				*current, changed, err = current.WithDetectedWindows(probe.MachineID, asked.SSH)
+				if changed {
+					now = current.Machines[probe.MachineID].(core.MachineSsh)
+					probe.Machine = now
+					answer.WindowsRecorded = true
+					settingsIndexMut(draft, []any{"machines", probe.MachineID.String(), "os"}, func(v *any) { *v = "windows" })
+				}
+			} else {
+				err = now.WorkspacePrefixError(probe.MachineID)
+			}
+			if err != nil {
 				answer.Rejected = append(answer.Rejected, wiretypes.RejectedRuntime{
-					Kind: "bare", Label: "Bare", Detail: s.loc.Reason(err),
+					Kind: "bare", Label: "Bare", Detail: s.loc.Reason(err), Blocks: promoting, WorkspaceBlocked: !promoting,
 				})
 				continue
 			}
@@ -198,8 +215,9 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 	case wiretypes.MachineFindingAnswered:
 		var answer MachineAnswer
 		list := strings.Join(runtimes, ", ")
+		workspaceBlocked := slices.ContainsFunc(finding.Rejected, func(r wiretypes.RejectedRuntime) bool { return r.WorkspaceBlocked })
 		switch {
-		case list == "" && len(finding.Runtimes) != 0:
+		case list == "" && (len(finding.Runtimes) != 0 || workspaceBlocked):
 			answer = MachineAnswer{Headline: s.loc.F("%s answered. No usable runtime is configured. Check the settings and test again.", name), Warning: true}
 		case list == "":
 			answer = MachineAnswer{Headline: s.loc.F("%s answered, but nothing on it can run a session.", name), Warning: true}
@@ -209,6 +227,12 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 			answer.Headline = s.loc.F("%s answered. Its runtimes: %s.", name, list)
 		}
 		answer.Details = s.rejectedRuntimeDetails(finding.Rejected, list != "")
+		if finding.WindowsRecorded {
+			answer.Details = append([]string{s.windowsRecordedNotice(name)}, answer.Details...)
+		}
+		if slices.ContainsFunc(finding.Rejected, func(runtime wiretypes.RejectedRuntime) bool { return runtime.Blocks }) {
+			answer.Warning = true
+		}
 		return answer
 	default:
 		return MachineAnswer{Headline: s.loc.F("Asking %s what it can run…", name)}
@@ -223,32 +247,35 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 // no fault, and a full preflight failure would bury the line that says what
 // was found. Detect runtimes keeps every reason.
 func (s SettingsText) rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething bool) []string {
-	if runsSomething {
-		var labels []string
-		for _, runtime := range rejected {
-			if !runtime.Unsupported {
-				labels = append(labels, runtime.Label)
-			}
-		}
-		if len(labels) == 0 {
-			return nil
-		}
-		return []string{s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", "))}
-	}
-	var lines []string
+	var lines, labels []string
 	for _, runtime := range rejected {
-		remediation := ""
-		if runtime.Remediation != nil {
-			remediation = *runtime.Remediation
+		switch {
+		case !runsSomething || runtime.Blocks:
+			lines = append(lines, s.rejectedRuntimeLine(runtime))
+		case runtime.WorkspaceBlocked:
+			continue
+		case !runtime.Unsupported:
+			labels = append(labels, runtime.Label)
 		}
-		// A detail that names its runtime needs no label before it.
-		detail := strings.TrimSpace(runtime.Detail)
-		if !strings.HasPrefix(detail, runtime.Label) {
-			detail = s.loc.F("%s: %s", runtime.Label, detail)
-		}
-		lines = append(lines, settingsSentence(detail, remediation))
+	}
+	if len(labels) != 0 {
+		lines = append(lines, s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", ")))
 	}
 	return lines
+}
+
+// rejectedRuntimeLine is why the machine cannot run runtime, and the fix.
+func (s SettingsText) rejectedRuntimeLine(runtime wiretypes.RejectedRuntime) string {
+	remediation := ""
+	if runtime.Remediation != nil {
+		remediation = *runtime.Remediation
+	}
+	// A detail that names its runtime needs no label before it.
+	detail := strings.TrimSpace(runtime.Detail)
+	if !strings.HasPrefix(detail, runtime.Label) {
+		detail = s.loc.F("%s: %s", runtime.Label, detail)
+	}
+	return settingsSentence(detail, remediation)
 }
 
 // UnreachableMachineSentence is why a machine called name did not answer
@@ -302,4 +329,8 @@ func settingsSentence(text string, then string) string {
 		}
 	}
 	return result
+}
+
+func (s SettingsText) windowsRecordedNotice(name string) string {
+	return s.loc.F("Detected Windows on %s and recorded it in the draft. Save to apply the change.", name)
 }

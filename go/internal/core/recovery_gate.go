@@ -134,6 +134,9 @@ const (
 	// missing. A lifecycle preempts it, so neither the lifecycle nor a daemon
 	// handoff waits for a host that does not answer.
 	BackgroundWorkTargetObservation
+	// BackgroundWorkRelayPreparation stages only the control worker that
+	// relay recovery needs to probe a session, including during a review.
+	BackgroundWorkRelayPreparation
 )
 
 // Label is the operation named in admission wait notices.
@@ -152,7 +155,7 @@ func (w BackgroundWork) labelText() l10n.Text {
 		return "worker upgrade preparation"
 	case BackgroundWorkWakePreparation:
 		return "parked worker preparation"
-	case BackgroundWorkRelayRecovery:
+	case BackgroundWorkRelayRecovery, BackgroundWorkRelayPreparation:
 		return "relay recovery"
 	case BackgroundWorkWorkerObservation:
 		return "worker readiness observation"
@@ -173,7 +176,11 @@ func (w BackgroundWork) ActsOnWorker() bool {
 }
 
 func (w BackgroundWork) prepares() bool {
-	return w == BackgroundWorkWorkerPreparation || w == BackgroundWorkWakePreparation
+	return w == BackgroundWorkWorkerPreparation || w.preparesDuringReview()
+}
+
+func (w BackgroundWork) preparesDuringReview() bool {
+	return w == BackgroundWorkWakePreparation || w == BackgroundWorkRelayPreparation
 }
 
 // runsBeside is whether two kinds may hold one session at once. Only
@@ -356,29 +363,39 @@ func (s *ProjectMemorySyncSlot) notifyLocked() {
 	}
 }
 
+func (s *ProjectMemorySyncSlot) availableLocked() bool {
+	return !s.active && s.checkpointsWaiting == 0
+}
+
 // TryExclusive claims the slot without cancelling or waiting for an existing
 // sync; false when a turn or a checkpoint holds it or a checkpoint waits.
 func (s *ProjectMemorySyncSlot) TryExclusive() (*ProjectMemorySyncGuard, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active || s.checkpointsWaiting != 0 {
+	if !s.availableLocked() {
 		return nil, false
 	}
 	s.active, s.cancel = true, nil
+	s.notifyLocked()
 	return &ProjectMemorySyncGuard{slot: s}, true
+}
+
+// ObserveAvailability reports whether StartTurn could proceed and wakes
+// the observer on the next change, including a competing acquisition.
+func (s *ProjectMemorySyncSlot) ObserveAvailability() (bool, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.availableLocked(), s.changedLocked()
 }
 
 // WaitAvailable returns once neither a turn nor a checkpoint holds the slot
 // and no checkpoint waits for it, or with ctx's error.
 func (s *ProjectMemorySyncSlot) WaitAvailable(ctx context.Context) error {
 	for {
-		s.mu.Lock()
-		if !s.active && s.checkpointsWaiting == 0 {
-			s.mu.Unlock()
+		available, changed := s.ObserveAvailability()
+		if available {
 			return nil
 		}
-		changed := s.changedLocked()
-		s.mu.Unlock()
 		select {
 		case <-changed:
 		case <-ctx.Done():
@@ -392,11 +409,12 @@ func (s *ProjectMemorySyncSlot) WaitAvailable(ctx context.Context) error {
 func (s *ProjectMemorySyncSlot) StartTurn() (*ProjectMemorySyncGuard, context.Context, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active || s.checkpointsWaiting != 0 {
+	if !s.availableLocked() {
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.active, s.cancel = true, cancel
+	s.notifyLocked()
 	return &ProjectMemorySyncGuard{slot: s}, ctx, true
 }
 
@@ -931,7 +949,7 @@ func (s *recoveryGateState) sessionRefusal(sessionID string, kind BackgroundWork
 		case reservationReview:
 			// A review needs its replies and a working relay to finish.
 			if kind == BackgroundWorkDelegationDelivery || kind == BackgroundWorkRelayRecovery ||
-				kind == BackgroundWorkWorkerObservation || kind == BackgroundWorkWakePreparation {
+				kind == BackgroundWorkWorkerObservation || kind.preparesDuringReview() {
 				continue
 			}
 		case reservationForegroundDelegationDrain:
