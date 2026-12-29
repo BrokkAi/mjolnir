@@ -111,22 +111,8 @@ func (r *DurableRelay) workerReserved() bool {
 		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier()
 }
 
-// closeCutRefusal is why a Close at this cut must be refused, or false when
-// the cut is still the one the barrier made. The only place Close acceptance
-// reads the cut: the barrier, its ready cursor, the journal frontier, and
-// whether work started after it.
 func (r *DurableRelay) closeCutRefusal(barrierCommandID string, expected *core.RelayCursor) (string, bool) {
-	if !r.atCheckpointCut(barrierCommandID, expected) {
-		return "close does not match the current checkpoint cut", true
-	}
-	if r.hasInFlightWorkReservation() {
-		return "in-flight session work started after the checkpoint cut", true
-	}
-	spoiled, barrier := r.cutSpoiledFor, r.snapshot.CheckpointBarrier
-	if (spoiled == nil) == (barrier == nil) && (spoiled == nil || *spoiled == *barrier) {
-		return "background work started after the checkpoint cut or checkpoint state changed", true
-	}
-	return "", false
+	return r.snapshot.CloseCutRefusal(barrierCommandID, expected, r.hasInFlightWorkReservation(), r.cutSpoiledFor)
 }
 
 // hasLiveCheckpointCut is whether a ready checkpoint cut is still live and
@@ -139,15 +125,8 @@ func (r *DurableRelay) hasLiveCheckpointCut() bool {
 		!relayOptionalStringEqual(r.cutSpoiledFor, s.CheckpointBarrier)
 }
 
-// atCheckpointCut is whether expected is still the ready cut of the barrier
-// barrierCommandID, with nothing journaled after it.
 func (r *DurableRelay) atCheckpointCut(barrierCommandID string, expected *core.RelayCursor) bool {
-	s := &r.snapshot
-	return s.CheckpointBarrier != nil && *s.CheckpointBarrier == barrierCommandID &&
-		s.CheckpointReadyThrough != nil && s.CheckpointReadyDigest != nil &&
-		*s.CheckpointReadyThrough == expected.Ordinal && *s.CheckpointReadyDigest == expected.Digest &&
-		s.LatestOrdinal == expected.Ordinal &&
-		s.LatestDigest == expected.Digest
+	return r.snapshot.AtCheckpointCut(barrierCommandID, expected)
 }
 
 // checkpointMailbox is the mail the relay holds at the barrier's cut. A

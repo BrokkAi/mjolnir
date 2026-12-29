@@ -2679,18 +2679,88 @@ func TestAShellCancelledBeforeLaunchStillReachesTheNextPrompt(t *testing.T) {
 	submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "sleep 60"})
 	submitRelay(relay, "cancel-shell-01", core.RelayCommandCancelUserShell{ShellCommandID: "shell-command-01"})
 
-	claimed := rtMust(relay.ClaimPendingUserShellCommandsUpTo(4))
-	rtEqual(t, len(claimed), 1)
-	rtEqual(t, claimed[0].CommandID, "cancel-shell-01")
-	rtMust(relay.RecordCommandInterrupted("shell-command-01", core.OutcomeReasonRuntimeFailure, "shell command was cancelled before it started"))
-	rtMust(relay.RecordCommandCompleted("cancel-shell-01", core.RelayCommandOutcomeUserShellCancelled{}))
+	before := relay.LatestOrdinal()
+	cell := newTestRelayCell(t, relay)
+	shells := NewUserShellRegistry(temp, nil, nil)
+	defer shells.Close()
+	observed := rtMust(dispatchUserShells(cell, shells))
+	events := RelayReadValue(cell, retainedEvents)
+	rtEqual(t, observed, before+3)
+	last := events[len(events)-3:]
+	rtEqual(t, last[0].Observation.(core.RelayObservationCommandStarted).CommandID, "cancel-shell-01")
+	interrupted := last[1].Observation.(core.RelayObservationCommandInterrupted)
+	rtEqual(t, interrupted.CommandID, "shell-command-01")
+	rtEqual(t, *interrupted.Reason, core.OutcomeReasonRequestedCancellation)
+	rtEqual(t, interrupted.Message, "shell command was cancelled before it started")
+	rtEqual(t, interrupted.Words.English(), interrupted.Message)
+	receipt := last[2].Observation.(core.RelayObservationCommandCompleted)
+	rtEqual(t, receipt.CommandID, "cancel-shell-01")
+	rtEqual(t, receipt.Outcome, core.RelayCommandOutcomeUserShellCancelled{})
+	rtEqual(t, observed, last[2].Ordinal)
 
-	submitRelay(relay, "prompt-command-1", prompt("what happened?"))
-	next := rtMust(relay.ClaimPendingCommands(true))
+	next := rtMust(RelayWriteResult(cell, func(r *DurableRelay) ([]core.ClaimedRelayCommand, error) {
+		submitRelay(r, "prompt-command-1", prompt("what happened?"))
+		return r.ClaimPendingCommands(true)
+	}))
+	rtEqual(t, len(next), 1)
 	context := next[0].HiddenPromptContext
 	if context == nil || !strings.Contains(*context, "status: interrupted") || !strings.Contains(*context, "cancelled before it started") {
 		t.Fatalf("the cancelled shell must reach the next prompt: %v", context)
 	}
+}
+
+func TestShellCancellationLeavesPendingRuntimeCompletionIntact(t *testing.T) {
+	for _, requested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already_requested=%t", requested), func(t *testing.T) {
+			temp := t.TempDir()
+			relay := rtMust(openRelay(t, temp, session, "1.0.0"))
+			submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "printf ready"})
+			rtEqual(t, len(rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))), 1)
+			submitRelay(relay, "cancel-shell-01", core.RelayCommandCancelUserShell{ShellCommandID: "shell-command-01"})
+
+			cell := newTestRelayCell(t, relay)
+			shells := NewUserShellRegistry(temp, nil, nil)
+			defer shells.Close()
+			finished := make(chan struct{})
+			if !requested {
+				close(finished) // The supervisor has sent its result, still pending in the event queue.
+			}
+			shells.cancellations["shell-command-01"] = &userShellCancellation{requested: requested, finished: finished, cancel: func() {
+				t.Error("unexpected cancellation")
+			}}
+			observed := rtMust(dispatchUserShells(cell, shells))
+			events := RelayReadValue(cell, retainedEvents)
+			for _, event := range events {
+				if _, ok := event.Observation.(core.RelayObservationCommandInterrupted); ok {
+					t.Fatalf("premature interruption: %#v", event)
+				}
+			}
+			last := events[len(events)-1]
+			rtEqual(t, last.Observation.(core.RelayObservationCommandCompleted).CommandID, "cancel-shell-01")
+			rtEqual(t, observed, last.Ordinal)
+			shells.Completed("shell-command-01")
+			completed := rtMust(RelayWriteResult(cell, func(r *DurableRelay) (uint64, error) {
+				return r.RecordCommandCompleted("shell-command-01", core.RelayCommandOutcomeUserShell{
+					Result: successfulShell("printf ready", "ready"),
+				})
+			}))
+			rtEqual(t, completed, observed+1)
+		})
+	}
+}
+
+func TestFailedShellClaimAfterDurableStartReturnsNoWork(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "printf ready"})
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFaultAfter(1)
+	claimed, err := relay.ClaimPendingUserShellCommandsUpTo(1)
+	if err == nil || len(claimed) != 0 {
+		t.Fatalf("failed claim returned %#v, %v", claimed, err)
+	}
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	events := retainedEvents(relay)
+	rtEqual(t, events[len(events)-1].Observation.(core.RelayObservationCommandStarted).CommandID, "shell-command-01")
 }
 
 func TestClaimsWaitForTheCurrentAcpSessionConfiguration(t *testing.T) {
@@ -2734,7 +2804,25 @@ func TestControllerDisconnectCannotLeaveCheckpointBarrierPaused(t *testing.T) {
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	rtMust(relay.RecordCheckpointReady("barrier-disconnect"))
 
-	_, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect"))
+	before := relay.LatestOrdinal()
+	relay.setQuiescedOperation(rtString("move"))
+	if _, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect")); cancelled {
+		t.Fatal("disconnect released a quiesced barrier")
+	}
+	rtEqual(t, relay.LatestOrdinal(), before)
+	relay.setQuiescedOperation(nil)
+	relay.injectCommitWriteFaultAfter(0)
+	if _, cancelled, err := relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect"); err == nil || cancelled {
+		t.Fatalf("failed disconnect returned cancelled=%t, err=%v", cancelled, err)
+	}
+	rtEqual(t, relay.LatestOrdinal(), before)
+	if relay.OperationalState().CheckpointBarrier == nil {
+		t.Fatal("failed disconnect released the barrier")
+	}
+	rtNoClaims(t, relay)
+
+	ordinal, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect"))
+	rtEqual(t, ordinal, before+1)
 	interrupted := false
 	for _, event := range retainedEvents(relay) {
 		observation, ok := event.Observation.(core.RelayObservationCommandInterrupted)

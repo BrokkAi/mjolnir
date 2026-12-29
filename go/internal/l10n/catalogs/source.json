@@ -3755,8 +3755,8 @@
     },
     "%s set to %s": {
       "in": [
-        "internal/transcript/transcript.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"": {
@@ -9885,7 +9885,7 @@
     },
     "Execution policy restored": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Existing bundle to run. Bare targets use `--project-directory` instead": {
@@ -10697,7 +10697,7 @@
     },
     "Goal: %s": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Google OAuth login": {
@@ -18204,8 +18204,8 @@
     },
     "Session mode: %s": {
       "in": [
-        "internal/transcript/projection_observation.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": {
@@ -20700,7 +20700,7 @@
     },
     "The harness accepted the %s change but no longer offers this setting": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "The harness changed from %s to %s. Start the session again.": {
@@ -30187,7 +30187,7 @@
     },
     "shell command was cancelled before it started": {
       "in": [
-        "internal/worker/worker_runtime_unix_dispatch.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "show available Mjolnir and agent commands": {

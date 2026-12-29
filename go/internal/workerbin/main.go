@@ -38,6 +38,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
@@ -1202,6 +1203,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		capture, consent := worker.ConsumeWorkerTelemetry(&launch)
 		owner.PrepareCrashOutput(capture, consent)
+		defer telemetry.StartWorkerLogs(owner.Root(), capture, consent)()
 		if err := initializeWindowsEnvironment(ctx, &launch); err != nil {
 			return err
 		}

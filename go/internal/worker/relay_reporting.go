@@ -372,46 +372,18 @@ func (r *DurableRelay) autonomousLocalFinish(startOrdinal uint64, stopReason str
 }
 
 func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uint64, commandID string, steeredCommandID *string, stopReason string, diagnostic *core.TurnDiagnostic, workFacts *core.WorkFacts) *ReportableLocalFinish {
-	// Nothing may be running, queued or waiting: a promoted turn owns the
-	// session now, and the daemon judges it.
-	wakeWaiting := slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake })
-	busy := r.snapshot.Execution != core.RelayExecutionStateIdle ||
-		len(r.snapshot.QueuedPrompts) != 0 ||
-		r.snapshot.ActivePrompt != nil ||
-		r.snapshot.MailboxHookLease != nil ||
-		r.activeMailboxSteer != nil || r.activeHookLease != nil ||
-		wakeWaiting ||
-		r.snapshot.Goal.Running() ||
-		r.ClosePending()
-	// Only a clean, normal end of turn is a completed report. A retry or
-	// continuation that is already armed owns what happens next.
-	unfinished := core.ClassifyPromptCompletion(stopReason) != core.PromptCompletionFinished ||
-		diagnostic != nil ||
-		(r.snapshot.CapacityRetry != nil && !r.snapshot.CapacityRetry.Submitted) ||
-		r.snapshot.RetryAssessment != nil ||
-		(r.snapshot.Continuation.QuotaRecovery != nil && !r.snapshot.Continuation.QuotaRecovery.Submitted) ||
-		// Kimi is about to open a notification turn answering a settled
-		// task; the session is not finished yet.
-		len(r.kimiTaskSettlementsPending) != 0
-	var handbackMessage *string
-	for index := len(r.snapshot.RecordedHandbacks) - 1; index >= 0; index-- {
-		handback := r.snapshot.RecordedHandbacks[index]
-		if core.ReportAnswers(handback.CommandID, commandID) ||
-			(steeredCommandID != nil && core.ReportAnswers(handback.CommandID, *steeredCommandID)) {
-			message := handback.Message
-			handbackMessage = &message
-			break
-		}
-	}
 	lastAssistantMessage := r.localTurn.lastMessage()
-	decision := core.LocalFinishDecision(&core.LocalTurnFacts{
-		Busy:              busy,
-		ReviewOpen:        r.snapshot.ReviewOpen,
-		Unfinished:        unfinished,
-		HandbackRequired:  r.handbackTool,
-		HasHandback:       handbackMessage != nil,
-		IncompleteMessage: r.localTurn.incompleteMessage,
-		EmptyMailboxWake:  core.CarriesMailboxWake(commandID) && lastAssistantMessage == nil,
+	decision, handbackMessage := r.snapshot.LocalTurnFinish(core.LocalFinishContext{
+		CommandID:          commandID,
+		SteeredCommandID:   steeredCommandID,
+		StopReason:         stopReason,
+		HasDiagnostic:      diagnostic != nil,
+		ActiveMailboxSteer: r.activeMailboxSteer != nil,
+		ActiveHookLease:    r.activeHookLease != nil,
+		KimiTaskPending:    len(r.kimiTaskSettlementsPending) != 0,
+		HandbackRequired:   r.handbackTool,
+		IncompleteMessage:  r.localTurn.incompleteMessage,
+		HasLastMessage:     lastAssistantMessage != nil,
 	})
 	var source core.FinishSource
 	switch decision := decision.(type) {
