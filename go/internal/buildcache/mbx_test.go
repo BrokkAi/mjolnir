@@ -578,7 +578,9 @@ func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault
 	t.Setenv("MBX_CACHE_DIR", "/process/cache/ignored")
 	t.Setenv("MBX_TARGET_ROOT", "/process/targets/ignored")
 
-	got, err := LocalStoragePathsForEnv(env, false)
+	reject := errors.New("untrusted configuration")
+	check := func(string, os.FileInfo) error { return reject }
+	got, err := LocalStoragePathsForEnv(env, false, check)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +588,7 @@ func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault
 		t.Fatalf("unconfigured env without includeDefault = %q, want empty", got)
 	}
 
-	got, err = LocalStoragePathsForEnv(env, true)
+	got, err = LocalStoragePathsForEnv(env, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +606,7 @@ func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault
 	if err := os.WriteFile(configPath, []byte("cache_dir = '"+configuredCache+"'\n[target]\nroot = \"views\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = LocalStoragePathsForEnv(env, false)
+	got, err = LocalStoragePathsForEnv(env, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,9 +617,12 @@ func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault
 
 	env["MBX_CACHE_DIR"] = filepath.Join(root, "override", "cache")
 	env["MBX_TARGET_ROOT"] = filepath.Join(root, "override", "targets")
-	got, err = LocalStoragePathsForEnv(env, false)
+	got, err = LocalStoragePathsForEnv(env, false, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if paths, err := LocalStoragePathsForEnv(env, true, check); !errors.Is(err, reject) || len(paths) != 0 {
+		t.Fatalf("rejected config with overrides = %q, %v", paths, err)
 	}
 	wantOverride := []string{env["MBX_CACHE_DIR"], env["MBX_TARGET_ROOT"]}
 	if !slices.Equal(got, wantOverride) {
@@ -1037,14 +1042,14 @@ func TestThePreviewReportsNativeCacheValuesWithoutCreatingDirectories(t *testing
 // Hard-won: #1597: broken configuration silently measured default filesystems.
 func TestLocalStorageConfigReportsBrokenFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	if text, err := readLocalStorageConfig(path); err != nil || text != nil {
+	if text, err := readLocalStorageConfig(path, nil); err != nil || text != nil {
 		t.Fatalf("missing: %v %v", text, err)
 	}
 	for _, written := range []string{"[", "cache_dir = 3", "[target]\nroot = 3", "target = 3"} {
 		if err := os.WriteFile(path, []byte(written), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		text, err := readLocalStorageConfig(path)
+		text, err := readLocalStorageConfig(path, nil)
 		if err != nil || text == nil {
 			t.Fatalf("read %q: %v %v", written, text, err)
 		}
@@ -1069,7 +1074,7 @@ func TestLocalStorageConfigReportsBrokenFiles(t *testing.T) {
 		if err := os.Symlink(filepath.Join(filepath.Dir(path), "missing"), path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "dangling symlink") {
+		if _, err := readLocalStorageConfig(path, nil); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "dangling symlink") {
 			t.Fatalf("dangling: %v", err)
 		}
 	}

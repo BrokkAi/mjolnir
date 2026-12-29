@@ -199,17 +199,7 @@ func OpenSSHLocalPath(path string) string {
 	if runtime.GOOS != "windows" {
 		return path
 	}
-	const verbatim, verbatimUNC = `\\?\`, `\\?\UNC\`
-	if strings.HasPrefix(path, verbatimUNC) {
-		return `\\` + path[len(verbatimUNC):]
-	}
-	if strings.HasPrefix(path, verbatim) {
-		drive := path[len(verbatim):]
-		if len(drive) >= 2 && drive[1] == ':' && isSSHASCIILetter(drive[0]) && (len(drive) == 2 || drive[2] == '\\') {
-			return drive
-		}
-	}
-	return path
+	return WindowsPathWithoutVerbatimPrefix(path)
 }
 
 // scpArgs is the connection's `ssh` arguments rewritten for `scp`, which

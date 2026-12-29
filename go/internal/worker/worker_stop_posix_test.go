@@ -89,6 +89,45 @@ func TestAStopTreeTakesInEveryProcessOfItsMembersGroups(t *testing.T) {
 	}
 }
 
+func TestAStopTreeDoesNotFollowANonLeaderWorkersGroup(t *testing.T) {
+	const (
+		parentGroup = 4_200_000 + iota
+		sibling
+		leader
+		child
+		helperGroup
+		orphan
+	)
+	table := []processEntry{
+		{pid: parentGroup, ppid: 1, pgid: parentGroup, start: 1},
+		{pid: sibling, ppid: parentGroup, pgid: parentGroup, start: 1},
+		{pid: leader, ppid: parentGroup, pgid: parentGroup, start: 1},
+		{pid: child, ppid: leader, pgid: parentGroup, start: 1},
+		{pid: helperGroup, ppid: leader, pgid: helperGroup, start: 1},
+		{pid: orphan, ppid: 1, pgid: helperGroup, start: 1},
+	}
+	check := func(stage string, tree stopTree, want []uint32) {
+		t.Helper()
+		var got []uint32
+		for _, member := range tree.members {
+			got = append(got, member.pid)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s members = %v, want %v", stage, got, want)
+		}
+		if !slices.Equal(tree.groups, []uint32{helperGroup}) {
+			t.Errorf("%s groups = %v, want [%d]", stage, tree.groups, helperGroup)
+		}
+	}
+	tree := stopTreeSnapshot(table, leader)
+	check("snapshot", tree, []uint32{leader, child, helperGroup, orphan})
+
+	// The worker exited, but its child still shares the parent's group.
+	later := slices.DeleteFunc(table, func(entry processEntry) bool { return entry.pid == leader })
+	check("refreshed", tree.refreshed(later), []uint32{child, helperGroup, orphan})
+}
+
 const (
 	stopFixtureRootEnv   = "MJ_TEST_STOP_FIXTURE_ROOT"
 	stopFixtureScriptEnv = "MJ_TEST_STOP_FIXTURE_SCRIPT"
