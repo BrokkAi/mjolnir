@@ -1398,12 +1398,14 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 		return 0, false, errors.New("worker initial input contains a non-input step")
 	}
 	var rejection string
+	var confirmed *core.SessionRecord
 	backoff := 100 * time.Millisecond
 	for {
 		// Read the record first so a receipt committed before exit wins.
-		record, known := r.SessionRecord(sessionID)
+		snapshot := WithControllerOf(r, func(ctrl *controller.Controller) controller.Controller { return *ctrl })
+		record := snapshot.State.Sessions.GetShared(sessionID)
 		var state *core.SessionState
-		if known {
+		if record != nil {
 			state = &record.State
 		}
 		var ordinal uint64
@@ -1447,6 +1449,27 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 		case core.SeededStartupTaken:
 			return ordinal, accepted, nil
 		case core.SeededStartupFailed:
+			if record.Target != nil && confirmed == nil {
+				dead, err := processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (bool, error) {
+					if terminated, err := controller.SessionConfirmedTerminatedEc2(record); err != nil || terminated {
+						return terminated, err
+					}
+					return snapshot.WorkerConfirmedDead(sessionID, executor)
+				})
+				if err != nil {
+					return 0, false, err
+				}
+				if dead {
+					// A remote probe can outlast a receipt or a close. Read both
+					// again before publishing, using this proof only for this record.
+					confirmed = record
+					continue
+				}
+			}
+			if record.Target != nil && record != confirmed {
+				return 0, false, l10n.NewError("the sub-agent’s worker has not been confirmed dead")
+			}
+
 			reason := rejection
 			if record.LastError != nil && *record.LastError != "" {
 				reason = *record.LastError
@@ -1457,11 +1480,12 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 			return 0, false, startupRejection(l10n.Msg("%s", reason)).within(r.startupConfigurationContext(sessionID, key, value))
 		case core.SeededStartupEnded:
 			name := "gone"
-			if known {
+			if record != nil {
 				name = sessionStateVariantName(record.State)
 			}
 			return 0, false, &startupEnded{state: name}
 		case core.SeededStartupPending:
+			confirmed = nil
 		}
 		if !sleepUnlessDone(ctx, backoff) {
 			return 0, false, ctx.Err()
@@ -1613,7 +1637,7 @@ func (r *RuntimeState) sessionMessageBlockReason(ctx context.Context, sessionID 
 			return blockReason{}, err
 		}
 		for _, held := range steps {
-			if held.Phase == "failed" || held.Phase == "rejecting" {
+			if held.Phase == "failed" {
 				if held.Error != nil {
 					return blockReason{reason: *held.Error, blocked: true}, nil
 				}

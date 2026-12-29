@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strings"
 	"sync"
 	"time"
 
@@ -457,7 +456,7 @@ func (c *Controller) recordPark(ctx context.Context, session *core.SessionRecord
 
 // The probe proved the worker dead: it ran, and said so.
 func workerProvedDead(liveness core.CommandOutput) bool {
-	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead"
+	return core.ChildParkLivenessFromProbe(int32(liveness.Status), core.LossyUTF8(liveness.Stdout)).IsDead()
 }
 
 // Wait, up to [`PARK_RELEASE_TIMEOUT`], until the session manager no longer

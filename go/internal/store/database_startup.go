@@ -33,10 +33,10 @@ type StartupDelivery struct {
 // no per-step strings.
 type StartupGroupStatus struct {
 	GroupID *string
-	// Failure is the first failed or rejecting step's error (nil inside when
+	// Failure is the first failed step's error (nil inside when
 	// that step recorded none); nil when no step failed.
 	Failure **string
-	// Pending is whether any step is still pending, delivering or accepted.
+	// Pending is whether any step is still pending, delivering, rejecting or accepted.
 	Pending bool
 	// LastDone is set when the last step is done: whether it was an API
 	// prompt (or why its payload could not be read) and its acceptance
@@ -73,11 +73,11 @@ func startupStatusSummary(rows []startupStatusRow) *StartupGroupStatus {
 	last := rows[len(rows)-1]
 	status := &StartupGroupStatus{GroupID: last.groupID}
 	for _, row := range rows {
-		if status.Failure == nil && (row.phase == "failed" || row.phase == "rejecting") {
+		if status.Failure == nil && row.phase == "failed" {
 			failure := row.err
 			status.Failure = &failure
 		}
-		if row.phase == "pending" || row.phase == "delivering" || row.phase == "accepted" {
+		if row.phase == "pending" || row.phase == "delivering" || row.phase == "accepted" || row.phase == "rejecting" {
 			status.Pending = true
 		}
 	}

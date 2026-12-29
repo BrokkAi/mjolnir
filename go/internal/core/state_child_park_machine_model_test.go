@@ -61,6 +61,7 @@ const (
 	// The park's precheck ignores the parent's undelivered mail.
 	cpMutantParkIgnoresMail
 	cpMutantFailOnProjection
+	cpMutantSkipDeathCheck
 	cpMutantTerminalFirst
 	cpMutantFailOnEnd
 	cpMutantIgnoreEnd
@@ -339,18 +340,19 @@ func cpSomeBool(value bool) cpOptBool {
 
 // Fault budgets and switches, one bit each.
 const (
-	cpCrash       uint16 = 1 << 0
-	cpWorkerCrash uint16 = 1 << 1
-	cpDrain       uint16 = 1 << 2
-	cpSend        uint16 = 1 << 3
-	cpMail        uint16 = 1 << 4
-	cpMemory      uint16 = 1 << 5
-	cpReplace     uint16 = 1 << 6
-	cpForeground  uint16 = 1 << 7
-	cpCloseFault  uint16 = 1 << 8
-	cpWakeFail    uint16 = 1 << 10
-	cpProbeFail   uint16 = 1 << 11
-	cpReplyLost   uint16 = 1 << 13
+	cpCrash            uint16 = 1 << 0
+	cpWorkerCrash      uint16 = 1 << 1
+	cpDrain            uint16 = 1 << 2
+	cpSend             uint16 = 1 << 3
+	cpMail             uint16 = 1 << 4
+	cpMemory           uint16 = 1 << 5
+	cpReplace          uint16 = 1 << 6
+	cpForeground       uint16 = 1 << 7
+	cpCloseFault       uint16 = 1 << 8
+	cpReadinessFailure uint16 = 1 << 9
+	cpWakeFail         uint16 = 1 << 10
+	cpProbeFail        uint16 = 1 << 11
+	cpReplyLost        uint16 = 1 << 13
 )
 
 // Ghost facts: set when an action does something a property forbids.
@@ -462,6 +464,7 @@ const (
 	cpStartupDone
 	cpLateParkWrite
 	cpDrainStartup
+	cpReportUnready
 	cpParkRequest
 	cpParkPrecheck
 	cpParkBarrier
@@ -738,14 +741,14 @@ func (c *cpChild) admits(s *cpState) bool {
 }
 
 func (c *cpChild) livenessOf(s *cpState, probeFails bool) ChildParkLiveness {
-	physical := ChildParkLivenessAlive
+	status, output := int32(0), "alive"
 	if s.worker == cpWorkerDead {
-		physical = ChildParkLivenessDead
+		output = "dead"
 	}
-	reading := physical
 	if probeFails {
-		reading = ChildParkLivenessUnknown
+		status = 1
 	}
+	reading := ChildParkLivenessFromProbe(status, output)
 	if c.mutant == cpMutantUnknownAsDead && reading == ChildParkLivenessUnknown {
 		return ChildParkLivenessDead
 	}
@@ -871,12 +874,15 @@ func (c *cpChild) InitStates() []cpState {
 			if alive {
 				w = cpWorkerAlive
 			}
-			return cpState{up: true, group: cpGroupPending, rec: rec, brief: brief, worker: w, ready: alive, turn: brief == cpBriefAccepted, marker: marker}
+			return cpState{up: true, group: cpGroupPending, rec: rec, brief: brief, worker: w, ready: alive && rec != cpRecError, turn: brief == cpBriefAccepted, marker: marker}
 		}
 		return []cpState{
 			row(cpRecRunning, cpBriefRefused, true, false),
 			row(cpRecRunning, cpBriefRefused, false, true),
 			row(cpRecError, cpBriefRefused, false, true),
+			// Older readiness writers could leave a worker serving without a harness.
+			row(cpRecError, cpBriefNotYet, true, false),
+			row(cpRecError, cpBriefRefused, true, false),
 			row(cpRecRunning, cpBriefAccepted, true, false),
 			row(cpRecRunning, cpBriefDone, true, false),
 			row(cpRecError, cpBriefDone, false, false),
@@ -909,7 +915,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if c.fault(&s, cpWorkerCrash) && s.worker == cpWorkerAlive {
 		push(cpWorkerCrashA)
 	}
-	if s.worker == cpWorkerAlive && !s.ready {
+	if s.worker == cpWorkerAlive && !s.ready && s.rec != cpRecError {
 		push(cpWorkerReady)
 	}
 	if s.worker == cpWorkerAlive && s.ready && s.queued && !s.turn && !cpLeased(&s) {
@@ -922,7 +928,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 		push(cpBriefAccept)
 		push(cpBriefRefuse)
 	}
-	if s.worker == cpWorkerAlive && s.brief == cpBriefRefused {
+	if s.worker == cpWorkerAlive && s.brief == cpBriefRefused && s.ready {
 		push(cpExitRefused)
 	}
 	if c.fault(&s, cpMemory) && s.worker == cpWorkerAlive && !s.dirty {
@@ -985,6 +991,12 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	// Startup.
 	if s.group == cpGroupPending {
 		push(cpDrainStartup)
+		if s.rec == cpRecRunning && s.worker == cpWorkerAlive && s.brief == cpBriefNotYet && c.fault(&s, cpReadinessFailure) {
+			push(cpReportUnready)
+		}
+		if s.rec == cpRecError && c.fault(&s, cpProbeFail) {
+			a = append(a, cpAction{kind: cpDrainStartup, probeUnknown: true})
+		}
 	}
 	if s.lateWrite {
 		push(cpLateParkWrite)
@@ -1266,6 +1278,10 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.probeArmed = true
 
 		// ---- startup ------------------------------------------------------
+	case cpReportUnready:
+		// With startup unfinished the live readiness writer reports once and
+		// leaves Running and the actor intact. A later receipt can still arrive.
+		n.used |= cpReadinessFailure
 	case cpDrainStartup:
 		record := s.rec.st()
 		receipt := s.brief == cpBriefAccepted || s.brief == cpBriefDone
@@ -1273,6 +1289,16 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			receipt = false
 		}
 		decision := SeededStartupOf(receipt, &record)
+		// Every Error in this model retains a target. Retry after a failed
+		// probe or a change in liveness without stopping the worker.
+		if decision == SeededStartupFailed && c.mutant != cpMutantSkipDeathCheck {
+			if action.probeUnknown {
+				n.used |= cpProbeFail
+			}
+			if !c.livenessOf(&s, action.probeUnknown).IsDead() {
+				break
+			}
+		}
 		switch {
 		case c.mutant == cpMutantFailOnProjection && s.brief == cpBriefRefused && s.worker == cpWorkerAlive:
 			decision = SeededStartupFailed
@@ -1957,6 +1983,12 @@ var cpKnownDefects = []string{
 	"woken_child_is_parked_again",
 }
 
+// An inherited Error with a live, harnessless worker and no receipt
+// remains pending until death or a person's close. The drain only observes.
+func cpLegacyUnready(s cpState) bool {
+	return s.rec == cpRecError && s.worker == cpWorkerAlive && !s.ready && !s.closeReq && s.group == cpGroupPending && (s.brief == cpBriefNotYet || s.brief == cpBriefRefused)
+}
+
 func cpStartupResolved(s cpState) bool {
 	switch s.brief {
 	case cpBriefRefused:
@@ -2011,7 +2043,7 @@ func cpProperties(m *cpChild) []cpProperty {
 			case cpRecRunning:
 				return s.worker == cpWorkerAlive
 			case cpRecError:
-				return s.worker == cpWorkerDead
+				return s.worker == cpWorkerDead || cpLegacyUnready(s)
 			case cpRecParked, cpRecStopped:
 				return s.worker == cpWorkerDead || s.legacyIntent
 			default:
@@ -2087,7 +2119,7 @@ func cpProperties(m *cpChild) []cpProperty {
 			return !(s.group == cpGroupFailed && s.worker == cpWorkerAlive)
 		}),
 		cpAlways("startup_settled", func(s cpState) bool {
-			return !terminal(s) || s.closeReq || cpStartupResolved(s)
+			return !terminal(s) || s.closeReq || cpLegacyUnready(s) || cpStartupResolved(s)
 		}),
 		cpAlways("a_close_does_not_strand_a_startup_rejection", func(s cpState) bool {
 			return !terminal(s) || !s.closeReq || cpStartupResolved(s)
@@ -2157,6 +2189,9 @@ func cpProperties(m *cpChild) []cpProperty {
 		cpReachable("closed_start_ended", func(s cpState) bool {
 			return s.group == cpGroupEnded && s.rec == cpRecStopped && s.brief == cpBriefRefused
 		}),
+		cpReachable("receipt_after_readiness_failure", func(s cpState) bool { return s.used&cpReadinessFailure != 0 && s.group == cpGroupAccepted }),
+		cpReachable("legacy_worker_remains_pending", func(s cpState) bool { return cpLegacyUnready(s) && terminal(s) }),
+		cpReachable("live_error_probe_unknown", func(s cpState) bool { return cpLegacyUnready(s) && s.used&cpProbeFail != 0 }),
 		cpReachable("legacy_finished_accepted", func(s cpState) bool {
 			return s.group == cpGroupAccepted && s.rec == cpRecError && s.brief == cpBriefDone
 		}),
@@ -2267,11 +2302,21 @@ func TestLegacyBootIntentIsRetiredOnlyWhenTheWorkerIsDead(t *testing.T) {
 
 func TestRejectedStartupSettlesFromTheWorkersOwnOutcome(t *testing.T) {
 	t.Parallel()
-	cpCheckBase(t, "starting/rejection", cpNewChild(cpScenarioStarting, cpEnvironment|cpCloseFault|cpMail).witnessing("refusal_failed", "closed_start_ended"))
+	cpCheckBase(t, "starting/rejection",
+		cpNewChild(cpScenarioStarting, cpEnvironment|cpCloseFault|cpMail|cpReadinessFailure).
+			witnessing("receipt_after_readiness_failure", "refusal_failed", "closed_start_ended"))
 }
 func TestLegacyRejectingRowsSettleFromTheWorkersOutcome(t *testing.T) {
 	t.Parallel()
-	cpCheckBase(t, "starting/legacy", cpNewChild(cpScenarioLegacyRejecting, cpEnvironment|cpCloseFault).witnessing("legacy_finished_accepted"))
+	// With no crash or close to retire it, the live legacy worker remains.
+	residual := cpNewChild(cpScenarioLegacyRejecting, 0).withOnly("quiescent_record_matches_worker", "startup_settled", "legacy_worker_remains_pending")
+	res := residual.system(true).Check(t, modelcheck.Options{MaxStates: 10000000})
+	if _, ok := res.Witness("legacy_worker_remains_pending"); !ok || res.Truncated {
+		t.Fatal("missing quiescent live legacy worker")
+	}
+	cpCheckBase(t, "starting/legacy",
+		cpNewChild(cpScenarioLegacyRejecting, cpEnvironment|cpCloseFault|cpProbeFail).
+			witnessing("live_error_probe_unknown", "legacy_finished_accepted"))
 }
 
 // cpSkipUnlessIgnored: Rust's #[ignore = "deeper budgets: run with
@@ -2305,8 +2350,8 @@ func TestDeeperStartingChild(t *testing.T) {
 	t.Parallel()
 	cpSkipUnlessIgnored(t)
 	cpCheckBase(t, "deeper/starting",
-		cpNewChild(cpScenarioStarting, cpEnvironment|cpDrain|cpCloseFault|cpMail))
-	cpCheckBase(t, "deep/legacy", cpNewChild(cpScenarioLegacyRejecting, cpEnvironment|cpDrain|cpCloseFault|cpMail))
+		cpNewChild(cpScenarioStarting, cpEnvironment|cpDrain|cpCloseFault|cpMail|cpReadinessFailure))
+	cpCheckBase(t, "deep/legacy", cpNewChild(cpScenarioLegacyRejecting, cpEnvironment|cpDrain|cpCloseFault|cpMail|cpProbeFail))
 }
 
 // -- mutants: one removed rule each, a past defect reintroduced -------------
@@ -2416,6 +2461,8 @@ func TestParkIgnoresTheParentsUndeliveredMailMutant(t *testing.T) {
 func TestStartupDrainMutants(t *testing.T) {
 	t.Parallel()
 	cpMutantTest(t, cpMutantFailOnProjection, cpScenarioStarting, 0, "failed_start_has_a_stopped_worker")
+	cpMutantTest(t, cpMutantSkipDeathCheck, cpScenarioLegacyRejecting, 0, "failed_start_has_a_stopped_worker")
+	cpMutantTest(t, cpMutantUnknownAsDead, cpScenarioLegacyRejecting, cpProbeFail, "failed_start_has_a_stopped_worker")
 	cpMutantTest(t, cpMutantTerminalFirst, cpScenarioLegacyRejecting, 0, "started_child_never_fails_start")
 	cpMutantTest(t, cpMutantFailOnEnd, cpScenarioLegacyRejecting, 0, "failed_start_requires_error")
 	cpMutantTest(t, cpMutantIgnoreEnd, cpScenarioStarting, cpCloseFault, "a_close_does_not_strand_a_startup_rejection")

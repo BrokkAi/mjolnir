@@ -1015,7 +1015,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 					var dead bool
 					probe := resumableOffWorker(&executor, "check suspend worker liveness", func() error {
 						var probeErr error
-						dead, probeErr = loaded.SuspendWorkerConfirmedDead(sessionID, &executor)
+						dead, probeErr = loaded.WorkerConfirmedDead(sessionID, &executor)
 						return probeErr
 					})
 					switch {
