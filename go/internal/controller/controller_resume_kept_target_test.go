@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,8 +26,9 @@ var keptTargetIDs atomic.Int64
 func nextKeptTargetID() string { return fmt.Sprintf("%032x", keptTargetIDs.Add(1)) }
 
 // keptTargetHost is a Podman host with the one container of a stopped
-// session. It answers the engine commands Resume runs against that container
-// and records every command it runs, in order.
+// session. It answers the engine and probe commands Resume runs against that
+// container and records every command it runs, in order. Any other command
+// fails, which ends a repair at the first step the host cannot stage.
 type keptTargetHost struct {
 	t  *testing.T
 	id string
@@ -33,58 +37,19 @@ type keptTargetHost struct {
 	state string
 	// failing names the purpose of a command that fails.
 	failing string
-	// cancelAfter names the purpose after which a person cancels the
-	// operation: later commands are refused unless they are shutdown-only.
-	cancelAfter string
-	// shutdownAfter names the purpose after which the daemon shuts the
-	// operation down: later commands are refused, shutdown-only or not.
-	shutdownAfter string
 
-	mu        sync.Mutex
-	commands  []string
-	refused   []string
-	marked    []string
-	cancelled bool
-	shutdown  bool
+	mu       sync.Mutex
+	commands []string
 }
 
 func (h *keptTargetHost) executor() *ctlTestExecutor {
-	return &ctlTestExecutor{
-		execute: h.execute,
-		cancelled: func() bool {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			return h.cancelled || h.shutdown
-		},
-		shutdown: func() bool {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			return h.shutdown
-		},
-	}
+	return &ctlTestExecutor{execute: h.execute}
 }
 
 func (h *keptTargetHost) execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// A cancelled executor refuses what a person's cancel stops, as the real
-	// one does; only a command marked shutdown-only still runs.
-	if h.shutdown || h.cancelled && !command.IsShutdownOnly() {
-		h.refused = append(h.refused, command.Purpose)
-		return core.CommandOutput{}, core.OperationCancelled("refused: " + command.Purpose)
-	}
 	h.commands = append(h.commands, command.Purpose)
-	if command.IsShutdownOnly() {
-		h.marked = append(h.marked, command.Purpose)
-	}
-	defer func() {
-		if h.cancelAfter == command.Purpose {
-			h.cancelled = true
-		}
-		if h.shutdownAfter == command.Purpose {
-			h.shutdown = true
-		}
-	}()
 	if h.failing == command.Purpose {
 		return core.CommandOutput{Status: 1, Stderr: []byte(command.Purpose + " refused")}, nil
 	}
@@ -99,6 +64,14 @@ func (h *keptTargetHost) execute(command *core.CommandSpec) (core.CommandOutput,
 	case "start stopped Mjolnir session container":
 		h.state = "running"
 	case "probe running Mjolnir session container", "clear worker suspend records":
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "probe Mjolnir worker root":
+		return core.CommandOutput{Stdout: []byte("recoverable\n")}, nil
+	case "inspect session container storage":
+		return core.CommandOutput{Stdout: []byte("[]")}, nil
+	case "probe retained environment directory":
+		return core.CommandOutput{Stdout: []byte("present\n")}, nil
 	case "stop exact Podman session container without removing storage":
 		h.state = "exited"
 	default:
@@ -111,20 +84,6 @@ func (h *keptTargetHost) ran() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.commands)
-}
-
-// refusedCommands are the commands a cancelled executor refused.
-func (h *keptTargetHost) refusedCommands() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.refused)
-}
-
-// shutdownOnlyCommands are the commands that ran marked shutdown-only.
-func (h *keptTargetHost) shutdownOnlyCommands() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.marked)
 }
 
 func (h *keptTargetHost) containerState() string {
@@ -157,6 +116,9 @@ func keptTargetController(t *testing.T) (*Controller, string) {
 	session.ProjectDirectory = &projectDirectory
 	session.SetLastFailure(core.SessionFailureDeferredCleanupKeptCheckout, "deferred target cleanup failed: kept")
 	config := ResumeCompatibilityConfig()
+	profileHome := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(profileHome, "auth.json"), []byte("{}"), 0o600))
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 	var containerTemplate core.ContainerTemplate
 	requireNoError(t, json.Unmarshal([]byte("{}"), &containerTemplate))
 	for _, name := range []string{"podman", "other-podman"} {
@@ -165,6 +127,10 @@ func keptTargetController(t *testing.T) (*Controller, string) {
 			ContainerTemplate: containerTemplate,
 		}
 	}
+	// The placement records how it was reached, so a template that is
+	// repointed later no longer names it.
+	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	session.TargetRuntime = &runtime
 	state := core.NewStateState()
 	state.Sessions.Insert(keptTargetID, session)
 	controller := &Controller{Config: config, State: state}
@@ -225,165 +191,170 @@ type keptTargetResume struct {
 	err      error
 }
 
-func resumeKeptTarget(t *testing.T, controller *Controller, keptTargetID string, host *keptTargetHost, profileID, targetID string) keptTargetResume {
+// keptTargetResume runs Resume of the kept session. prep and the grant are
+// the daemon's: a first-pass preparation request, and the commit grant.
+func resumeKeptTargetWith(t *testing.T, controller *Controller, keptTargetID string, host *keptTargetHost, profileID, targetID string, grant func() bool, prep LifecycleWorker) keptTargetResume {
 	t.Helper()
 	var result keptTargetResume
 	result.err = store.WorkerTestScope(context.Background(), keptTargetID, func(ctx context.Context) error {
-		_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+		_, err := controller.ResumeSessionWithConfirmedLoss(
 			ctx, keptTargetID, profileID, targetID,
-			store.SessionResumeOptions{}, nil, host.executor(), func() { result.accepted = true },
+			store.SessionResumeOptions{CommitGrant: grant}, nil, nil, host.executor(),
+			func() { result.accepted = true }, nil, prep, nil,
 		)
 		return err
 	})
 	return result
 }
 
-// The container is started, the stop's wire files removed and the record
-// committed Error with its environment active. Resume's classification of the
-// restarted container then fails (the host answers nothing else), which keeps
-// that state: the repair that follows is the Error-state repair.
-func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	controller, keptTargetID := keptTargetController(t)
-	before := readKeptTargetStore(t, keptTargetID)
-	requireKeptTargetStopped(t, keptTargetID, before)
-	host := &keptTargetHost{t: t, id: keptTargetID, state: "exited"}
-
-	result := resumeKeptTarget(t, controller, keptTargetID, host, "codex", "podman")
-
-	if result.err == nil || !strings.Contains(alternateErrorText(result.err), "Could not establish the existing environment") {
-		t.Fatalf("resume error = %v, want the repair's unknown-environment refusal", result.err)
-	}
-	if !result.accepted {
-		t.Fatal("Resume was not accepted after it reopened the target")
-	}
-	commands := host.ran()
-	start := slices.Index(commands, "start stopped Mjolnir session container")
-	clear := slices.Index(commands, "clear worker suspend records")
-	if start < 0 || clear < start {
-		t.Fatalf("commands = %v, want the container started, then the stop's wire files removed", commands)
-	}
-	if slices.Contains(commands, "stop exact Podman session container without removing storage") {
-		t.Fatalf("commands = %v: a committed reopen stopped the container again", commands)
-	}
-	after := readKeptTargetStore(t, keptTargetID)
-	if after.record.State != core.SessionStateError || !reflect.DeepEqual(after.record.Target, before.record.Target) ||
-		after.record.LastError != nil || after.closeKind.Valid || after.consent.Valid {
-		t.Fatalf("record after reopen = %+v, close_kind %v, closing_consent %v", *after.record, after.closeKind, after.consent)
-	}
-	if after.environmentID != before.environmentID || after.phase != store.EnvironmentPhaseActive {
-		t.Fatalf("environment = %s %s, want %s active", after.environmentID, after.phase, before.environmentID)
-	}
-	requireNoError(t, store.AdmitEnvironmentWorker(keptTargetID, before.record.Target))
-	if cached := controller.State.Sessions.GetShared(keptTargetID); cached.State != core.SessionStateError || cached.Target == nil {
-		t.Fatalf("the controller holds %v with target %v", cached.State, cached.Target)
-	}
+func resumeKeptTarget(t *testing.T, controller *Controller, keptTargetID string, host *keptTargetHost, profileID, targetID string) keptTargetResume {
+	t.Helper()
+	return resumeKeptTargetWith(t, controller, keptTargetID, host, profileID, targetID, nil, LifecycleWorker{})
 }
 
-// A reopen that fails after it started the container stops it again, even
-// after a person's cancel, and leaves the session as Suspend left it. A
-// container that was already running is neither started nor stopped.
-func TestResumeOfAKeptTargetThatFailsBeforeTheCommitStopsTheContainerAgain(t *testing.T) {
+// Resume commits the reopen first, then repairs the Error-state session in
+// place in the same pass: the repair starts a stopped container, removes the
+// stop's wire files before it stages the worker, and stops nothing. A
+// preparation request the daemon would have asked for is dropped, so the
+// repair stages under the lease this Resume holds.
+func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
 	installIsolatedWriter(t)
 	const (
 		start = "start stopped Mjolnir session container"
+		clear = "clear worker suspend records"
 		stop  = "stop exact Podman session container without removing storage"
+		// staging is the first command that stages the worker. The host
+		// cannot answer it, so the repair ends there.
+		staging = "inspect session container storage"
 	)
-	for _, tc := range []struct {
-		name string
-		// state is the container's state when Resume begins.
-		state string
-		// failing, cancelAfter and shutdownAfter are the keptTargetHost fields.
-		failing, cancelAfter, shutdownAfter string
-		// sabotage runs before Resume.
-		sabotage func(t *testing.T)
-		want     string
-		// wantStarted: Resume started the container; wantStopped: it ran the
-		// stop that undoes that, shutdown-only.
-		wantStarted, wantStopped bool
-		wantState                string
-	}{
-		{name: "wire files cannot be removed", state: "exited", failing: "clear worker suspend records", want: "clear the stopped target's suspend records", wantStarted: true, wantStopped: true, wantState: "exited"},
-		{name: "cancelled by a person before the commit", state: "exited", cancelAfter: "clear worker suspend records", want: "Resume cancelled before it reopened the stopped target", wantStarted: true, wantStopped: true, wantState: "exited"},
-		{name: "daemon shutdown before the commit", state: "exited", shutdownAfter: "clear worker suspend records", want: "stop the stopped session's container again", wantStarted: true, wantState: "running"},
-		{name: "commit refused", state: "exited", want: "forced lifecycle save failure", wantStarted: true, wantStopped: true, wantState: "exited", sabotage: func(t *testing.T) {
-			execDatabase(t, "CREATE TRIGGER refuse_reopen BEFORE UPDATE OF state ON sessions WHEN NEW.state='error' BEGIN SELECT RAISE(ABORT, 'forced lifecycle save failure'); END")
-		}},
-		{name: "already running", state: "running", failing: "clear worker suspend records", want: "clear the stopped target's suspend records", wantState: "running"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, state := range []string{"exited", "running"} {
+		t.Run("container "+state, func(t *testing.T) {
 			controller, keptTargetID := keptTargetController(t)
-			want := readKeptTargetStore(t, keptTargetID)
-			requireKeptTargetStopped(t, keptTargetID, want)
-			if tc.sabotage != nil {
-				tc.sabotage(t)
-				defer execDatabase(t, "DROP TRIGGER IF EXISTS refuse_reopen")
-			}
-			host := &keptTargetHost{t: t, id: keptTargetID, state: tc.state, failing: tc.failing, cancelAfter: tc.cancelAfter, shutdownAfter: tc.shutdownAfter}
+			before := readKeptTargetStore(t, keptTargetID)
+			requireKeptTargetStopped(t, keptTargetID, before)
+			host := &keptTargetHost{t: t, id: keptTargetID, state: state}
+			firstPass := errors.New("prepare the worker, then resume again")
 
-			result := resumeKeptTarget(t, controller, keptTargetID, host, "codex", "podman")
+			result := resumeKeptTargetWith(t, controller, keptTargetID, host, "codex", "podman", nil, LifecycleWorker{Request: firstPass})
 
-			if result.err == nil || !strings.Contains(alternateErrorText(result.err), tc.want) {
-				t.Fatalf("resume error = %v, want it to mention %q", result.err, tc.want)
+			if result.err == nil || errors.Is(result.err, firstPass) {
+				t.Fatalf("resume error = %v, want the repair's own failure, not the preparation request", result.err)
 			}
-			if result.accepted {
-				t.Fatal("Resume was accepted although the target was not reopened")
+			if !result.accepted {
+				t.Fatal("Resume was not accepted after it reopened the target")
 			}
 			commands := host.ran()
-			if got := slices.Contains(commands, start); got != tc.wantStarted {
-				t.Fatalf("commands = %v, started = %v, want %v", commands, got, tc.wantStarted)
+			startedAt, clearedAt := slices.Index(commands, start), slices.Index(commands, clear)
+			if (state == "exited") != (startedAt >= 0) {
+				t.Fatalf("commands = %v: the container was %s", commands, state)
 			}
-			if got := slices.Contains(commands, stop); got != tc.wantStopped {
-				t.Fatalf("commands = %v, stopped = %v, want %v", commands, got, tc.wantStopped)
+			if stagedAt := slices.Index(commands, staging); clearedAt < 0 || clearedAt < startedAt || stagedAt < clearedAt {
+				t.Fatalf("commands = %v, want the wire files removed after the start and before the worker is staged", commands)
 			}
-			if tc.wantStopped {
-				if commands[len(commands)-1] != stop || !slices.Contains(host.shutdownOnlyCommands(), stop) {
-					t.Fatalf("commands = %v, shutdown-only %v: want the stop last and marked shutdown-only", commands, host.shutdownOnlyCommands())
-				}
+			if slices.Contains(commands, stop) {
+				t.Fatalf("commands = %v: a committed reopen stopped the container", commands)
 			}
-			if tc.shutdownAfter != "" && !slices.Contains(host.refusedCommands(), stop) {
-				t.Fatalf("refused = %v, want the daemon shutdown to refuse the stop", host.refusedCommands())
+			after := readKeptTargetStore(t, keptTargetID)
+			if after.record.State != core.SessionStateError || !reflect.DeepEqual(after.record.Target, before.record.Target) ||
+				after.closeKind.Valid || after.consent.Valid {
+				t.Fatalf("record after reopen = %+v, close_kind %v, closing_consent %v", *after.record, after.closeKind, after.consent)
 			}
-			if got := host.containerState(); got != tc.wantState {
-				t.Fatalf("container state = %q, want %q", got, tc.wantState)
+			if after.environmentID != before.environmentID || after.phase != store.EnvironmentPhaseActive {
+				t.Fatalf("environment = %s %s, want %s active", after.environmentID, after.phase, before.environmentID)
 			}
-			requireKeptTargetStopped(t, keptTargetID, want)
-			if cached := controller.State.Sessions.GetShared(keptTargetID); cached.State != core.SessionStateStopped {
-				t.Fatalf("the controller holds %v", cached.State)
-			}
+			requireNoError(t, store.AdmitEnvironmentWorker(keptTargetID, before.record.Target))
 		})
 	}
 }
 
-func TestResumeOfAKeptTargetWhoseStartFailsDoesNotStopItAgain(t *testing.T) {
+// Nothing is written or run on the host until the one commit: a cancel that
+// wins the race against it (the grant refuses) leaves the stopped record,
+// its stop's records and the retiring environment as they were, and the host
+// saw only reads.
+func TestResumeOfAKeptTargetCancelledBeforeTheCommitChangesNothing(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
 	installIsolatedWriter(t)
 	controller, keptTargetID := keptTargetController(t)
 	want := readKeptTargetStore(t, keptTargetID)
-	host := &keptTargetHost{t: t, id: keptTargetID, state: "exited", failing: "start stopped Mjolnir session container"}
+	requireKeptTargetStopped(t, keptTargetID, want)
+	host := &keptTargetHost{t: t, id: keptTargetID, state: "exited"}
+	asked := 0
 
-	result := resumeKeptTarget(t, controller, keptTargetID, host, "codex", "podman")
+	result := resumeKeptTargetWith(t, controller, keptTargetID, host, "codex", "podman", func() bool { asked++; return false }, LifecycleWorker{})
 
-	if result.err == nil || !strings.Contains(alternateErrorText(result.err), "Everything was kept. Retry Resume when the target is reachable.") {
-		t.Fatalf("resume error = %v, want the unknown-environment error", result.err)
+	if !errors.Is(result.err, core.ErrOperationCancelled) || asked != 1 {
+		t.Fatalf("resume error = %v after %d grant questions, want a cancellation after one", result.err, asked)
 	}
 	if result.accepted {
 		t.Fatal("Resume was accepted although the target was not reopened")
 	}
-	commands := host.ran()
-	if !slices.Contains(commands, "start stopped Mjolnir session container") ||
-		slices.Contains(commands, "stop exact Podman session container without removing storage") {
-		t.Fatalf("commands = %v, want a failed start and no second stop", commands)
+	for _, command := range host.ran() {
+		if strings.Contains(command, "start") || strings.Contains(command, "stop") || strings.Contains(command, "clear") {
+			t.Fatalf("commands = %v: a cancelled Resume changed the host", host.ran())
+		}
+	}
+	if got := host.containerState(); got != "exited" {
+		t.Fatalf("container state = %q, want it left stopped", got)
 	}
 	requireKeptTargetStopped(t, keptTargetID, want)
+	if cached := controller.State.Sessions.GetShared(keptTargetID); cached.State != core.SessionStateStopped {
+		t.Fatalf("the controller holds %v", cached.State)
+	}
+}
+
+// A start that fails after the commit is a failed session that keeps its
+// environment: Error, target kept, environment active, nothing stopped. The
+// next Resume repairs it, and starts the container, removes the stop's wire
+// files and only then stages the worker.
+func TestResumeOfAKeptTargetWhoseStartFailsIsRepairedByTheNextResume(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const (
+		start = "start stopped Mjolnir session container"
+		clear = "clear worker suspend records"
+		stop  = "stop exact Podman session container without removing storage"
+		// staging is the first command that stages the worker. The host
+		// cannot answer it, so the repair ends there.
+		staging = "inspect session container storage"
+	)
+	controller, keptTargetID := keptTargetController(t)
+	before := readKeptTargetStore(t, keptTargetID)
+	host := &keptTargetHost{t: t, id: keptTargetID, state: "exited", failing: start}
+
+	first := resumeKeptTarget(t, controller, keptTargetID, host, "codex", "podman")
+
+	if first.err == nil || !strings.Contains(alternateErrorText(first.err), "Everything was kept. Retry Resume when the target is reachable.") {
+		t.Fatalf("resume error = %v, want the unknown-environment error", first.err)
+	}
+	if !first.accepted {
+		t.Fatal("Resume was not accepted after it reopened the target")
+	}
+	if commands := host.ran(); slices.Contains(commands, clear) || slices.Contains(commands, stop) {
+		t.Fatalf("commands = %v, want a failed start and nothing after it", commands)
+	}
+	failed := readKeptTargetStore(t, keptTargetID)
+	if failed.record.State != core.SessionStateError || !reflect.DeepEqual(failed.record.Target, before.record.Target) ||
+		failed.phase != store.EnvironmentPhaseActive || failed.closeKind.Valid || failed.consent.Valid {
+		t.Fatalf("after the failed start: %+v (record %+v)", failed, *failed.record)
+	}
+
+	host.mu.Lock()
+	host.failing, host.commands = "", nil
+	host.mu.Unlock()
+	second := resumeKeptTarget(t, controller, keptTargetID, host, "codex", "podman")
+
+	commands := host.ran()
+	startedAt, clearedAt := slices.Index(commands, start), slices.Index(commands, clear)
+	if stagedAt := slices.Index(commands, staging); second.err == nil || startedAt < 0 || clearedAt < startedAt || stagedAt < clearedAt {
+		t.Fatalf("retry = %v with commands %v, want the start, the wire files removed, then the staging step", second.err, commands)
+	}
 }
 
 func TestResumeOfAKeptTargetRefusesWithoutChangeWhenItCannotRestartIt(t *testing.T) {
@@ -391,10 +362,18 @@ func TestResumeOfAKeptTargetRefusesWithoutChangeWhenItCannotRestartIt(t *testing
 		return
 	}
 	installIsolatedWriter(t)
+	elsewhere := func(host string) func(*Controller) {
+		return func(controller *Controller) {
+			template := controller.Config.Targets["podman"].(core.TargetTemplateSshPodman)
+			template.SSH.Host = host
+			controller.Config.Targets["podman"] = template
+		}
+	}
 	for _, tc := range []struct {
 		name              string
 		state             string
 		profileID, target string
+		change            func(*Controller)
 		wantRefusal       string
 		wantCommands      []string
 	}{
@@ -411,11 +390,28 @@ func TestResumeOfAKeptTargetRefusesWithoutChangeWhenItCannotRestartIt(t *testing
 			name: "different profile", state: "exited", profileID: "other", target: "podman",
 			wantRefusal: "Resume repairs the existing environment. Resume with profile codex on target podman",
 		},
+		{
+			name: "template repointed to another host", state: "exited", profileID: "codex", target: "podman",
+			change:      elsewhere("other-builder.test"),
+			wantRefusal: "The target's connection settings changed since the session was suspended",
+		},
+		{
+			name: "template changed to another kind", state: "exited", profileID: "codex", target: "podman",
+			change: func(controller *Controller) {
+				var containerTemplate core.ContainerTemplate
+				requireNoError(t, json.Unmarshal([]byte("{}"), &containerTemplate))
+				controller.Config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: containerTemplate}
+			},
+			wantRefusal: "The target's connection settings changed since the session was suspended",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			controller, keptTargetID := keptTargetController(t)
 			want := readKeptTargetStore(t, keptTargetID)
 			requireKeptTargetStopped(t, keptTargetID, want)
+			if tc.change != nil {
+				tc.change(controller)
+			}
 			host := &keptTargetHost{t: t, id: keptTargetID, state: tc.state}
 
 			result := resumeKeptTarget(t, controller, keptTargetID, host, tc.profileID, tc.target)
@@ -430,6 +426,47 @@ func TestResumeOfAKeptTargetRefusesWithoutChangeWhenItCannotRestartIt(t *testing
 				t.Fatalf("commands = %v, want %v", commands, tc.wantCommands)
 			}
 			requireKeptTargetStopped(t, keptTargetID, want)
+		})
+	}
+}
+
+// Resume asks whether the target is kept through CleanupStoppedTargetForResume
+// first. When it cannot find out, it has retired nothing, so it records no
+// cleanup failure over the one the session already carries; the same
+// failure from a deferred cleanup is recorded, because that cleanup is the
+// one that reports it.
+func TestACleanupForResumeThatCannotObserveTheTargetRecordsNoFailure(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	cleanup := map[string]func(*Controller, context.Context, string, core.CommandExecutor) error{
+		"for resume": func(c *Controller, ctx context.Context, id string, executor core.CommandExecutor) error {
+			return c.CleanupStoppedTargetForResume(ctx, id, executor, nil)
+		},
+		"deferred": func(c *Controller, ctx context.Context, id string, executor core.CommandExecutor) error {
+			return c.CleanupStoppedTarget(ctx, id, executor, nil)
+		},
+	}
+	for _, name := range []string{"for resume", "deferred"} {
+		t.Run(name, func(t *testing.T) {
+			controller, keptTargetID := keptTargetController(t)
+			execDatabase(t, fmt.Sprintf(`UPDATE sessions SET closing_consent='{"consent":"x"}' WHERE session_id='%s'`, keptTargetID))
+			before := *controller.State.Sessions.GetShared(keptTargetID)
+			host := &keptTargetHost{t: t, id: keptTargetID, state: "exited"}
+
+			_, err := lifecycleAScope(t, keptTargetID, func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, cleanup[name](controller, ctx, keptTargetID, host.executor())
+			})
+
+			if err == nil {
+				t.Fatal("the cleanup succeeded although it could not read the stop's consent")
+			}
+			after := controller.State.Sessions.GetShared(keptTargetID)
+			recorded := !reflect.DeepEqual(after.LastFailure, before.LastFailure)
+			if recorded != (name == "deferred") {
+				t.Fatalf("last failure before %+v, after %+v; recorded = %v", before.LastFailure, after.LastFailure, recorded)
+			}
 		})
 	}
 }
@@ -449,7 +486,7 @@ func TestAStaleDeferredCleanupAndAReopenOfAKeptTargetExcludeEachOther(t *testing
 		reopened := *before.record
 		reopened.State = core.SessionStateError
 		reopened.LastError, reopened.LastFailure = nil, nil
-		requireNoError(t, store.ReopenKeptEnvironment(&reopened))
+		requireNoError(t, store.ReopenKeptEnvironment(&reopened, nil))
 		host := &keptTargetHost{t: t, id: keptTargetID, state: "running"}
 
 		_, err := lifecycleAScope(t, keptTargetID, func(ctx context.Context) (struct{}, error) {
@@ -481,16 +518,15 @@ func TestAStaleDeferredCleanupAndAReopenOfAKeptTargetExcludeEachOther(t *testing
 		host := &keptTargetHost{t: t, id: keptTargetID, state: "exited"}
 
 		err = store.WorkerTestScope(context.Background(), keptTargetID, func(context.Context) error {
-			return controller.reopenKeptTarget(&stale, "codex", "podman", host.executor())
+			return controller.reopenKeptTarget(&stale, "codex", "podman", host.executor(), nil)
 		})
 
 		if err == nil || !strings.Contains(err.Error(), "changed before Resume reopened") {
 			t.Fatalf("reopen after a cleanup = %v", err)
 		}
-		// The stored record is read before the host is asked anything, so the
-		// container is neither inspected, started nor stopped.
-		if commands, refused := host.ran(), host.refusedCommands(); len(commands) != 0 || len(refused) != 0 {
-			t.Fatalf("a refused reopen ran %v and was refused %v", commands, refused)
+		// The stored record is read before the host is asked anything.
+		if commands := host.ran(); len(commands) != 0 {
+			t.Fatalf("a refused reopen ran %v", commands)
 		}
 		after := readKeptTargetStore(t, keptTargetID)
 		if after.record.State != core.SessionStateStopped || after.record.Target != nil || after.phase != store.EnvironmentPhaseReclaimed {

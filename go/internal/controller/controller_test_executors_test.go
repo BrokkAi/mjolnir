@@ -36,9 +36,7 @@ type ctlTestExecutor struct {
 	// expired reports that the executor's deadline passed, which stops it
 	// without a cancel.
 	expired func() bool
-	// shutdown reports that the daemon is yielding the operation.
-	shutdown func() bool
-	notice   func(notice string)
+	notice  func(notice string)
 }
 
 func (e *ctlTestExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -55,10 +53,6 @@ func (e *ctlTestExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _
 
 func (e *ctlTestExecutor) CancellationRequested() bool {
 	return e.CancellationRequestedWithoutDeadline() || e.expired != nil && e.expired()
-}
-
-func (e *ctlTestExecutor) ShutdownInterrupted() bool {
-	return e.shutdown != nil && e.shutdown()
 }
 
 func (e *ctlTestExecutor) CancellationRequestedWithoutDeadline() bool {

@@ -254,18 +254,19 @@ func retainedEnvironmentUnknownError(sessionID string, cause error) error {
 
 // reopenKeptTarget takes back, for Resume, the target a stopped session
 // kept because no verified recovery copy covers its checkout
-// (StoppedCheckoutKept). Before it changes anything it refuses a different
-// profile or target, a placement the configuration no longer names, and a
-// container that is gone. It then starts the container and removes the
-// records of the stop that kept it, so a later Suspend asks the new worker
-// for a fresh quiescence instead of finding that stop's receipt. Last, one
-// store transaction (store.ReopenKeptEnvironment) records the session in
+// (StoppedCheckoutKept). It reads and decides first and writes once. It
+// refuses a different profile or target, a placement the configuration no
+// longer names, a template that now points elsewhere than the retained
+// placement, a stopped record that changed, and a container that is gone or
+// still stopping; none of these touches the host or the store. One store
+// transaction (store.ReopenKeptEnvironment) then records the session in
 // Error with its target, the state of a failed session that keeps its
-// environment, and returns that environment to active; the in-place repair
-// of that state then restarts the worker. A failure before the transaction
-// leaves the session stopped and its environment retiring, and stops the
-// container again if this Resume started it, even after a person's cancel.
-func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor) error {
+// environment, and returns that environment to active, unless grant refuses
+// at the last moment (a cancel won). It starts nothing: the in-place repair
+// of that state starts the container and the worker, and removes the
+// records of the stop that kept the target. A failure there is a failed
+// session that keeps its environment, which Resume repairs again.
+func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor, grant func() bool) error {
 	if err := resumeRepairRefusal(previous, profileID, targetID); err != nil {
 		return err
 	}
@@ -275,6 +276,9 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	backend, err := targets.BackendLocator(previous.Target, previous, &c.Config)
 	if err != nil {
 		return err
+	}
+	if !templateNamesRetainedPlacement(c.Config.Targets[targetID], previous.Target, &backend) {
+		return core.RefusalPreconditionf("The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session")
 	}
 	container, err := targets.ParkedContainerOf(&backend, previous.ID)
 	if err != nil {
@@ -289,9 +293,8 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	if durable == nil || durable.State != core.SessionStateStopped || !reflect.DeepEqual(durable.Target, previous.Target) {
 		return errors.New("the stopped session changed before Resume reopened its target")
 	}
-	var state targets.ContainerState
 	if container != nil {
-		state, err = container.State(executor)
+		state, err := container.State(executor)
 		if err != nil {
 			return retainedEnvironmentUnknownError(previous.ID, err)
 		}
@@ -308,40 +311,34 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	reopened.LastError = nil
 	reopened.LastFailure = nil
 	reopened.UpdatedAt = now()
-	// Only a container this Resume started is stopped again on failure.
-	started := false
-	err = func() error {
-		if container != nil && state == targets.ContainerStateStopped {
-			if err := container.Start(executor); err != nil {
-				return retainedEnvironmentUnknownError(previous.ID, err)
-			}
-			started = true
-		}
-		if err := clearSuspendRecordsAtTarget(&backend, previous.ID, executor); err != nil {
-			return fmt.Errorf("clear the stopped target's suspend records before Resume restarts it: %w", err)
-		}
-		if executor.CancellationRequested() {
-			return core.OperationCancelled("Resume cancelled before it reopened the stopped target")
-		}
-		return store.ReopenKeptEnvironment(&reopened)
-	}()
-	if err != nil {
-		if !started {
-			return err
-		}
-		// A person's cancel stopped this Resume; it must not also stop
-		// the undo. Daemon shutdown still does.
-		plan, planErr := targets.StopContainerPlan(&backend, previous.ID)
-		if planErr == nil && plan != nil {
-			_, planErr = plan.Execute(core.NewShutdownOnly(executor))
-		}
-		if planErr != nil {
-			return errors.Join(err, fmt.Errorf("stop the stopped session's container again: %w", planErr))
-		}
+	if err := store.ReopenKeptEnvironment(&reopened, grant); err != nil {
 		return err
 	}
 	c.State.Sessions.Insert(previous.ID, reopened)
 	return nil
+}
+
+// templateNamesRetainedPlacement reports whether the template Resume admits
+// still names the placement a session kept: the same kind of target and, for
+// SSH, the same place. A repointed template keeps the old host in the
+// recorded settings (core.TargetRuntimeSettingsFor), so the retained backend
+// alone cannot show it. A missing template names nothing to contradict.
+func templateNamesRetainedPlacement(template core.TargetTemplate, locator core.TargetLocator, backend *core.TargetsTargetLocator) bool {
+	if template == nil {
+		return true
+	}
+	if template.KindName() != core.LocatorKindName(locator) {
+		return false
+	}
+	connection, ok := core.TargetRuntimeSettingsFromTemplate(template).Connection.(core.TargetConnectionSsh)
+	if !ok {
+		return true
+	}
+	if backend.SSH == nil {
+		return false
+	}
+	current := core.SshTargetFromSshConnection(&connection.SSH)
+	return core.SameSshPlace(backend.SSH, &current)
 }
 
 type resumeObservation int

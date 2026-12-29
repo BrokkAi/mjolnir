@@ -484,8 +484,10 @@ func TestKeptWorktreeNoticeSurvivesSessionRemoval(t *testing.T) {
 // A stopped session whose Podman container Suspend kept, because no recovery
 // copy covers its checkout, restarts that container on Resume instead of
 // refusing: the stop's wire files are removed, the session is recorded in
-// Error with its target, and its environment is active again for the repair
-// that follows.
+// Error with its target, and its environment is active again. The repair that
+// follows starts the container and removes the wire files in the same pass;
+// the fake host cannot stage a worker, so that repair ends in a failure that
+// keeps the environment.
 func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return
@@ -494,8 +496,16 @@ func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
 	var container core.ContainerTemplate
 	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
 	target := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}, ContainerTemplate: container}
+	profileHome := t.TempDir()
+	resumeMust(t, os.WriteFile(filepath.Join(profileHome, "auth.json"), []byte("{}"), 0o600))
 	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Targets["remote"] = target
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+		github := "https://github.com/example/p1.git"
+		config.Bundles["project"] = core.ProjectBundle{
+			PrimaryRepo:  "app",
+			Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		}
 		return struct{}{}, nil
 	})
 	resumeMust(t, err)
@@ -531,10 +541,14 @@ for arg do remote=$arg; done
 echo "$remote" >> "$KEPT_HOST/commands"
 state=$(cat "$KEPT_HOST/state")
 case "$remote" in
+ *"{{json .Mounts}}"*) echo '[]' ;;
  *"'container' 'ls'"*) cat "$KEPT_HOST/listing-$state" ;;
  *"'container' 'inspect'"*) cat "$KEPT_HOST/inspect-$state" ;;
  *"'start' '"*) echo running > "$KEPT_HOST/state" ;;
  *"'rm' '-f'"*|*"'sh' '-c' ':'"*) ;;
+ *"worker liveness"*) echo dead ;;
+ *"resume-checkout-recovery.json"*) echo recoverable ;;
+ *"present"*) echo present ;;
  *) echo "unexpected command: $remote" >&2; exit 1 ;;
 esac
 `)
@@ -555,12 +569,15 @@ esac
 	if strings.TrimSpace(string(started)) != "running" {
 		t.Fatalf("the stopped container was not started; commands:\n%s", commands)
 	}
-	if !strings.Contains(string(commands), "'rm' '-f'") {
-		t.Fatalf("the stop's wire files were not removed; commands:\n%s", commands)
+	// The repair starts the container, then removes the stop's wire files.
+	if removed, startedAt := strings.Index(string(commands), "'rm' '-f'"), strings.Index(string(commands), "'podman' 'start'"); removed < 0 || removed < startedAt {
+		t.Fatalf("the stop's wire files were not removed after the start; commands:\n%s", commands)
 	}
 	stored := resumeDurableRecord(t, session.ID)
-	if stored.State != core.SessionStateError || !reflect.DeepEqual(stored.Target, session.Target) || stored.LastError != nil {
-		t.Fatalf("stored record = %s, target %#v, error %v; want Error with the kept target", stored.State, stored.Target, stored.LastError)
+	// The fake host cannot stage a worker, so the repair that follows the
+	// reopen ends in a failure that keeps the environment: Error, same target.
+	if stored.State != core.SessionStateError || !reflect.DeepEqual(stored.Target, session.Target) {
+		t.Fatalf("stored record = %s, target %#v; want Error with the kept target", stored.State, stored.Target)
 	}
 	reopened, err := store.SessionEnvironment(session.ID)
 	resumeMust(t, err)

@@ -899,7 +899,12 @@ func orderRetirementWorkers(connection Queryer, ownerID string, workers []Enviro
 // permit, which deferred cleanup also needs. A cleanup that ran first cleared
 // the target, reclaimed the environment or rebound the session, and is
 // refused here.
-func ReopenKeptEnvironment(session *core.SessionRecord) error {
+//
+// grant runs inside the transaction, immediately before it commits, and
+// decides whether the reopen takes effect: false rolls it back and returns a
+// cancellation, so a cancel that wins the race leaves the stopped record
+// and the retiring environment as they were. A nil grant always grants.
+func ReopenKeptEnvironment(session *core.SessionRecord, grant func() bool) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("reopen kept environment", func(connection *Connection) (unitResult, error) {
 		if sessionCopy.State != core.SessionStateError || sessionCopy.Target == nil {
@@ -954,6 +959,9 @@ func ReopenKeptEnvironment(session *core.SessionRecord) error {
 		}
 		if _, err := settleRecipientMailboxWith(tx, sessionCopy.ID, "recipient lost before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
 			return unitResult{}, err
+		}
+		if grant != nil && !grant() {
+			return unitResult{}, core.OperationCancelled("Resume cancelled before it reopened the stopped target")
 		}
 		return unitResult{}, tx.Commit()
 	})

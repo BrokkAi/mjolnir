@@ -516,6 +516,16 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		relay := attached
 		if relay == nil {
+			if _, missing := workerState.(retainedWorkerMissing); missing {
+				// The container is running again. Records of an earlier
+				// suspend would make the next Suspend of the new worker
+				// find that stop's receipt instead of asking for a fresh
+				// quiescence; removing them is idempotent, so a retry
+				// after a failed start does it again.
+				if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
+					return core.MaterializedSession{}, fmt.Errorf("clear the stopped target's suspend records before Resume restarts it: %w", err)
+				}
+			}
 			// A worker that is not running starts from the profile files
 			// its environment kept, whose login is the one it held when it
 			// stopped; a renewal since then revoked it. Stage the profile

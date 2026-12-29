@@ -2383,7 +2383,7 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
-	}, false)
+	})
 	resumeMust(t, err)
 	capacity.Drop()
 	if !reflect.DeepEqual(capacity.allocation, container(20, 40)) {
@@ -2396,7 +2396,7 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 		ProfileID:          session.LastProfile,
 		TargetTemplateID:   "podman",
 		ResourceAllocation: container(3, 9),
-	}, false)
+	})
 	resumeMust(t, err)
 	capacity.Drop()
 	if !reflect.DeepEqual(capacity.allocation, container(3, 9)) {
@@ -2404,11 +2404,12 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 	}
 }
 
-// Resume in place restarts the container the session keeps at the size it
-// has: a failed session's, or a stopped one's that CleanupStoppedTargetForResume
-// left it. A request cannot resize it (Move does), so admission must lease what
-// the container will run with. After a confirmed loss, or with no target, Resume
-// provisions a new container at the requested size.
+// A stopped session that still holds its target after
+// CleanupStoppedTargetForResume restarts that container, so admission leases
+// the size it is charged at (its applied size), not the request's or the
+// record's. When the applied size is unknown, and for a failed session, a
+// stopped one without a target and every other resume, the lease takes the
+// request's size first.
 func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -2421,34 +2422,52 @@ func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *t
 	podman, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
 	resumeMust(t, err)
 	config.Targets["podman"] = podman
+	bundleCPUs, bundleMemory := "20", "64g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
 	resumeMust(t, config.Save())
 	workspace, err := store.CreateWorkspace("Resume in place capacity")
 	resumeMust(t, err)
 	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
 		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
 	}
-	kept, requested := container(5, 10), container(3, 9)
+	recorded, applied, requested := container(5, 10), container(7, 14), container(3, 9)
 	for _, tc := range []struct {
 		name     string
 		state    core.SessionState
 		hasPlace bool
-		lost     bool
-		want     core.SessionResourceAllocation
+		// settings is the applied snapshot of the container, nil for none.
+		settings *core.ContainerSettings
+		// request is the size the request asks for, nil for none.
+		request core.SessionResourceAllocation
+		want    core.SessionResourceAllocation
 	}{
-		{"stopped with its target", core.SessionStateStopped, true, false, kept},
-		{"failed with its target", core.SessionStateError, true, false, kept},
-		{"stopped, placement confirmed lost", core.SessionStateStopped, true, true, requested},
-		{"stopped without a target", core.SessionStateStopped, false, false, requested},
+		{"stopped with its target", core.SessionStateStopped, true, &core.ContainerSettings{ResourceAllocation: applied}, requested, applied},
+		{"stopped with its target and no request", core.SessionStateStopped, true, &core.ContainerSettings{ResourceAllocation: applied}, nil, applied},
+		{"stopped with its target and an unknown applied size", core.SessionStateStopped, true, &core.ContainerSettings{}, requested, requested},
+		{"stopped with its target and no snapshot", core.SessionStateStopped, true, nil, requested, recorded},
+		{"failed with its target", core.SessionStateError, true, &core.ContainerSettings{ResourceAllocation: applied}, requested, requested},
+		{"failed with its target and no request", core.SessionStateError, true, &core.ContainerSettings{ResourceAllocation: applied}, nil, recorded},
+		{"stopped without a target", core.SessionStateStopped, false, nil, requested, requested},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := strings.NewReplacer(" ", "-", ",", "").Replace(tc.name)
 			session := runtimeTestSession(id, workspace.ID, tc.state)
+			session.BundleID = "sized"
 			session.TargetTemplateID = "podman"
-			session.ResourceAllocation = kept
+			session.ResourceAllocation = recorded
 			if tc.hasPlace {
 				containerID, err := core.ResourceName(id)
 				resumeMust(t, err)
 				session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				runtime := core.TargetRuntimeSettingsFromTemplate(podman)
+				runtime.ContainerSettings = tc.settings
+				session.TargetRuntime = &runtime
 			}
 			resumeSaveSession(t, &session)
 			state := testRuntimeStateLoadingTheStore(t)
@@ -2458,8 +2477,8 @@ func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *t
 				WorkspaceID:        workspace.ID,
 				ProfileID:          session.LastProfile,
 				TargetTemplateID:   "podman",
-				ResourceAllocation: requested,
-			}, tc.lost)
+				ResourceAllocation: tc.request,
+			})
 			resumeMust(t, err)
 			capacity.Drop()
 			if !reflect.DeepEqual(capacity.allocation, tc.want) {
@@ -2532,7 +2551,7 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
-	}, false)
+	})
 	resumeMust(t, err)
 	defer capacity.Drop()
 	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 40 << 30})
@@ -2603,7 +2622,7 @@ func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
-	}, false)
+	})
 	if err == nil {
 		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", capacity.allocation)
 	}

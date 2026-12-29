@@ -4199,9 +4199,16 @@ func (c *Controller) CleanupStoppedTargetResumable(ctx context.Context, sessionI
 	}, false)
 }
 
+// cleanupObservationError is a failure to observe what a deferred cleanup
+// must decide on, before it decided to retire anything.
+type cleanupObservationError struct{ error }
+
+func (e cleanupObservationError) Unwrap() error { return e.error }
+
 // cleanupStoppedTargetWith retires the target a stopped session kept. For
-// Resume (forResume), a kept checkout returns checkoutKeptError and records
-// nothing.
+// Resume (forResume), a kept checkout returns checkoutKeptError and a
+// failure to observe the target returns that failure; neither records a
+// cleanup failure.
 func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID string, executor core.CommandExecutor, persist func(*core.SessionRecord) error, forResume bool) error {
 	_, err := store.RunBlocking(ctx, sessionID, "cleanup stopped target with", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
@@ -4228,7 +4235,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 		cleanup := func() error {
 			route, environment, known, err := c.stoppedCleanupRouteOf(sessionID)
 			if err != nil {
-				return err
+				return cleanupObservationError{err}
 			}
 			switch route {
 			case stoppedCleanupBorrower:
@@ -4239,7 +4246,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
-				return err
+				return cleanupObservationError{err}
 			}
 			if loss != nil {
 				if environment == nil || environment.OwnerSessionID != sessionID {
@@ -4253,11 +4260,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			// quiescence transition; another kind, only by a record an
 			// older daemon left Stopped with its target.
 			if !known {
-				return errors.New("only an environment owner can retire a deferred target")
+				return cleanupObservationError{errors.New("only an environment owner can retire a deferred target")}
 			}
 			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(context.Background(), &previous, &c.Config)
 			if err != nil {
-				return err
+				return cleanupObservationError{err}
 			}
 			if kept != "" {
 				return checkoutKeptError{reason: kept}
@@ -4272,7 +4279,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			)
 		}
 		if cleanupErr := cleanup(); cleanupErr != nil {
-			if forResume && errors.As(cleanupErr, new(checkoutKeptError)) {
+			// Resume records nothing for a kept checkout, nor for a failure
+			// to find out whether there is one: nothing was retired, so
+			// there is no cleanup failure to report, and Resume says why
+			// it stopped.
+			if forResume && (errors.As(cleanupErr, new(checkoutKeptError)) || errors.As(cleanupErr, new(cleanupObservationError))) {
 				return struct{}{}, cleanupErr
 			}
 			record := c.State.Sessions.GetMut(sessionID)

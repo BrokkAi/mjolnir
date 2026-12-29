@@ -134,9 +134,15 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // sample, so it is clamped to the same totals the lease is checked against
 // even when nothing was published beforehand. Requested and stored sizes are
 // admitted as given.
-// lost is a confirmed loss of the recorded placement, after which Resume
-// restores into a new one.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest, lost bool) (containerAdmission, error) {
+//
+// A stopped session that still holds its target after
+// CleanupStoppedTargetForResume kept it restarts that container in place, so
+// its lease is the size the container is charged at now
+// (core.CountedContainerAllocation), whatever the request or the bundle
+// says. When that size is unknown, the lease is sized like any other resume,
+// as the repair of a failed session is, rather than refusing a sizeless
+// lease and leaving the kept checkout with no way back.
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -146,20 +152,22 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		if session == nil {
 			return containerLaunch{}, fmt.Errorf("unknown session %s", core.RustDebugString(request.SessionID))
 		}
-		allocation := request.ResourceAllocation
-		// Resume in place restarts the container at the size it has: the
-		// target of a failed session, or of a stopped one that still holds
-		// it after CleanupStoppedTargetForResume, which runs before this.
-		inPlace := !lost && session.Target != nil && (session.State == core.SessionStateError || session.State == core.SessionStateStopped)
-		if allocation == nil || inPlace {
-			allocation = session.ResourceAllocation
-		}
-		return containerLaunch{
+		launch := containerLaunch{
 			targetID:         request.TargetTemplateID,
-			allocation:       allocation,
+			allocation:       request.ResourceAllocation,
 			defaultForBundle: &session.BundleID,
 			sessionID:        &request.SessionID,
-		}, nil
+		}
+		if launch.allocation == nil {
+			launch.allocation = session.ResourceAllocation
+		}
+		if session.State == core.SessionStateStopped && session.Target != nil {
+			if counted := core.CountedContainerAllocation(session); counted != nil {
+				launch.allocation = counted
+				launch.defaultForBundle = nil
+			}
+		}
+		return launch, nil
 	})
 	if err != nil {
 		return containerAdmission{}, err
@@ -815,8 +823,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			_, lost := loss.(controller.TargetLossClassificationLost)
-			capacity, err := state.reserveResumeContainerCapacity(ctx, &request, lost)
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &request)
 			if err != nil {
 				return nil, err
 			}
@@ -884,6 +891,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			options := resumeOptions(request, rebindWorkspaceID, replacement)
 			options.MachineFingerprint = capacity.machineFingerprint
+			// A cancel that wins the race before the reopen of a kept target
+			// commits stops the Resume; after it, the repair finishes.
+			options.CommitGrant = func() bool { return control.GrantCommit() || control.isCommitted() }
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,
