@@ -310,10 +310,11 @@ func Run(ctx context.Context, args MigrateOptions, daemon MigrationDaemonControl
 		return err
 	}
 	if !configFingerprintsEqual(initialConfigSHA256, digest, present) {
-		return errors.New("config.toml changed while loading; re-run mj migrate")
+		return fmt.Errorf("config.toml changed while loading; re-run %s", core.MjCommand("migrate"))
 	}
 	if config.Daemon.Runtime == core.DaemonRuntimeSsh {
-		return errors.New("run mj migrate on the daemon host")
+		instance, _ := config.Daemon.RemoteInstance()
+		return fmt.Errorf("run %s on the daemon host", core.MjCommandForInstance(instance, "migrate"))
 	}
 	if config.Daemon.Runtime == core.DaemonRuntimePodman || config.Daemon.Runtime == core.DaemonRuntimeDocker || daemon.DaemonConfiguredForContainer(ctx) {
 		return errors.New("container-hosted daemons cannot migrate")
@@ -746,6 +747,7 @@ wait:
 	}
 	plan := SenderPlan{
 		migrationSourceLayout: preflight.migrationSourceLayout,
+		destinationInstance:   stringOrEmpty(args.DestInstance),
 		HomeCopies:            slices.Clone(preflight.HomeCopies),
 		WarmBasePass:          true,
 		PinCommand: func(path string) *exec.Cmd {
@@ -902,7 +904,7 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64, layout 
 		return err
 	}
 	if !configFingerprintsEqual(h.initialConfigSHA256, digest, present) {
-		return errors.New("config.toml changed during Phase 1 pre-sync; re-run mj migrate so preflight and copied files match the updated configuration")
+		return fmt.Errorf("config.toml changed during Phase 1 pre-sync; re-run %s so preflight and copied files match the updated configuration", core.MjCommand("migrate"))
 	}
 	if _, journaled := statExists(h.data.ConfigRenameJournal()); journaled {
 		return errors.New("finish the pending configuration rename before migrating")
@@ -926,11 +928,11 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64, layout 
 	localPlacementsNow, neededEnginesNow := localPlacementRequirements(&inventory)
 	if !h.disconnectLocal {
 		if localPlacementsNow && !h.probedSource {
-			return errors.New("a local session or environment appeared during Phase 1 pre-sync; re-run mj migrate with --source-host so destination connectivity is verified")
+			return fmt.Errorf("a local session or environment appeared during Phase 1 pre-sync; re-run %s with --source-host so destination connectivity is verified", core.MjCommand("migrate"))
 		}
 		for _, engine := range slices.Sorted(maps.Keys(neededEnginesNow)) {
 			if _, probed := h.probedEngines[engine]; !probed {
-				return fmt.Errorf("a local %s session or environment appeared during Phase 1 pre-sync; re-run mj migrate so destination connectivity and %s availability are verified", engine, engine)
+				return fmt.Errorf("a local %s session or environment appeared during Phase 1 pre-sync; re-run %s so destination connectivity and %s availability are verified", engine, core.MjCommand("migrate"), engine)
 			}
 		}
 	}

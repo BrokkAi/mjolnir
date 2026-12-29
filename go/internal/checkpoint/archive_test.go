@@ -3426,7 +3426,7 @@ func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *
 		}
 		if requested[0] != "" {
 			archiveAssertErrorContains(t, err, "docs/draft.md")
-			archiveAssertErrorContains(t, err, "mj fetch")
+			archiveAssertErrorContains(t, err, core.MjCommand("fetch"))
 		}
 	}
 	if after := objectFiles(t, root); !slices.Equal(after, before) {
@@ -3637,7 +3637,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(reason.Error(), "no commits beyond the session base") || !strings.Contains(reason.Error(), "mj export --kind patch") {
+	if !strings.Contains(reason.Error(), "no commits beyond the session base") || !strings.Contains(reason.Error(), core.MjCommand("export --kind patch")) {
 		t.Fatalf("%s", reason)
 	}
 	git(work, "fetch", "-q", "origin")
@@ -3646,7 +3646,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(reason.Error(), "no commits beyond origin") || !strings.Contains(reason.Error(), "mj export --kind patch") {
+	if !strings.Contains(reason.Error(), "no commits beyond origin") || !strings.Contains(reason.Error(), core.MjCommand("export --kind patch")) {
 		t.Fatalf("%s", reason)
 	}
 }
@@ -4099,7 +4099,6 @@ func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.
 // refusal says how to choose one; `mj export` takes no base, so a bundle's
 // refusal does not offer that.
 func TestAPrunedSessionBaseIsRefusedWithAWayToProceed(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	initializeRepository(t, root)
 	commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
@@ -4108,12 +4107,15 @@ func TestAPrunedSessionBaseIsRefusedWithAWayToProceed(t *testing.T) {
 	git(root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
 	git(root, "gc", "-q", "--prune=now")
 
-	_, diffFailure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
-	if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(refusal.Error(), "mj diff --base") {
-		t.Fatalf("diff failure = %#v", diffFailure)
+	for instance, command := range map[string]string{"": "mj", "-work": "mj --instance=-work"} {
+		t.Setenv(core.InstanceEnv, instance)
+		_, diffFailure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
+		if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(refusal.Error(), "`"+command+" diff --base <commit>`") {
+			t.Fatalf("diff failure = %#v", diffFailure)
+		}
 	}
 	_, bundleFailure := SessionBundleBytes(SystemGit{}, root, &base, nil, true, nil)
-	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(refusal.Error(), "mj diff --base") {
+	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(refusal.Error(), "diff --base") {
 		t.Fatalf("bundle failure = %#v", bundleFailure)
 	}
 }

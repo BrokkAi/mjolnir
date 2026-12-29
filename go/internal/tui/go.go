@@ -116,7 +116,7 @@ func (d *DashboardState) BeginGo(mode GoMode, setup bool, startup *core.SessionR
 		if d.goMode != nil && d.goMode.Recipe != nil {
 			return d.goLaunch(d.goMode)
 		}
-		d.SetFailureNotice(l10n.T("Simple mode has no launch recipe; run `mj simple` again."))
+		d.SetFailureNotice(l10n.F("Simple mode has no launch recipe; run `%s` again.", core.MjCommand("simple")))
 		return DashboardActionNone{}
 	}
 	switch {

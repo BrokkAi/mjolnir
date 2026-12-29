@@ -838,7 +838,7 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	case sessionruntime.ViewerLifecycleCategoryStarting:
 		return "this session is still starting; it does not need to be resumed"
 	case sessionruntime.ViewerLifecycleCategoryLive:
-		return "this session is already running; to restart it, suspend it first (`mj suspend`), then resume it"
+		return "this session is already running; to restart it, suspend it first (`" + core.MjCommand("suspend") + "`), then resume it"
 	default:
 		// Suspended and Failed.
 		if !session.HasResumeSource() {
