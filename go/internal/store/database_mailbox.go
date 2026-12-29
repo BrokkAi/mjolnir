@@ -1824,13 +1824,23 @@ func PrunePendingMessagesForStoppedChildren() (int, error) {
 	})
 }
 
+// stoppedChildrenWithPendingMessagesSQL drives from the pending rows and looks
+// each target up by primary key, so it costs the pending rows, not the stopped
+// sessions ever created. The inner query reads only the pending index; unpark
+// is outside it, and reading that column of every pending row is slow when
+// event_json spills to overflow pages, so it is checked only for stopped
+// targets. INDEXED BY keeps both reads off the larger subagent-message index,
+// which also holds accepted history.
+const stoppedChildrenWithPendingMessagesSQL = `SELECT p.target_session_id
+FROM (SELECT DISTINCT target_session_id FROM mailbox_outbox INDEXED BY mailbox_outbox_pending_target
+      WHERE accepted_at IS NULL AND event_key LIKE 'subagent-message-%') AS p
+WHERE (SELECT s.state FROM sessions AS s WHERE s.session_id=p.target_session_id)='stopped'
+  AND EXISTS (SELECT 1 FROM mailbox_outbox AS o INDEXED BY mailbox_outbox_pending_target
+              WHERE o.target_session_id=p.target_session_id AND o.accepted_at IS NULL
+                AND o.unpark=1 AND o.event_key LIKE 'subagent-message-%')`
+
 func pruneStoppedChildrenWith(tx Queryer) (int, error) {
-	ids, err := valuesQueryMap(tx, "SELECT DISTINCT target_session_id FROM mailbox_outbox WHERE accepted_at IS NULL AND unpark=1 AND event_key LIKE 'subagent-message-%' AND target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')",
-		nil, func(rows *sql.Rows) (string, error) {
-			var id string
-			err := rows.Scan(&id)
-			return id, err
-		})
+	ids, err := queryTextColumn(tx, stoppedChildrenWithPendingMessagesSQL)
 	if err != nil {
 		return 0, err
 	}
