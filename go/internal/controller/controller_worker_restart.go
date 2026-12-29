@@ -320,7 +320,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
-func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -341,7 +341,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, errors.New("missing reconnect command")
 	}
 	reconnect := plan.Commands[0]
-	clearID, err := core.NewCommandID("resume-clear-queue")
+	clearID, err := resume.clearQueueID(sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -349,7 +349,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, err
 	}
 	for {
-		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, discardQueue, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID, rebindWorkspaceID)
+		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, resume, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -367,13 +367,13 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 // parent is still waiting. It reports whether the repair ran. The connection
 // and the swap admission are given up on every exit, as the loop body's
 // scope ends in Rust.
-func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string, rebindWorkspaceID *string) (bool, core.MaterializedSession, error) {
+func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, workerRestartTimeout)
 	if err != nil {
 		return false, core.MaterializedSession{}, err
 	}
 	defer connection.Close()
-	if discardQueue {
+	if resume.discardQueue {
 		if _, err := connection.Submit(ctx, clearID, core.RelayCommandClearQueuedPrompts{}); err != nil {
 			return false, core.MaterializedSession{}, err
 		}
@@ -381,7 +381,10 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness); err != nil {
 		return false, core.MaterializedSession{}, err
 	}
-	swap, err := core.UpgradeActivityUnlessDraining("resume checkout worker swap")
+	// A drain that lapses without a handoff is not a reason to abandon the
+	// repair: wait for it to lapse or for the gate to close. Holding nothing
+	// while waiting lets the handoff close.
+	swap, err := core.UpgradeGate().EnterAfterDraining("resume checkout worker swap")
 	if err != nil {
 		return false, core.MaterializedSession{}, err
 	}
@@ -413,7 +416,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.
-			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
+			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, resume.withoutQueueClear(), executor, LifecycleWorker{}, nil)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
 			}

@@ -59,7 +59,7 @@ func checkResumeCheckpointOnly(t *testing.T, held bool) {
 		installLatchRestartWorker(t)
 	}
 	c := &fixture.Controller
-	_, repairErr := c.repairExistingEnvironment(owner.Scope(ctx), id, retainedWorkerLive{}, false, executor, nil, LifecycleWorker{}, holds)
+	_, repairErr := c.repairExistingEnvironment(owner.Scope(ctx), id, retainedWorkerLive{}, resumeRepair{}, executor, LifecycleWorker{}, holds)
 	saved, err := store.ReadDurableSessionRecord(id)
 	requireNoError(t, err)
 	if !held {

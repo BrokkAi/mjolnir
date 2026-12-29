@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,14 @@ type bundleRecoveryExecutor struct {
 	core.ProcessExecutor
 	workerRan bool
 	workerErr error
+	// liveBoot, when set, is the launch of a live parent that predates the
+	// recovery. The executor then notes the boot the Resume's row owed at the
+	// moment the checkout was published, and reports the parent not running
+	// once that is done.
+	liveBoot      string
+	sessionID     string
+	owedAtPublish *string
+	probedLive    bool
 }
 
 func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -34,11 +43,26 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 	if spec := regexp.MustCompile(`'restore-checkpoint' '--spec' '([^']+)' '--missing-checkout'`).FindStringSubmatch(script); spec != nil {
 		// ssh starts the command in the remote home directory.
 		e.workerRan = true
+		if e.liveBoot != "" {
+			row, err := store.LoadSessionResumeIntent(e.sessionID)
+			if err == nil && row != nil {
+				e.owedAtPublish = row.CheckoutSwapBootID
+			}
+		}
 		e.workerErr = worker.RestoreCheckoutFromSpecFile(filepath.Join(os.Getenv("HOME"), spec[1]))
 		if e.workerErr != nil {
 			return core.CommandOutput{Status: 1, Stderr: []byte(e.workerErr.Error())}, nil
 		}
 		return core.CommandOutput{}, nil
+	}
+	if e.liveBoot != "" && !e.workerRan {
+		switch command.Purpose {
+		case "probe Mjolnir worker daemon liveness":
+			e.probedLive = true
+			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
+		case "probe worker state":
+			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"startup":{"launch_id":%q,"step":"ready","steps":[]},"exit":null,"pids":[1]}`, e.liveBoot))}, nil
+		}
 	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
 		return core.CommandOutput{Status: 1, Stderr: []byte("liveness is not part of this test")}, nil
@@ -70,15 +94,17 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 	for index, test := range []struct {
 		name, primary, second string
 		legacy, otherCopy     bool
+		liveParent            bool
 	}{
-		{"under the marker for another repository", "project", ".mj-checkouts-restored/sub", false, false},
-		{"the marker for the primary repository", ".mj-checkouts-restored", "second", false, false},
-		{"under the marker for another repository, after a recovery from before #2795", "project", ".mj-checkouts-restored/sub", true, false},
-		{"the marker for the primary repository, after a recovery from before #2795", ".mj-checkouts-restored", "second", true, false},
-		{"the marker for the primary repository, after a recovery from before #2795 from another copy", ".mj-checkouts-restored", "second", true, true},
+		{"under the marker for another repository", "project", ".mj-checkouts-restored/sub", false, false, false},
+		{"the marker for the primary repository", ".mj-checkouts-restored", "second", false, false, false},
+		{"under the marker for another repository, after a recovery from before #2795", "project", ".mj-checkouts-restored/sub", true, false, false},
+		{"the marker for the primary repository, after a recovery from before #2795", ".mj-checkouts-restored", "second", true, false, false},
+		{"the marker for the primary repository, after a recovery from before #2795 from another copy", ".mj-checkouts-restored", "second", true, true, false},
+		{"a durable Resume under a live parent records its boot before publishing", "project", ".mj-checkouts-restored/sub", false, false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			sessionID := strings.Repeat(string("abcde"[index]), 32)
+			sessionID := strings.Repeat(string("abcdef"[index]), 32)
 			temp := t.TempDir()
 			type repository struct {
 				id, destination, origin, source, head string
@@ -223,8 +249,20 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 			}
 
 			executor := &bundleRecoveryExecutor{}
+			repair := resumeRepair{}
+			if test.liveParent {
+				environment, err := store.SessionEnvironment(sessionID)
+				requireNoError(t, err)
+				intent := store.SessionResumeIntent{
+					SessionID: sessionID, OperationID: "resume-operation", Phase: store.SessionResumePhaseRepairing,
+					BindingEnvironmentID: environment.ID, Origin: store.SessionResumeOriginOrdinary,
+				}
+				requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
+				repair.durable = &durableRepair{intent: intent}
+				executor.liveBoot, executor.sessionID = "boot-before-checkout", sessionID
+			}
 			err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
-				_, err := controller.recoverMissingCheckout(ctx, sessionID, false, executor, &selection, nil, LifecycleWorker{})
+				_, err := controller.recoverMissingCheckout(ctx, sessionID, repair, executor, &selection, LifecycleWorker{})
 				return err
 			})
 			if test.otherCopy {
@@ -240,6 +278,9 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 					}
 				}
 				return
+			}
+			if test.liveParent && (!executor.probedLive || executor.owedAtPublish == nil || *executor.owedAtPublish != executor.liveBoot) {
+				t.Fatalf("the Resume owed %v when the checkout was published (live parent probed: %v), want %q", executor.owedAtPublish, executor.probedLive, executor.liveBoot)
 			}
 			// The recovery ends at the liveness probe that follows the worker.
 			if !executor.workerRan {

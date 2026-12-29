@@ -960,6 +960,13 @@ func resumeInIsolatedLiveParentTest(t *testing.T) bool {
 		"TestDiscardingChangesSinceACheckpointStopsTheSubAgents",
 		"TestRepeatedErrorClosePreservesErrorAndResumeRepairs",
 		"TestMissingAttachedDirectoryResumesWhenRestored",
+		"TestAcceptedRetainedResumeSurvivesHandoffDuringPreparation",
+		"TestAcceptedRetainedResumeAfterLaunch",
+		"TestAcceptedRetainedResumeCancelledBeforeAcceptance",
+		"TestAcceptedRetainedResumeCancelledDuringPreparation",
+		"TestAcceptedRetainedResumePreemptedByDestroy",
+		"TestAcceptedRetainedResumeWithDormantMove",
+		"TestAcceptedRetainedResumeOfReopenedChild",
 		"TestCloseRefusesWorkerPromptWithoutHoldingBarrier":
 		isolated = isolated.Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
 	}

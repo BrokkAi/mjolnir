@@ -394,7 +394,7 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 }
 
 // A live worker needs a hold check only if repair must restart it.
-func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
+func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
 	}
@@ -427,10 +427,10 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		reconnect := plan.Commands[0]
 		discardQueuedPrompts := func() (*string, error) {
-			if !discardQueue {
+			if !resume.discardQueue {
 				return nil, nil
 			}
-			commandID, err := core.NewCommandID("resume-clear-queue")
+			commandID, err := resume.clearQueueID(sessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -510,7 +510,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, root); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
+				return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
 			}
 		}
 		relay := attached
@@ -607,7 +607,9 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			value := *native
 			nativeSessionID = &value
 		}
-		if err := c.markWorkerConnected(ctx, sessionID, nativeSessionID, rebindWorkspaceID); err != nil {
+		// Running and the end of the Resume's durable row are one write.
+		resumeOperationID, keepPostRunning := resume.connectedSettlement()
+		if err := c.markWorkerConnected(ctx, sessionID, nativeSessionID, resume.rebindWorkspaceID, resumeOperationID, keepPostRunning); err != nil {
 			return core.MaterializedSession{}, err
 		}
 		intent, err := store.LoadWorkerRestart(sessionID)
@@ -619,7 +621,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				return core.MaterializedSession{}, err
 			}
 		}
-		notice, err := c.finishParentRecoveryNotice(ctx, sessionID, &backend, root, discardQueue, executor, relay)
+		notice, err := c.finishParentRecoveryNotice(ctx, sessionID, &backend, root, resume.discardQueue, executor, relay)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -638,14 +640,20 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	return result, nil
 }
 
+// repairInterrupted reports whether a daemon handoff or shutdown stopped the
+// repair: not a failure, so nothing is written about it.
+func repairInterrupted(executor core.CommandExecutor, err error) bool {
+	reason, _ := core.RefusalOf(err)
+	code, _ := reason.Code()
+	return code == core.HandoffRefusalCode || (executor != nil && executor.ShutdownInterrupted())
+}
+
 // Record why Resume repair failed on the session and return the error its
 // caller should see, or a failure to record it.
 func (c *Controller) settleRepairFailure(sessionID string, executor core.CommandExecutor, errorArg error) error {
 	// A handoff or shutdown is not a repair failure: write nothing, so the
 	// session keeps its own reason for the next Resume.
-	reason, _ := core.RefusalOf(errorArg)
-	code, _ := reason.Code()
-	if code == core.HandoffRefusalCode || (executor != nil && executor.ShutdownInterrupted()) {
+	if repairInterrupted(executor, errorArg) {
 		return errorArg
 	}
 
@@ -740,7 +748,7 @@ func (c *Controller) foreignNativeHistory(record *core.SessionRecord, movedWitho
 	return !continues, err
 }
 
-func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker) (core.MaterializedSession, error) {
 	record := *c.State.Sessions.Index(sessionID)
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -759,7 +767,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		// A surviving profile directory is not evidence of a conversation.
 		// Only probe the home if the worker has a native ID to load.
 		if record.NativeSessionID == nil {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, parentRecoveryCopy{}, parentRestartHandoff, selection.Failures.text())
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartHandoff, selection.Failures.text())
 		}
 		if len(selection.Failures) != 0 {
 			return core.MaterializedSession{}, selection.Failures.refusal()
@@ -774,7 +782,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if available {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, parentRecoveryCopy{}, parentRestartNative, "")
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartNative, "")
 		}
 		message := withoutCheckpointMessage(c, &record, &backend)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
@@ -830,7 +838,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			transient, attachments, err = c.stageParentAttachments(&record, &selection, groups)
 			return attachments, err
 		}
-		return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, recovery, parentRestartHandoff, "")
+		return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, recovery, parentRestartHandoff, "")
 	}
 	if _, mirror := source.(restoreSourceMirror); mirror {
 		if _, _, err := c.mirrorRepairContents(&record, false, &selection); err != nil {
@@ -907,7 +915,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		return core.MaterializedSession{}, err
 	}
 	queuePolicy := checkpoint.QueueRestorePolicyRestore
-	if discardQueue {
+	if resume.discardQueue {
 		queuePolicy = checkpoint.QueueRestorePolicyDiscard
 	}
 	checkoutRoot := restoreTargetPath(&backend, checkout)
@@ -971,7 +979,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep, nil)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, resume, executor, prep, nil)
 }
 
 // Native and relay-only repair publish the same retry input. Upload the
@@ -1612,7 +1620,7 @@ func checkoutUnrestorableRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
 }
 
-func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, selection *restoreSelection, prep LifecycleWorker) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
@@ -2080,6 +2088,14 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			return core.MaterializedSession{}, err
 		}
 	}
+	// Publishing the checkout makes a live parent that predates it look healthy
+	// to every later classification. Record which boot owes a swap first, so a
+	// Resume replayed after a handoff still finishes it.
+	if resume.durable != nil {
+		if err := c.recordCheckoutSwapOwed(sessionID, resume, &backend, root, executor); err != nil {
+			return core.MaterializedSession{}, err
+		}
+	}
 	restore, err := core.CommandOnLocator(
 		core.SshTrafficClassBulk,
 		&backend,
@@ -2112,9 +2128,9 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	switch strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) {
 	case "alive", "starting":
-		return c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, discardQueue, staged, executor, rebindWorkspaceID)
+		return c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
 	case "dead":
-		return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
+		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
 	default:
 		return core.MaterializedSession{}, errors.New("cannot establish parent worker state after checkout recovery; everything was kept, retry Resume")
 	}
@@ -2521,7 +2537,7 @@ func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalS
 	return missing, nil
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, recovery parentRecoveryCopy, restart parentRestartContext, unverified string) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker, recovery parentRecoveryCopy, restart parentRestartContext, unverified string) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -2534,7 +2550,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		return core.MaterializedSession{}, errors.New("Parent runtime cannot be reconstructed while its worker may be live; everything was kept. Retry Resume.")
 	}
 	queuePolicy := checkpoint.QueueRestorePolicyRestore
-	if discardQueue {
+	if resume.discardQueue {
 		queuePolicy = checkpoint.QueueRestorePolicyDiscard
 	}
 	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, restart, queuePolicy)
@@ -2602,7 +2618,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep, nil)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, resume, executor, prep, nil)
 }
 
 // LifecycleWorker requests a pass outside the session or supplies its result.

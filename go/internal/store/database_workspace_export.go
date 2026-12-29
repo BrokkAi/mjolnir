@@ -178,7 +178,7 @@ var workspaceExportTablePolicies = []exportPolicy{
 	{"special", "activity_feed_entries", "seq IN export_activity_seqs"},
 	{"special", "activity_read_frontier decision_card_sequence", "1"},
 	{"special", "history_meta", "key='live_complete' OR key GLOB 'api_activity_*'"},
-	{"blocker", `session_create_intents session_restart_intents worker_restart_intents checkpoint_operations
+	{"blocker", `session_create_intents session_restart_intents session_resume_intents worker_restart_intents checkpoint_operations
         pending_retired_logins retained_move_sources session_keep_s3`, "session_id" + selected},
 	{"blocker", "ec2_host_replacements", ""},
 	{"derived", "subagent_report_marks tool_detail_pending pending_form_raises", ""},

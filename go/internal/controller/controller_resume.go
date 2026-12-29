@@ -266,7 +266,7 @@ func retainedEnvironmentUnknownError(sessionID string, cause error) error {
 // of that state starts the container and the worker, and removes the
 // records of the stop that kept the target. A failure there is a failed
 // session that keeps its environment, which Resume repairs again.
-func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor, grant func() bool) error {
+func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor, durable *durableRepair, grant func() bool) error {
 	if err := resumeRepairRefusal(previous, profileID, targetID); err != nil {
 		return err
 	}
@@ -286,11 +286,11 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	}
 	// The permit excludes every other lifecycle; the stored record is the
 	// owner of whether the target is still the stopped one this decision read.
-	durable, err := store.ReadDurableSessionRecord(previous.ID)
+	stored, err := store.ReadDurableSessionRecord(previous.ID)
 	if err != nil {
 		return err
 	}
-	if durable == nil || durable.State != core.SessionStateStopped || !reflect.DeepEqual(durable.Target, previous.Target) {
+	if stored == nil || stored.State != core.SessionStateStopped || !reflect.DeepEqual(stored.Target, previous.Target) {
 		return errors.New("the stopped session changed before Resume reopened its target")
 	}
 	if container != nil {
@@ -311,7 +311,13 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	reopened.LastError = nil
 	reopened.LastFailure = nil
 	reopened.UpdatedAt = now()
-	if err := store.ReopenKeptEnvironment(&reopened, grant); err != nil {
+	// A durable Resume records its row in the transaction that reopens, so
+	// the two commit or roll back together.
+	intent, err := durable.reopenIntent(previous.ID)
+	if err != nil {
+		return err
+	}
+	if err := store.ReopenKeptEnvironment(&reopened, intent, grant); err != nil {
 		return err
 	}
 	c.State.Sessions.Insert(previous.ID, reopened)

@@ -517,12 +517,13 @@ func waitForContainerUpgrade(ctx context.Context, executor core.CommandExecutor)
 }
 
 func (c *Controller) RecoverRemovedRestartContainer(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false, nil, nil)
+	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, resumeRepair{}, nil)
 }
 
-func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, accountHolds AccountHolds) error {
-	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue, rebindWorkspaceID, accountHolds)
-	if result != nil && !isAccountHold(result) {
+func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, accountHolds AccountHolds) error {
+	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, resume, accountHolds)
+	// A handoff is not a failure of the repair, as in settleRepairFailure.
+	if result != nil && !isAccountHold(result) && !repairInterrupted(executor, result) {
 		current := c.State.Sessions.GetMut(sessionID)
 		if current == nil {
 			return errors.New("repair session missing")
@@ -537,7 +538,7 @@ func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionI
 	return result
 }
 
-func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool, rebindWorkspaceID *string, accountHolds AccountHolds) error {
+func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, resume resumeRepair, accountHolds AccountHolds) error {
 	record, ok := c.State.Sessions.Get(sessionID)
 	if !ok {
 		return errors.New("session missing")
@@ -654,6 +655,13 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if err != nil {
 		return err
 	}
+	if forResume {
+		// Recreating the container can take minutes. A handoff must not wait
+		// for it: the accepted Resume replays under the next daemon.
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
+	}
 	restoreRepositories, err := targets.RecoverRemovedContainer(
 		&locator,
 		template,
@@ -666,6 +674,11 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	)
 	if err != nil {
 		return err
+	}
+	if forResume {
+		if err := executor.EndResumableWork("recover removed container"); err != nil {
+			return err
+		}
 	}
 	{
 		current := c.sessionForUpdate(sessionID)
@@ -697,18 +710,18 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		if err != nil {
 			return err
 		}
-		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, rebindWorkspaceID, LifecycleWorker{})
+		_, err = c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, LifecycleWorker{})
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {
-			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
+			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, resume, executor, LifecycleWorker{}, nil)
 			return err
 		}
 	case resumeEnvironmentUnknown:
 		return fmt.Errorf("replacement storage was kept; retry Resume when its components are reachable: %w", environment.value)
 	default:
 	}
-	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
+	_, err = c.recoverMissingParentData(ctx, sessionID, resume, executor, LifecycleWorker{})
 	return err
 }
 

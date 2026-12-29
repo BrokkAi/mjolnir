@@ -837,6 +837,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			_, skip := skipReplay[operation.Selection.SessionID]
 			return skip
 		})
+		resumeOwners, moveOperations, err := state.recoverResumes(ctx, moveOperations, skipReplay)
+		if err != nil {
+			return startupOwnership{}, err
+		}
 		moves := len(moveOperations)
 		moveSessions := map[string]struct{}{}
 		for index := range moveOperations {
@@ -850,10 +854,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			return startupOwnership{}, err
 		}
 		lifecycleOwned := moveOwners.moves
+		maps.Copy(lifecycleOwned, resumeOwners)
 		restartIntents, err := blocking(ctx, store.LoadSessionRestarts)
 		if err != nil {
 			return startupOwnership{}, err
 		}
+		restartIntents = slices.DeleteFunc(restartIntents, func(intent store.SessionRestartIntent) bool {
+			_, owned := resumeOwners[intent.SessionID]
+			return owned
+		})
 		restartIntents, destroys := state.partitionRestarts(startupActive, restartIntents, skipReplay)
 		maps.Copy(lifecycleOwned, skipReplay)
 		for index := range restartIntents {
@@ -871,7 +880,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		}
 		createIntents = slices.DeleteFunc(createIntents, func(intent store.SessionCreateIntent) bool {
 			_, skip := skipReplay[intent.SessionID]
-			return skip
+			_, owned := resumeOwners[intent.SessionID]
+			return skip || owned
 		})
 		creates := len(createIntents)
 		created, err := state.recoverCreates(ctx, cancellation, createIntents)
