@@ -1291,7 +1291,8 @@ func (p *capacityPlanInputs) update(state *RuntimeState, force bool) []core.Depl
 	paths, err := buildcache.LocalStoragePaths()
 	n.paths = paths
 	config := n.config.Get()
-	n.engines = slices.Sorted(maps.Keys(targets.StoredTargets(config).Targets))
+	stored := targets.StoredTargets(config)
+	n.engines = slices.Sorted(maps.Keys(stored.Targets))
 	if !force && err == nil && p.matches(&n) {
 		return nil
 	}
@@ -1300,7 +1301,7 @@ func (p *capacityPlanInputs) update(state *RuntimeState, force bool) []core.Depl
 		projected.Sessions.CopyEntry(n.state.Sessions, id, true)
 		projected.CopyEnvironmentOf(&n.state, id)
 	}
-	result := targets.DeploymentCapacityRoutes(config, &projected, func() ([]string, error) { return paths, err })
+	result := targets.DeploymentCapacityRoutesWithStored(config, &projected, stored, func() ([]string, error) { return paths, err })
 	// Keep only the records used by the plan. CopyEntry preserves identity.
 	n.state = projected
 	*p = n

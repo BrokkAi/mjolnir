@@ -222,7 +222,7 @@ func StoredTargets(config *core.Config) core.Config {
 // elsewhere) is measured through an entry of its own, which has no targets and
 // is not published.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
-	return deploymentCapacity(config, state, readLocalStoragePaths, false)
+	return deploymentCapacity(config, state, StoredTargets(config), readLocalStoragePaths, false)
 }
 
 // DeploymentCapacityRoutes is DeploymentCapacityTargets for the entries
@@ -235,13 +235,19 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 // connection cannot be resolved has its absolute paths measured through every
 // connection to its host.
 func DeploymentCapacityRoutes(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
-	return deploymentCapacity(config, state, readLocalStoragePaths, true)
+	return deploymentCapacity(config, state, StoredTargets(config), readLocalStoragePaths, true)
 }
 
-func deploymentCapacity(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error), byRoute bool) []core.DeploymentCapacityTarget {
+// DeploymentCapacityRoutesWithStored builds DeploymentCapacityRoutes using a
+// pre-captured StoredTargets snapshot so callers caching on offered engines
+// derive both the cache key and the probe plan from the same availability read.
+func DeploymentCapacityRoutesWithStored(config *core.Config, state *core.StateState, stored core.Config, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
+	return deploymentCapacity(config, state, stored, readLocalStoragePaths, true)
+}
+
+func deploymentCapacity(config *core.Config, state *core.StateState, stored core.Config, readLocalStoragePaths func() ([]string, error), byRoute bool) []core.DeploymentCapacityTarget {
 	active := activeCapacitySessions(state)
 	hosts := capacityGroups(config, slices.Values(active), byRoute)
-	stored := StoredTargets(config)
 	measured := func(targetID string) bool {
 		_, offered := stored.Targets[targetID]
 		return offered
