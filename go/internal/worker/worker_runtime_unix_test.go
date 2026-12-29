@@ -342,10 +342,10 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 	config := launchConfig(home)
 	config.Harness = core.HarnessKindDsh
 	config.Environment = map[string]string{core.HarnessKindDsh.HomeEnv(): home}
-	apply := func(config *core.WorkerLaunchConfig) {
+	apply := func(role *core.SubagentMcpRole) {
 		t.Helper()
-		if _, _, _, err := applyProfileConfiguration(context.Background(), root, config,
-			profileCapabilities{managedSubagent: false, reviewTools: false, subagentRole: nil},
+		if _, _, _, err := applyProfileConfiguration(context.Background(), root, &config,
+			profileCapabilities{subagentRole: role},
 			map[string]string{}, gitHarnessSandbox{}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -359,17 +359,29 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
 	} {
 		config.Subagents = policy
-		apply(&config)
-		written, err := os.ReadFile(patch)
+		base, err := core.DshSessionHomePatch(personal, policy.SuppressesNative())
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := core.DshSessionHomePatch(personal, policy.SuppressesNative())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(written) != want || !strings.Contains(want, "    projectRootMarkers: [\".hg\"]\n") {
-			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
+		disabled := base + "- id: tool-ask-user\n  disabled: true\n"
+		message, parent, child := core.SubagentMcpRoleMessageOnly, core.SubagentMcpRoleParent, core.SubagentMcpRoleChild
+		for _, tc := range []struct {
+			role *core.SubagentMcpRole
+			want string
+		}{
+			{nil, base},
+			{&message, disabled},
+			{&parent, disabled},
+			{&child, base},
+		} {
+			apply(tc.role)
+			written, err := os.ReadFile(patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(written) != tc.want || !strings.Contains(base, "    projectRootMarkers: [\".hg\"]\n") {
+				t.Fatalf("%+v: patch %q, want %q", policy, written, tc.want)
+			}
 		}
 	}
 	config.Harness = core.HarnessKindMcode
@@ -387,7 +399,7 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
 	} {
 		config.Subagents = policy
-		apply(&config)
+		apply(nil)
 		written, err := os.ReadFile(mcodeConfig)
 		if err != nil {
 			t.Fatal(err)

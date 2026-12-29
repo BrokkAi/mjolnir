@@ -1096,7 +1096,7 @@ func podmanImageCheck(id string, image string, executor core.CommandExecutor, sm
 					"Disposable run/exec/remove smoke test failed for image %s: %s",
 					image, strings.Join(core.ErrorChain(err), ": "),
 				),
-				l10n.T("Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again."),
+				l10n.F("Fix the configured image or Podman runtime, then run `%s` again.", doctorSmokeCommand()),
 			)
 		}
 		return doctorCheckReady(
@@ -1184,8 +1184,8 @@ func imageWorkerSummary(inspection []byte) string {
 
 func missingImageRemediation(image string) string {
 	return l10n.F(
-		"Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.",
-		image,
+		"Pull it with `podman pull %s` or run `%s` to verify the full pull-and-run path.",
+		image, doctorSmokeCommand(),
 	)
 }
 
@@ -1309,7 +1309,7 @@ func dockerImageCheck(id string, image string, executor core.CommandExecutor, sm
 					"Disposable run/exec/remove smoke test failed for image %s: %s",
 					image, strings.Join(core.ErrorChain(err), ": "),
 				),
-				l10n.T("Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again."),
+				l10n.F("Fix the configured image or Docker runtime, then run `%s` again.", doctorSmokeCommand()),
 			)
 		}
 		if mode != nil && mode.ReadOnly {
@@ -1353,7 +1353,7 @@ func dockerImageCheck(id string, image string, executor core.CommandExecutor, sm
 			checkID,
 			title,
 			l10n.F("Image %s is not present in Docker storage.", image),
-			l10n.F("Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.", image),
+			l10n.F("Pull it with `docker pull %s`, or run `%s`.", image, doctorSmokeCommand()),
 		)
 	}
 }

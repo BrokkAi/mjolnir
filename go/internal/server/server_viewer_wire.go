@@ -59,6 +59,7 @@ var metadataFields = [...]string{
 	"review_config",
 	"capacity",
 	"launch_failures",
+	"staging_warning",
 	"notices",
 }
 
@@ -436,6 +437,7 @@ type snapshotMetadata struct {
 	ReviewConfig            ViewerReviewConfig                `json:"review_config"`
 	Capacity                []ViewerTargetCapacity            `json:"capacity,omitempty"`
 	LaunchFailures          []ViewerLaunchFailure             `json:"launch_failures,omitempty"`
+	StagingWarning          string                            `json:"staging_warning"`
 	Notices                 []wiretypes.RuntimeNotice         `json:"notices,omitempty"`
 }
 
@@ -498,6 +500,13 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 	return top, nil
 }
 
+func viewerStagingWarning(snapshot *ViewerSnapshot, language l10n.Localizer) string {
+	if !snapshot.HasStagingWarning {
+		return ""
+	}
+	return language.F("Run `%s` on the daemon host to check temporary private data.", core.MjCommand("doctor"))
+}
+
 // wireMetadata is the snapshot's metadata members as an ordered object.
 //
 // The notices and the questions in Priority are worded in language, the language
@@ -533,6 +542,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 		ReviewConfig:            snapshot.ReviewConfig,
 		Capacity:                snapshot.Capacity,
 		LaunchFailures:          launchFailuresDrawn(snapshot.LaunchFailures),
+		StagingWarning:          viewerStagingWarning(snapshot, language),
 		Notices:                 wiretypes.NoticesIn(snapshot.Notices, language),
 	}, "viewer metadata")
 }
@@ -623,6 +633,11 @@ func wireMetadataDelta(prev *ViewerSnapshot, before jsonvalue.Object, snapshot *
 		field("launch_failures", true, false, nil)
 	} else {
 		field("launch_failures", false, len(snapshot.LaunchFailures) == 0, launchFailuresDrawn(snapshot.LaunchFailures))
+	}
+	if prev.HasStagingWarning == snapshot.HasStagingWarning {
+		field("staging_warning", true, false, nil)
+	} else {
+		field("staging_warning", false, false, viewerStagingWarning(snapshot, language))
 	}
 	if reflect.DeepEqual(prev.Notices, snapshot.Notices) {
 		field("notices", true, false, nil)

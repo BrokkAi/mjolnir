@@ -207,9 +207,14 @@ type HostEventStep struct {
 // verdict or never produced one. The error of the reply is an
 // OpenReviewUnknown.
 type HostEventHasOpenReview struct {
+	hold      uint64
 	SessionID string
 	Reply     *async.OneshotSender[async.Result[bool]]
 }
+
+type releaseSettlement struct{ token uint64 }
+
+func (releaseSettlement) isHostEvent() {}
 
 // HostEventCloseChild is a finished reviewer child whose review no longer
 // tracks it. The host owns every reviewer child close, so the delegation loop
@@ -439,6 +444,7 @@ func dropHostEvent(event HostEvent) {
 		if event.Prepared.Err == nil {
 			event.Prepared.Value.release()
 		}
+	case releaseSettlement:
 	case HostEventHasOpenReview:
 		event.Reply.Drop()
 	case HostEventReviewerFinished:
@@ -1060,6 +1066,8 @@ type HostState struct {
 	StartupFailure     *string
 	DeferredHandbacks  []DeferredHandback
 	DeferredAdmissions []HostEvent
+	settlementHolds    map[uint64]string
+	deferredPushes     map[string][]HostEvent
 	// ReviewOpen is the per-session `review_open` publication: what the
 	// worker last reported, and the desired value most recently sent to it.
 	// Protocol-101 workers decide from this whether a handback may settle
@@ -1120,6 +1128,11 @@ func (s *HostState) drop() {
 	}
 	for _, deferred := range s.DeferredHandbacks {
 		deferred.Handback.Reply.Drop()
+	}
+	for _, waiting := range s.deferredPushes {
+		for _, event := range waiting {
+			dropHostEvent(event)
+		}
 	}
 	for _, event := range s.DeferredAdmissions {
 		dropHostEvent(event)

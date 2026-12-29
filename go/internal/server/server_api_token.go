@@ -53,7 +53,7 @@ func LoadOrCreateAPIToken(path string) (string, error) {
 		return "", fmt.Errorf("generate Mjolnir API token: %w", err)
 	}
 	token := core.LowerHex(bytes[:])
-	if err := core.AtomicWrite(path, []byte(token)); err != nil {
+	if err := core.AtomicWriteSecret(path, []byte(token)); err != nil {
 		return "", fmt.Errorf("persist Mjolnir API token %s: %w", path, err)
 	}
 	return token, nil

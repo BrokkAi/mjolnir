@@ -16,13 +16,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // AuthDotJSON is the schema of Codex's `auth.json`. Field names (and the
@@ -345,11 +345,6 @@ func chronoUTCText(t time.Time) string {
 // same directory, then rename, so the credential file is never
 // half-written.
 func writeAuthDotJSONAt(path string, auth *AuthDotJSON) error {
-	parent := filepath.Dir(path)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", parent, err)
-	}
-	tmp := strings.TrimSuffix(path, filepath.Ext(path)) + ".tmp." + newUUIDv4()
 	encoded, err := marshalSerdeJSON(auth)
 	if err != nil {
 		return fmt.Errorf("serializing AuthDotJson: %w", err)
@@ -358,16 +353,7 @@ func writeAuthDotJSONAt(path string, auth *AuthDotJSON) error {
 	if err := json.Indent(&pretty, encoded, "", "  "); err != nil {
 		return fmt.Errorf("serializing AuthDotJson: %w", err)
 	}
-	if err := os.WriteFile(tmp, pretty.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("writing %s: %w", tmp, err)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		return fmt.Errorf("chmod 600 %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("renaming %s -> %s: %w", tmp, path, err)
-	}
-	return nil
+	return core.AtomicWriteExisting(path, pretty.Bytes())
 }
 
 // newUUIDv4 is a random version 4 UUID.
