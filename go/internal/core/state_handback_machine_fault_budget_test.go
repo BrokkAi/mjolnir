@@ -54,6 +54,7 @@ const (
 	hbFaultReconcileReview
 	hbFaultFirstHandback
 	hbFaultSecondHandback
+	hbFaultParkConfirm
 )
 
 func (f hbFault) bit() uint64 { return 1 << uint8(f) }

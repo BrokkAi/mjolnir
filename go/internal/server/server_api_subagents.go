@@ -377,12 +377,19 @@ func ResolvePrimarySessionSelection(ctx context.Context, host CandidateHost, bac
 // candidate source leaves out a profile whose harness cannot launch there, or
 // whose login that runtime cannot read.
 func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, host CandidateHost) (ProviderSessionSelection, error) {
+	return ResolvePinnedProviderSessionSelection(ctx, backend, config, provider, subagents, host, "")
+}
+
+func ResolvePinnedProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, host CandidateHost, pinned string) (ProviderSessionSelection, error) {
 	type enabledProfile struct {
 		id      string
 		profile core.HarnessProfile
 	}
 	var profiles []enabledProfile
 	for id, profile := range config.EnabledProfiles() {
+		if pinned != "" && id != pinned {
+			continue
+		}
 		profiles = append(profiles, enabledProfile{id: id, profile: profile})
 	}
 	// The provider reads the harness's own configuration: not on the request

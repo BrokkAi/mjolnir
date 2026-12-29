@@ -37,6 +37,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -521,7 +522,10 @@ type waitResult struct {
 // Rust's ExitStatus is, not an error. Nor is it an error that a descendant kept
 // the output open past command.WaitDelay: the command itself has ended.
 func waitForExit(command *exec.Cmd) waitResult {
-	err := command.Wait()
+	return commandWaitResult(command, command.Wait())
+}
+
+func commandWaitResult(command *exec.Cmd, err error) waitResult {
 	var exit *exec.ExitError
 	if err == nil || errors.As(err, &exit) || errors.Is(err, exec.ErrWaitDelay) {
 		return waitResult{state: command.ProcessState}
@@ -573,6 +577,95 @@ func readBounded(pipe *os.File, output *boundedOutput, max int) error {
 			return err
 		}
 	}
+}
+
+// spawnWithOutputPipes gives a file-only launcher the output copying
+// normally provided by Cmd.Start. Call wait before reading either buffer.
+func spawnWithOutputPipes(command *exec.Cmd) (job *childJob, wait func() error, err error) {
+	type stream struct {
+		reader *os.File
+		to     io.Writer
+	}
+	var streams []stream
+	closeReaders := func() {
+		for _, s := range streams {
+			_ = s.reader.Close()
+		}
+	}
+	defer func() {
+		if err != nil {
+			closeReaders()
+		}
+	}()
+	stdout, stderr := command.Stdout, command.Stderr
+	defer func() { command.Stdout, command.Stderr = stdout, stderr }()
+	for _, dst := range []*io.Writer{&command.Stdout, &command.Stderr} {
+		if _, file := (*dst).(*os.File); *dst == nil || file {
+			continue
+		}
+		// As in os/exec, a shared writer has one pipe and one copier.
+		if dst == &command.Stderr && reflect.ValueOf(stderr).Comparable() && stderr == stdout {
+			command.Stderr = command.Stdout
+			continue
+		}
+		read, write, err := outputPipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		defer write.Close() //nolint:errcheck // the child holds its own copy after start
+		streams = append(streams, stream{read, *dst})
+		*dst = write
+	}
+	job, err = spawnOwnedChild(command)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(streams) == 0 {
+		return job, command.Wait, nil
+	}
+	done := make(chan error, len(streams))
+	for _, s := range streams {
+		go func() {
+			_, err := io.Copy(s.to, s.reader)
+			_ = s.reader.Close()
+			done <- err
+		}()
+	}
+	// Without Cmd.Start, Cmd.Wait reaps command.Process and records the
+	// exit status, but knows nothing about the copies. Give all readers
+	// one drain deadline, joining them even on timeout or copy failure.
+	return job, func() error {
+		err := command.Wait()
+		var deadline <-chan time.Time
+		if delay := command.WaitDelay; delay != 0 && len(done) < len(streams) {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			deadline = timer.C
+		}
+		var copyErr error
+		for pending := len(streams); pending > 0; {
+			select {
+			case e := <-done:
+				pending--
+				copyErr = cmp.Or(copyErr, e)
+			case <-deadline:
+				deadline = nil
+				closeReaders()
+				copyErr = cmp.Or(copyErr, exec.ErrWaitDelay)
+			}
+		}
+		return cmp.Or(err, copyErr)
+	}, nil
+}
+
+func startCapturedChild(command *exec.Cmd) (*childJob, <-chan waitResult, error) {
+	job, wait, err := SpawnChildWithOutput(command)
+	if err != nil {
+		return nil, nil, err
+	}
+	waited := make(chan waitResult, 1)
+	go func() { waited <- commandWaitResult(command, wait()) }()
+	return job, waited, nil
 }
 
 // outputPipes makes the stdout and stderr pipes of command, whose write ends
@@ -760,15 +853,13 @@ func captureLimited(ctx context.Context, command *exec.Cmd, maxBytes int) (Proce
 	command.Stdin = nil
 	command.Stdout, command.Stderr = &stdout, &stderr
 	prepareOwnedGroup(command)
-	job, err := spawnOwnedChild(command)
+	job, waited, err := startCapturedChild(command)
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
 	defer group.Close()
-	waited := make(chan waitResult, 1)
-	go func() { waited <- waitForExit(command) }()
 	select {
 	case outcome := <-waited:
 		if err := cmp.Or(stdout.err, stderr.err, outcome.err); err != nil {
@@ -934,15 +1025,13 @@ func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutpu
 	command.Stdin = nil
 	command.Stdout, command.Stderr = stdoutFile, &stderr
 	prepareOwnedGroup(command)
-	job, err := spawnOwnedChild(command)
+	job, waited, err := startCapturedChild(command)
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
 	defer group.Close()
-	waited := make(chan waitResult, 1)
-	go func() { waited <- waitForExit(command) }()
 	var status *os.ProcessState
 	select {
 	case outcome := <-waited:
@@ -968,9 +1057,8 @@ func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutpu
 }
 
 // forwardedStderr forwards a child's stderr to this process's stderr as it
-// arrives. It is not an *os.File, so os/exec gives the child a pipe and
-// copies each chunk here as it reads it, and Wait returns once the pipe has
-// reached end of file.
+// arrives. The child writes to a pipe so forwarding can finish before
+// the caller returns.
 type forwardedStderr struct{}
 
 func (forwardedStderr) Write(chunk []byte) (int, error) {
@@ -1004,15 +1092,13 @@ func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, 
 	}
 	command.Stdin = nil
 	prepareOwnedGroup(command)
-	job, err := spawnOwnedChild(command)
+	job, waited, err := startCapturedChild(command)
 	if err != nil {
 		return nil, fmt.Errorf("start forwarded subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
 	defer group.Close()
-	waited := make(chan waitResult, 1)
-	go func() { waited <- waitForExit(command) }()
 	var status *os.ProcessState
 	select {
 	case outcome := <-waited:
@@ -1377,13 +1463,11 @@ func RunCapturingStdoutCancellable(ctx context.Context, command *exec.Cmd) (Proc
 	if foreground != nil {
 		defer foreground.Close()
 	}
-	job, err := spawnOwnedChild(command)
+	job, waited, err := startCapturedChild(command)
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("spawn interactive command: %w", err)
 	}
 	group := NewProcessGroupGuard(command.Process.Pid)
-	waited := make(chan waitResult, 1)
-	go func() { waited <- waitForExit(command) }()
 	var outcome waitResult
 	cancelled := false
 	select {

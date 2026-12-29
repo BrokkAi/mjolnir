@@ -16,17 +16,12 @@ type isolatedJob struct {
 	job *core.OwnedJob
 }
 
-func startIsolatedTree(command *exec.Cmd) (*isolatedJob, error) {
-	job, err := core.SpawnChildInJob(command)
+func startIsolatedTree(command *exec.Cmd) (*isolatedJob, func() error, error) {
+	job, wait, err := core.SpawnChildWithOutput(command)
 	if err != nil {
-		// On a resume failure SpawnChildInJob kills the suspended child
-		// but leaves its process handle and pipe readers to the caller.
-		if command.Process != nil {
-			_ = command.Wait()
-		}
-		return nil, err
+		return nil, nil, err
 	}
-	return &isolatedJob{job: job}, nil
+	return &isolatedJob{job: job}, wait, nil
 }
 
 func waitForIsolatedExit(process *os.Process) error {
