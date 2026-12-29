@@ -604,7 +604,12 @@ func TestIncludedReloadMarkerRemovedBeforeCandidateRetirement(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(candidates, "candidate"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	reloadCommitWrite(t, filepath.Join(candidates, retiredCandidateName("candidate")), "occupied")
+	// A non-empty directory: Windows renames a directory over a file.
+	occupied := filepath.Join(candidates, retiredCandidateName("candidate"))
+	if err := os.MkdirAll(occupied, 0700); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(occupied, "keep"), "occupied")
 	if err := removeIncludedReload(root, "reload"); err != nil {
 		t.Fatalf("a failed candidate retirement failed the settled reload: %v", err)
 	}
@@ -613,6 +618,50 @@ func TestIncludedReloadMarkerRemovedBeforeCandidateRetirement(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, core.FencedPendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("marker remains: %v", err)
+	}
+}
+
+// Windows flushes a file only through a handle with write access: a
+// read-only staged file must still flush and keep its mode, and a hard link
+// to the running worker's own image, which Windows will not open for
+// writing, is left alone.
+func TestReloadTreeSyncFlushesReadOnlyFilesAndSkipsTheWorkerImage(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Beside the executable, so the hard link stays on its volume.
+	tree, err := os.MkdirTemp(filepath.Dir(executable), "reload-sync-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tree) })
+	readOnly := filepath.Join(tree, "profile", "read-only")
+	if err := os.MkdirAll(filepath.Dir(readOnly), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, readOnly, "staged")
+	if err := os.Chmod(readOnly, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o600) })
+	before, err := os.Stat(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testLinkWorkerImage(t, filepath.Join(tree, "bin", "git.exe"))
+	if err := syncReloadTree(tree); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode() != before.Mode() {
+		t.Fatalf("read-only file mode %v, was %v", after.Mode(), before.Mode())
 	}
 }
 

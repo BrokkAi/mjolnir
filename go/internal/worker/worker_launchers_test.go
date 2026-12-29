@@ -23,6 +23,10 @@ import (
 const fakeHarnessPidFile = "MJ_TEST_FAKE_HARNESS_PID_FILE"
 
 func TestMain(m *testing.M) {
+	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" && len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("v" + core.NodeVersion)
+		os.Exit(0)
+	}
 	if name, ok := LauncherName(os.Args[0]); ok {
 		os.Exit(RunLauncher(name, os.Args[1:]))
 	}

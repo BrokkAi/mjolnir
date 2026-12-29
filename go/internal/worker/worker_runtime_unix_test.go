@@ -1705,15 +1705,6 @@ func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
 	exerciseGitSetupRestart(t, true)
 }
 
-// Reload prepares a real supervisor spec but stops before running the bridge.
-func prepareReloadLaunch(t *testing.T, root string, launch *core.WorkerLaunchConfig) {
-	t.Helper()
-	prepareRuntimeStoreFixture(t, root, launch)
-	if runtime.GOOS == "windows" {
-		launch.BridgeCommand = expectedTestWorker(root)
-	}
-}
-
 func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	t.Helper()
 	root := t.TempDir()
@@ -1722,7 +1713,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	launch.Cwd = root
 	launch.Harness = core.HarnessKindClaude
 	launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": root}
-	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	launch.TargetEnvironment["PATH"] = "/usr/bin:/bin"
 	launch.ExcludedEnvironment = append(slices.Clone(launch.ExcludedEnvironment), "MJ_TOOL_CACHE_DIR")
 	if runtime.GOOS == "windows" {
 		launch.TargetEnvironment["PATH"] = os.Getenv("PATH")
@@ -2647,6 +2638,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	// credentials.
 	launch := launchConfig(root)
 	prepareReloadLaunch(t, root, &launch)
+	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
 	shared := newSharedCredentials(initialCredentials)
@@ -2807,6 +2799,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	}
 	updatedLaunch := launchConfig(destHome)
 	updatedLaunch.WindowsWorkerStore = launch.WindowsWorkerStore
+	updatedLaunch.TargetEnvironment = maps.Clone(launch.TargetEnvironment)
 	updatedLaunch.BridgeCommand = launch.BridgeCommand
 	updatedLaunch.Harness = core.HarnessKindClaude
 	if err := json.Unmarshal([]byte(`{"mode":"mjolnir"}`), &updatedLaunch.Subagents); err != nil {

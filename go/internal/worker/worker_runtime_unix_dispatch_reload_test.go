@@ -289,6 +289,7 @@ func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesInt
 		}
 		stagedReloadHold(t, relay, store)
 		if reason == "preparation" {
+			prepareReloadLaunch(t, dir, &launch)
 			launch.BridgeCommand = filepath.Join(dir, "missing-bridge")
 		}
 		expected := store

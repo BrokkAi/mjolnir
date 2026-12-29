@@ -183,6 +183,23 @@ func atomicPrivateWriteNoSyncDir(path string, data []byte) error {
 // syncReloadTree syncs every file and directory under path, without
 // following links.
 func syncReloadTree(path string) error {
+	// The Git setup's launchers are hard links to the running worker's
+	// image, which Windows will not open for writing; that image is already
+	// durable, so it is the one file left unflushed.
+	var self fs.FileInfo
+	if runtime.GOOS == "windows" {
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if self, err = os.Stat(executable); err != nil {
+			return err
+		}
+	}
+	return syncReloadTreeExcept(path, self)
+}
+
+func syncReloadTreeExcept(path string, self fs.FileInfo) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -194,33 +211,42 @@ func syncReloadTree(path string) error {
 			return err
 		}
 		for _, entry := range entries {
-			if err := syncReloadTree(filepath.Join(path, entry.Name())); err != nil {
+			if err := syncReloadTreeExcept(filepath.Join(path, entry.Name()), self); err != nil {
 				return err
 			}
 		}
 		return core.SyncDirectory(path)
-	// Windows flushes a file only through a handle with write access, and
-	// the Git setup tree holds launchers hard-linked to the running worker's
-	// image, which Windows will not open for writing. There the files are as
-	// durable as their writers left them: closed, so a worker crash keeps
-	// them, but not flushed against power loss.
-	case info.Mode().IsRegular() && runtime.GOOS != "windows":
-		return syncReloadFile(path)
+	case info.Mode().IsRegular() && (self == nil || !os.SameFile(info, self)):
+		return syncReloadFile(path, info.Mode())
 	}
 	return nil
 }
 
-// syncReloadFile is Rust's `File::open(path)?.sync_all()`.
-func syncReloadFile(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
+// syncReloadFile flushes a file's data to disk. Unix fsync needs no write
+// access. Windows' FlushFileBuffers does, so a read-only file is made
+// writable for the flush and given its mode back.
+func syncReloadFile(path string, mode fs.FileMode) error {
+	if runtime.GOOS != "windows" {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return errors.Join(file.Sync(), file.Close())
 	}
-	if err := file.Sync(); err != nil {
-		file.Close() //nolint:errcheck // read-only handle
-		return err
+	readOnly := mode&0o200 == 0
+	if readOnly {
+		if err := os.Chmod(path, mode.Perm()|0o200); err != nil {
+			return err
+		}
 	}
-	return file.Close()
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err == nil {
+		err = errors.Join(file.Sync(), file.Close())
+	}
+	if readOnly {
+		err = errors.Join(err, os.Chmod(path, mode.Perm()))
+	}
+	return err
 }
 
 // commitPendingReload writes the reload's write-ahead record: from here on
@@ -335,10 +361,11 @@ func copyReloadOverlay(source, destination string) error {
 	return core.SyncDirectory(destination)
 }
 
-// copyReloadFile copies source's contents to a new private target, flushes
-// it and then gives it mode, all through the one write handle: the mode never
-// depends on the umask, and the flush runs while the file is still writable
-// (Windows' FlushFileBuffers needs a handle with write access).
+// copyReloadFile copies source's contents to a new private target, gives it
+// mode and then flushes it, all through the one write handle: the mode never
+// depends on the umask, the flush makes the mode durable too, and Windows'
+// FlushFileBuffers checks the handle's write access, not the file's
+// read-only attribute.
 func copyReloadFile(source, target string, mode fs.FileMode) error {
 	input, err := os.Open(source)
 	if err != nil {
@@ -351,10 +378,10 @@ func copyReloadFile(source, target string, mode fs.FileMode) error {
 	}
 	_, err = io.Copy(output, input)
 	if err == nil {
-		err = output.Sync()
+		err = output.Chmod(mode)
 	}
 	if err == nil {
-		err = output.Chmod(mode)
+		err = output.Sync()
 	}
 	return errors.Join(err, output.Close())
 }
