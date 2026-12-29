@@ -22,7 +22,7 @@ func TestGitCommonDirectoryResolvesRelativeOutputAndRejectsEchoedOptions(t *test
 		{"/projects/app/src/nested", "../../.git\n", "/projects/app/.git"},
 		{"/worktrees/side", "/projects/app/.git\n", "/projects/app/.git"},
 	} {
-		resolved, err := ResolveGitPath(row[0], row[1])
+		resolved, err := ResolveGitPath(SshHostOsPosix, row[0], row[1])
 		if err != nil {
 			t.Fatalf("%q: %v", row[1], err)
 		}
@@ -37,18 +37,15 @@ func TestGitCommonDirectoryResolvesRelativeOutputAndRejectsEchoedOptions(t *test
 		"--path-format=absolute\n",
 		"../../../../.git\n",
 	} {
-		if _, err := ResolveGitPath("/projects/app", output); err == nil {
+		if _, err := ResolveGitPath(SshHostOsPosix, "/projects/app", output); err == nil {
 			t.Fatalf("accepted %q", output)
 		}
 	}
 }
 
 func TestResolveGitPathKeepsColonNameRelativeOnPOSIX(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a numeric drive prefix has different host path semantics on Windows")
-	}
 	for _, value := range []string{"1:/exclude", `\\server\share`} {
-		got, err := ResolveGitPath("/projects/app", value+"\n")
+		got, err := ResolveGitPath(SshHostOsPosix, "/projects/app", value+"\n")
 		if err != nil || got != "/projects/app/"+value {
 			t.Fatalf("%q resolved = %q, %v", value, got, err)
 		}
@@ -286,11 +283,17 @@ type defaultBranchProbe struct {
 
 func (e defaultBranchProbe) Execute(command *CommandSpec) (CommandOutput, error) {
 	if index := slices.Index(command.Args, "ls-remote"); index >= 0 {
+		if !command.identityProbe {
+			return CommandOutput{}, errors.New("missing identity probe marker on ls-remote")
+		}
 		*e.probes++
 		rewritten := *command
 		rewritten.Args = slices.Clone(command.Args)
 		rewritten.Args[slices.Index(rewritten.Args, "--")+1] = e.source
 		return e.ProcessExecutor.Execute(&rewritten)
+	}
+	if command.identityProbe {
+		return CommandOutput{}, fmt.Errorf("metadata command %s marked as an identity probe", command.Purpose)
 	}
 	return e.ProcessExecutor.Execute(command)
 }
@@ -1019,12 +1022,39 @@ func TestParsesGitVersions(t *testing.T) {
 
 // A Windows host's Git prints drive paths with `/`; they are kept as printed.
 func TestAWindowsGitPathIsKeptAsGitPrintedIt(t *testing.T) {
-	resolved, err := ResolveGitPath(`C:\work\repo`, "C:/work/repo/.git")
+	resolved, err := ResolveGitPath(SshHostOsWindows, `C:\work\repo`, "C:/work/repo/.git")
 	if err != nil || comparePaths(resolved, "C:/work/repo/.git") != 0 {
 		t.Fatalf("resolved = %q, %v", resolved, err)
 	}
-	if _, err := ResolveGitPath("relative", "C:/work/repo/.git"); err == nil {
+	if _, err := ResolveGitPath(SshHostOsWindows, "relative", "C:/work/repo/.git"); err == nil {
 		t.Fatal("accepted a relative directory")
+	}
+}
+
+// A linked worktree stands for the parent of its `.git` common directory as
+// the repository's machine reads both paths: on a Windows share or verbatim
+// drive, and in a POSIX `//srv` directory, which is not a share (#1974).
+func TestALinkedWorktreesMainTreeIsReadOnItsMachinesSystem(t *testing.T) {
+	notBare := func(string, []string) (string, error) { return "false\n", nil }
+	for _, tc := range []struct {
+		os                        SshHostOs
+		worktree, gitOutput, main string
+	}{
+		{SshHostOsWindows, `\\server\share\wt`, "//server/share/repo/.git", "//server/share/repo"},
+		{SshHostOsWindows, `\\server\share\wt`, "../repo/.git", `\\server\share\repo`},
+		{SshHostOsWindows, `\\server\share\wt`, "//server/share/.git", "//server/share"},
+		{SshHostOsWindows, `\\?\C:\wt`, "../.git", `\\?\C:\`},
+		{SshHostOsWindows, `\\?\UNC\server\share\wt`, "../.git", `\\?\UNC\server\share\`},
+		{SshHostOsPosix, "//srv/wt", "//srv/.git", "//srv"},
+		{SshHostOsPosix, `/srv/a\b/wt`, "../.git", `/srv/a\b`},
+	} {
+		common, err := ResolveGitPath(tc.os, tc.worktree, tc.gitOutput)
+		if err != nil {
+			t.Fatalf("ResolveGitPath(%s, %q, %q): %v", tc.os, tc.worktree, tc.gitOutput, err)
+		}
+		if got, err := MainWorkingTree(tc.os, tc.worktree, common, notBare); err != nil || got != tc.main {
+			t.Errorf("MainWorkingTree(%s, %q, %q) = %q, %v; want %q", tc.os, tc.worktree, common, got, err, tc.main)
+		}
 	}
 }
 

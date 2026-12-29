@@ -29,7 +29,7 @@ func TestTargetPathsKeepPosixSeparatorsOnAWindowsController(t *testing.T) {
 			t.Errorf("Join(%q, %q) = %q, want %q", row[0], row[1], got, row[2])
 		}
 	}
-	resolved, err := ResolveGitPath("/home/dev/project", ".git/info/exclude")
+	resolved, err := ResolveGitPath(SshHostOsPosix, "/home/dev/project", ".git/info/exclude")
 	if err != nil || resolved != "/home/dev/project/.git/info/exclude" {
 		t.Fatalf("resolved = %q, %v", resolved, err)
 	}
@@ -89,8 +89,11 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	if got := JoinForSSH(SshHostOsWindows, ".local/share/hel", "workers/s1"); got != `.local\share\hel\workers\s1` {
 		t.Errorf("join = %q", got)
 	}
-	if got := JoinForSSH(SshHostOsWindows, `C:\repo`, `D:\other`); got != `D:\other` {
-		t.Errorf("join = %q", got)
+	// Any path Windows reads as absolute replaces the base, not only a drive.
+	for _, absolute := range []string{`D:\other`, `\\server\share\x`, `//server/share/x`, `\\?\C:\x`, `\\?\UNC\server\share\x`, `\\?\Volume{abc}\x`, `\\.\C:\x`} {
+		if got, want := JoinForSSH(SshHostOsWindows, `C:\repo`, absolute), TextForSSH(SshHostOsWindows, absolute); got != want {
+			t.Errorf("JoinForSSH(Windows, C:\\repo, %q) = %q, want %q", absolute, got, want)
+		}
 	}
 
 	if got := TextForSSH(SshHostOsWindows, "a/b"); got != `a\b` {
@@ -180,42 +183,68 @@ func TestAdditionalMountsRefuseTextAnEngineWouldSplit(t *testing.T) {
 }
 
 // A Windows host's Git prints drive paths with `/`, and a repository can sit
-// at a drive root; the helpers read them the same on every controller.
-func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
+// at a drive, share, verbatim or device root; the helpers read them the same
+// on every controller. A POSIX target's `//srv` is a directory, not a share,
+// and keeps `\` in its names (#1974).
+func TestAProjectPathKeepsItsRootAndFollowsItsTargetsSystem(t *testing.T) {
 	type row struct {
+		os        SshHostOs
 		path      string
 		parent    string
 		hasParent bool
 		name      string
 		hasName   bool
 	}
+	windows, posix := SshHostOsWindows, SshHostOsPosix
 	for _, r := range []row{
-		{"D:/repo/.git", "D:/repo", true, ".git", true},
-		{`D:\repo\.git`, `D:\repo`, true, ".git", true},
-		{"D:/.git", "D:/", true, ".git", true},
-		{`D:\.git`, `D:\`, true, ".git", true},
-		{"D:/repo/sub/", "D:/repo", true, "sub", true},
-		{"D:/repo", "D:/", true, "repo", true},
-		{"D:/", "", false, "", false},
-		{`D:\`, "", false, "", false},
-		{`D:\x`, `D:\`, true, "x", true},
-		{"D://", "", false, "", false},
-		{`\\server\share`, "", false, "share", true},
-		{`\\server\share\`, "", false, "share", true},
-		{`\\server\share\checkout`, `\\server\share`, true, "checkout", true},
-		{"/srv/repo/.git", "/srv/repo", true, ".git", true},
+		{windows, "D:/repo/.git", "D:/repo", true, ".git", true},
+		{windows, `D:\repo\.git`, `D:\repo`, true, ".git", true},
+		{windows, "D:/.git", "D:/", true, ".git", true},
+		{windows, `D:\.git`, `D:\`, true, ".git", true},
+		{windows, "D:/repo/sub/", "D:/repo", true, "sub", true},
+		{windows, "D:/repo", "D:/", true, "repo", true},
+		{windows, "D:/", "", false, "", false},
+		{windows, `D:\`, "", false, "", false},
+		{windows, `D:\x`, `D:\`, true, "x", true},
+		{windows, "D://", "", false, "", false},
+		{windows, `\\server\share`, "", false, "share", true},
+		{windows, `\\server\share\`, "", false, "share", true},
+		{windows, `\\server\share\checkout`, `\\server\share`, true, "checkout", true},
+		{windows, `//server/share/checkout`, `//server/share`, true, "checkout", true},
+		{windows, `\\server\share\a\checkout`, `\\server\share\a`, true, "checkout", true},
+		{windows, `\\?\C:\checkout`, `\\?\C:\`, true, "checkout", true},
+		{windows, `\\?\C:\`, "", false, "", false},
+		{windows, `\\?\UNC\server\share\checkout`, `\\?\UNC\server\share\`, true, "checkout", true},
+		{windows, `\\?\UNC\server\share\`, "", false, "share", true},
+		{windows, `\\?\Volume{abc}\checkout`, `\\?\Volume{abc}\`, true, "checkout", true},
+		{windows, `\\?\Volume{abc}\`, "", false, "", false},
+		{windows, `\\.\C:\checkout`, `\\.\C:\`, true, "checkout", true},
+		{windows, `\\.\C:\`, "", false, "", false},
+		{posix, "/srv/repo/.git", "/srv/repo", true, ".git", true},
+		{posix, "//srv/users/alice", "//srv/users", true, "alice", true},
+		{posix, "//srv/users", "//srv", true, "users", true},
+		{posix, "//srv", "/", true, "srv", true},
+		{posix, `/srv/a\b`, "/srv", true, `a\b`, true},
+		{posix, `//srv/a\b/.git`, `//srv/a\b`, true, ".git", true},
+		{posix, "/", "", false, "", false},
 	} {
-		parent, hasParent := ProjectParent(r.path)
+		parent, hasParent := ProjectParentForSSH(r.os, r.path)
 		if parent != r.parent || hasParent != r.hasParent {
-			t.Errorf("ProjectParent(%q) = %q, %v; want %q, %v", r.path, parent, hasParent, r.parent, r.hasParent)
+			t.Errorf("ProjectParentForSSH(%s, %q) = %q, %v; want %q, %v", r.os, r.path, parent, hasParent, r.parent, r.hasParent)
 		}
-		name, hasName := ProjectFileName(r.path)
+		name, hasName := ProjectFileNameForSSH(r.os, r.path)
 		if name != r.name || hasName != r.hasName {
-			t.Errorf("ProjectFileName(%q) = %q, %v; want %q, %v", r.path, name, hasName, r.name, r.hasName)
+			t.Errorf("ProjectFileNameForSSH(%s, %q) = %q, %v; want %q, %v", r.os, r.path, name, hasName, r.name, r.hasName)
+		}
+		// Without a target, text Windows reads as absolute is a Windows path.
+		if r.os.IsWindows() {
+			if got, ok := ProjectFileName(r.path); got != r.name || ok != r.hasName {
+				t.Errorf("ProjectFileName(%q) = %q, %v; want %q, %v", r.path, got, ok, r.name, r.hasName)
+			}
 		}
 	}
 	// A parent that is a drive root is still a project path.
-	parent, _ := ProjectParent("D:/.git")
+	parent, _ := ProjectParentForSSH(SshHostOsWindows, "D:/.git")
 	if !IsProjectAbsolute(parent) {
 		t.Error("D:/ is not project-absolute")
 	}
@@ -312,6 +341,8 @@ func TestParentForSSHUsesTargetSeparators(t *testing.T) {
 		{SshHostOsWindows, `//server/share/repo`, `\\server\share\`},
 		{SshHostOsWindows, `\\?\C:\`, `\\?\C:\`},
 		{SshHostOsWindows, `\\?\Volume{abc}\muse`, `\\?\Volume{abc}\`},
+		{SshHostOsWindows, `\\.\C:\muse`, `\\.\C:\`},
+		{SshHostOsWindows, `\\?\UNC\server\share\muse`, `\\?\UNC\server\share\`},
 		{SshHostOsWindows, `\\?\UNC\server\share\folder\muse`, `\\?\UNC\server\share\folder`},
 	} {
 		if got := ParentForSSH(tc.os, tc.path); got != tc.want {

@@ -822,7 +822,7 @@ func (p *PreparedWorker) Close() {
 // While the source exists it always stages a host worker's bytes: even an
 // identical installed worker can be a link into the old image. committed is
 // whether the upgrade has committed by the time this runs.
-func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) *PreparedWorker {
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, committed, needControl bool, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
@@ -831,10 +831,16 @@ func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID strin
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	if !source {
+	var install workerstaging.WorkerInstall
+	switch {
+	case source:
+		install, err = workerstaging.WorkerInstallForPreparedImage(plan, &backend, executor)
+	case needControl:
+		// A matching digest cannot prove that the installed hel can run.
+		install, err = workerstaging.WorkerInstallForTarget(&backend, executor)
+	default:
 		return prepareWorkerRefresh(&backend, sessionID, executor, false)
 	}
-	install, err := workerstaging.WorkerInstallForPreparedImage(plan, &backend, executor)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}

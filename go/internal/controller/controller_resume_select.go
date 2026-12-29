@@ -1064,13 +1064,7 @@ func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedW
 
 // absoluteOnManagedTarget is whether path is an absolute path on target.
 func absoluteOnManagedTarget(target core.ManagedWorktreeTarget, path string) bool {
-	switch target := target.(type) {
-	case core.ManagedWorktreeTargetLocal:
-		return filepath.IsAbs(path)
-	case core.ManagedWorktreeTargetSsh:
-		return core.IsAbsoluteForSSH(target.Os, path)
-	}
-	panic(fmt.Sprintf("unknown managed worktree target %T", target))
+	return core.IsAbsoluteForSSH(managedTargetOS(target), path)
 }
 
 // ensureRecoveryCopyOwned refuses to restore sessionID from source when the

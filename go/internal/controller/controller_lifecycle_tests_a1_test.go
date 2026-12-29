@@ -199,7 +199,7 @@ func TestACloseWhoseRestartLeftNoWorkerRecordsErrorAndKeepsTheTarget(t *testing.
 	previous := core.DeepClone(session)
 	failure := withWorkerRestartLeftNoWorker(errors.New("connect to Mjolnir worker"))
 
-	applyCloseCheckpointFailure(&session, &previous, failure, "2026-08-14T12:00:00Z", nil)
+	applyCloseCheckpointFailure(&session, &previous, failure, "2026-08-14T12:00:00Z", nil, closeRollbackWorkerUntouched)
 
 	if session.State != core.SessionStateError {
 		t.Fatalf("state = %v, want Error", session.State)
@@ -226,7 +226,7 @@ func TestACloseWhoseCheckpointFailedWithALiveWorkerReturnsToItsPreviousState(t *
 	session.State = core.SessionStateClosing
 	failure := errors.New("the session was busy")
 
-	applyCloseCheckpointFailure(&session, &previous, failure, "2026-08-14T12:00:00Z", nil)
+	applyCloseCheckpointFailure(&session, &previous, failure, "2026-08-14T12:00:00Z", nil, closeRollbackWorkerUntouched)
 
 	if session.State != core.SessionStateRunning {
 		t.Fatalf("state = %v, want Running", session.State)

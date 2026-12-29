@@ -420,7 +420,7 @@ func planGitInfoExclude(ctx context.Context, repository, line string, reading fu
 	if !utf8.Valid(output.Stdout) {
 		return none, errors.New("decode Git exclude path: stream did not contain valid UTF-8")
 	}
-	exclude, err := ResolveGitPath(repository, string(output.Stdout))
+	exclude, err := ResolveGitPath(ThisMachineOS(), repository, string(output.Stdout))
 	if err != nil {
 		return none, err
 	}

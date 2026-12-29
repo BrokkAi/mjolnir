@@ -508,10 +508,10 @@ func windowsStorageLogin(data []byte) (map[string]string, error) {
 				continue
 			}
 			git, tools, paired := strings.Cut(value, "*")
-			if !paired || !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, git) {
+			if !paired || !IsAbsoluteForSSH(SshHostOsWindows, git) {
 				continue
 			}
-			name, _ := ProjectFileName(git)
+			name, _ := ProjectFileNameForSSH(SshHostOsWindows, git)
 			root, ok := gitForWindowsRoot(git)
 			if ok && strings.EqualFold(name, "git.exe") && strings.EqualFold(root, tools) {
 				login["GITROOT"] = root
@@ -524,7 +524,7 @@ func windowsStorageLogin(data []byte) (map[string]string, error) {
 		login[key] = value
 	}
 	for _, key := range []string{"USERPROFILE", "SYSTEMROOT"} {
-		if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, login[key]) {
+		if !IsAbsoluteForSSH(SshHostOsWindows, login[key]) {
 			return nil, fmt.Errorf("missing or invalid Windows %s", key)
 		}
 	}

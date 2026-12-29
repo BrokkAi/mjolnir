@@ -441,7 +441,7 @@ func TestLiveStopRollback(t *testing.T) {
 	mode := os.Getenv(child)
 	if mode == "" {
 		name := targets.TestName(lifecycleTestsModule, t.Name())
-		for _, mode := range []string{"suspend-idle", "move-idle", "suspend-interrupt", "move-interrupt"} {
+		for _, mode := range []string{"suspend-idle", "move-idle", "suspend-interrupt", "move-interrupt", "suspend-interrupt-error", "suspend-interrupt-lost"} {
 			t.Run(mode, func(t *testing.T) {
 				hook := filepath.Join(t.TempDir(), "hook")
 				requireNoError(t, os.WriteFile(hook+".release", nil, 0o600))
@@ -464,12 +464,29 @@ func TestLiveStopRollback(t *testing.T) {
 	db, err := sql.Open("sqlite", store.DatabasePath())
 	requireNoError(t, err)
 	defer db.Close()
-	_, err = db.Exec("CREATE TRIGGER refuse_restore BEFORE UPDATE ON sessions WHEN OLD.state='closing' AND NEW.state='running' BEGIN SELECT RAISE(ABORT,'restore refused'); END")
+	_, err = db.Exec("CREATE TRIGGER refuse_restore BEFORE UPDATE ON sessions WHEN OLD.state='closing' AND NEW.state IN ('running','error','lost') BEGIN SELECT RAISE(ABORT,'restore refused'); END")
 	requireNoError(t, err)
 	moving := strings.HasPrefix(mode, "move")
 	idle := strings.HasSuffix(mode, "idle")
 	exec := NewRecordingProcessExecutor(WorkerCheckpoint{})
 	consent := &core.SuspendConsent{Interrupt: !idle}
+	// A session in Error or Lost that still has a live harness: the Suspend
+	// is accepted from that state, and the rollback of its refused stop sees
+	// the harness and must run the session again, whatever the close's source.
+	var failed core.SessionState
+	switch mode {
+	case "suspend-interrupt-error":
+		failed = core.SessionStateError
+	case "suspend-interrupt-lost":
+		failed = core.SessionStateLost
+	}
+	if failed != "" {
+		record := c.State.Sessions.IndexMut(id)
+		record.State = failed
+		record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		requireNoError(t, store.SaveLifecycleSession(record))
+		requireNoError(t, store.SaveSuspensionIntent(record, nil, consent))
+	}
 	if moving {
 		op := SourceRecoveryOperation(c.State.Sessions.Index(id))
 		op.AcknowledgeInterruption = !idle
@@ -528,5 +545,7 @@ func TestLiveStopRollback(t *testing.T) {
 	}
 	lifecycleCRequireAbsent(t, requested, "second stop")
 	lifecycleCRequireAbsent(t, filepath.Join(root, "restarted"), "relaunch")
-	lifecycleCRequireDurableState(t, id, core.SessionStateRunning, "")
+	if after := lifecycleCRequireDurableState(t, id, core.SessionStateRunning, ""); failed != "" && after.LastError != nil {
+		t.Fatalf("the running session still shows the failure it left: %q", *after.LastError)
+	}
 }

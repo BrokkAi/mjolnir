@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -49,13 +48,6 @@ func pathComponentIsRoot(component string) bool {
 // is Rust's `Normal`: not a root, prefix, `.` or `..`.
 func pathComponentIsNormal(component string) bool {
 	return component != "." && component != ".." && !pathComponentIsRoot(component)
-}
-
-// pathHasRoot is `Path::has_root`.
-func pathHasRoot(path string) bool {
-	return slices.ContainsFunc(core.PathComponents(path), func(component string) bool {
-		return component == "/" || (runtime.GOOS == "windows" && component == `\`)
-	})
 }
 
 // profileKindPair is one `(String, HarnessKind)` of the profile selection code.

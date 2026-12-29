@@ -478,7 +478,8 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return err
 			}
 			record := c.State.Sessions.GetMut(sessionID)
-			applyCloseCheckpointFailure(record, previous, children, now(), capture.harnessFailure)
+			worker, _ := heldRelayWorker(heldRelay)
+			applyCloseCheckpointFailure(record, previous, children, now(), capture.harnessFailure, worker)
 			return c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
 		}
 		if !attempt.requestRecorded() && attempt.restart == nil {
@@ -720,7 +721,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						return c.restoreLiveHarness(sessionID, previous, classified)
 					}
 					record := c.State.Sessions.GetMut(sessionID)
-					applyCloseCheckpointFailure(record, previous, classified, now(), capture.harnessFailure)
+					applyCloseCheckpointFailure(record, previous, classified, now(), capture.harnessFailure, closeRollbackHarnessLive)
 					return c.persistFailedCheckpointStateOrRestore(sessionID, previous, classified)
 				case core.PostStopErrorDecisionReturnError, core.PostStopErrorDecisionProbeWorker, core.PostStopErrorDecisionProbeFailed:
 					panic("classification resolved the stop error")
@@ -880,9 +881,9 @@ func (c *Controller) restoreLiveHarness(sessionID string, previous *core.Session
 	current := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.GetMut(sessionID)
 	if WorkerRestartLeftNoWorkerMarks(errorArg) {
-		applyCloseCheckpointFailure(record, previous, errorArg, now(), nil)
+		applyCloseCheckpointFailure(record, previous, errorArg, now(), nil, closeRollbackWorkerUntouched)
 	} else {
-		record.State = stateAfterUnsealedClose(previous)
+		restoreRollbackState(record, previous, closeRollbackHarnessLive)
 		record.UpdatedAt = now()
 	}
 	if rollback := persistSessionRecordTransitionOrRestore(
@@ -1319,7 +1320,7 @@ func (c *Controller) exportPolicyWithDirectory(sessionID string, executor core.C
 	if err != nil {
 		return 0, err
 	}
-	if _, hasDirectory := checkout.ProjectDirectory(); owns && !hasDirectory {
+	if owns {
 		_, cutoff, err := sessionHistoryCutoff(session)
 		if err != nil {
 			return 0, err
@@ -1418,10 +1419,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy check
 		}
 		excludeCommits := []string{}
 		if hasCutoff {
-			excludeCommits = append(excludeCommits, cutoff.Head)
-			if cutoff.Base != nil && !slices.Contains(excludeCommits, *cutoff.Base) {
-				excludeCommits = append(excludeCommits, *cutoff.Base)
-			}
+			excludeCommits = cutoff.Commits()
 		}
 		cutoffRepo := func(id string, path string, exclude []string) core.WorkerPreflightRepo {
 			keepDir := checkpoint.CheckoutKeepDir(path)
@@ -2426,7 +2424,13 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 					return false, err
 				}
 				record := c.State.Sessions.GetMut(sessionID)
-				applyCloseCheckpointFailure(record, &previous, failure, now(), capture.harnessFailure)
+				worker, checkpointOnly := heldRelayWorker(heldRelay)
+				applyCloseCheckpointFailure(record, &previous, failure, now(), capture.harnessFailure, worker)
+				if checkpointOnly {
+					// A checkpoint-only worker cannot take a turn: keep the
+					// target for repair instead of returning to a polled state.
+					record.State = core.SessionStateError
+				}
 				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, failure)
 			}
 			return false, failure
@@ -2579,7 +2583,7 @@ func (c *Controller) rejectUnsealedClose(ctx context.Context, previous *core.Ses
 	closing := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.GetMut(sessionID)
 	if hasHarness || harnessFailure != nil {
-		applyCloseCheckpointFailure(record, previous, rejection, now(), harnessFailure)
+		applyCloseCheckpointFailure(record, previous, rejection, now(), harnessFailure, closeRollbackHarnessLive)
 	} else {
 		// Retain the target and journal for repair. A checkpoint-only
 		// worker cannot take a turn even if it survived a handoff.
@@ -2902,7 +2906,7 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 	controllerRelayLeaseRelease(relay)
 	closing := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.IndexMut(sessionID)
-	record.State = stateAfterUnsealedClose(previous)
+	restoreRollbackState(record, previous, closeRollbackHarnessLive)
 	detail := alternateErrorText(errorArg)
 	record.LastCheckpointError = &detail
 	record.UpdatedAt = now()
@@ -3034,7 +3038,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		return false, errors.New("session disappeared while restarting Move source")
 	}
 	closing := *mutable
-	mutable.State = stateAfterUnsealedClose(previous)
+	restoreRollbackState(mutable, previous, closeRollbackHarnessLive)
 	mutable.UpdatedAt = now()
 	if err := persistSessionRecordTransitionOrRestore(&c.State, sessionID, &closing, "restore retained Move source", store.SaveCheckpointRollback); err != nil {
 		dropSubagentCloseRelay(relay)
@@ -3318,7 +3322,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 					}
 				}
 				record := c.State.Sessions.GetMut(sessionID)
-				applyCloseCheckpointFailure(record, &previous, settled, now(), nil)
+				applyCloseCheckpointFailure(record, &previous, settled, now(), nil, closeRollbackHarnessLive)
 				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, settled)
 			}
 			restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, &attempt, &previous, settled)
@@ -3360,7 +3364,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	cleanup := core.NewShutdownOnly(executor)
 	// A durable acceptance identifies a final sync. Older Closing intents
 	// may have sealed the relay without one and must first ask its state.
-	if (veto || consent.HistoryOnly || consent.WithoutCheckpoint || beforeClose != nil) && session.Target != nil {
+	if (veto || consent.HistoryOnly || consent.WithoutCheckpoint || beforeClose != nil || session.StateBeforeClose() == core.SessionStateParked) && session.Target != nil {
 		reader := executor
 		if cancelled {
 			reader = cleanup
@@ -3371,6 +3375,27 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 				err = withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 			}
 			return false, err
+		}
+		// The daemon can exit between a Parked owner's Closing intent and the
+		// target's ACCEPTED. Finish that acceptance with the parked identity,
+		// replacing a stale live one left from before the session parked.
+		if session.StateBeforeClose() == core.SessionStateParked && !attempt.alreadyQuiescent() {
+			pending := func(err error) error {
+				if settlement.IsSuspendLike() {
+					return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+				}
+				return err
+			}
+			if attempt.accepted() {
+				if err := attempt.reconcileAcceptancePolicy(reader, core.SessionStateParked, settlement.IsSuspendLike()); err != nil {
+					return false, pending(err)
+				}
+			}
+			if !attempt.accepted() {
+				if err := attempt.accept(cleanup, true, settlement.IsSuspendLike()); err != nil {
+					return false, pending(err)
+				}
+			}
 		}
 		if err := attempt.loadClosingCancellation(); err != nil {
 			return false, err
@@ -4646,6 +4671,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if err := removeSessionMirrorData(sessionID); err != nil {
 		return "", false, err
 	}
+	releaseDestroyedSessionPins(&session, executor)
 	attachments, err := core.AttachmentStoreController(sessionID)
 	if err != nil {
 		return "", false, err
@@ -5199,6 +5225,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err := removeSessionMirrorData(sessionID); err != nil {
 			return DestroyOutcome{}, err
 		}
+		releaseDestroyedSessionPins(&session, executor)
 		attachments, err := core.AttachmentStoreController(sessionID)
 		if err != nil {
 			return DestroyOutcome{}, err
@@ -5271,6 +5298,55 @@ func (g cancellableLaunchGit) Run(repository string, command *checkpoint.GitComm
 		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
 	}
 	return output, err
+}
+
+// Only after removing the archives and mirror can Destroy release the
+// commits they rely on. An unavailable source need not block deletion now.
+func releaseDestroyedSessionPins(session *core.SessionRecord, executor core.CommandExecutor) {
+	if err := removeCutoffSourcePins(session, executor); err != nil {
+		slog.Warn("could not remove source cutoff pins during Destroy, continuing",
+			"session_id", session.ID, "target_id", session.TargetTemplateID, "error", alternateErrorText(err))
+	}
+}
+
+func removeCutoffSourcePins(session *core.SessionRecord, executor core.CommandExecutor) error {
+	cutoff, ok, err := sessionHistoryCutoff(session)
+	if err != nil || !ok {
+		return err
+	}
+	refs, err := cutoffSourceRefs(session.ID, cutoff.Commits())
+	if err != nil {
+		return err
+	}
+	var seen []*core.ManagedWorktree
+	remove := func(worktree *core.ManagedWorktree, runtime *core.TargetRuntimeSettings) error {
+		if worktree == nil || worktree.Kind != core.ManagedCheckoutKindClone {
+			return nil
+		}
+		if _, terminated, err := placementEc2Terminated(runtime); err != nil || terminated {
+			return err
+		}
+		if slices.ContainsFunc(seen, func(other *core.ManagedWorktree) bool {
+			return other.SourceRepository == worktree.SourceRepository && other.Target.SameLocation(worktree.Target)
+		}) {
+			return nil
+		}
+		seen = append(seen, worktree)
+		if present, err := sourceRepositoryHoldsGit(executor, worktree); err != nil || !present {
+			return err
+		}
+		return deleteCutoffSourceRefs(executor, worktree, refs)
+	}
+
+	// Retrying an interrupted create clears the session's checkout. Its
+	// reclaimed environment still records where that attempt wrote pins.
+	environments, failures := store.WorkerEnvironments(session.ID)
+	for _, env := range slices.Backward(environments) {
+		if env.OwnerSessionID == session.ID {
+			failures = errors.Join(failures, remove(env.Placement.ManagedWorktree, env.Placement.Runtime))
+		}
+	}
+	return errors.Join(failures, remove(session.ManagedWorktree, session.TargetRuntime))
 }
 
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
@@ -5787,6 +5863,18 @@ func applyCloseCheckpointStarted(record *core.SessionRecord, updatedAt string) {
 	record.LastCheckpointError = nil
 }
 
+// What a failed close knows about the worker when it rolls the session back.
+type closeRollbackWorker int
+
+const (
+	// The close failed before stopping, starting, or probing the worker, so
+	// its pre-close state (or recorded source if Closing) still applies.
+	closeRollbackWorkerUntouched closeRollbackWorker = iota
+	// The close just observed (probed, synced, started, or reattached) a
+	// live harness worker.
+	closeRollbackHarnessLive
+)
+
 // Record a close whose checkpoint failed.
 //
 // An ordinary failure is non-destructive: the session returns to the state it
@@ -5795,7 +5883,7 @@ func applyCloseCheckpointStarted(record *core.SessionRecord, updatedAt string) {
 // being polled, and keeps its target for a later resume or forced close.
 // Neither can a close running on a worker started without its harness, which
 // failed to open (`harness_failure`): nothing there can run a turn.
-func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.SessionRecord, errorArg error, updatedAt string, harnessFailure *core.WorkerHarnessStartupFailure) {
+func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.SessionRecord, errorArg error, updatedAt string, harnessFailure *core.WorkerHarnessStartupFailure, worker closeRollbackWorker) {
 	detail := alternateErrorText(errorArg)
 	if harnessFailure != nil {
 		record.State = core.SessionStateError
@@ -5809,21 +5897,67 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 			"resume from its checkpoint, or explicitly destroy it with %s: %s", core.MjCommand("destroy"), detail)
 		record.LastError = &text
 	} else {
-		record.State = stateAfterUnsealedClose(previous)
+		restoreRollbackState(record, previous, worker)
 	}
 	record.LastCheckpointError = &detail
 	record.UpdatedAt = updatedAt
 }
 
-// The state a session goes back to when its close stops before sealing the
-// relay. `Closing` there is only the intent of this close, or of one
-// interrupted before it sealed the relay, and the relay is still open, so the
-// session is running.
-func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
-	if previous.State == core.SessionStateClosing {
-		return core.SessionStateRunning
+// heldRelayWorker reads what the held lease already says about the worker,
+// without another probe. A checkpoint-only worker is reported separately: it
+// cannot take a turn, so it is not a live harness.
+func heldRelayWorker(held *controllerRelayLease) (worker closeRollbackWorker, checkpointOnly bool) {
+	if *held == nil {
+		return closeRollbackWorkerUntouched, false
 	}
-	return previous.State
+	if controllerRelayLeaseConnectionMut(held).OperationalState().CheckpointOnly {
+		return closeRollbackWorkerUntouched, true
+	}
+	return closeRollbackHarnessLive, false
+}
+
+// The state a session goes back to when its close stops without sealing the
+// relay.
+//
+// With a live harness, Disconnected and Checkpointing keep their own state and
+// every other state runs again: Error or Lost would keep a live harness out of
+// the sessions that are polled, and a Closing row's recorded source does not
+// apply to a worker that is running.
+//
+// Otherwise the worker is as the close found it. A Closing row accepted from
+// Error or Lost goes back to that state, which its stored source remembers;
+// any other Closing is only the intent of this close, whose relay is still
+// open, so the session is running.
+func stateAfterCloseRollback(previous *core.SessionRecord, worker closeRollbackWorker) core.SessionState {
+	if worker == closeRollbackHarnessLive {
+		switch previous.State {
+		case core.SessionStateDisconnected, core.SessionStateCheckpointing:
+			return previous.State
+		default:
+			return core.SessionStateRunning
+		}
+	}
+	if previous.State != core.SessionStateClosing {
+		return previous.State
+	}
+	if source := previous.StateBeforeClose(); source == core.SessionStateError || source == core.SessionStateLost {
+		return source
+	}
+	return core.SessionStateRunning
+}
+
+// restoreRollbackState sets the rolled-back state. A session that runs again
+// out of Error or Lost no longer has that failure to show, so its public
+// error goes; any other rollback keeps it.
+func restoreRollbackState(record, previous *core.SessionRecord, worker closeRollbackWorker) {
+	record.State = stateAfterCloseRollback(previous, worker)
+	if record.State != core.SessionStateRunning {
+		return
+	}
+	// StateBeforeClose is the state itself for a row that is not Closing.
+	if source := previous.StateBeforeClose(); source == core.SessionStateError || source == core.SessionStateLost {
+		record.LastError = nil
+	}
 }
 
 func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, updatedAt string) {

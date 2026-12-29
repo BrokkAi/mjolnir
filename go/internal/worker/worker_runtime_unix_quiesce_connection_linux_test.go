@@ -428,7 +428,7 @@ func TestQuiescenceSignalShutdownWaitsForReplyAndFinishesAcceptedStop(t *testing
 		close(clientDone)
 	}()
 	shutdown := core.Spawn(func() error {
-		return finishSignalShutdownOf(relay, abortClients, clientDone, root, "test-isolated-signal-session", nil)
+		return finishSignalShutdownOf(relay, abortClients, clientDone, root, "test-isolated-signal-session", nil, nil)
 	})
 	if accepted {
 		select {

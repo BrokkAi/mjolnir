@@ -593,10 +593,10 @@ func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Dur
 // inside the job and ends with it, as the daemon does, and stayedInJob says
 // so. Only the innermost job is read: it decides whether the flag is allowed.
 func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosingJob bool) (pid uint32, stayedInJob bool, err error) {
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+	if err := CreateOwnerOnlyDirectory(filepath.Dir(logPath)); err != nil {
 		return 0, false, err
 	}
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	log, _, err := OpenOwnerOnlyAppend(logPath)
 	if err != nil {
 		return 0, false, err
 	}

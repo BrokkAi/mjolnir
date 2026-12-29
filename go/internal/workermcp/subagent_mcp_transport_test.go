@@ -170,41 +170,51 @@ func TestReviewToolsSendDurableActionsThroughTheSameRequestPath(t *testing.T) {
 }
 
 func TestSpawnOrchestratorDispatchesTheNewWireAction(t *testing.T) {
-	socket := subagentSocket(t)
-	listener := subagentListen(t, socket)
 	target := "remote"
 	repos := []string{"https://example.com/code.git"}
-	want := core.SubagentToolActionSpawnOrchestrator{
-		TaskName:            "plan",
-		Instructions:        "coordinate",
-		Target:              &target,
-		Repos:               &repos,
-		NoGithubCredentials: true,
-	}
-	worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
-		var request core.SubagentToolRequest
-		if err := json.Unmarshal(line, &request); err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(request.Action, want) {
-			return fmt.Errorf("sent %#v, want %#v", request.Action, want)
-		}
-		_, err := conn.Write([]byte(`{"result":{"child_session_id":"child"}}` + "\n"))
-		return err
-	})
-	options := DefaultParentTools()
-	options.OrchestratorsEnabled = true
-	value, isError, err := testCallWithOptions(socket, nil, core.SubagentMcpRoleParent,
-		`{"name":"spawn_orchestrator","arguments":{"task_name":"plan","instructions":"coordinate","target":"remote","repos":["https://example.com/code.git"],"no_github_credentials":true}}`,
-		ProgressSilent(time.Second), 5*time.Second, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-worker; err != nil {
-		t.Fatal(err)
-	}
-	if isError || subagentText(value, "child_session_id") != "child" {
-		t.Fatal(value)
+	directory, at, branch := "/srv/code", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "private"
+	for _, tc := range []struct {
+		name, fields string
+		want         core.SubagentToolActionSpawnOrchestrator
+	}{
+		{"repos", `"repos":["https://example.com/code.git"]`, core.SubagentToolActionSpawnOrchestrator{Repos: &repos}},
+		{"project_directory", `"project_directory":"/srv/code","at":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"private"`,
+			core.SubagentToolActionSpawnOrchestrator{ProjectDirectory: &directory, At: &at, Branch: &branch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			listener := subagentListen(t, socket)
+			want := tc.want
+			want.TaskName = "plan"
+			want.Instructions = "coordinate"
+			want.Target = &target
+			want.NoGithubCredentials = true
+			worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+				var request core.SubagentToolRequest
+				if err := json.Unmarshal(line, &request); err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(request.Action, want) {
+					return fmt.Errorf("sent %#v, want %#v", request.Action, want)
+				}
+				_, err := conn.Write([]byte(`{"result":{"child_session_id":"child"}}` + "\n"))
+				return err
+			})
+			options := DefaultParentTools()
+			options.OrchestratorsEnabled = true
+			value, isError, err := testCallWithOptions(socket, nil, core.SubagentMcpRoleParent,
+				`{"name":"spawn_orchestrator","arguments":{"task_name":"plan","instructions":"coordinate","target":"remote","no_github_credentials":true,`+tc.fields+`}}`,
+				ProgressSilent(time.Second), 5*time.Second, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-worker; err != nil {
+				t.Fatal(err)
+			}
+			if isError || subagentText(value, "child_session_id") != "child" {
+				t.Fatal(value)
+			}
+		})
 	}
 }
 

@@ -88,3 +88,19 @@ func TestPosixReportReadKeepsAbsoluteAndRelativePaths(t *testing.T) {
 		}
 	}
 }
+
+// A Windows worker may answer a network path inside an allowed root, such as
+// a temporary folder on a share (#2046); it is absolute as the target reads it.
+func TestWindowsReportReadKeepsANetworkPathAbsolute(t *testing.T) {
+	layout := controller.SessionExportLayout{
+		Backend:       core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: `.local\share\hel\workspaces\` + workerCommandTestSession},
+		WorkspaceRoot: `\\server\share\dev`, ReportRoot: `\\server\share\dev\project\.mj\agents`, PrimaryRepository: "project",
+		Repositories: []checkpoint.CheckpointRepositorySpec{{ID: "project", RelativeDestination: "project"}},
+	}
+	for _, path := range []string{`\\server\share\tmp\notes.txt`, `//server/share/tmp/notes.txt`, `\\?\UNC\server\share\tmp\notes.txt`, `C:\Users\dev\notes.txt`} {
+		_, got, err := fetchTargetPath(&layout, path)
+		if err != nil || got != path {
+			t.Fatalf("%q => %q, %v; want it unchanged", path, got, err)
+		}
+	}
+}

@@ -508,31 +508,31 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 // A DSH profile authenticates with the key saved in DSH itself first, then
 // the exported key, then the DSH home's `.env`, then Mjolnir's own secret.
 // The store is read as DSH writes it: comments, grant records it does not
-// interpret, and a file it refuses when others can read it.
+// interpret, and a file it refuses on Unix when others can read it.
 // Hard-won: b526c21ff: DSH sessions ignored the key saved in DSH and refused to start
 func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.T) {
 	home := t.TempDir()
 	credentials := filepath.Join(home, ".credentials.yaml")
 	dotenv := filepath.Join(home, ".env")
-	writePrivate := func(path, text string) {
+	// A normal Windows write inherits the DSH home's ACL.
+	writeStore := func(text string) {
 		t.Helper()
-		configTestWrite(t, path, text)
-		if err := os.Chmod(path, 0o600); err != nil {
-			t.Fatalf("chmod 600: %v", err)
+		if err := os.WriteFile(credentials, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 	// The layout from dsh-credentials-local's README, as the Models settings
 	// write it.
-	writePrivate(credentials, "version: 1\n\n"+
-		"refs:\n  "+
-		"# saved from the Models page\n  "+
-		"DEEPSEEK_API_KEY: sk-saved-in-dsh\n  "+
-		"OPENAI_API_KEY: sk-other\n\n"+
-		"records:\n  "+
-		"llm-pi-ai/openai-codex:\n    "+
-		"kind: grant\n    "+
-		"payload:\n      "+
-		"type: oauth\n      "+
+	writeStore("version: 1\n\n" +
+		"refs:\n  " +
+		"# saved from the Models page\n  " +
+		"DEEPSEEK_API_KEY: sk-saved-in-dsh\n  " +
+		"OPENAI_API_KEY: sk-other\n\n" +
+		"records:\n  " +
+		"llm-pi-ai/openai-codex:\n    " +
+		"kind: grant\n    " +
+		"payload:\n      " +
+		"type: oauth\n      " +
 		"access: eyJhbGciOi\n")
 	configTestWrite(t, dotenv, "export DEEPSEEK_API_KEY=\"sk-from-dotenv\" # home\n")
 	text := fmt.Sprintf("version = %d\n\n[profiles.dsh]\nkind = \"dsh\"\nhome = %s\n\n"+
@@ -575,7 +575,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 
 	// A browser sign-in is no key dsh-acp can send; say so rather than
 	// reporting the key as simply missing.
-	writePrivate(credentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	writeStore("version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
 	textWithoutSecret := strings.Replace(text,
 		"\n[profiles.dsh.environment]\nDEEPSEEK_API_KEY = { from_secret = \"DEEPSEEK_API_KEY\" }\n", "", 1)
 	signedInConfig := func(text string) Config {
@@ -594,11 +594,18 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	configTestLacks(t, chain, "account-token")
 	configTestContains(t, chain, "run `mj --instance=work daemon restart`")
 
-	// DSH refuses a store others can read, so its key is never used. A key
-	// from another source still works, because the session sends only the
-	// key; with none, the refusal says how to fix the file.
-	if runtime.GOOS != "windows" {
-		writePrivate(credentials, "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-in-dsh\n")
+	// With no other source, Windows still accepts the inherited ACL.
+	// On Unix a shared store must fall back to another key or report the fix.
+	writeStore("version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-in-dsh\n")
+	if runtime.GOOS == "windows" {
+		saved := signedInConfig(textWithoutSecret)
+		if err := saved.Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS())); err != nil {
+			t.Fatal(err)
+		}
+		if got := key(saved); got != "sk-saved-in-dsh" {
+			t.Fatalf("key %q", got)
+		}
+	} else {
 		if err := os.Chmod(credentials, 0o644); err != nil {
 			t.Fatalf("chmod 644: %v", err)
 		}
@@ -4450,12 +4457,15 @@ tools_directory = "%s"
 kind = "bare"
 machine = "win"
 `
-	for _, directory := range []string{"/cache", "D:/cache", "D:cache"} {
+	// A Windows tools_directory needs a drive letter: a network or verbatim
+	// path (TOML-escaped here) is refused like a drive-relative one.
+	refused := []string{"D:cache", `\\\\server\\share\\cache`, `\\\\?\\D:\\cache`}
+	for _, directory := range append([]string{"/cache", "D:/cache"}, refused...) {
 		data := fmt.Sprintf(source, ConfigVersion, directory)
 		_, err := ConfigLoadFromBytes("config.toml", []byte(data), true, nil)
-		if directory == "D:cache" {
+		if slices.Contains(refused, directory) {
 			if err == nil || !strings.Contains(err.Error(), "tools_directory") {
-				t.Fatalf("drive-relative cache validation: %v", err)
+				t.Fatalf("%q cache validation: %v", directory, err)
 			}
 		} else if err != nil {
 			t.Errorf("loading %q: %v", directory, err)

@@ -2280,6 +2280,30 @@ type closingConsentRecord struct {
 	CancelRequested bool                           `json:"cancel_requested,omitempty"`
 	Consent         *core.SuspendConsent           `json:"consent"`
 	AcceptedOrigins map[string]core.AcceptedOrigin `json:"accepted_origins,omitempty"`
+	// SourceState is the state the session had when this close was accepted,
+	// recorded only for a Parked, Error or Lost source. Absent in older
+	// records, and for any other source.
+	SourceState core.SessionState `json:"source_state,omitempty"`
+}
+
+// validCloseSource is whether state is one the store records as the source
+// of a close: the states whose recovery must not turn into Running.
+func validCloseSource(state core.SessionState) bool {
+	return state == core.SessionStateParked || state == core.SessionStateError || state == core.SessionStateLost
+}
+
+// withCloseSource records source in stored (creating the record when the close
+// has no consent) when it is a state worth restoring. A source that is not one
+// leaves stored as it is.
+func withCloseSource(stored *closingConsentRecord, source core.SessionState) *closingConsentRecord {
+	if !validCloseSource(source) {
+		return stored
+	}
+	if stored == nil {
+		stored = &closingConsentRecord{}
+	}
+	stored.SourceState = source
+	return stored
 }
 
 // decodeClosingConsent reads a stored value: the current record, or the bare
@@ -2291,8 +2315,13 @@ func decodeClosingConsent(text string) (closingConsentRecord, error) {
 	}
 	var current closingConsentRecord
 	if syntax["consent"] != nil {
-		err := core.SerdeDecodeStruct([]byte(text), &current, false)
-		return current, err
+		if err := core.SerdeDecodeStruct([]byte(text), &current, false); err != nil {
+			return current, err
+		}
+		if current.SourceState != "" && !validCloseSource(current.SourceState) {
+			return closingConsentRecord{}, fmt.Errorf("invalid close source state %q", current.SourceState)
+		}
+		return current, nil
 	}
 	var legacy core.SuspendConsent
 	if err := json.Unmarshal([]byte(text), &legacy); err == nil {
@@ -2523,14 +2552,20 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		case core.SessionStateProvisioning, core.SessionStateStartupCleanup, core.SessionStateClosing,
 			core.SessionStateDestroying, core.SessionStateStopped, core.SessionStateLost,
 			core.SessionStateError, core.SessionStateDestroyedWithDataLoss:
-			if _, public := record.PublicError(); public {
-				record.LastError = nil
+			// An Error or Lost source keeps its failure: the close can still
+			// roll back to it, and a Destruction failure marks an interrupted
+			// destroy that Suspend must not hide.
+			if source := record.StateBeforeClose(); source != core.SessionStateError && source != core.SessionStateLost {
+				if _, public := record.PublicError(); public {
+					record.LastError = nil
+				}
 			}
 		}
 		operation, err := loadMoveOperationWith(tx, record.ID)
 		if err != nil {
 			return SuspensionIntent{}, err
 		}
+		closedByMove := false
 		if operation != nil {
 			if operation.IsResolved() {
 				if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
@@ -2550,6 +2585,7 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				// rows.
 				if record.State != core.SessionStateDestroying {
 					record.State = core.SessionStateClosing
+					closedByMove = true
 				}
 				if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=?2 WHERE session_id=?1 AND operation_id=?2",
 					record.ID, operation.OperationID); err != nil {
@@ -2606,6 +2642,12 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 					stored = &closingConsentRecord{}
 				}
 				stored.Consent = consent
+			}
+			// The first acceptance records where the close came from. A
+			// repeat on a Closing row keeps the stored source, and a Move's
+			// close has no source to restore.
+			if !closedByMove && (previous.State != core.SessionStateParked || record.State == core.SessionStateClosing) {
+				stored = withCloseSource(stored, previous.State)
 			}
 			if err := saveClosingConsentRecord(tx, record.ID, stored); err != nil {
 				return SuspensionIntent{}, err
@@ -2707,6 +2749,15 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 		if wasParked {
 			if err := updateLifecycleFields(tx, &record); err != nil {
 				return core.SessionRecord{}, err
+			}
+			if record.State == core.SessionStateClosing {
+				stored, err := loadClosingConsentRecordWith(tx, sessionID)
+				if err != nil {
+					return core.SessionRecord{}, err
+				}
+				if err := saveClosingConsentRecord(tx, sessionID, withCloseSource(stored, core.SessionStateParked)); err != nil {
+					return core.SessionRecord{}, err
+				}
 			}
 		} else {
 			if err := pruneChildMailboxAfterStateWith(tx, &record); err != nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -745,12 +746,11 @@ func secretChecks(config, runtimes configStatus, configPath string) []DoctorChec
 				l10n.T("Make the file readable by the user running Mjolnir."),
 			))
 		case found:
-			checks = append(checks, doctorCheckWarning(
-				"secrets.file",
-				title,
-				problem,
-				l10n.F("Run `chmod 600 %s`.", secrets),
-			))
+			fix := l10n.F("Run `chmod 600 %s`.", secrets)
+			if runtime.GOOS == "windows" {
+				fix = l10n.F("In Advanced Security Settings for %s, make your account the owner, disable inheritance and grant access only to your account.", secrets)
+			}
+			checks = append(checks, doctorCheckWarning("secrets.file", title, problem, fix))
 		default:
 			checks = append(checks, doctorCheckReady(
 				"secrets.file",

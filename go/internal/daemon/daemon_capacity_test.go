@@ -183,8 +183,9 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		hardLimit.MemoryHardLimit = &enforced
 		config.Targets["strict-podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: hardLimit}
 		config.Targets["strict-docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: hardLimit}
-		profile := core.NewHarnessProfile(core.HarnessKindCodex, core.CurrentDataLayout().Root()+"/unused-capacity-profile")
-		config.Profiles["codex"] = profile
+		config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+		checkout, _, _ := controller.CheckoutWithNetworkRemote(t)
+		config.Bundles["project"] = store.LocalBundle(checkout)
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
@@ -283,7 +284,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 			"remember_launch_choices": false, "remember_container_size": false,
 			"create_managed_worktree": false, "subagents": {"mode": "none"},
 			"no_project_memory": false, "no_github_events": false,
-			"workspace_id": %q, "profile_id": "codex", "bundle_id": "",
+			"workspace_id": %q, "profile_id": "codex", "bundle_id": "project",
 			"target_template_id": "apple", "title": "capacity refusal",
 			"additional_mounts": [], "resource_allocation": %s
 		}`, workspace.ID, allocationJSON)), &create); err != nil {
@@ -296,7 +297,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		if refusal, found := core.RefusalOf(err); !found {
 			t.Fatalf("create: not a refusal: %v", err)
 		} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
-			t.Fatalf("create code = %q", code)
+			t.Fatalf("create code = %q, err = %v", code, err)
 		}
 		stopped := busy
 		stopped.ID = "resumable"

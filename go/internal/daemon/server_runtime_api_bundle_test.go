@@ -21,8 +21,8 @@ type afterSaveExports struct {
 	afterSave func() error
 }
 
-func (e afterSaveExports) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {
-	created, err := e.delegationExports.CreateBundleFromSources(ctx, sources, discovered)
+func (e afterSaveExports) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool, creation *core.UpgradeWork) (controller.QuickBundleCreation, error) {
+	created, err := e.delegationExports.CreateBundleFromSources(ctx, sources, discovered, creation)
 	if err != nil {
 		return created, err
 	}
@@ -155,7 +155,7 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	move = movedAway(twin)
 	first, _ = create(twin)
 	move = nil
-	created, err := state.CreateBundleFromSources(t.Context(), []string{"https://github.com/example/twin.git"}, true)
+	created, err := state.CreateBundleFromSources(t.Context(), []string{"https://github.com/example/twin.git"}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -873,10 +873,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	workspace := checkout
 	if projectDirectory, ok := checkoutState.ProjectDirectory(); ok {
-		parent, hasParent := core.HostPathParent(projectDirectory)
-		if backend.HostOS().IsWindows() {
-			parent, hasParent = core.ProjectParent(projectDirectory)
-		}
+		parent, hasParent := core.ProjectParentForSSH(backend.HostOS(), projectDirectory)
 		if !hasParent {
 			return core.MaterializedSession{}, errors.New("checkout has no parent")
 		}
@@ -2023,7 +2020,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 					return core.MaterializedSession{}, err
 				}
 			}
-			if _, err := restoreManagedWorktree(executor, sessionID, staged, ManagedCheckoutGithubToken(c.Config.Github, sourceToken)); err != nil {
+			if _, err := restoreManagedWorktreeAt(executor, sessionID, staged, ManagedCheckoutGithubToken(c.Config.Github, sourceToken), record.Checkout); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		} else {

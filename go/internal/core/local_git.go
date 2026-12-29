@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -632,7 +633,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	common, err = ResolveGitPath(directory, common)
+	common, err = ResolveGitPath(ThisMachineOS(), directory, common)
 	if err != nil {
 		return "", err
 	}
@@ -642,7 +643,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
+	main, err := MainWorkingTree(ThisMachineOS(), directory, canonicalCommon, func(directory string, args []string) (string, error) {
 		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
 		output, err := RunWithInput(command, nil)
 		if err != nil {
@@ -719,7 +720,8 @@ func IsCheckoutTop(ctx context.Context, directory string) (bool, error) {
 //
 // A repository with a main working tree keeps its Git directory in `.git` at
 // that tree's top level, so a linked worktree stands for the parent of a
-// common directory named `.git`. A bare repository has no main working tree,
+// common directory named `.git`, as the machine (of operating system os) reads
+// both paths. A bare repository has no main working tree,
 // whatever its directory is called (`git clone --bare <url> .git` is a common
 // layout for keeping worktrees side by side), so each of its worktrees stands
 // for itself, as with a bare `app.git`. Any other common directory, such as a
@@ -728,11 +730,11 @@ func IsCheckoutTop(ctx context.Context, directory string) (bool, error) {
 // git runs Git with args in directory on that machine and returns its
 // standard output; it is called only for a linked worktree of a `.git`
 // directory, with that worktree as directory.
-func MainWorkingTree(checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
-	if name, ok := ProjectFileName(common); !ok || name != ".git" {
+func MainWorkingTree(os SshHostOs, checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
+	if name, ok := ProjectFileNameForSSH(os, common); !ok || name != ".git" {
 		return checkoutRoot, nil
 	}
-	parent, ok := ProjectParent(common)
+	parent, ok := ProjectParentForSSH(os, common)
 	if !ok || parent == checkoutRoot {
 		return checkoutRoot, nil
 	}
@@ -770,7 +772,7 @@ func gitDirectoryIsBare(directory, gitDir string, git func(directory string, arg
 // A leading tilde uses a home directory. A colon before the first slash
 // names a transport or an scp-style remote.
 func RelativeGitURL(os SshHostOs, url string) bool {
-	if url == "" || strings.HasPrefix(url, "~") || IsAbsoluteIncludingUNCForSSH(os, url) {
+	if url == "" || strings.HasPrefix(url, "~") || IsAbsoluteForSSH(os, url) {
 		return false
 	}
 	return gitPathSpelling(url)
@@ -877,25 +879,26 @@ func GitOutputLine(output string) string {
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git
-// configuration path against its working directory.
-func ResolveGitPath(directory string, output string) (string, error) {
-	if !IsProjectAbsolute(directory) {
+// configuration path against its working directory, as the machine running
+// Git (of operating system os) reads paths. A Windows machine's Git prints a
+// drive path as `C:/x` and a network path as `//server/share/x`; an absolute
+// value is kept as Git printed it.
+func ResolveGitPath(os SshHostOs, directory string, output string) (string, error) {
+	if !IsAbsoluteForSSH(os, directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
 	value := GitOutputLine(output)
 	if value == "" || strings.HasPrefix(value, "--") {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}
-	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
-	// controller's path rules would read it as a relative name, so keep Git's
-	// text.
-	if IsWindowsAbsolute(value) {
+	if IsAbsoluteForSSH(os, value) {
 		return value, nil
 	}
 	// Git separates its output with `/`. Parsed on its own rather than joined
 	// as text: inside a verbatim `\\?\` directory `/` is a file name
 	// character.
-	valueComponents := pathComponents(value)
+	windows := os.IsWindows()
+	valueComponents := pathComponentsForOS(value, windows)
 	hasRoot := false
 	for _, component := range valueComponents {
 		if component.kind == pathComponentRootDir {
@@ -904,7 +907,7 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	}
 	var all []pathComponent
 	if !hasRoot {
-		all = append(all, pathComponents(directory)...)
+		all = append(all, pathComponentsForOS(directory, windows)...)
 	}
 	all = append(all, valueComponents...)
 	var common []pathComponent
@@ -923,17 +926,12 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	}
 	path := ""
 	for _, component := range common {
-		path = rustPathPush(path, component.text)
+		path = rustPathPushForOS(path, component.text, windows)
 	}
-	if !IsProjectAbsolute(path) {
+	if !IsAbsoluteForSSH(os, path) {
 		return "", errors.New("Git path must be absolute")
 	}
-	// Pushing separates components with `\` on Windows; a path on a session
-	// target keeps POSIX separators.
-	if IsAbsolute(directory) {
-		return Text(path), nil
-	}
-	return path, nil
+	return TextForSSH(os, path), nil
 }
 
 func localStatus(path string) (*string, error) {
@@ -993,6 +991,25 @@ func initialIdentityRemote(path string, executor CommandExecutor) (remotes []str
 		return remotes, initial, nil, nil
 	}
 	return remotes, initial, &initialURL, nil
+}
+
+type identityProbeExecutor struct {
+	CancellableProcessExecutor
+	timeout time.Duration
+}
+
+// WithIdentityProbeTimeout bounds only the network fallback in IdentityFetchURL.
+// Use an untimed executor or pause its deadline first. Each probe gets a fresh
+// deadline in place of any operation deadline and keeps the caller's cancellation.
+func (e CancellableProcessExecutor) WithIdentityProbeTimeout(timeout time.Duration) CommandExecutor {
+	return identityProbeExecutor{CancellableProcessExecutor: e, timeout: timeout}
+}
+
+func (e identityProbeExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	if command.identityProbe {
+		return e.WithDeadline(e.timeout).Execute(command)
+	}
+	return e.CancellableProcessExecutor.Execute(command)
 }
 
 // IdentityFetchURL: the default branch's fetch remote identifies the
@@ -1058,7 +1075,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// The remote answers when the cache does not show its default branch.
 	if defaultBranch == "" {
-		branch, err := probeDefaultBranch(path, initial, initialURL, executor)
+		branch, err := probeDefaultBranch(path, initial, initialURL, executor, true)
 		if err != nil {
 			return nil, err
 		}
