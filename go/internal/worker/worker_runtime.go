@@ -311,9 +311,10 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 // AcpSupervisorSpec is the launch description the ACP supervisor re-execs
 // against (serde deny_unknown_fields).
 type AcpSupervisorSpec struct {
-	Command     string            `json:"command"`
-	Args        []string          `json:"args"`
-	Environment map[string]string `json:"environment"`
+	DecisionHarness core.HarnessKind  `json:"decision_harness,omitempty"`
+	Command         string            `json:"command"`
+	Args            []string          `json:"args"`
+	Environment     map[string]string `json:"environment"`
 	// ExcludedEnvironment names variables removed from the bridge's
 	// environment after the login environment is merged in, as the launch
 	// description names them.
@@ -474,16 +475,25 @@ func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string
 	if harness != core.HarnessKindCodex || model == nil {
 		return nil
 	}
+	return updateCodexConfig(environment, func(config *jsonvalue.Object) error {
+		config.Set("model", *model)
+		return nil
+	})
+}
+
+func updateCodexConfig(environment map[string]string, edit func(*jsonvalue.Object) error) error {
 	config := jsonvalue.Object{}
 	if existing, ok := core.LookupEnvironment(environment, codexConfigEnv); ok {
 		value, err := jsonvalue.Parse([]byte(existing))
 		object, isObject := value.(jsonvalue.Object)
 		if err != nil || !isObject {
-			return fmt.Errorf("%s must be a JSON object to restore this session's model", codexConfigEnv)
+			return fmt.Errorf("%s must be a JSON object", codexConfigEnv)
 		}
 		config = object
 	}
-	config.Set("model", *model)
+	if err := edit(&config); err != nil {
+		return err
+	}
 	encoded, err := jsonvalue.Marshal(config)
 	if err != nil {
 		return err

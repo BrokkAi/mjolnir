@@ -21,6 +21,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -325,6 +326,61 @@ func applyHarnessNodePath(environment map[string]string, spec *AcpSupervisorSpec
 	applyEnvOverrides(spec.Environment, map[string]string{key: path})
 	spec.NodeLease = node.LeasePath()
 	return nil
+}
+
+// These bridges receive mj-agents over ACP or through their profile.
+// Only the worker's own launchers accept the corresponding flags.
+func (l *PreparedHarnessLaunch) setDecisionGrant(role *core.SubagentMcpRole) {
+	if l.usesBridgeProviders && role.OffersDecisions() && !l.harness.MCPServersNeedAdvertisedHTTP() {
+		l.Spec.DecisionHarness = l.harness
+	}
+}
+
+// Apply only to the executing bridge. A reviewer reuses the saved spec
+// without the session's decision tools.
+func (s *AcpSupervisorSpec) prepareBridgeProcess(inherited map[string]string) error {
+	s.Environment = supervisorEnvironment(s, inherited)
+	switch s.DecisionHarness {
+	case core.HarnessKindMuseNative:
+		s.Args = bridgeFlags(s.Args, "--trust-workspace", "--disable-request-user-input")
+	case core.HarnessKindCopilot:
+		// --no-ask-user has no effect in ACP.
+		s.Args = bridgeFlags(s.Args, "--acp", "--excluded-tools", "ask_user")
+	case core.HarnessKindOpenCode:
+		return appendOpencodeRules(s.Environment, []jsonGhRulesRule{{"question", "*", "deny"}}, false)
+	case core.HarnessKindGrok:
+		applyEnvOverrides(s.Environment, map[string]string{"GROK_ASK_USER_QUESTION": "false"})
+	case core.HarnessKindCodex:
+		return updateCodexConfig(s.Environment, func(config *jsonvalue.Object) error {
+			const tool = "experimental_request_user_input"
+			const dotted = "tools." + tool + ".enabled"
+			if _, ok := config.Get(dotted); ok {
+				config.Set(dotted, false)
+			}
+			tools, err := subagentsObjectEntry(config, "tools", "tools in CODEX_CONFIG must be a JSON object")
+			if err != nil {
+				return err
+			}
+			question, err := subagentsObjectEntry(&tools, tool, "tools."+tool+" in CODEX_CONFIG must be a JSON object")
+			if err != nil {
+				return err
+			}
+			question.Set("enabled", false)
+			tools.Set(tool, question)
+			config.Set("tools", tools)
+			return nil
+		})
+	default:
+	}
+	return nil
+}
+
+// FallbackLaunch embeds both exec commands in a shell script.
+func bridgeFlags(args []string, after string, flags ...string) []string {
+	if len(args) == 2 && args[0] == "-c" {
+		return []string{args[0], strings.ReplaceAll(args[1], " "+after, " "+after+" "+strings.Join(flags, " "))}
+	}
+	return append(slices.Clone(args), flags...)
 }
 
 // harnessProviderVariables are the explicit provider executables each bridge reads.

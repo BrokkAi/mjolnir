@@ -1440,3 +1440,107 @@ func TestGithubTokenRefusalOnPushAndPeriodicSync(t *testing.T) {
 	old.Close()
 	<-done
 }
+
+func TestCanonicalSkillsCache(t *testing.T) {
+	var cache CanonicalSkillsCache
+	home := t.TempDir()
+	target := core.CredentialSyncTarget{Harness: core.HarnessKindClaude, ProfileHome: home}
+	dir := filepath.Join(home, "skills")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "sample")
+	if err := os.WriteFile(file, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(snapshot *CanonicalSkills, content string) {
+		t.Helper()
+		for _, format := range []core.SkillsArchiveFormat{core.SkillsArchiveFormatPlain, core.SkillsArchiveFormatGzip} {
+			slot, err := snapshot.scoped(format, core.SkillsScopeIsolated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries := slot.archive.Entries()
+			if len(entries) != 1 || string(entries[0].Bytes) != content || slot.state != slot.archive.State() {
+				t.Fatalf("wrong snapshot for %q", content)
+			}
+		}
+	}
+	a := cache.collect(&target)
+	write("two")
+	check(a, "one")
+	b := cache.collect(&target)
+	write("one")
+	check(b, "two")
+	restored := cache.collect(&target)
+	check(restored, "one")
+	if cache.collect(&target).formats != restored.formats {
+		t.Fatal("unchanged formats discarded")
+	}
+}
+
+func TestCanonicalSkillsCacheIndependentFormats(t *testing.T) {
+	var cache CanonicalSkillsCache
+	target := core.CredentialSyncTarget{Harness: core.HarnessKindClaude, ProfileHome: t.TempDir()}
+	dir := filepath.Join(target.ProfileHome, "skills")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, core.MaxSkillsFileBytes)
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := cache.collect(&target)
+	for _, scope := range []core.SkillsScope{core.SkillsScopeIsolated, core.SkillsScopeLocalhost} {
+		if slot, err := snapshot.scoped(core.SkillsArchiveFormatPlain, scope); err == nil || !slot.archive.IsEmpty() {
+			t.Fatal("expected empty failed plain slot")
+		}
+		if _, err := snapshot.scoped(core.SkillsArchiveFormatGzip, scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cache.collect(&target).formats != snapshot.formats {
+		t.Fatal("unchanged formats discarded")
+	}
+	for _, name := range []string{"d", "e"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := cache.collect(&target).forFormat(core.SkillsArchiveFormatPlain, core.SkillsScopeIsolated); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCanonicalSkillsCacheRetainsLiveSources(t *testing.T) {
+	var cache CanonicalSkillsCache
+	target := core.CredentialSyncTarget{Harness: core.HarnessKindClaude, ProfileHome: t.TempDir()}
+	other := target
+	other.ProfileHome = t.TempDir()
+	cache.retainTargets([]core.CredentialSyncTarget{target, other})
+	snapshot := cache.collect(&target)
+	cache.collect(&other)
+	cache.retainTargets([]core.CredentialSyncTarget{target})
+	if len(cache.snapshots) != 1 || cache.collect(&target).formats != snapshot.formats {
+		t.Fatal("expected only the unchanged source to remain")
+	}
+	cache.retainTargets(nil)
+	cache.collect(&target) // A late pass must not repopulate the cache.
+	if len(cache.snapshots) != 0 {
+		t.Fatal("retained inactive source")
+	}
+}

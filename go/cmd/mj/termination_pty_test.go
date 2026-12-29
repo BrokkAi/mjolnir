@@ -35,10 +35,11 @@ const readyMarker = "No live session"
 
 const (
 	// Fixture setup includes daemon initialization; interaction and exit remain bounded separately.
-	startupTimeout           = 30 * time.Second
-	ptyTimeout               = 5 * time.Second
-	deviceAttributesQuery    = "\x1b[?u\x1b[c"
-	deviceAttributesResponse = "\x1b[?1;2c"
+	startupTimeout = 30 * time.Second
+	ptyTimeout     = 5 * time.Second
+	// The fixture reports modifyOtherKeys level 1 before device attributes.
+	deviceAttributesQuery    = "\x1b[?u\x1b[?4m\x1b[c"
+	deviceAttributesResponse = "\x1b[>4;1m\x1b[?1;2c"
 	// backgroundQuery is the terminal-background question mj asks first, and
 	// backgroundResponse is this fixture terminal's answer: a white
 	// background, then device attributes.
@@ -1130,6 +1131,11 @@ func TestSigtermRestoresRealPtyTerminal(t *testing.T) {
 	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
 	if leaveScreen < 0 {
 		t.Fatalf("missing alternate-screen leave: %q", text)
+	}
+	enableKeys := strings.Index(text, "\x1b[>4;2m")
+	restoreKeys := strings.Index(text, "\x1b[>4;1m")
+	if enableKeys < 0 || restoreKeys <= enableKeys || restoreKeys >= leaveScreen {
+		t.Fatalf("modifyOtherKeys was not raised to 2 and restored to 1 before leaving the alternate screen: %q", text)
 	}
 	if disableMouseCapture >= leaveScreen {
 		t.Fatalf("mouse capture was disabled after leaving the alternate screen: %q", text)

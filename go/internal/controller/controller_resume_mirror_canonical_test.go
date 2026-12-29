@@ -367,7 +367,8 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
 		got := result.Canonical.QueuedPrompts
-		if !result.SettledInterruptedTurn || (!pending && len(got) != 0) {
+		// The pending prompt goes back to the queue unsettled.
+		if result.SettledInterruptedTurn == pending || (!pending && len(got) != 0) {
 			t.Fatalf("%s: settled=%v queue=%+v", id, result.SettledInterruptedTurn, got)
 		}
 		if pending && (len(got) != 1 || core.IsRestartContinuation(got[0].CommandID) || !reflect.DeepEqual(got[0].Content, queue[0].Content) || result.Canonical.Mailbox.QuotaInput.FrozenPromptContexts[got[0].CommandID] != "frozen") {
@@ -1291,7 +1292,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				{CommandID: reminderID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
 				{CommandID: holdID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
 			}
-			dedupeMirrorReplayQueuedPrompts(&projIDs, queuedIDs, nil)
+			dedupeMirrorReplayQueuedPrompts(&projIDs, queuedIDs, nil, "")
 			if got := queuedIDs[0].CommandID; got == longID || !core.ValidCommandID(got) || !core.CarriesMailboxWake(got) || !isMirrorReplayAlias(got, longID) {
 				t.Fatalf("longID minted %q", got)
 			}
@@ -2381,6 +2382,201 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				if !ok || len(blocks) != 1 || blocks[0].Text == nil || blocks[0].Text.Text != core.RestartRecoveryNote {
 					t.Fatalf("wake restart blocks %+v", blocks)
 				}
+			}
+		})
+	}
+}
+
+// Hard-won: #2909: a prompt that never reached the agent was restored as
+// interrupted and then sent again under a mirror replay ID.
+func TestMirrorCanonicalReturnsUnsentTurnToQueue(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_MIRROR_UNSENT_TURN_CHILD", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	const earlier, prompt = "prompt-earlier", "prompt-first"
+	rawWork, err := core.SerdeJSON(mirrorCanonicalText("work"))
+	requireNoError(t, err)
+	selected := func(id string) (selections, unfinished int) {
+		t.Helper()
+		database, err := store.OpenConnectionReadOnly(store.DatabasePath())
+		requireNoError(t, err)
+		defer database.Close()
+		requireNoError(t, database.QueryRow(`SELECT
+            (SELECT COUNT(*) FROM session_turn_selections WHERE session_id=?1 AND command_id=?2),
+            (SELECT COUNT(*) FROM session_unfinished_turns WHERE session_id=?1 AND command_id=?2)`, id, prompt).Scan(&selections, &unfinished))
+		return selections, unfinished
+	}
+	for _, tc := range []struct {
+		name string
+		// startedAfterCut starts the prompt after the capture, as a live
+		// worker does with a prompt queued at the cut.
+		startedAfterCut bool
+		// replied has the agent answer before the target is lost.
+		replied bool
+		// activeAtCut is the capture of an older or live worker, which
+		// may have sent the prompt.
+		activeAtCut bool
+		// hostReplacement restores onto a replacement Spot host.
+		hostReplacement bool
+		returned        bool
+	}{
+		{name: "pending-at-cut", returned: true},
+		{name: "pending-host-replacement", hostReplacement: true, returned: true},
+		// A live worker reads its queue before it collects the native
+		// session, so a prompt started after the cut may be in it.
+		{name: "queued-at-cut", startedAfterCut: true},
+		{name: "replied-after-cut", startedAfterCut: true, replied: true},
+		{name: "active-at-cut", activeAtCut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "unsent-" + tc.name
+			state := core.NewStateState()
+			state.Sessions.Insert(id, store.CheckpointTestSession(id))
+			requireNoError(t, store.SaveState(&state))
+			empty := core.MaterializedSessionEmpty(id)
+			requireNoError(t, store.SaveMaterializedSession(&empty))
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{
+				CommandID: earlier, CreatedAtMs: 90,
+				Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("earlier")}},
+			})
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: earlier, StartedAtMs: 91})
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{CommandID: earlier, Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
+			accepted := mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{
+				CommandID: prompt, CreatedAtMs: 100,
+				Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+			})
+			cut := mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: prompt, StartedAtMs: 101})
+			if tc.startedAfterCut {
+				cut = accepted
+			}
+			if tc.replied {
+				mirrorCanonicalProject(t, id, core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{
+					Kind:              acpschema.SessionUpdateKindAgentMessageChunk,
+					AgentMessageChunk: &acpschema.ContentChunk{Content: mirrorCanonicalText("lost reply")},
+				}})
+			}
+			if selections, unfinished := selected(id); selections != 1 || unfinished != 1 {
+				t.Fatalf("start recorded %d selections, %d unfinished", selections, unfinished)
+			}
+			// The capture's assessment context holds the prompt's first
+			// start, as every capture taken while it was started does.
+			context := core.DefaultContextHistory()
+			context.User(earlier, []acpschema.ContentBlock{mirrorCanonicalText("earlier")})
+			context.User(prompt, []acpschema.ContentBlock{mirrorCanonicalText("work")})
+			assessment, err := core.SerdeJSON(core.Checkpoint{Version: 1, Context: &context})
+			requireNoError(t, err)
+			assessmentUsers := func(state json.RawMessage) []string {
+				t.Helper()
+				decoded, err := core.CheckpointDecode(state)
+				requireNoError(t, err)
+				var ids []string
+				for _, message := range decoded.Context.Messages {
+					ids = append(ids, message.ID)
+				}
+				return ids
+			}
+			queue := []core.CanonicalQueuedPrompt{}
+			fields := core.SyncWorkerFields{Ordinal: cut, QueuedPrompts: &queue, AssessmentState: assessment}
+			if tc.activeAtCut {
+				active := prompt
+				fields.ActivePromptID = &active
+			} else {
+				queue = append(queue, core.CanonicalQueuedPrompt{
+					CommandID: prompt, QueuedAtMs: 100,
+					Kind:    core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+					Content: []json.RawMessage{rawWork},
+				})
+			}
+			// A Move confirms the queue before the restore settles the cut.
+			preview, err := loadMirrorCut(id, &fields)
+			requireNoError(t, err)
+			previewQueue := preview.restoredQueue(&fields, &core.CanonicalMailbox{})
+			first, err := prepareMirrorCanonicalWithFields(id, fields, tc.hostReplacement)
+			requireNoError(t, err)
+			requireNoError(t, first.Canonical.Validate())
+			if !slices.EqualFunc(previewQueue, first.Canonical.QueuedPrompts, func(a, b core.CanonicalQueuedPrompt) bool { return a.CommandID == b.CommandID }) {
+				t.Fatalf("Move preview %+v differs from the restored queue %+v", previewQueue, first.Canonical.QueuedPrompts)
+			}
+			settled, _, err := store.LoadMaterializedSessionWithGeneration(id)
+			requireNoError(t, err)
+			// A retry finds the settlement and writes nothing more.
+			retry, err := prepareMirrorCanonicalWithFields(id, fields, tc.hostReplacement)
+			requireNoError(t, err)
+			again, _, err := store.LoadMaterializedSessionWithGeneration(id)
+			requireNoError(t, err)
+			if again.AppliedEventOrdinal != settled.AppliedEventOrdinal || !reflect.DeepEqual(retry.Canonical.QueuedPrompts, first.Canonical.QueuedPrompts) {
+				t.Fatalf("retry moved the frontier %d -> %d or changed the queue %+v -> %+v",
+					settled.AppliedEventOrdinal, again.AppliedEventOrdinal, first.Canonical.QueuedPrompts, retry.Canonical.QueuedPrompts)
+			}
+			interrupted := slices.ContainsFunc(settled.Transcript, func(item *core.TranscriptItem) bool {
+				return strings.HasPrefix(item.StableID, core.WorkInterruptedItemPrefix)
+			})
+			got := first.Canonical.QueuedPrompts
+			if !tc.returned {
+				if !interrupted || !first.SettledInterruptedTurn || settled.ActiveTurn != nil {
+					t.Fatalf("a prompt that may have reached the agent must settle as interrupted: interrupted=%v settled=%v active=%+v",
+						interrupted, first.SettledInterruptedTurn, settled.ActiveTurn)
+				}
+				if tc.activeAtCut && len(got) != 0 {
+					t.Fatalf("a prompt active at the cut must not be sent again: %+v", got)
+				}
+				if selections, _ := selected(id); selections != 1 {
+					t.Fatalf("a lost turn keeps its selection: %d selections", selections)
+				}
+				return
+			}
+			if interrupted || first.SettledInterruptedTurn || settled.ActiveTurn != nil {
+				t.Fatalf("unsent prompt was settled as interrupted: interrupted=%v settled=%v active=%+v",
+					interrupted, first.SettledInterruptedTurn, settled.ActiveTurn)
+			}
+			if _, idle := settled.Execution.(core.MaterializedExecutionStateIdle); !idle {
+				t.Fatalf("execution = %#v", settled.Execution)
+			}
+			if outcome := settled.LastTurnOutcome; outcome == nil || outcome.CommandID != earlier {
+				t.Fatalf("last turn outcome = %+v", outcome)
+			}
+			if len(got) != 1 || got[0].CommandID != prompt || !reflect.DeepEqual(got[0].Content, queue[0].Content) {
+				t.Fatalf("restored queue = %+v", got)
+			}
+			if q := settled.QueuedPrompts; len(q) != 1 || q[0].CommandID != prompt || q[0].QueuedAtMs != 100 ||
+				q[0].AcceptedOrdinal == nil || *q[0].AcceptedOrdinal != accepted {
+				t.Fatalf("projection queue = %+v", q)
+			}
+			if selections, unfinished := selected(id); selections != 0 || unfinished != 0 {
+				t.Fatalf("requeued prompt kept %d selections, %d unfinished", selections, unfinished)
+			}
+			for _, restored := range []MirrorCanonical{first, retry} {
+				// The restored start records the prompt again.
+				if users := assessmentUsers(restored.Canonical.AssessmentState); !slices.Equal(users, []string{"user:" + earlier}) {
+					t.Fatalf("restored assessment context = %v", users)
+				}
+				notice := restored.Canonical.PendingPromptContext
+				if noticed := notice != nil && strings.Contains(*notice, hostReplacementRecoveryContext); noticed != tc.hostReplacement || restored.ContinuationID != "" {
+					t.Fatalf("host replacement %v: context = %v, continuation = %q", tc.hostReplacement, notice, restored.ContinuationID)
+				}
+			}
+			// The restored worker starts the prompt under its own ID, and
+			// the conversation shows it once.
+			requireNoError(t, store.ReplaceMaterializedQueuedPrompts(id, transcript.MaterializedQueuedPromptsFromCanonical(got)))
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: prompt, StartedAtMs: 200})
+			mirrorCanonicalProject(t, id, core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{
+				Kind:              acpschema.SessionUpdateKindAgentMessageChunk,
+				AgentMessageChunk: &acpschema.ContentChunk{Content: mirrorCanonicalText("reply")},
+			}})
+			resumed, _, err := store.LoadMaterializedSessionWithGeneration(id)
+			requireNoError(t, err)
+			users := 0
+			for _, item := range resumed.Transcript {
+				if item.StableID == "user:"+prompt {
+					users++
+				}
+			}
+			if users != 1 || resumed.ActiveTurn == nil || resumed.ActiveTurn.CommandID != prompt {
+				t.Fatalf("resumed transcript = %+v active = %+v", resumed.Transcript, resumed.ActiveTurn)
+			}
+			if selections, unfinished := selected(id); selections != 1 || unfinished != 1 {
+				t.Fatalf("restored start recorded %d selections, %d unfinished", selections, unfinished)
 			}
 		})
 	}

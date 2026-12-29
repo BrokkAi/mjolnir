@@ -950,3 +950,75 @@ func decodeTOMLDocument(text string) (map[string]any, error) {
 	}
 	return document, nil
 }
+
+func NamedInstanceDataLayout(name string) (DataLayout, error) {
+	if err := ValidateID("instance", name); err != nil {
+		return DataLayout{}, err
+	}
+	return DataLayoutAt(filepath.Join(defaultDataDir(), instanceDir, name)), nil
+}
+
+// ResolveStoreRoot resolves symbolic links and Windows junctions through the
+// deepest existing ancestor of path while keeping any non-existent trailing
+// components, refusing dangling links.
+func ResolveStoreRoot(path string) (string, error) {
+	abs, err := filepath.Abs(ResolveParentSteps(path))
+	if err != nil {
+		return "", err
+	}
+	tail := ""
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		resolved, err := EvalSymlinks(cur)
+		if err == nil {
+			if tail == "" {
+				return resolved, nil
+			}
+			return filepath.Join(resolved, tail), nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(cur) == cur {
+			return "", err
+		}
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return "", fmt.Errorf("%s is a dangling symbolic link", cur)
+		} else if !os.IsNotExist(lerr) {
+			return "", lerr
+		}
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
+	}
+}
+
+func canonicalStorePrefix(path string) (string, error) {
+	resolved, err := ResolveStoreRoot(path)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		resolved = strings.ToLower(resolved)
+	}
+	return resolved, nil
+}
+
+func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {
+	src, err := canonicalStorePrefix(sourceRoot)
+	if err != nil {
+		return err
+	}
+	dst, err := canonicalStorePrefix(destRoot)
+	if err != nil {
+		return err
+	}
+	if IsWithin(src, dst) {
+		return fmt.Errorf("destination %s contains the source store", destRoot)
+	}
+	if IsWithin(dst, src) {
+		instances := filepath.Join(src, instanceDir)
+		if filepath.Dir(dst) != instances {
+			return fmt.Errorf("destination %s lies inside the source store %s", destRoot, sourceRoot)
+		}
+	}
+	return nil
+}

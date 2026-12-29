@@ -510,15 +510,40 @@ func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uin
 }
 
 func readLatestUnreadEventOrdinal(connection Queryer, sessionID string) (*uint64, error) {
-	agent, interruptions, err := readMaterializedUnreadOrdinals(connection, sessionID)
-	if err != nil {
+	var latest, interrupted *uint64
+	if err := connection.QueryRow(`SELECT MAX(latest_content_event_ordinal)
+         FROM materialized_transcript_items
+         WHERE session_id = ?1
+           AND latest_content_event_ordinal IS NOT NULL
+           AND EXISTS (
+               SELECT 1 FROM json_each(
+                   CASE WHEN latest_content_event_ordinal IS NOT NULL AND json_valid(body_json)
+                        THEN body_json ELSE '{}' END, '$.chunks'
+               ) AS chunk
+               WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
+                 AND (json_extract(chunk.value, '$.content.type') <> 'text'
+                      OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> '')
+           )`, sessionID).Scan(&latest); err != nil {
 		return nil, err
 	}
-	var latest *uint64
-	for _, ordinal := range append(agent, interruptions...) {
-		if latest == nil || ordinal > *latest {
-			value := ordinal
-			latest = &value
+	if err := connection.QueryRow(`SELECT MAX(position) FROM materialized_transcript_items
+ WHERE session_id = ?1 AND stable_id GLOB ?2`, sessionID, core.WorkInterruptedItemPrefix+"*").Scan(&interrupted); err != nil {
+		return nil, err
+	}
+	if interrupted != nil && (latest == nil || *interrupted > *latest) {
+		latest = interrupted
+	}
+	var outcome *string
+	if err := connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&outcome); err != nil {
+		return nil, err
+	}
+	if outcome != nil {
+		turn, err := deserializeTurnOutcome(*outcome)
+		if err != nil {
+			return nil, err
+		}
+		if ordinal, ok := turn.InterruptionOrdinal(); ok && (latest == nil || ordinal > *latest) {
+			latest = &ordinal
 		}
 	}
 	return latest, nil
@@ -2416,12 +2441,82 @@ func loadTranscriptHistoryFrom(path string, sessionID string, before *core.Trans
 	if hasMore {
 		items = items[1:]
 	}
-	page := &core.TranscriptHistoryPage{Items: items, Frontier: fields.appliedEventOrdinal}
+	page := &core.TranscriptHistoryPage{
+		Items: items, Frontier: fields.appliedEventOrdinal,
+		PendingElicitations: fields.pendingElicitations,
+	}
 	if hasMore {
 		cursor := core.TranscriptCursorOf(items[0])
 		page.Before = &cursor
 	}
+	if before != nil {
+		page.TailTurnInterruptedAtMs, err = historyTailInterrupt(connection, sessionID, items)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return page, nil
+}
+
+// Materialize the stable ID range so SQLite cannot scan the entire position
+// suffix for each older page of an uninterrupted turn.
+const nextInterruptSQL = `WITH interrupts AS MATERIALIZED (
+	SELECT position,stable_id,created_at_ms FROM materialized_transcript_items
+	WHERE session_id=?1 AND stable_id>=?2 AND stable_id<?3 AND item_kind='system'
+)
+SELECT position,stable_id,created_at_ms FROM interrupts
+WHERE (position,stable_id)>(?4,?5) ORDER BY position,stable_id LIMIT 1`
+
+// MarkToolsEndedAfterInterrupt treats every user item as a boundary,
+// including the elicitation replies excluded by turnStartSQL.
+const interruptBoundarySQL = `SELECT EXISTS (
+	SELECT 1 FROM materialized_transcript_items INDEXED BY materialized_transcript_position
+	WHERE session_id=?1 AND (position,stable_id)>(?2,?3) AND (position,stable_id)<(?4,?5)
+	AND (item_kind='user' OR (item_kind='system' AND stable_id>=?6 AND stable_id<?7))
+)`
+
+// Transcript marker prefixes end in an ASCII colon.
+func prefixUpperBound(prefix string) string {
+	last := len(prefix) - 1
+	return prefix[:last] + string(prefix[last]+1)
+}
+
+func historyTailInterrupt(connection Queryer, sessionID string, items []*core.TranscriptItem) (*int64, error) {
+	var maxToolLastChanged int64
+	hasTool := false
+	for _, item := range items {
+		if _, ok := item.Body.(core.TranscriptBodyTool); ok {
+			if !hasTool || item.LastChangedAtMs > maxToolLastChanged {
+				maxToolLastChanged = item.LastChangedAtMs
+			}
+			hasTool = true
+		}
+	}
+	if !hasTool {
+		return nil, nil
+	}
+	last := items[len(items)-1]
+	var marker core.TranscriptCursor
+	var at int64
+	err := connection.QueryRow(nextInterruptSQL, sessionID, core.TurnInterruptedItemPrefix, prefixUpperBound(core.TurnInterruptedItemPrefix),
+		last.Position, last.StableID).Scan(&marker.Position, &marker.StableID, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The nearest interruption wins even if a later one has an earlier timestamp.
+	if at >= maxToolLastChanged {
+		return nil, nil
+	}
+	var boundary bool
+	err = connection.QueryRow(interruptBoundarySQL, sessionID, last.Position, last.StableID, marker.Position, marker.StableID,
+		core.HarnessTurnItemPrefix, prefixUpperBound(core.HarnessTurnItemPrefix)).Scan(&boundary)
+	if err != nil || boundary {
+		return nil, err
+	}
+	return &at, nil
 }
 
 func readTranscriptRange(connection Queryer, sessionID string, start uint64, before *core.TranscriptCursor, limit *int) ([]*core.TranscriptItem, error) {
@@ -3618,6 +3713,11 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	p.pending.ConfigResults = append(p.pending.ConfigResults, mutation.ConfigResults...)
 	p.pending.AcceptedCommands = append(p.pending.AcceptedCommands, mutation.AcceptedCommands...)
 	p.pending.CompletedCommands = append(p.pending.CompletedCommands, mutation.CompletedCommands...)
+	if commandID := mutation.RequeuedCommandID; commandID != "" {
+		if err := forgetTurnSelection(p.transaction, sessionID, commandID); err != nil {
+			return 0, err
+		}
+	}
 	if mutation.ActiveTurn != nil {
 		turn := *mutation.ActiveTurn
 		if turn != nil && turn.SteeredInto == nil {
@@ -4394,32 +4494,34 @@ func turnHandbacks(connection Queryer, sessionID string) (map[string]core.Subage
 	return reports, nil
 }
 
-func projectedMailboxEnvelope(data []byte) (uint64, bool, *string, bool) {
-	if len(data) == 0 {
+type mailboxEnvelope struct {
+	valid                   bool
+	created                 any
+	timestampType, bodyType sql.NullString
+	kind, from, id          sql.NullString
+}
+
+func (e mailboxEnvelope) project() (uint64, bool, *string, bool) {
+	// SQLite returns REAL for integers beyond int64 and INTEGER for booleans.
+	created, ok := e.created.(int64)
+	if !e.valid || !ok || created < 0 || e.timestampType.String != "integer" {
 		return 0, false, nil, false
 	}
-	// SQLite's multi-path json_extract returns one array in path order.
-	// Decode the timestamp as an integer, preserving all of its bits.
-	var created *int64
-	var kind, from, id *string
-	fields := [4]any{&created, &kind, &from, &id}
-	if err := json.Unmarshal(data, &fields); err != nil || created == nil || *created < 0 {
+	if !e.bodyType.Valid {
+		return uint64(created), false, nil, true
+	}
+	if !e.kind.Valid {
 		return 0, false, nil, false
 	}
-	if kind == nil {
-		return uint64(*created), false, nil, true
+	if e.kind.String != "session_message" {
+		return uint64(created), e.kind.String == "parent_message", nil, true
 	}
-	if *kind != "session_message" {
-		return uint64(*created), *kind == "parent_message", nil, true
-	}
-	if from != nil {
-		switch *from {
-		case string(core.SenderUser):
-			return uint64(*created), false, nil, true
-		case string(core.SenderSession):
-			if id != nil {
-				return uint64(*created), false, id, true
-			}
+	switch e.from.String {
+	case string(core.SenderUser):
+		return uint64(created), false, nil, true
+	case string(core.SenderSession):
+		if e.id.Valid {
+			return uint64(created), false, &e.id.String, true
 		}
 	}
 	return 0, false, nil, false
@@ -4615,20 +4717,27 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	}
 	// Select only envelope fields. Legacy messages omit body entirely.
 	// A present body without a string type needs the full decoder below.
+	// OFFSET 0 prevents SQLite from flattening the subquery and repeating
+	// jsonb(event_json) for each field. LIMIT -1 leaves the row count unrestricted.
 	outboxRows, err := valuesQueryMap(connection, `SELECT event_key, accepted_at IS NOT NULL,
         unpark AND accepted_at IS NULL, failure, accepted_ordinal,
-        CASE WHEN json_valid(event_json) THEN
-          CASE WHEN json_type(event_json, '$.body') IS NULL OR json_type(event_json, '$.body.type')='text'
-            THEN json_extract(event_json, '$.created_at_ms', '$.body.type', '$.body.from.type', '$.body.from.id')
-          END
-        END
-    FROM mailbox_outbox WHERE target_session_id=?1`, []any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
+        envelope IS NOT NULL,
+        json_extract(envelope, '$.created_at_ms'), json_type(envelope, '$.created_at_ms'),
+        json_type(envelope, '$.body'),
+        CASE WHEN json_type(envelope, '$.body.type')='text'
+              AND coalesce(json_type(envelope, '$.body.from.type'), 'null') IN ('null','text')
+              AND coalesce(json_type(envelope, '$.body.from.id'), 'null') IN ('null','text')
+             THEN json_extract(envelope, '$.body.type') END,
+        json_extract(envelope, '$.body.from.type'), json_extract(envelope, '$.body.from.id')
+    FROM (SELECT event_key, accepted_at, unpark, failure, accepted_ordinal,
+                 CASE WHEN json_valid(event_json) THEN jsonb(event_json) END AS envelope
+          FROM mailbox_outbox WHERE target_session_id=?1 LIMIT -1 OFFSET 0)`, []any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
 		var row outboxRow
-		var envelope sql.RawBytes
-		if err := rows.Scan(&row.eventKey, &row.accepted, &row.wakesRecipient, &row.failure, &row.acceptedOrdinal, &envelope); err != nil {
+		var envelope mailboxEnvelope
+		if err := rows.Scan(&row.eventKey, &row.accepted, &row.wakesRecipient, &row.failure, &row.acceptedOrdinal, &envelope.valid, &envelope.created, &envelope.timestampType, &envelope.bodyType, &envelope.kind, &envelope.from, &envelope.id); err != nil {
 			return row, err
 		}
-		row.created, row.fromParent, row.sender, row.projected = projectedMailboxEnvelope(envelope)
+		row.created, row.fromParent, row.sender, row.projected = envelope.project()
 		return row, nil
 	})
 	if err != nil {

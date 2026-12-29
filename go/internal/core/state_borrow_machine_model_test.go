@@ -13,11 +13,9 @@
 // and ReservationBarrier. Mutants replace one decision with the defect a past
 // fix removed.
 //
-// Not modelled, and why: handoff draining only refuses new operations (a
-// refusal changes no state); a lost reply to ReserveIdle or ReleaseCheckpoint
-// ends on the same path as any failed step, because every failure drops the
-// connection and the worker cancels its barrier, so the model's abort path
-// covers them.
+// Handoff draining only refuses new operations and changes no state. The
+// model folds polling into each request. A worker can apply a request before
+// its caller hears the result, loses the reply or crashes.
 
 package core
 
@@ -91,6 +89,8 @@ const (
 	bmMutantLostReplyKeepsConnection
 	// An upload takes no barrier.
 	bmMutantUploadSkipsLease
+	// The first completed release frees all the repair's admissions.
+	bmMutantFirstReleaseEndsRepair
 )
 
 var bmMutantNames = [...]string{
@@ -100,6 +100,7 @@ var bmMutantNames = [...]string{
 	"SplitRegistration", "CapCheckedBeforeWrite", "IdleGoalIsWork", "NativeTaskIgnored",
 	"ConfirmWithFreshBarrier", "OracleRuleDropped", "UpgradeFenceDropped", "ResumeSkipsGate",
 	"ResumeReleasesGuardEarly", "AbortSkipsRelease", "LostReplyKeepsConnection", "UploadSkipsLease",
+	"FirstReleaseEndsRepair",
 }
 
 func (m bmMutant) String() string { return bmMutantNames[m] }
@@ -178,9 +179,7 @@ const (
 	bmPhaseAdmitting
 	bmPhaseLeasing
 	bmPhaseEditing
-	bmPhaseDone
-	// bmPhaseReleasing: the worker has released the barriers; the daemon has
-	// not heard yet.
+	// Each leased connection can release independently until all have replied.
 	bmPhaseReleasing
 )
 
@@ -234,11 +233,12 @@ type bmReg struct {
 type bmRepPhase uint8
 
 const (
-	// bmRepGranted: the worker granted the barrier; the reply is in flight.
+	// bmRepGranted: the bootstrap or grant reply is in flight.
 	bmRepGranted bmRepPhase = iota
+	bmRepBootstrapped
+	bmRepConfirming
 	bmRepHeld
-	// bmRepFailed: the reply was lost: the worker holds the barrier, the
-	// daemon does not know.
+	// A lost reply or failed confirmation requires connection cleanup.
 	bmRepFailed
 	// bmRepReleased: the worker released the barrier; the reply is in flight.
 	bmRepReleased
@@ -282,8 +282,7 @@ const (
 // acts on it in one transition, and its outcome then sits in flight until a
 // reply step delivers it to the caller or a lost-reply or crash step drops
 // it. A request has no other way to reach its caller, so none can skip its
-// reply phase, whether it succeeded or was refused. Ordered as Rust's derived
-// Ord: variant, then payload.
+// reply phase, whether it succeeded or was refused.
 type bmRequest struct {
 	kind bmRequestKind
 	idx  uint8
@@ -292,10 +291,10 @@ type bmRequest struct {
 type bmRequestKind uint8
 
 const (
-	// bmReqGrant: the worker's answer to an idle-barrier request for a
-	// session.
-	bmReqGrant bmRequestKind = iota
+	bmReqNone bmRequestKind = iota
+	bmReqGrant
 	bmReqRelease
+	bmReqReplaceBootstrap
 	bmReqReplaceGrant
 	bmReqReplaceRelease
 	// bmReqRegister: the store's answer to a registration commit in slot idx.
@@ -303,6 +302,10 @@ const (
 	bmReqWake
 	bmReqResume
 )
+
+func (k bmRequestKind) String() string {
+	return [...]string{"None", "Grant", "Release", "ReplaceBootstrap", "ReplaceGrant", "ReplaceRelease", "Register", "Wake", "Resume"}[k]
+}
 
 type bmOutcome uint8
 
@@ -316,42 +319,28 @@ type bmFlight struct {
 	outcome bmOutcome
 }
 
-// bmFlights are the outcomes on their way to their callers, sorted. They are
-// kept as a string of three bytes per flight so the state stays comparable.
-type bmFlights string
-
-func (f bmFlights) len() int { return len(f) / 3 }
-
-func (f bmFlights) at(i int) bmFlight {
-	return bmFlight{request: bmRequest{kind: bmRequestKind(f[3*i]), idx: f[3*i+1]}, outcome: bmOutcome(f[3*i+2])}
+// A worker connection has one request/reply slot shared by all its
+// barrier commands. Store commits run independently of those connections.
+type bmFlights struct {
+	worker [bmN]bmFlight
+	store  [bmReqResume - bmReqRegister + 1][bmN]bmFlight
 }
 
-func (f bmFlights) list() []bmFlight {
-	out := make([]bmFlight, f.len())
-	for i := range out {
-		out[i] = f.at(i)
+func (f *bmFlights) channel(r bmRequest) *bmFlight {
+	if r.kind >= bmReqRegister {
+		return &f.store[r.kind-bmReqRegister][r.idx]
+	}
+	return &f.worker[r.idx]
+}
+
+func (f bmFlight) replies(out []bmAction, budget bmBudget) []bmAction {
+	if f.request.kind != bmReqNone {
+		out = append(out, bmAction{kind: bmDeliver, req: f.request})
+		if budget.lost > 0 {
+			out = append(out, bmAction{kind: bmLose, req: f.request})
+		}
 	}
 	return out
-}
-
-func bmFlightsOf(list []bmFlight) bmFlights {
-	var b strings.Builder
-	for _, flight := range list {
-		b.WriteByte(byte(flight.request.kind))
-		b.WriteByte(flight.request.idx)
-		b.WriteByte(byte(flight.outcome))
-	}
-	return bmFlights(b.String())
-}
-
-func bmFlightLess(a, b bmFlight) bool {
-	if a.request.kind != b.request.kind {
-		return a.request.kind < b.request.kind
-	}
-	if a.request.idx != b.request.idx {
-		return a.request.idx < b.request.idx
-	}
-	return a.outcome < b.outcome
 }
 
 type bmWorld struct {
@@ -432,8 +421,6 @@ const (
 	bmEditDone
 	// bmEditNotice: the upload's poll finds its barrier gone.
 	bmEditNotice
-	// bmEditReleaseApply: the worker releases the barriers.
-	bmEditReleaseApply
 	bmEditAbort
 	bmCancelBarrier
 	// bmConnectionDrop: the connection a held lease uses fails; the worker
@@ -450,6 +437,7 @@ const (
 	bmTurnEnds
 	bmTaskEnds
 	bmReplaceBegin
+	bmReplaceConfirm
 	bmReplaceAbort
 	bmReplaceEnd
 	bmWorkerCrash
@@ -467,9 +455,9 @@ const (
 var bmActionNames = [...]string{
 	"RegisterBegin", "RegisterCommit", "RegisterFinish", "StartupDone", "EditBegin",
 	"EditEnumerate", "EditAdmit", "EditLease", "EditGrant", "EditStart", "EditDone",
-	"EditNotice", "EditReleaseApply", "EditAbort", "CancelBarrier", "ConnectionDrop",
+	"EditNotice", "EditAbort", "CancelBarrier", "ConnectionDrop",
 	"WakeCheck", "WakeAdmit", "WakeCommit", "Park", "Teardown", "ResumeBegin", "ResumeCommit",
-	"Prompt", "TurnEnds", "TaskEnds", "ReplaceBegin", "ReplaceAbort", "ReplaceEnd",
+	"Prompt", "TurnEnds", "TaskEnds", "ReplaceBegin", "ReplaceConfirm", "ReplaceAbort", "ReplaceEnd",
 	"WorkerCrash", "WorkerRecover", "DaemonCrash", "Deliver", "Lose", "ClientDisconnect",
 	"UpgradeBegin", "UpgradeEnd",
 }
@@ -504,7 +492,7 @@ func (a bmAction) String() string {
 		bmPrompt, bmTaskEnds, bmReplaceBegin, bmWorkerCrash, bmWorkerRecover:
 		return fmt.Sprintf("%s(%d)", name, a.i)
 	case bmEditEnumerate, bmEditAdmit, bmEditLease, bmEditGrant, bmEditStart, bmEditDone,
-		bmEditNotice, bmEditReleaseApply, bmEditAbort, bmReplaceAbort, bmReplaceEnd,
+		bmEditNotice, bmEditAbort, bmReplaceConfirm, bmReplaceAbort, bmReplaceEnd,
 		bmDaemonCrash, bmClientDisconnect, bmUpgradeBegin, bmUpgradeEnd:
 		return name
 	}
@@ -746,43 +734,38 @@ func (m *bmBorrow) liveWorkers(store *bmStore) int {
 	return len(LiveSlots(&durable, nil))
 }
 
-// endOp ends a repair or upload on the daemon's side: its admissions and gate
-// go, and it drops the connection of every barrier it holds or never learned
-// it was granted. The worker cancels a barrier when it sees the connection
-// close (CancelBarrier), not before.
-func (m *bmBorrow) endOp(world *bmWorld) {
-	if !world.opSome {
+// On success and on partial acquisition failure, wait for every lease the
+// daemon obtained. A grant whose reply was lost is cancelled by disconnect.
+func (m *bmBorrow) releaseOp(w *bmWorld) {
+	op := &w.op
+	if op.failed.some {
+		i := op.failed.v
+		if m.mutant != bmMutantLostReplyKeepsConnection && w.lease[i] {
+			w.dropped[i] = true
+		}
+		op.failed = bmOptU8{}
+	}
+	abort := op.phase == bmPhaseLeasing && m.mutant == bmMutantAbortSkipsRelease
+	if !abort && slices.Contains(op.leased[:], true) {
+		// Once the edit ends, acquisition order and record snapshots no
+		// longer matter. Keep only the guards and unfinished connections.
+		*op = bmOp{kind: op.kind, phase: bmPhaseReleasing, holdsGate: op.holdsGate, leased: op.leased}
 		return
 	}
-	op := world.op
-	world.op = bmOp{}
-	world.opSome = false
-	for slot := 0; slot < int(op.count); slot++ {
-		target := int(op.targets[slot])
-		if world.adm[target] == bmAdmEdit {
-			world.adm[target] = bmAdmFree
-		}
-		unknownToDaemon := op.failed.some && op.failed.v == op.targets[slot]
-		heldByOp := op.leased[target]
-		var forgets bool
-		switch m.mutant {
-		case bmMutantAbortSkipsRelease:
-			forgets = heldByOp
-		case bmMutantLostReplyKeepsConnection:
-			forgets = unknownToDaemon
-		default:
-			forgets = false
-		}
-		if (heldByOp || unknownToDaemon) && !forgets && world.lease[target] {
-			world.dropped[target] = true
-		}
-		if heldByOp && (!forgets || unknownToDaemon) {
-			world.held[target] = false
+	bmEndOp(w)
+}
+
+func bmEndOp(w *bmWorld) {
+	for target, admission := range w.adm {
+		if admission == bmAdmEdit {
+			w.adm[target] = bmAdmFree
 		}
 	}
-	if op.holdsGate {
-		world.writer = false
+	if w.op.holdsGate {
+		w.writer = false
 	}
+	w.op = bmOp{}
+	w.opSome = false
 }
 
 // bmDropLease: the barrier goes away; a prompt queued behind it starts.
@@ -798,17 +781,11 @@ func bmDropLease(world *bmWorld, session int) {
 
 // bmSend: a request took effect at its receiver: its outcome is in flight.
 func bmSend(world *bmWorld, request bmRequest, outcome bmOutcome) {
-	list := append(world.flights.list(), bmFlight{request: request, outcome: outcome})
-	slices.SortStableFunc(list, func(a, b bmFlight) int {
-		switch {
-		case bmFlightLess(a, b):
-			return -1
-		case bmFlightLess(b, a):
-			return 1
-		}
-		return 0
-	})
-	world.flights = bmFlightsOf(list)
+	slot := world.flights.channel(request)
+	if slot.request.kind != bmReqNone {
+		panic("second request on a busy channel")
+	}
+	*slot = bmFlight{request: request, outcome: outcome}
 }
 
 // complete is what a caller does with the outcome of its request: it arrives
@@ -834,21 +811,31 @@ func (m *bmBorrow) complete(world *bmWorld, store *bmStore, flight bmFlight, del
 			// The worker holds a barrier the daemon never learned of.
 			op.failed = bmSomeU8(request.idx)
 		}
-	case request.kind == bmReqGrant || request.kind == bmReqRelease:
-		// A refused grant or the release's reply: the operation ends.
-		m.endOp(world)
-		store.leaseMarker = [bmN]bool{}
-	case request.kind == bmReqReplaceGrant && flight.outcome == bmOutcomeDone:
+	case request.kind == bmReqGrant:
+		m.releaseOp(world)
+	case request.kind == bmReqRelease:
+		// A lost reply fails just this connection. Keep the admissions and
+		// the registration gate until every sibling has also finished.
+		world.held[request.idx] = false
+		world.op.leased[request.idx] = false
+		store.leaseMarker[request.idx] = false
+		if !slices.Contains(world.op.leased[:], true) || m.mutant == bmMutantFirstReleaseEndsRepair {
+			bmEndOp(world)
+		}
+	case (request.kind == bmReqReplaceBootstrap || request.kind == bmReqReplaceGrant) &&
+		(flight.outcome == bmOutcomeDone || world.replacing.phase == bmRepConfirming):
 		if !world.replacing.some {
 			return
 		}
-		if delivered {
+		if !delivered || flight.outcome != bmOutcomeDone || !world.lease[request.idx] {
+			world.replacing.phase = bmRepFailed
+		} else if request.kind == bmReqReplaceBootstrap {
+			world.replacing.phase = bmRepBootstrapped
+		} else {
 			world.replacing.phase = bmRepHeld
 			world.held[world.replacing.session] = true
-		} else {
-			world.replacing.phase = bmRepFailed
 		}
-	case request.kind == bmReqReplaceGrant || request.kind == bmReqReplaceRelease:
+	case request.kind == bmReqReplaceBootstrap || request.kind == bmReqReplaceGrant || request.kind == bmReqReplaceRelease:
 		if world.replacing.some {
 			index := int(world.replacing.session)
 			world.replacing = bmRep{}
@@ -1014,12 +1001,6 @@ func (m *bmBorrow) Actions(s bmState) []bmAction {
 		}
 	default:
 		op := &w.op
-		grantInFlight := false
-		for i := 0; i < w.flights.len(); i++ {
-			if w.flights.at(i).request.kind == bmReqGrant {
-				grantInFlight = true
-			}
-		}
 		switch {
 		case op.phase == bmPhaseLocked:
 			out = append(out, bmAction{kind: bmEditEnumerate})
@@ -1032,10 +1013,13 @@ func (m *bmBorrow) Actions(s bmState) []bmAction {
 			}
 		case op.phase == bmPhaseLeasing && op.failed.some:
 			out = append(out, bmAction{kind: bmEditAbort})
-		// The request is in flight: only its reply moves the op.
-		case op.phase == bmPhaseLeasing && grantInFlight:
 		case op.phase == bmPhaseLeasing && op.cursor < op.count:
 			target := int(op.targets[op.cursor])
+			// Even if a mutant drops admission early, a worker connection
+			// remains occupied until its outstanding request completes.
+			if w.flights.worker[target].request.kind != bmReqNone || w.adm[target] == bmAdmReplace {
+				break
+			}
 			barrierFree := m.mutant == bmMutantVerdictInsteadOfLease ||
 				(m.mutant == bmMutantUploadSkipsLease && op.kind == bmEditUpload)
 			fence, refusal := m.fence(op, target)
@@ -1061,10 +1045,8 @@ func (m *bmBorrow) Actions(s bmState) []bmAction {
 			if op.kind == bmEditUpload && op.leased[target] && !w.lease[target] {
 				out = append(out, bmAction{kind: bmEditNotice})
 			}
-		case op.phase == bmPhaseDone:
-			out = append(out, bmAction{kind: bmEditReleaseApply})
 		case op.phase == bmPhaseReleasing:
-			// The release is in flight: only its reply moves the op.
+			// Only the individual connections move the operation now.
 		}
 	}
 	if m.mutant == bmMutantGuardsDroppedOnDisconnect && b.disconnect > 0 && w.opSome &&
@@ -1159,11 +1141,13 @@ func (m *bmBorrow) Actions(s bmState) []bmAction {
 		if b.replace > 0 {
 			for index := 1; index < bmN; index++ {
 				running := store.rec[index].some && store.rec[index].rec.state == SessionStateRunning && w.alive[index]
-				if running && w.adm[index] == bmAdmFree {
+				if running && w.adm[index] == bmAdmFree && w.flights.worker[index].request.kind == bmReqNone && !w.op.leased[index] {
 					out = append(out, bmAction{kind: bmReplaceBegin, i: index})
 				}
 			}
 		}
+	case w.replacing.phase == bmRepBootstrapped:
+		out = append(out, bmAction{kind: bmReplaceConfirm})
 	case w.replacing.phase == bmRepFailed:
 		out = append(out, bmAction{kind: bmReplaceAbort})
 	case w.replacing.phase == bmRepHeld:
@@ -1171,12 +1155,9 @@ func (m *bmBorrow) Actions(s bmState) []bmAction {
 	default:
 		// A request is in flight: only its reply moves the replacement.
 	}
-	// Replies on their way.
-	for i := 0; i < w.flights.len(); i++ {
-		flight := w.flights.at(i)
-		out = append(out, bmAction{kind: bmDeliver, req: flight.request})
-		if b.lost > 0 {
-			out = append(out, bmAction{kind: bmLose, req: flight.request})
+	for _, commits := range w.flights.store {
+		for _, flight := range commits {
+			out = flight.replies(out, *b)
 		}
 	}
 	if b.upgrades > 0 && !store.upgrading {
@@ -1426,28 +1407,9 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 		if !w.opSome {
 			return bmState{}, false
 		}
-		w.op.phase = bmPhaseDone
-	case bmEditReleaseApply:
-		if !w.opSome {
-			return bmState{}, false
-		}
-		op := &w.op
-		op.phase = bmPhaseReleasing
-		targets := make([]int, op.count)
-		for slot := range targets {
-			targets[slot] = int(op.targets[slot])
-		}
-		leased := op.leased
-		for _, target := range targets {
-			if leased[target] {
-				bmDropLease(w, target)
-			}
-		}
-		// The worker has released; the outcome is on its way.
-		bmSend(w, bmRequest{kind: bmReqRelease}, bmOutcomeDone)
+		m.releaseOp(w)
 	case bmEditAbort:
-		m.endOp(w)
-		store.leaseMarker = [bmN]bool{}
+		m.releaseOp(w)
 	case bmConnectionDrop:
 		b.connDrop--
 		// The worker sees the connection close and cancels the barrier;
@@ -1580,32 +1542,45 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 	case bmReplaceBegin:
 		index := action.i
 		b.replace--
-		// The worker decides, atomically with the barrier.
 		w.adm[index] = bmAdmReplace
+		kind := bmReqReplaceGrant
+		if w.goal[index] {
+			kind = bmReqReplaceBootstrap
+		}
 		outcome := bmOutcomeRefused
 		if m.idle(w, index) {
 			w.lease[index] = true
 			outcome = bmOutcomeDone
 		}
 		w.replacing = bmRep{some: true, session: bmU8(index), phase: bmRepGranted}
-		bmSend(w, bmRequest{kind: bmReqReplaceGrant}, outcome)
-		if outcome == bmOutcomeDone && w.goal[index] {
-			// The legacy-goal path: BeginCheckpoint first, then a
-			// confirmation under the same command ID.
-			reason := "idle worker replacement"
-			var accepted RelayCommand = RelayCommandBeginCheckpoint{Reason: &reason, PreservesUncertainSteering: false}
-			var offered RelayCommand
-			if m.mutant != bmMutantConfirmWithFreshBarrier {
-				offered = accepted
-			}
-			confirmed := ReservationBarrier(offered, RelayCheckpointUncertainSteeringProtocol)
-			if !reflect.DeepEqual(confirmed, accepted) {
-				w.shapeConflict = true
-			}
+		bmSend(w, bmRequest{kind: kind, idx: bmU8(index)}, outcome)
+	case bmReplaceConfirm:
+		index := int(w.replacing.session)
+		facts := m.facts(w, index)
+		context := NewIdleContext(m.harness, WorkerReplacementOther).HoldingBarrier()
+		outcome := bmOutcomeRefused
+		if !w.lease[index] || !IdleFor(&facts, &context).IsIdle() {
+			// The controller did not find the accepted barrier ready and idle.
+			w.replacing.phase = bmRepFailed
+			break
 		}
+		// The one active replacement identifies the accepted BeginCheckpoint.
+		reason := "idle worker replacement"
+		var accepted RelayCommand = RelayCommandBeginCheckpoint{Reason: &reason, PreservesUncertainSteering: false}
+		var offered RelayCommand
+		if m.mutant != bmMutantConfirmWithFreshBarrier {
+			offered = accepted
+		}
+		confirmed := ReservationBarrier(offered, RelayCheckpointUncertainSteeringProtocol)
+		if !reflect.DeepEqual(confirmed, accepted) {
+			w.shapeConflict = true
+		} else {
+			outcome = bmOutcomeDone
+		}
+		w.replacing.phase = bmRepConfirming
+		bmSend(w, bmRequest{kind: bmReqReplaceGrant, idx: w.replacing.session}, outcome)
 	case bmReplaceAbort:
-		// The daemon gives up and drops the connection; the barrier it never
-		// learned of is cancelled when the worker sees that.
+		// The worker cancels any accepted barrier when it sees the disconnect.
 		if !w.replacing.some {
 			return bmState{}, false
 		}
@@ -1622,7 +1597,7 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 		}
 		w.replacing.phase = bmRepReleased
 		bmDropLease(w, int(w.replacing.session))
-		bmSend(w, bmRequest{kind: bmReqReplaceRelease}, bmOutcomeDone)
+		bmSend(w, bmRequest{kind: bmReqReplaceRelease, idx: w.replacing.session}, bmOutcomeDone)
 	case bmWorkerCrash:
 		session := action.i
 		b.workerCrash--
@@ -1650,19 +1625,12 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 		w.queued[session] = false
 		w.turn[session] = runs
 	case bmDeliver, bmLose:
-		at := -1
-		list := w.flights.list()
-		for i, flight := range list {
-			if flight.request == action.req {
-				at = i
-				break
-			}
-		}
-		if at < 0 {
+		slot := w.flights.channel(action.req)
+		flight := *slot
+		if flight.request != action.req {
 			return bmState{}, false
 		}
-		flight := list[at]
-		w.flights = bmFlightsOf(slices.Delete(list, at, at+1))
+		*slot = bmFlight{}
 		if action.kind == bmDeliver {
 			m.complete(w, store, flight, true)
 		} else {
@@ -1682,7 +1650,7 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 		w.wake = [bmN]bmWake{}
 		w.resume = [bmN]bmResuming{}
 		// Replies to a caller that is gone are never heard.
-		w.flights = ""
+		w.flights = bmFlights{}
 		for session := 0; session < bmN; session++ {
 			w.adm[session] = bmAdmFree
 			w.held[session] = false
@@ -1926,7 +1894,20 @@ func (s bmState) Key() string {
 	b = strconv.AppendBool(b, s.world.resume[2].guard)
 	b = append(b, '\n')
 	b = append(b, "world.flights="...)
-	b = strconv.AppendQuote(b, string(s.world.flights))
+	appendFlight := func(f bmFlight) {
+		if f.request.kind != bmReqNone {
+			b = append(b, f.request.kind.String()...)
+			b = append(b, '(', '0'+f.request.idx, ')', '=', '0'+byte(f.outcome), ' ')
+		}
+	}
+	for _, f := range s.world.flights.worker {
+		appendFlight(f)
+	}
+	for _, commits := range s.world.flights.store {
+		for _, f := range commits {
+			appendFlight(f)
+		}
+	}
 	b = append(b, '\n')
 	b = append(b, "world.op.kind="...)
 	b = strconv.AppendUint(b, uint64(s.world.op.kind), 10)
@@ -2137,17 +2118,13 @@ func bmSettled(s bmState) bool {
 			return false
 		}
 	}
-	return w.readers == 0 && !w.writer && !w.opSome && !w.replacing.some && w.flights.len() == 0 && !s.store.upgrading
+	return w.readers == 0 && !w.writer && !w.opSome && !w.replacing.some && w.flights == (bmFlights{}) && !s.store.upgrading
 }
 
 // bmLostBit: one bit per request kind and outcome, set when a reply of that
 // kind is lost on the way to its caller.
 func bmLostBit(request bmRequest, outcome bmOutcome) uint16 {
-	kind := uint16(request.kind)
-	if outcome == bmOutcomeRefused {
-		kind += 7
-	}
-	return 1 << kind
+	return 1 << (2*(request.kind-1) + bmRequestKind(outcome))
 }
 
 type bmProperty struct {
@@ -2170,14 +2147,51 @@ func (m *bmBorrow) terminal(s bmState) bool {
 			return false
 		}
 	}
+	for i := range bmN {
+		for range (bmConnection{m, i}).Moves(s) {
+			return false
+		}
+	}
 	return true
+}
+
+// Each worker can apply its release and deliver or lose its reply in either
+// order relative to its siblings. The daemon joins them in complete.
+type bmConnection struct {
+	model   *bmBorrow
+	session int
+}
+
+func (c bmConnection) Name() string { return "connection " + bmID(c.session) }
+
+func (c bmConnection) Moves(s bmState) iter.Seq2[string, bmState] {
+	i := c.session
+	w := &s.world
+	flight := w.flights.worker[i]
+	if w.op.phase == bmPhaseReleasing && w.op.leased[i] && flight.request.kind == bmReqNone {
+		return func(yield func(string, bmState) bool) {
+			next := s
+			outcome := bmOutcomeRefused
+			if w.lease[i] {
+				bmDropLease(&next.world, i)
+				outcome = bmOutcomeDone
+			}
+			bmSend(&next.world, bmRequest{kind: bmReqRelease, idx: bmU8(i)}, outcome)
+			yield("Release", next)
+		}
+	}
+	return c.model.moves(s, flight.replies(nil, s.budget))
 }
 
 func (m *bmBorrow) Name() string { return "borrow" }
 
 func (m *bmBorrow) Moves(s bmState) iter.Seq2[string, bmState] {
+	return m.moves(s, m.Actions(s))
+}
+
+func (m *bmBorrow) moves(s bmState, actions []bmAction) iter.Seq2[string, bmState] {
 	return func(yield func(string, bmState) bool) {
-		for _, action := range m.Actions(s) {
+		for _, action := range actions {
 			next, ok := m.NextState(s, action)
 			if ok && !yield(action.String(), next) {
 				return
@@ -2284,15 +2298,11 @@ func (m *bmBorrow) Properties() []bmProperty {
 					(w.opSome && w.op.failed.some && w.op.failed.v == indexU8) {
 					continue
 				}
-				inFlight := false
-				for i := 0; i < w.flights.len(); i++ {
-					flight := w.flights.at(i)
-					if flight.request == (bmRequest{kind: bmReqGrant, idx: indexU8}) && flight.outcome == bmOutcomeDone {
-						inFlight = true
-					}
-				}
+				flight := w.flights.worker[index]
+				inFlight := flight.request.kind == bmReqGrant && flight.outcome == bmOutcomeDone
 				if inFlight || (w.replacing.some && int(w.replacing.session) == index &&
-					(w.replacing.phase == bmRepGranted || w.replacing.phase == bmRepFailed)) {
+					(w.replacing.phase == bmRepGranted || w.replacing.phase == bmRepBootstrapped ||
+						w.replacing.phase == bmRepConfirming || w.replacing.phase == bmRepFailed)) {
 					continue
 				}
 				return false
@@ -2347,9 +2357,42 @@ func (m *bmBorrow) Properties() []bmProperty {
 		}),
 		bmReachable("upload_notices_a_lost_barrier", func(s bmState) bool {
 			w := &s.world
-			return w.opSome && w.op.kind == bmEditUpload && w.op.phase == bmPhaseDone &&
-				w.held[w.op.targets[0]] && !w.lease[w.op.targets[0]]
+			target := slices.Index(w.op.leased[:], true)
+			return w.op.kind == bmEditUpload && w.op.phase == bmPhaseReleasing && target >= 0 &&
+				!w.lease[target] && w.flights.worker[target].request.kind != bmReqRelease
 		}),
+		bmReachable("confirmation_in_flight", func(s bmState) bool {
+			r := s.world.replacing
+			f := s.world.flights.worker[r.session]
+			return r.phase == bmRepConfirming && f.request.kind == bmReqReplaceGrant && f.outcome == bmOutcomeDone
+		}),
+		bmReachable("worker_crash_before_confirmation", func(s bmState) bool {
+			r := s.world.replacing
+			return r.phase == bmRepBootstrapped && !s.world.alive[r.session]
+		}),
+		bmReachable("partial_repair_release", func(s bmState) bool {
+			w := &s.world
+			if w.op.kind != bmEditRepair || w.op.phase != bmPhaseReleasing {
+				return false
+			}
+			released, fenced := false, false
+			for i, f := range w.flights.worker {
+				released = released || (f.request.kind == bmReqRelease && f.outcome == bmOutcomeDone && !w.lease[i])
+				fenced = fenced || (w.op.leased[i] && w.lease[i])
+			}
+			return released && fenced
+		}),
+		bmReachable("concurrent_release_replies", func(s bmState) bool {
+			pending := 0
+			for _, f := range s.world.flights.worker {
+				if f.request.kind == bmReqRelease {
+					pending++
+				}
+			}
+			return pending > 1
+		}),
+		lostWitness("reply_lost_bootstrap", bmRequest{kind: bmReqReplaceBootstrap}, bmOutcomeDone),
+		lostWitness("refusal_lost_bootstrap", bmRequest{kind: bmReqReplaceBootstrap}, bmOutcomeRefused),
 		lostWitness("reply_lost_grant", bmRequest{kind: bmReqGrant}, bmOutcomeDone),
 		lostWitness("reply_lost_release", bmRequest{kind: bmReqRelease}, bmOutcomeDone),
 		lostWitness("reply_lost_replace_grant", bmRequest{kind: bmReqReplaceGrant}, bmOutcomeDone),
@@ -2357,6 +2400,7 @@ func (m *bmBorrow) Properties() []bmProperty {
 		lostWitness("reply_lost_register", bmRequest{kind: bmReqRegister}, bmOutcomeDone),
 		lostWitness("reply_lost_wake", bmRequest{kind: bmReqWake}, bmOutcomeDone),
 		lostWitness("reply_lost_resume", bmRequest{kind: bmReqResume}, bmOutcomeDone),
+		lostWitness("refusal_lost_release", bmRequest{kind: bmReqRelease}, bmOutcomeRefused),
 		lostWitness("refusal_lost_grant", bmRequest{kind: bmReqGrant}, bmOutcomeRefused),
 		lostWitness("refusal_lost_replace_grant", bmRequest{kind: bmReqReplaceGrant}, bmOutcomeRefused),
 		lostWitness("refusal_lost_register", bmRequest{kind: bmReqRegister}, bmOutcomeRefused),
@@ -2450,7 +2494,7 @@ func (m *bmBorrow) Properties() []bmProperty {
 		wanted = []string{"one_live_oracle"}
 	case bmMutantResumeSkipsGate, bmMutantResumeReleasesGuardEarly:
 		wanted = []string{"registration_excluded_from_repair"}
-	case bmMutantAbortSkipsRelease:
+	case bmMutantAbortSkipsRelease, bmMutantFirstReleaseEndsRepair:
 		wanted = []string{"lease_implies_admission", "borrow_settles"}
 	case bmMutantLostReplyKeepsConnection:
 		wanted = []string{"orphaned_barrier_is_cancelled", "borrow_settles"}
@@ -2546,6 +2590,10 @@ func bmRequiredWitnesses(name string) []string {
 	case "fence":
 		return []string{
 			"interrupted_turn_resumes",
+			"confirmation_in_flight",
+			"worker_crash_before_confirmation",
+			"partial_repair_release",
+			"concurrent_release_replies",
 			"repair_edits",
 			"repair_on_a_borrower_edits",
 			"repair_leases_a_borrower",
@@ -2581,13 +2629,19 @@ func (m *bmBorrow) faultWitnesses() []string {
 	}
 	witnesses := []string{"daemon_crash_fired", "worker_crash_fired"}
 	if b.ops > 0 {
-		witnesses = append(witnesses, "reply_lost_grant", "reply_lost_release")
+		witnesses = append(witnesses, "reply_lost_grant", "reply_lost_release", "refusal_lost_release")
 		if b.prompts > 0 {
 			witnesses = append(witnesses, "refusal_lost_grant")
 		}
 	}
 	if b.replace > 0 {
 		witnesses = append(witnesses, "reply_lost_replace_grant", "reply_lost_replace_release")
+		if m.goalSlot >= 0 {
+			witnesses = append(witnesses, "reply_lost_bootstrap")
+			if b.prompts > 0 {
+				witnesses = append(witnesses, "refusal_lost_bootstrap")
+			}
+		}
 		if b.prompts > 0 {
 			witnesses = append(witnesses, "refusal_lost_replace_grant")
 		}
@@ -2643,6 +2697,9 @@ func (m *bmBorrow) faultWitnesses() []string {
 
 func bmSystem(model *bmBorrow) *modelcheck.System[bmState] {
 	sys := modelcheck.New(model.InitStates()...).Actor(model)
+	for i := range bmN {
+		sys.Actor(bmConnection{model, i})
+	}
 	for _, property := range model.Properties() {
 		p := property
 		if p.invariant {
@@ -2776,6 +2833,12 @@ func TestBorrowMachineResumeScenario(t *testing.T) {
 	bmCheckScenario(t, "resume", bmResume)
 }
 
+// Isolate partial acquisition and release with just two live connections.
+func bmTwoLeases(mutant bmMutant) *bmBorrow {
+	return bmNewScenario(mutant, []bmSlots{{bmSomeRec(bmRecOf(SessionStateRunning, SubagentKindWorker)), {}}},
+		func(b *bmBudget) { b.ops = 1 })
+}
+
 // One mutant per catalogued defect that a pure decision can express. Each
 // runs on the smallest scenario that can show it.
 func TestBorrowMachineMutants(t *testing.T) {
@@ -2792,9 +2855,10 @@ func TestBorrowMachineMutants(t *testing.T) {
 		{bmMutantRecordReadBeforeAdmission, bmRepairScenario, "repair_fences_checkout"},
 		{bmMutantRepairIgnoresBorrowers, bmRepairScenario, "repair_fences_checkout"},
 		{bmMutantFenceFromRequester, bmRepairScenario, "repair_fence_set_is_owner_and_siblings"},
-		{bmMutantAbortSkipsRelease, bmRepairScenario, "lease_implies_admission"},
+		{bmMutantAbortSkipsRelease, bmTwoLeases, "lease_implies_admission"},
+		{bmMutantFirstReleaseEndsRepair, bmTwoLeases, "lease_implies_admission"},
 		{bmMutantLostReplyKeepsConnection, bmRepairScenario, "orphaned_barrier_is_cancelled"},
-		{bmMutantAbortSkipsRelease, bmRepairScenario, "borrow_settles"},
+		{bmMutantAbortSkipsRelease, bmTwoLeases, "borrow_settles"},
 		{bmMutantUploadSkipsLease, bmUpload, "upload_fences_its_target"},
 		{bmMutantVerdictInsteadOfLease, bmRepairScenario, "repair_fences_checkout"},
 		{bmMutantLeaseMarkerSurvivesCrash, bmRepairScenario, "no_durable_lease"},

@@ -800,6 +800,20 @@ type SecretStore interface {
 
 type SecretStoreFile struct{ Value string }
 
+type secretStoreBytes struct {
+	path    string
+	data    []byte
+	readErr error
+}
+
+func (secretStoreBytes) isSecretStore() {}
+
+// SecretResolverFromSecretsBytes uses one captured read, reporting errors
+// only when a configuration actually references a secret.
+func SecretResolverFromSecretsBytes(path string, contents []byte, readErr error) SecretResolver {
+	return SecretResolver{secrets: secretStoreBytes{path: path, data: contents, readErr: readErr}}
+}
+
 type SecretStoreValues struct{ Value map[string]string }
 
 func (SecretStoreFile) isSecretStore()   {}
@@ -860,17 +874,24 @@ func (r SecretResolver) resolve(key string, value EnvironmentValue) (string, err
 			return "", l10n.NewError("%s = { from_secret = %s } names a secret that is not defined", key, debugString(name))
 		case SecretStoreFile:
 			secrets, err := LoadSecrets(store.Value)
-			if err != nil {
-				return "", l10n.NewError("%s = { from_secret = %s } needs %s: %s", key, debugString(name), store.Value, err)
-			}
-			if found, ok := secrets[name]; ok && strings.TrimSpace(found) != "" {
-				return found, nil
-			}
-			return "", l10n.NewError("%s = { from_secret = %s } needs `%s = \"...\"` in %s", key, debugString(name), name, store.Value)
+			return resolveFileSecret(key, name, store.Value, secrets, err)
+		case secretStoreBytes:
+			secrets, err := store.load()
+			return resolveFileSecret(key, name, store.path, secrets, err)
 		}
 		panic(fmt.Sprintf("unknown secret store %T", r.secrets))
 	}
 	panic(fmt.Sprintf("unknown environment value %T", value))
+}
+
+func resolveFileSecret(key, name, path string, secrets map[string]string, err error) (string, error) {
+	if err != nil {
+		return "", l10n.NewError("%s = { from_secret = %s } needs %s: %s", key, debugString(name), path, err)
+	}
+	if found, ok := secrets[name]; ok && strings.TrimSpace(found) != "" {
+		return found, nil
+	}
+	return "", l10n.NewError("%s = { from_secret = %s } needs `%s = \"...\"` in %s", key, debugString(name), name, path)
 }
 
 // secretScope is one goroutine's read scope: Rust's thread_local! ACTIVE and
@@ -971,9 +992,17 @@ func resolveActive(key string, value EnvironmentValue) (string, error) {
 // LoadSecrets reads a secrets file: a flat table of string values.
 func LoadSecrets(path string) (map[string]string, error) {
 	contents, err := os.ReadFile(path)
-	if err != nil {
-		return nil, l10n.NewError("read secrets file %s: %s", path, err)
+	return (secretStoreBytes{path: path, data: contents, readErr: err}).load()
+}
+
+func (s secretStoreBytes) load() (map[string]string, error) {
+	if s.readErr != nil {
+		return nil, l10n.NewError("read secrets file %s: %s", s.path, s.readErr)
 	}
+	return parseSecretsBytes(s.path, s.data)
+}
+
+func parseSecretsBytes(path string, contents []byte) (map[string]string, error) {
 	table, err := decodeTOMLDocument(string(contents))
 	if err != nil {
 		// The parser displays the source line, which can contain a secret.

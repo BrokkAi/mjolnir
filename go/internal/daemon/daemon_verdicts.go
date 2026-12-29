@@ -713,10 +713,23 @@ func sessionVerdictsEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(
 
 // Revisit only changed inputs and their ancestors in both snapshots.
 func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
-	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis())
+	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis(), nil)
 }
 
-func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64) {
+// Keep the worker's own state separate from the published family verdict.
+// Unchanged descendants may still have busy descendants of their own.
+type ownEntry struct {
+	verdict   wiretypes.SessionVerdict
+	dashboard core.DashboardIdleResult
+	held      bool
+	present   bool
+	// unreachable is whether this session or native agent is
+	// disconnected: the fact its own row reports as unreachable.
+	unreachable bool
+}
+type ownVerdictCache map[string]ownEntry
+
+func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64, cache *ownVerdictCache) {
 	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		view := &runtimeArg.Metadata.Lifecycles[i]
@@ -772,10 +785,15 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		}
 	}
 	// Reviewers and placement can change without a session record changing.
-	if !reflect.DeepEqual(previous.Metadata.Config.Get().Review, runtimeArg.Metadata.Config.Get().Review) ||
+	if !maps.Equal(previous.Metadata.FailedLaunchRetries, runtimeArg.Metadata.FailedLaunchRetries) {
+		maps.Copy(changed, previous.Metadata.FailedLaunchRetries)
+		maps.Copy(changed, runtimeArg.Metadata.FailedLaunchRetries)
+	}
+	globalChange := !previous.Metadata.Config.PtrEq(runtimeArg.Metadata.Config) && (!reflect.DeepEqual(previous.Metadata.Config.Get().Review, runtimeArg.Metadata.Config.Get().Review) ||
 		!targetsEqual(previous.Metadata.Config.Get().Targets, runtimeArg.Metadata.Config.Get().Targets) ||
-		!core.MachinesEqual(previous.Metadata.Config.Get().Machines, runtimeArg.Metadata.Config.Get().Machines) ||
-		len(previous.Metadata.Workspaces) != len(runtimeArg.Metadata.Workspaces) {
+		!core.MachinesEqual(previous.Metadata.Config.Get().Machines, runtimeArg.Metadata.Config.Get().Machines)) ||
+		len(previous.Metadata.Workspaces) != len(runtimeArg.Metadata.Workspaces)
+	if globalChange {
 		for id := range runtimeArg.Records.Keys() {
 			changed[id] = struct{}{}
 		}
@@ -820,24 +838,34 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		runtimeArg.DashboardIdle = dashboards
 		return
 	}
-	// Keep the worker's own state separate from the published family verdict.
-	// Unchanged descendants may still have busy descendants of their own.
-	type ownEntry struct {
-		verdict   wiretypes.SessionVerdict
-		dashboard core.DashboardIdleResult
-		held      bool
-		present   bool
-		// unreachable is whether this session or native agent is
-		// disconnected: the fact its own row reports as unreachable.
-		unreachable bool
+	own := ownVerdictCache{}
+	if cache != nil {
+		if *cache == nil || globalChange {
+			*cache = ownVerdictCache{}
+		}
+		own = *cache
+		for id := range changed {
+			delete(own, id)
+		}
 	}
-	own := map[string]ownEntry{}
+	// Running workers can change background liveness with the clock. Memoize
+	// those entries only within this traversal.
+	var temporary []string
+	defer func() {
+		for _, id := range temporary {
+			delete(own, id)
+		}
+	}()
+
 	ownOf := func(id string) (wiretypes.SessionVerdict, bool) {
 		if entry, memoized := own[id]; memoized {
 			return entry.verdict, entry.present
 		}
 		var entry ownEntry
 		if record := runtimeArg.Records.GetShared(id); record != nil {
+			if cache != nil && record.State == core.SessionStateRunning {
+				temporary = append(temporary, id)
+			}
 			var lifecycle *wiretypes.RuntimeLifecycleKind
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
@@ -872,6 +900,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 				Unfinished:      running,
 				InterruptMember: running && native.Agent.Capabilities.Cancel,
 			}, present: true, unreachable: native.Agent.State == core.NativeAgentStateDisconnected}
+		}
+		if !entry.present {
+			return entry.verdict, false
 		}
 		own[id] = entry
 		return entry.verdict, entry.present

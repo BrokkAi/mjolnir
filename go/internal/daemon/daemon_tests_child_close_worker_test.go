@@ -687,7 +687,7 @@ func checkOwningChildSnapshot(t *testing.T, session *core.SessionRecord, head st
 	var manifest checkpoint.Manifest
 	liveMust(t, json.Unmarshal(data, &manifest))
 	dir := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
-	_, err = checkpoint.VerifyPublishedMirror(dir, manifest)
+	_, err = checkpoint.VerifyPublishedMirror(t.Context(), dir, manifest)
 	liveMust(t, err)
 	var snapshot checkpoint.WorkspaceSnapshot
 	for _, part := range manifest.Files {

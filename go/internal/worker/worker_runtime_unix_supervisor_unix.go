@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"syscall"
 	"time"
@@ -58,14 +57,11 @@ func startSupervisedBridge(ctx context.Context, spec *AcpSupervisorSpec) (*super
 		release()
 		return nil, err
 	}
-	environment := supervisorEnvironment(spec, inherited)
-	command := exec.Command(spec.Command, spec.Args...)
-	command.Env = make([]string, 0, len(environment))
-	for name, value := range environment {
-		command.Env = append(command.Env, name+"="+value)
+	command, err := spec.bridgeCommand(inherited)
+	if err != nil {
+		release()
+		return nil, err
 	}
-	command.Dir = spec.Cwd
-	command.Stderr = os.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdinRead, childStdin, err := os.Pipe()
 	if err != nil {

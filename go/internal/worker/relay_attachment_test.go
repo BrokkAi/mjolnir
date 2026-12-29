@@ -84,22 +84,18 @@ func TestPhotoQueueSurvivesRestartAndArchiveTransfer(t *testing.T) {
 	}
 	target := t.TempDir()
 	restored := core.AttachmentStoreWorker(target)
-	artifacts, err := store.ArchiveArtifacts()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, artifact := range artifacts {
+	if err := store.VisitArchiveArtifacts(func(artifact core.NativeArtifact) error {
 		data, err := core.NativeArtifactDataBytesOf(artifact.Data)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		installed, err := restored.RestoreArtifact(artifact.RelativePath, data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !installed {
+		if err == nil && !installed {
 			t.Fatalf("artifact %s was not restored", artifact.RelativePath)
 		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := restored.Resolve(unstablePrompt); err != nil {
 		t.Fatal(err)

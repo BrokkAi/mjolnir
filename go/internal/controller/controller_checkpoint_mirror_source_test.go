@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -26,7 +27,7 @@ func (c *Controller) mirrorRepairArchive(record *core.SessionRecord, generation 
 		return checkpoint.TransientArchive{}, err
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, "")
-	verified, err := checkpoint.VerifyPublishedMirror(directory, manifest)
+	verified, err := checkpoint.VerifyPublishedMirror(context.Background(), directory, manifest)
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
 	}
@@ -39,7 +40,7 @@ func (c *Controller) mirrorRepairArchive(record *core.SessionRecord, generation 
 		Mirror:              verified,
 		MirrorFields:        nil,
 	}
-	return c.mirrorRepairArchiveSelected(record, &selected, repositoryOnly, &selection)
+	return c.mirrorRepairArchiveSelected(context.Background(), record, &selected, repositoryOnly, &selection)
 }
 
 // A mirror names the harness and profile that wrote its native history, not

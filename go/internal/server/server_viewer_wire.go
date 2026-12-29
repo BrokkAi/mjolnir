@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -534,6 +535,104 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 		LaunchFailures:          launchFailuresDrawn(snapshot.LaunchFailures),
 		Notices:                 wiretypes.NoticesIn(snapshot.Notices, language),
 	}, "viewer metadata")
+}
+
+// A feed has one language. Rebuild just the top level in snapshotMetadata
+// order (Object.Clone copies nested values too). Compare only candidates,
+// preserving compareMetadata's delta order and removal defaults.
+func wireMetadataDelta(prev *ViewerSnapshot, before jsonvalue.Object, snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, jsonvalue.Object, error) {
+	next := make(jsonvalue.Object, 0, len(metadataFields))
+	var oldValues, newValues jsonvalue.Object
+	var err error
+	field := func(key string, same, omit bool, value any) {
+		if err != nil {
+			return
+		}
+		old, had := before.Get(key)
+		if same {
+			if had {
+				next = append(next, jsonvalue.Member{Key: key, Value: old})
+			}
+			return
+		}
+		if had {
+			oldValues.Set(key, old)
+		}
+		if omit {
+			return
+		}
+		var encoded any
+		encoded, err = serdeValue(value)
+		if err != nil {
+			return
+		}
+		next = append(next, jsonvalue.Member{Key: key, Value: encoded})
+		newValues.Set(key, encoded)
+	}
+	if prev.PriorityNotifications == snapshot.PriorityNotifications {
+		field("priority_notifications", true, false, nil)
+	} else {
+		field("priority_notifications", false, snapshot.PriorityNotifications == nil, snapshot.PriorityNotifications.In(language).Drawn())
+	}
+	if prev.PriorityActivity == snapshot.PriorityActivity {
+		field("priority_activity", true, false, nil)
+	} else {
+		field("priority_activity", false, snapshot.PriorityActivity == nil, snapshot.PriorityActivity.In(language).Drawn())
+	}
+	field("operator_away", prev.OperatorAway == snapshot.OperatorAway, false, snapshot.OperatorAway)
+	field("operator_away_revision", prev.OperatorAwayRevision == snapshot.OperatorAwayRevision, false, snapshot.OperatorAwayRevision)
+	field("auto_afk_minutes", prev.AutoAfkMinutes == snapshot.AutoAfkMinutes, false, snapshot.AutoAfkMinutes)
+	field("tool_output", prev.ToolOutput == snapshot.ToolOutput, false, snapshot.ToolOutput)
+	field("tool_output_lines", prev.ToolOutputLines == snapshot.ToolOutputLines, false, snapshot.ToolOutputLines)
+	field("language", prev.Language == snapshot.Language, false, snapshot.Language)
+	field("profile_capabilities", prev.ProfileCapabilities.PtrEq(snapshot.ProfileCapabilities), false, snapshot.ProfileCapabilities.Get())
+	policies := snapshot.LastSubagentPolicies
+	if policies == nil {
+		policies = map[string]core.SubagentPolicy{}
+	}
+	field("last_subagent_policies", reflect.DeepEqual(prev.LastSubagentPolicies, snapshot.LastSubagentPolicies), false, policies)
+	field("oracle_configured", prev.OracleConfigured == snapshot.OracleConfigured, false, snapshot.OracleConfigured)
+	field("orchestrators_configured", prev.OrchestratorsConfigured == snapshot.OrchestratorsConfigured, false, snapshot.OrchestratorsConfigured)
+	field("subagents_configured", prev.SubagentsConfigured == snapshot.SubagentsConfigured, false, snapshot.SubagentsConfigured)
+	field("revision", false, false, snapshot.Revision)
+	field("generated_at", false, false, snapshot.GeneratedAt)
+	field("server_time_ms", false, false, serverTimeMs)
+	field("server_version", prev.ServerVersion == snapshot.ServerVersion, snapshot.ServerVersion == "", snapshot.ServerVersion)
+	field("total_sessions", prev.Sessions.Len() == snapshot.Sessions.Len(), false, snapshot.Sessions.Len())
+	field("workspaces", reflect.DeepEqual(prev.Workspaces, snapshot.Workspaces), len(snapshot.Workspaces) == 0, snapshot.Workspaces)
+	profiles := snapshot.Profiles
+	if profiles == nil {
+		profiles = []ViewerProfile{}
+	}
+	field("profiles", reflect.DeepEqual(prev.Profiles, snapshot.Profiles), false, profiles)
+	targets := snapshot.Targets
+	if targets == nil {
+		targets = []ViewerTarget{}
+	}
+	field("targets", reflect.DeepEqual(prev.Targets, snapshot.Targets), false, targets)
+	field("target_availability_notes", reflect.DeepEqual(prev.TargetAvailabilityNotes, snapshot.TargetAvailabilityNotes), len(snapshot.TargetAvailabilityNotes) == 0, snapshot.TargetAvailabilityNotes)
+	field("no_container_engine", prev.NoContainerEngine == snapshot.NoContainerEngine, !snapshot.NoContainerEngine, snapshot.NoContainerEngine)
+	bundles := snapshot.Bundles
+	if bundles == nil {
+		bundles = []ViewerBundle{}
+	}
+	field("bundles", reflect.DeepEqual(prev.Bundles, snapshot.Bundles), false, bundles)
+	field("review_config", reflect.DeepEqual(prev.ReviewConfig, snapshot.ReviewConfig), false, snapshot.ReviewConfig)
+	field("capacity", reflect.DeepEqual(prev.Capacity, snapshot.Capacity), len(snapshot.Capacity) == 0, snapshot.Capacity)
+	if reflect.DeepEqual(prev.LaunchFailures, snapshot.LaunchFailures) {
+		field("launch_failures", true, false, nil)
+	} else {
+		field("launch_failures", false, len(snapshot.LaunchFailures) == 0, launchFailuresDrawn(snapshot.LaunchFailures))
+	}
+	if reflect.DeepEqual(prev.Notices, snapshot.Notices) {
+		field("notices", true, false, nil)
+	} else {
+		field("notices", false, len(snapshot.Notices) == 0, wiretypes.NoticesIn(snapshot.Notices, language))
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return compareMetadata(oldValues, newValues), next, nil
 }
 
 // WireRowOf is `viewer_wire::row`: the session projected for a browser, with

@@ -344,6 +344,10 @@ type MaterializedSessionMutation struct {
 	// accepted the command with whether the start may have reached the
 	// harness; an unknown kind counts as reaching it.
 	StartedCommandID string
+	// RequeuedCommandID names the prompt a PromptRequeued event returns to
+	// the queue. Its turn never ran, so the page forgets the turn selection
+	// its start recorded, and its next start records its own.
+	RequeuedCommandID string
 }
 
 // ClientSessionState is one viewer's stored state for one session.
@@ -411,9 +415,13 @@ func TranscriptCursorOf(item *TranscriptItem) TranscriptCursor {
 // TranscriptHistoryPage is a bounded historical read, independent of the
 // live projection window.
 type TranscriptHistoryPage struct {
-	Items    []*TranscriptItem `json:"items"`
-	Before   *TranscriptCursor `json:"before"`
-	Frontier uint64            `json:"frontier"`
+	// First interruption after this page in the last item's turn, if any.
+	TailTurnInterruptedAtMs *int64 `json:"-"`
+	// The web reader uses the same snapshot to mark tools awaiting approval.
+	PendingElicitations []ElicitationRequest `json:"-"`
+	Items               []*TranscriptItem    `json:"items"`
+	Before              *TranscriptCursor    `json:"before"`
+	Frontier            uint64               `json:"frontier"`
 }
 
 func (p TranscriptHistoryPage) MarshalJSON() ([]byte, error) {
