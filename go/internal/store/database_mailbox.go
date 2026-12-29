@@ -318,8 +318,9 @@ func mailboxAcceptedKeysWith(conn Queryer, sessionID string, keys []string) (map
 		key string
 		row mailboxDeliveryRow
 	}
+	// Unary + keeps SQLite from scanning the whole target for a few unique keys.
 	rows, err := valuesQueryMap(conn, `SELECT o.event_key, `+mailboxDeliveryRowColumns+`
-         WHERE o.target_session_id=?1 AND o.event_key IN (SELECT value FROM json_each(?2))`,
+         WHERE +o.target_session_id=?1 AND o.event_key IN (SELECT value FROM json_each(?2))`,
 		[]any{sessionID, string(encoded)}, func(rows *sql.Rows) (keyedRow, error) {
 			var keyed keyedRow
 			err := rows.Scan(&keyed.key, &keyed.row.accepted, &keyed.row.ordinal, &keyed.row.failure, &keyed.row.uncertainty)

@@ -7098,6 +7098,20 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
 		}
 	}
 
+	// Compatible. SQLite maintains the index for older writers too.
+	if version < finishReportIndexRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            CREATE INDEX IF NOT EXISTS mailbox_finish_child
+                ON mailbox_outbox(`+finishChildExpression+`, target_session_id)
+                WHERE substr(event_key,1,18) = 'subagent-finished-' COLLATE NOCASE;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, finishReportIndexRevision)); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
