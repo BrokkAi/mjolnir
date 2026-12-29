@@ -12,14 +12,18 @@ import (
 // A directory must be opened to sync its entries, even when another
 // writer may have just created the children we found there.
 func TestWriteCredentialFileOpensAncestorDirectories(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "profiles", "real")
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	t.Chdir(t.TempDir())
+	ancestors := []string{"aliases", "bridge", "storage", "storage/home"}
+	for _, ancestor := range ancestors {
+		if err := os.Mkdir(ancestor, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := "aliases/current"
+	if err := os.Symlink("../bridge/next", link); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	link := "home"
-	if err := os.Symlink("profiles/real", link); err != nil {
+	if err := os.Symlink("../storage/home", "bridge/next"); err != nil {
 		t.Fatal(err)
 	}
 	write := func(t *testing.T, dir string, writers int) {
@@ -30,7 +34,7 @@ func TestWriteCredentialFileOpensAncestorDirectories(t *testing.T) {
 		}
 		defer func() { _ = unix.Close(fd) }()
 		pending := make(map[int32]string)
-		for _, ancestor := range []string{home, filepath.Dir(home)} {
+		for _, ancestor := range ancestors {
 			wd, err := unix.InotifyAddWatch(fd, ancestor, unix.IN_OPEN|unix.IN_ONLYDIR)
 			if err != nil {
 				t.Fatal(err)

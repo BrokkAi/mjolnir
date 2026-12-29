@@ -1125,10 +1125,72 @@ func prepareCredentialDirectory(directory string, restrict bool) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("resolve credential directory %s: %w", directory, err)
 	}
-	if err := syncDirectoryChain(canonical); err != nil {
+	if err := syncCredentialPath(directory, canonical); err != nil {
 		return "", err
 	}
 	return canonical, nil
+}
+
+// A symlink's entry belongs to its containing directory, which can be
+// outside the resolved credential tree. Follow the spellings of link
+// targets too: a target can itself name another link.
+func syncCredentialPath(directory, canonical string) error {
+	visited := make(map[string]struct{})
+	if err := syncDirectoryChain(canonical, true, visited); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil // No directory fsync.
+	}
+	absolute, err := AbsolutePath(directory)
+	if err != nil || absolute == canonical {
+		return err
+	}
+	seen := make(map[string]struct{})
+	pending := []string{absolute}
+	for len(pending) > 0 {
+		path := strings.TrimRight(pending[len(pending)-1], "/")
+		pending = pending[:len(pending)-1]
+		if path == "" {
+			path = "/"
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		resolved, err := Canonicalize(path)
+		if err != nil {
+			return err
+		}
+		if err := syncDirectoryChain(resolved, false, visited); err != nil {
+			return err
+		}
+		if path == resolved {
+			continue // The rest of this spelling is the physical chain.
+		}
+		parent, ok := pathParent(path)
+		if !ok {
+			continue
+		}
+		pending = append(pending, parent)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if ModeIsLink(info.Mode()) {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			// Keep .. until after the links before it have been followed.
+			target, err = AbsolutePath(PathPush(parent, target))
+			if err != nil {
+				return err
+			}
+			pending = append(pending, target)
+		}
+	}
+	return nil
 }
 
 // authFailurePhrases are full-phrase markers that a harness rejected the

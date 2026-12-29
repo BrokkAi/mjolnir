@@ -57,7 +57,7 @@ func TestAFifoOrALinkToOneAtACredentialPathIsRefusedWithoutBlocking(t *testing.T
 			}
 			// The path could have changed since the credential writer
 			// created its directory. The open itself must reject a FIFO.
-			if err := syncDirectoryChain(path); err == nil {
+			if err := syncDirectoryChain(path, true, make(map[string]struct{})); err == nil {
 				t.Errorf("synced a FIFO as a directory: %s", path)
 			}
 		}
@@ -110,9 +110,13 @@ func TestCredentialInstallRepairsPrivateDirectoryBeforeLocking(t *testing.T) {
 // A shared /home can allow traversal but neither listing nor creation.
 // Only a writable ancestor can hold a new entry from a concurrent writer.
 func TestCredentialWriteUnderSearchOnlyAncestor(t *testing.T) {
-	ancestor := t.TempDir()
-	home := filepath.Join(ancestor, "user")
-	if err := os.Mkdir(home, 0o700); err != nil {
+	grandparent, err := Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ancestor := filepath.Join(grandparent, "tenant")
+	home := filepath.Join(ancestor, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(ancestor, 0o111); err != nil {
@@ -160,5 +164,29 @@ func TestCredentialWriteUnderSearchOnlyAncestor(t *testing.T) {
 		}
 	} else if err != nil {
 		t.Fatal(err)
+	}
+
+	if !unreadable {
+		return
+	}
+	if err := os.Chmod(ancestor, 0o111); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(grandparent, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(grandparent, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	newer := codexCredentials(t, "2026-01-02T00:00:00Z")
+	err = WriteCredentialFile(HarnessKindCodex, path, newer)
+	var pathErr *os.PathError
+	if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Path != grandparent {
+		t.Errorf("expected permission error syncing %s, got %v", grandparent, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
+		t.Errorf("expected previous credentials intact, got %q, err = %v", got, err)
 	}
 }
