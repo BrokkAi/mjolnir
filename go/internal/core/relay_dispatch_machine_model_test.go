@@ -3165,3 +3165,316 @@ func TestCheckpointDefersOnlyOutput(t *testing.T) {
 		}
 	}
 }
+
+// Race the original acknowledgement against lease replacement, turn exit
+// and quiescence. A legacy journal lease can be returned but never supplies
+// the current process's acknowledgement.
+type dmLeaseState struct {
+	route, owner, turn string
+	quiesced           bool
+}
+
+func (s dmLeaseState) Clone() dmLeaseState { return s }
+func (s dmLeaseState) Key() string         { return fmt.Sprint(s) }
+
+type dmLeaseModel struct{ mutant string }
+
+func (dmLeaseModel) Name() string { return "mailbox" }
+
+func (dmLeaseModel) Moves(s dmLeaseState) iter.Seq2[string, dmLeaseState] {
+	return func(yield func(string, dmLeaseState) bool) {
+		if s.route == "" {
+			for _, route := range []string{"acp", "hook", "mixed", "context"} {
+				if !yield(route, dmLeaseState{route: route, owner: "local", turn: "active"}) {
+					return
+				}
+			}
+			return
+		}
+		if s.owner == "local" {
+			for _, owner := range []string{"released", "replacement", "legacy"} {
+				if owner == "legacy" && s.route == "acp" {
+					continue
+				}
+				next := s
+				next.owner = owner
+				if !yield(owner, next) {
+					return
+				}
+			}
+		}
+		if s.route == "acp" {
+			next := s
+			switch s.turn {
+			case "active":
+				next.turn = ""
+				yield("end", next)
+			case "":
+				next.turn = "other"
+				yield("next", next)
+			}
+		} else if !s.quiesced {
+			s.quiesced = true
+			yield("quiesce", s)
+		}
+	}
+}
+
+func dmBoundarySnapshot() RelaySnapshot {
+	v := NewRelaySnapshot("lease")
+	v.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+	dmAdd(&v, "prompt", dmPrompt(), 1)
+	dmAdd(&v, "steer", dsSteer(), 2)
+	setDispatchState(&v, "steer", RelayDispatchStatePending)
+	v.Steering = &SteeringOperation{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "prompt", Status: SteeringStatusPending}
+	return v
+}
+
+func (m dmLeaseModel) check(s dmLeaseState) error {
+	if s.route == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("lease")
+	if s.turn != "" {
+		v.ActivePrompt = &ActiveRelayPrompt{CommandID: s.turn}
+	}
+	keys := []string{"z", "a"}
+	events := []MailboxEvent{
+		{Key: "z", Source: "operator", Body: MailboxEventBodyPlainText{Text: "first"}},
+		{Key: "a", Source: "operator", Body: MailboxEventBodyPlainText{Text: "second"}},
+	}
+	if s.route == "context" {
+		keys, events = []string{}, nil
+	}
+	lease := MailboxHookLease{LeaseID: "old", HookEvent: "PostToolBatch", Events: slices.Clone(events)}
+	want := RelayObservationMailboxEventsDelivered{Path: MailboxDeliveryPathToolHook, HookEvent: ptrTo("PostToolBatch"), Events: events, EventKeys: keys}
+	var commandID *string
+	if s.route == "mixed" || s.route == "context" {
+		v = dmBoundarySnapshot()
+		target, text, ok := v.PendingHookSteering()
+		if !ok || text != "original" {
+			return fmt.Errorf("lost queued text %q", text)
+		}
+		lease.Steering = &target
+		want.Steering = &MailboxHookSteering{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "prompt"}
+		commandID = ptrTo("steer")
+	}
+	v.PendingMailboxEvents = slices.Clone(events)
+	var local *MailboxHookLease
+	switch s.owner {
+	case "replacement":
+		lease.LeaseID = "new"
+		fallthrough
+	case "local":
+		local = &lease
+	case "legacy":
+		v.MailboxHookLease = &lease
+		v.PendingMailboxEvents = nil
+		if m.mutant == "ack-legacy" {
+			local = &lease
+		}
+	}
+	reason := MailboxHookLeaseReturnReasonWorkerRestart
+	returned := v.MailboxHookLeaseReturn(reason)
+	if m.mutant == "forget-return" {
+		returned = nil
+	}
+	var expected *RelayObservationMailboxHookLeaseReturned
+	if s.owner == "legacy" {
+		expected = &RelayObservationMailboxHookLeaseReturned{LeaseID: "old", Reason: reason}
+	}
+	if !reflect.DeepEqual(returned, expected) {
+		return fmt.Errorf("lease return %v want %v", returned, expected)
+	}
+
+	var ack DispatchEffectMailboxAck
+	if s.route == "acp" {
+		event := DispatchEventAckMailboxSteer{LeaseID: "old", ActivePromptID: "active"}
+		if local != nil {
+			event.HeldID, event.Events = &local.LeaseID, local.Events
+		}
+		if m.mutant == "wrong-acp-id" {
+			event.HeldID = ptrTo("old")
+		}
+		ack = dsStep(&v, event).(DispatchEffectMailboxAck)
+		want.Path, want.HookEvent, want.PromptCommandID = MailboxDeliveryPathSteering, nil, ptrTo("active")
+	} else {
+		event := DispatchEventAckMailboxHook{LeaseID: "old", Local: local, Quiesced: s.quiesced}
+		if m.mutant == "ignore-quiescence" {
+			event.Quiesced = false
+		}
+		if m.mutant == "wrong-hook-id" && s.owner == "replacement" {
+			event.LeaseID = "new"
+		}
+		ack = dsStep(&v, event).(DispatchEffectMailboxAck)
+	}
+	if m.mutant == "retain-stale" {
+		ack.ReleaseStale = false
+	}
+	if m.mutant == "drop-command" {
+		ack.CommandID = nil
+	}
+	if d := ack.Delivery; d != nil {
+		switch m.mutant {
+		case "reverse":
+			slices.Reverse(d.EventKeys)
+		case "use-durable":
+			d.LeaseID = ptrTo("old")
+		case "lose-context":
+			d.Steering = nil
+		case "borrow-events":
+			d.Events = lease.Events
+		}
+	}
+	// A later local lease edit must not rewrite a prepared delivery.
+	if len(lease.Events) > 0 {
+		lease.Events[0].Key = "changed"
+	}
+	lease.HookEvent = "changed"
+	if lease.Steering != nil {
+		lease.Steering.CommandID = "changed"
+	}
+	if s.quiesced {
+		if ack.Err == nil || ack.Err.Error() != "relay session is quiescing" {
+			return fmt.Errorf("quiescence: %v", ack.Err)
+		}
+		ack.Err = nil
+	} else if s.owner == "local" && s.turn == "active" {
+		if !reflect.DeepEqual(ack.CommandID, commandID) || !reflect.DeepEqual(ack.Delivery, &want) || ack.ReleaseStale || ack.Err != nil {
+			return fmt.Errorf("delivery %+v command %v want %+v command %v", ack.Delivery, ack.CommandID, want, commandID)
+		}
+		d := ack.Delivery
+		if err := v.ApplyMailboxEventsDelivered(d.EventKeys, d.Path, d.PromptCommandID, d.HookEvent, d.Events, d.LeaseID, d.Steering, 3, nil); err != nil {
+			return err
+		}
+		if len(v.PendingMailboxEvents) != 0 || (commandID != nil && len(v.QueuedPrompts) != 0) {
+			return fmt.Errorf("delivery left pending input")
+		}
+		return nil
+	}
+	stale := s.owner == "local" && s.turn != "active"
+	if ack != (DispatchEffectMailboxAck{ReleaseStale: stale}) {
+		return fmt.Errorf("ack %+v want only release=%v", ack, stale)
+	}
+	return nil
+}
+
+func (m dmLeaseModel) system() *modelcheck.System[dmLeaseState] {
+	return modelcheck.New(dmLeaseState{}).Actor(m).Invariant("lease_ownership", m.check)
+}
+
+func TestMailboxAckFollowsLeaseOwnership(t *testing.T) {
+	t.Parallel()
+	sys := dmLeaseModel{}.system().Acyclic("settles")
+	sys.Reachable("stale_turn", func(s dmLeaseState) bool { return s.turn == "other" && s.owner == "local" })
+	sys.Reachable("quiesced_replacement", func(s dmLeaseState) bool { return s.quiesced && s.owner == "replacement" })
+	sys.Reachable("legacy_context", func(s dmLeaseState) bool { return s.route == "context" && s.owner == "legacy" })
+	dmCheck(t, sys, "stale_turn", "quiesced_replacement", "legacy_context")
+}
+
+func TestMailboxAckMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"ack-legacy", "forget-return", "wrong-acp-id", "ignore-quiescence", "wrong-hook-id", "retain-stale", "drop-command", "reverse", "use-durable", "lose-context", "borrow-events"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmLeaseModel{mutant}.system(), "lease_ownership")
+		})
+	}
+}
+
+// A new hook offer is stricter than returning a steer at turn end. In
+// particular, cancellation blocks new input but must not strand a steer.
+func TestBoundarySteerOfferAndReturn(t *testing.T) {
+	t.Parallel()
+	target := MailboxHookSteering{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "prompt"}
+	for _, block := range []string{"ready", "acp", "other-turn", "absent", "uncertain", "missing", "kind", "active", "queued", "cancelling", "head", "nontext", "waiting", "sent"} {
+		v := dmBoundarySnapshot()
+		lease := MailboxHookLease{Steering: ptrTo(target)}
+		event := DispatchEventBoundaryTurnEnded{ActivePromptID: "active", Lease: &lease}
+		switch block {
+		case "acp":
+			event.UsesACP = true
+		case "other-turn":
+			event.ActivePromptID = "other"
+		case "absent":
+			v.Steering = nil
+		case "uncertain":
+			v.Steering.Status = SteeringStatusUnconfirmed
+		case "missing":
+			delete(v.Dispatches, "steer")
+		case "kind", "active", "queued":
+			d := v.Dispatches["steer"]
+			switch block {
+			case "kind":
+				d.Command = dmPrompt()
+			case "active":
+				d.Command = RelayCommandSteer{ActivePromptID: "other", QueuedPromptID: "prompt"}
+			case "queued":
+				d.Command = RelayCommandSteer{ActivePromptID: "active", QueuedPromptID: "other"}
+			}
+			v.Dispatches["steer"] = d
+		case "cancelling":
+			v.CancellingPromptID = ptrTo("active")
+		case "head":
+			v.QueuedPrompts = slices.Insert(v.QueuedPrompts, 0, QueuedRelayPrompt{CommandID: "other"})
+		case "nontext":
+			v.Dispatches["prompt"] = RelayDispatchRecord{Command: RelayCommandPrompt{}}
+		case "waiting":
+			setDispatchState(&v, "steer", RelayDispatchStateQueued)
+		case "sent":
+			setDispatchState(&v, "steer", RelayDispatchStateInFlight)
+		}
+		_, _, offered := v.PendingHookSteering()
+		if offered != (block == "ready" || block == "acp" || block == "other-turn") {
+			t.Errorf("%s: offer=%v", block, offered)
+		}
+		got := dsStep(&v, event).(DispatchEffectBoundarySteer)
+		switch block {
+		case "acp", "other-turn", "absent", "uncertain":
+			if got != (DispatchEffectBoundarySteer{}) {
+				t.Errorf("%s: unexpected return %+v", block, got)
+			}
+		case "missing", "kind", "active", "queued":
+			message := "boundary steer command changed before its turn ended"
+			if block == "missing" {
+				message = "boundary steer command disappeared before its turn ended"
+			}
+			if got.Err == nil || got.Err.Error() != message || got.Steering != nil || got.ReturnLease {
+				t.Errorf("%s: bad refusal %+v", block, got)
+			}
+		default:
+			if got.Err != nil || got.Steering == nil || *got.Steering != target || !got.ReturnLease {
+				t.Errorf("%s: lost lease return %+v", block, got)
+				continue
+			}
+			done, start, err := v.BoundarySteerCompletion(*got.Steering)
+			if block == "sent" {
+				if err == nil || err.Error() != "boundary steer command is not pending at its turn end" {
+					t.Errorf("in flight: %v", err)
+				}
+				continue
+			}
+			want := RelayObservationCommandCompleted{Command: ptrTo(RelayCommandKindSteer), CommandID: "steer", Outcome: RelayCommandOutcomeSteeringReturned{QueuedCommandID: "prompt"}}
+			if err != nil || start != (block == "waiting") || !reflect.DeepEqual(done, want) {
+				t.Errorf("%s: completion %+v start %v err %v", block, done, start, err)
+			}
+		}
+	}
+}
+
+func TestBoundarySteerReturnsOnlyItsOwnLease(t *testing.T) {
+	t.Parallel()
+	v := dmBoundarySnapshot()
+	for _, other := range []*MailboxHookSteering{
+		nil,
+		{CommandID: "other", ActivePromptID: "active", QueuedPromptID: "prompt"},
+		{CommandID: "steer", ActivePromptID: "other", QueuedPromptID: "prompt"},
+		{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "other"},
+	} {
+		event := DispatchEventBoundaryTurnEnded{ActivePromptID: "active", Lease: &MailboxHookLease{Steering: other}}
+		got := dsStep(&v, event).(DispatchEffectBoundarySteer)
+		if got.Err != nil || got.Steering == nil || got.ReturnLease {
+			t.Errorf("unrelated lease %+v: %+v", other, got)
+		}
+	}
+}

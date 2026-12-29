@@ -406,6 +406,24 @@ type DispatchEventSelectClaims struct {
 	SteeringUsesAcp      bool
 }
 
+type DispatchEventBoundaryTurnEnded struct {
+	ActivePromptID string
+	UsesACP        bool
+	Lease          *MailboxHookLease
+}
+
+type DispatchEventAckMailboxSteer struct {
+	LeaseID, ActivePromptID string
+	HeldID                  *string
+	Events                  []MailboxEvent
+}
+
+type DispatchEventAckMailboxHook struct {
+	LeaseID  string
+	Local    *MailboxHookLease
+	Quiesced bool
+}
+
 type DispatchEventLocalLifecycle struct{ CommandID string }
 
 type DispatchEventSelectShellStarts struct {
@@ -477,6 +495,9 @@ func (DispatchEventCheckControls) isDispatchEvent()            {}
 func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
+func (DispatchEventBoundaryTurnEnded) isDispatchEvent()        {}
+func (DispatchEventAckMailboxSteer) isDispatchEvent()          {}
+func (DispatchEventAckMailboxHook) isDispatchEvent()           {}
 func (DispatchEventLocalLifecycle) isDispatchEvent()           {}
 func (DispatchEventSelectShellStarts) isDispatchEvent()        {}
 func (DispatchEventControllerDisconnected) isDispatchEvent()   {}
@@ -535,6 +556,22 @@ type DispatchClaimable struct {
 type DispatchEffectRejections struct{ Rejections []DispatchEventReject }
 
 type DispatchEffectStartCommands struct{ CommandIDs []string }
+
+// Capture the operation before returning its lease can change the snapshot.
+type DispatchEffectBoundarySteer struct {
+	Steering    *MailboxHookSteering
+	ReturnLease bool
+	Err         error
+}
+
+// ReleaseStale clears a matching steer lease whose turn is gone. A live
+// acknowledgement releases ownership only when its delivery is published.
+type DispatchEffectMailboxAck struct {
+	ReleaseStale bool
+	CommandID    *string
+	Delivery     *RelayObservationMailboxEventsDelivered
+	Err          error
+}
 
 // A lifecycle pass may reject, wait, or claim after an optional start.
 type DispatchEffectLocalLifecycle struct {
@@ -604,6 +641,8 @@ func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
 func (DispatchEffectRejections) isDispatchEffect()                    {}
 func (DispatchEffectStartCommands) isDispatchEffect()                 {}
+func (DispatchEffectBoundarySteer) isDispatchEffect()                 {}
+func (DispatchEffectMailboxAck) isDispatchEffect()                    {}
 func (DispatchEffectLocalLifecycle) isDispatchEffect()                {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
@@ -1626,6 +1665,82 @@ func (s *RelaySnapshot) quotaRecoveryAdmissibleWithQueue(user, completed string,
 		!closing
 }
 
+func (s *RelaySnapshot) boundaryTurnEnded(event DispatchEventBoundaryTurnEnded) DispatchEffectBoundarySteer {
+	op := s.Steering
+	if event.UsesACP || op == nil || op.ActivePromptID != event.ActivePromptID || !op.IsSettling() {
+		return DispatchEffectBoundarySteer{}
+	}
+	dispatch, ok := s.Dispatches[op.CommandID]
+	if !ok {
+		return DispatchEffectBoundarySteer{Err: errors.New("boundary steer command disappeared before its turn ended")}
+	}
+	target := op.hookSteering()
+	if !target.matchesCommand(dispatch.Command) {
+		return DispatchEffectBoundarySteer{Err: errors.New("boundary steer command changed before its turn ended")}
+	}
+	lease := event.Lease
+	return DispatchEffectBoundarySteer{
+		Steering:    &target,
+		ReturnLease: lease != nil && lease.Steering != nil && *lease.Steering == target,
+	}
+}
+
+// BoundarySteerCompletion reads the state after any lease return. A failed
+// completion can retry from the durable start without starting twice.
+func (s *RelaySnapshot) BoundarySteerCompletion(target MailboxHookSteering) (RelayObservationCommandCompleted, bool, error) {
+	state := s.Dispatches[target.CommandID].State
+	if state != RelayDispatchStateQueued && state != RelayDispatchStatePending {
+		return RelayObservationCommandCompleted{}, false, errors.New("boundary steer command is not pending at its turn end")
+	}
+	return RelayObservationCommandCompleted{
+		Command:   ptrTo(RelayCommandKindSteer),
+		CommandID: target.CommandID,
+		Outcome:   RelayCommandOutcomeSteeringReturned{QueuedCommandID: target.QueuedPromptID},
+	}, state == RelayDispatchStateQueued, nil
+}
+
+func (s *RelaySnapshot) ackMailboxSteer(event DispatchEventAckMailboxSteer) DispatchEffectMailboxAck {
+	if event.HeldID == nil || *event.HeldID != event.LeaseID {
+		return DispatchEffectMailboxAck{}
+	}
+	if s.ActivePrompt == nil || s.ActivePrompt.CommandID != event.ActivePromptID {
+		return DispatchEffectMailboxAck{ReleaseStale: true}
+	}
+	return DispatchEffectMailboxAck{Delivery: &RelayObservationMailboxEventsDelivered{
+		EventKeys: MailboxEventKeys(event.Events), Events: slices.Clone(event.Events),
+		Path: MailboxDeliveryPathSteering, PromptCommandID: &event.ActivePromptID,
+	}}
+}
+
+func ackMailboxHook(event DispatchEventAckMailboxHook) DispatchEffectMailboxAck {
+	if event.Quiesced {
+		return DispatchEffectMailboxAck{Err: errors.New("relay session is quiescing")}
+	}
+	lease := event.Local
+	if lease == nil || lease.LeaseID != event.LeaseID {
+		return DispatchEffectMailboxAck{}
+	}
+	// A local hook claims from pending. Supplying a LeaseID would instead
+	// require a durable lease when replaying this delivery.
+	delivery := &RelayObservationMailboxEventsDelivered{
+		EventKeys: MailboxEventKeys(lease.Events), Events: slices.Clone(lease.Events),
+		Path: MailboxDeliveryPathToolHook, HookEvent: ptrTo(lease.HookEvent),
+	}
+	ack := DispatchEffectMailboxAck{Delivery: delivery}
+	if lease.Steering != nil {
+		delivery.Steering = ptrTo(*lease.Steering)
+		ack.CommandID = ptrTo(lease.Steering.CommandID)
+	}
+	return ack
+}
+
+func (s *RelaySnapshot) MailboxHookLeaseReturn(reason MailboxHookLeaseReturnReason) *RelayObservationMailboxHookLeaseReturned {
+	if s.MailboxHookLease == nil {
+		return nil
+	}
+	return &RelayObservationMailboxHookLeaseReturned{LeaseID: s.MailboxHookLease.LeaseID, Reason: reason}
+}
+
 func (s *RelaySnapshot) validSteer(validation SteerValidation) bool {
 	var current RelayCommand
 	switch validation.Command.(type) {
@@ -2018,6 +2133,12 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		snapshot := machine.snapshot()
 		return []DispatchEffect{DispatchEffectFinalizeSteering{Resolve: steeringEventNeedsFinalization(
 			snapshot.Steering, QueuedRelayPromptIDs(snapshot.QueuedPrompts))}}
+	case DispatchEventBoundaryTurnEnded:
+		return []DispatchEffect{machine.snapshot().boundaryTurnEnded(event)}
+	case DispatchEventAckMailboxSteer:
+		return []DispatchEffect{machine.snapshot().ackMailboxSteer(event)}
+	case DispatchEventAckMailboxHook:
+		return []DispatchEffect{ackMailboxHook(event)}
 	case DispatchEventLocalLifecycle:
 		return []DispatchEffect{machine.snapshot().localLifecycle(event.CommandID)}
 	case DispatchEventSelectShellStarts:

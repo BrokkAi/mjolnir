@@ -3050,3 +3050,81 @@ func TestRestartInterruptionPromotesQueuedWorkOnlyWhenTheBridgeIsReady(t *testin
 		})
 	}
 }
+
+func TestMailboxSteerAckRetriesSameLeaseAfterWriteFailure(t *testing.T) {
+	r := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindDsh, nil))
+	r.SetSteeringSupported(rtBool(true))
+	r.SetAutomaticSteering(true)
+	r.setAcpReady(true)
+	queuePrompt(t, r, "prompt-first", "work")
+	rtEqual(t, len(rtMust(r.ClaimPendingCommands(true))), 1)
+	event := mailboxFixtureEvent("steer-retry", true)
+	submitRelay(r, "deliver-mailbox", core.RelayCommandDeliverMailboxEvent{Event: event})
+	steer := rtMust(r.ClaimPendingMailboxSteer(true))
+	if steer == nil {
+		t.Fatal("missing steer")
+	}
+	before := r.LatestOrdinal()
+	rtEqual(t, rtMust(r.AckMailboxSteer("stale", steer.ActivePromptID)), false)
+	r.injectCommitWriteFault()
+	if ok, err := r.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID); ok || err == nil || r.db.fault != nil {
+		t.Fatalf("expected a failed write, got ack %v, error %v", ok, err)
+	}
+	rtEqual(t, r.LatestOrdinal(), before)
+	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
+	if rtMust(r.ClaimPendingMailboxSteer(true)) != nil {
+		t.Fatal("failed ack allowed a second claim")
+	}
+	rtEqual(t, rtMust(r.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), true)
+	rtEqual(t, r.snapshot.SteeredPromptContexts[steer.ActivePromptID], steer.Prompt)
+	rtEqual(t, rtMust(r.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), false)
+}
+
+func TestQuiescedHookAckPreservesLocalLeaseUntilReturn(t *testing.T) {
+	r := journalTestOpen(t, t.TempDir(), session, "test")
+	event := mailboxFixtureEvent("local-hook", false)
+	submitRelay(r, "deliver-mailbox", core.RelayCommandDeliverMailboxEvent{Event: event})
+	_, _, id := requestMailboxDrainForTest(t, r, "drain-mailbox")
+	if id == nil {
+		t.Fatal("missing hook lease")
+	}
+	before := r.LatestOrdinal()
+	op := "suspend"
+	r.setQuiescedOperation(&op)
+	if _, err := r.ackMailbox(*id); err == nil {
+		t.Fatal("ack while quiesced succeeded")
+	}
+	r.setQuiescedOperation(nil)
+	if r.activeHookLease == nil || r.activeHookLease.LeaseID != *id {
+		t.Fatal("quiescence discarded the hook lease")
+	}
+	rtNoErr(r.returnMailboxHookLease(core.MailboxHookLeaseReturnReasonTimeout))
+	rtEqual(t, rtMust(r.ackMailbox(*id)), core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: false})
+	rtEqual(t, r.LatestOrdinal(), before)
+	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
+}
+
+func TestDurableHookLeaseReturnRetriesAfterWriteFailure(t *testing.T) {
+	r := journalTestOpen(t, t.TempDir(), session, "test")
+	event := mailboxFixtureEvent("legacy-hook", false)
+	submitRelay(r, "deliver-mailbox", core.RelayCommandDeliverMailboxEvent{Event: event})
+	lease := core.MailboxHookLease{
+		LeaseID: "legacy", Events: []core.MailboxEvent{event}, HookEvent: "PostToolBatch",
+		ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli(),
+	}
+	rtMust(r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{Lease: lease}))
+	before := r.LatestOrdinal()
+	// Only a live local hook can acknowledge mail. A legacy lease must be returned through the journal.
+	rtEqual(t, rtMust(r.ackMailbox(lease.LeaseID)), core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: false})
+	r.injectCommitWriteFault()
+	if err := r.returnMailboxHookLease(core.MailboxHookLeaseReturnReasonWorkerRestart); err == nil || r.db.fault != nil {
+		t.Fatal("expected a failed lease return write")
+	}
+	rtEqual(t, r.LatestOrdinal(), before)
+	rtEqual(t, r.snapshot.MailboxHookLease, &lease)
+	rtNoErr(r.returnMailboxHookLease(core.MailboxHookLeaseReturnReasonWorkerRestart))
+	if r.snapshot.MailboxHookLease != nil || r.LatestOrdinal() <= before {
+		t.Fatal("retry did not publish a durable lease return")
+	}
+	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
+}
