@@ -2057,6 +2057,65 @@ func TestCoalescingFlushesOnSizeAndNonmergeableBoundary(t *testing.T) {
 	rtEqual(t, relay.LatestOrdinal(), first+2)
 }
 
+func TestQuotaRecoveryFlushesTextAfterIDValidationBeforeCursorCheck(t *testing.T) {
+	relay := journalTestOpen(t, t.TempDir(), session, "test")
+	submitRelay(relay, "quota-prompt", prompt("hello"))
+	journalTestClaim(t, relay)
+	cursor := core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.LatestDigest()}
+	journalTestSessionUpdate(t, relay, journalTestTextChunk("buffered reply"))
+	if relay.pendingTextChunk == nil {
+		t.Fatal("expected buffered text")
+	}
+
+	// Clearing recovery needs only a matching cursor. The buffered reply
+	// invalidates that cursor as soon as the command reaches the flush.
+	clearRecovery := core.RelayCommandSetQuotaRecovery{Expected: cursor}
+	submit := func(id string) core.RelayResponseBody {
+		return relay.Handle(relayRequest("request-"+id, core.RelayRequestSubmit{
+			CommandID: id,
+			Command:   clearRecovery,
+		})).Body
+	}
+	if body := submit("short"); !journalTestErrorCode(body, core.RelayErrorCodeInvalidRequest) {
+		t.Fatalf("malformed command ID = %#v", body)
+	}
+	if relay.pendingTextChunk == nil || relay.LatestOrdinal() != cursor.Ordinal {
+		t.Fatal("malformed command flushed text")
+	}
+	if body := submit("clear-recovery"); !journalTestErrorCode(body, core.RelayErrorCodeInvalidState) {
+		t.Fatalf("pre-flush cursor = %#v", body)
+	}
+	if relay.pendingTextChunk != nil || relay.LatestOrdinal() <= cursor.Ordinal {
+		t.Fatal("quota recovery did not publish buffered text")
+	}
+	clearRecovery.Expected = core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.LatestDigest()}
+	submitRelay(relay, "clear-recovery", clearRecovery)
+}
+
+func TestQuiescedRelayReturnsOriginalOrdinalForDuplicateSubmit(t *testing.T) {
+	relay := journalTestOpen(t, t.TempDir(), session, "test")
+	command := prompt("once")
+	original := submitRelay(relay, "original-prompt", command)
+	latest := journalTestWarning(t, relay, "after acceptance")
+	operation := "move"
+	relay.setQuiescedOperation(&operation)
+	defer relay.setQuiescedOperation(nil)
+
+	response := relay.Handle(relayRequest("request-new", core.RelayRequestSubmit{
+		CommandID: "another-prompt",
+		Command:   command,
+	}))
+	if !journalTestErrorCode(response.Body, core.RelayErrorCodeInvalidState) {
+		t.Fatalf("new submission while quiesced = %#v", response.Body)
+	}
+	if got := submitRelay(relay, "original-prompt", command); got != original {
+		t.Fatalf("duplicate ordinal = %d, want %d", got, original)
+	}
+	if got := relay.LatestOrdinal(); got != latest {
+		t.Fatalf("quiesced submissions advanced ordinal from %d to %d", latest, got)
+	}
+}
+
 func TestSeedAssessmentContextFlushesBufferedTextBeforeCursorCheck(t *testing.T) {
 	temp := t.TempDir()
 	relay := journalTestOpen(t, temp, session, "test")

@@ -2233,3 +2233,261 @@ func TestFailedTurnReleasesPromptWorkOnly(t *testing.T) {
 		t.Fatalf("failed setting released a prompt: %+v", turn)
 	}
 }
+
+// A producer can retry the original ID or redeliver the key under a new
+// one. Losing the acknowledgement must not make either attempt new work.
+type dmAdmissionState struct {
+	mail, barrier         uint8
+	quiesced, interrupted bool
+}
+
+func (s dmAdmissionState) Clone() dmAdmissionState { return s }
+func (s dmAdmissionState) Key() string {
+	return dmLines([]any{s.mail, s.barrier, s.quiesced, s.interrupted})
+}
+
+type dmAdmissionModel struct{ mutant string }
+
+func (dmAdmissionModel) Name() string { return "admission" }
+func (dmAdmissionModel) Moves(s dmAdmissionState) iter.Seq2[string, dmAdmissionState] {
+	return func(yield func(string, dmAdmissionState) bool) {
+		if s.quiesced {
+			return
+		}
+		if s.mail < 3 && s.barrier == 0 {
+			next := s
+			next.mail++
+			if !yield([]string{"accept mail", "lease to hook", "acknowledge lease"}[s.mail], next) {
+				return
+			}
+		}
+		if s.barrier < 2 {
+			next := s
+			next.barrier++
+			if !yield([]string{"queue checkpoint", "take checkpoint cut"}[s.barrier], next) {
+				return
+			}
+		}
+		if !s.interrupted {
+			next := s
+			next.interrupted = true
+			if !yield("operator interrupt", next) {
+				return
+			}
+		}
+		s.quiesced = true
+		yield("quiesce", s)
+	}
+}
+
+func (m dmAdmissionModel) check(s dmAdmissionState) error {
+	const original = "original-mail"
+	view := NewRelaySnapshot("admission")
+	event := MailboxEvent{Key: "one", Source: "daemon", Body: MailboxEventBodyPlainText{Text: "work"}, Wake: true}
+	delivery := RelayCommandDeliverMailboxEvent{Event: event}
+	if s.mail > 0 {
+		if err := view.ApplyCommandQueued(original, delivery, 0, false, 1, 0, nil); err != nil {
+			return err
+		}
+		if err := view.ApplyCommandCompleted(original, nil, nil, RelayCommandOutcomeNoticeRecorded{}, 2, 0); err != nil {
+			return err
+		}
+	}
+	lease := MailboxHookLease{LeaseID: "lease", HookEvent: "PostToolUse", Events: []MailboxEvent{event}}
+	if s.mail >= 2 {
+		if err := view.ApplyMailboxHookLeaseCreated(&lease); err != nil {
+			return err
+		}
+	}
+	if s.mail == 3 {
+		if err := view.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathToolHook, nil, &lease.HookEvent, lease.Events, &lease.LeaseID, nil, 4, nil); err != nil {
+			return err
+		}
+	}
+	if s.barrier == 1 {
+		dmAdd(&view, "checkpoint", RelayCommandBeginCheckpoint{}, 5)
+	}
+	if s.barrier == 2 {
+		view.CheckpointBarrier = new("checkpoint")
+	}
+	if s.interrupted {
+		view.OperatorInterruptID = "interrupt"
+	}
+	view.LatestOrdinal = 9
+	switch m.mutant {
+	case "forget-id":
+		delete(view.HandledCommands, original)
+	case "forget-pending":
+		view.PendingMailboxEvents = nil
+	case "forget-lease":
+		view.MailboxHookLease = nil
+	case "forget-delivery":
+		view.DeliveredMailboxEventKeys = nil
+	case "ignore-pending-cut":
+		delete(view.Dispatches, "checkpoint")
+	case "ignore-cut":
+		view.CheckpointBarrier = nil
+	case "rewake":
+		view.OperatorInterruptID = ""
+	}
+	submit := func(id string, command RelayCommand) SubmitResult {
+		reply := dsStep(&view, DispatchEventSubmit{CommandID: id, Command: command, Quiesced: s.quiesced && m.mutant != "ignore-quiesce"}).(DispatchEffectReply)
+		if inspect, ok := reply.Result.(SubmitResultInspect); ok {
+			return dsStep(&view, DispatchEventInspectSubmission{CommandID: id, Command: inspect.Command}).(DispatchEffectReply).Result
+		}
+		return reply.Result
+	}
+	if s.mail > 0 {
+		if got := submit(original, delivery); got != (SubmitResultDuplicate{Ordinal: 1}) {
+			return fmt.Errorf("original receipt: %+v", got)
+		}
+		if got, ok := submit(original, dmPrompt()).(SubmitResultConflict); !ok || got.Refusal.Code != RelayErrorCodeInvalidRequest || got.Refusal.Retryable {
+			return fmt.Errorf("ID reuse missed conflict")
+		}
+		if got := submit("retry-mail", delivery); got != (SubmitResultDuplicate{Ordinal: 9}) {
+			return fmt.Errorf("known key: %+v", got)
+		}
+	}
+	delivery.Event.Key = "fresh"
+	got := submit("new-mail", delivery)
+	if s.quiesced || s.barrier != 0 {
+		refused, ok := got.(SubmitResultRefused)
+		if m.mutant == "never-retry" {
+			refused.Refusal.Retryable = false
+		}
+		if !ok || refused.Refusal.Code != RelayErrorCodeInvalidState || refused.Refusal.Retryable != !s.quiesced {
+			return fmt.Errorf("wrong mailbox refusal %+v for %+v", got, s)
+		}
+	} else {
+		accepted, ok := got.(SubmitResultNew)
+		delivery.Event.Wake = !s.interrupted
+		if !ok || !RelayCommandsEqual(accepted.Command, delivery) {
+			return fmt.Errorf("effective delivery %+v, want %+v", got, delivery)
+		}
+	}
+	return nil
+}
+
+func (m dmAdmissionModel) system() *modelcheck.System[dmAdmissionState] {
+	return modelcheck.New(dmAdmissionState{}).Actor(m).Invariant("admission_order", m.check)
+}
+
+func TestMailboxAdmissionAcrossCheckpointAndQuiesce(t *testing.T) {
+	t.Parallel()
+	sys := dmAdmissionModel{}.system().Acyclic("settles")
+	sys.Reachable("retry_at_cut", func(s dmAdmissionState) bool { return s.mail == 3 && s.barrier == 2 && s.quiesced })
+	dmCheck(t, sys, "retry_at_cut")
+}
+
+func TestSubmissionMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"forget-id", "forget-pending", "forget-lease", "forget-delivery", "ignore-pending-cut", "ignore-cut", "rewake", "ignore-quiesce", "never-retry"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmAdmissionModel{mutant}.system(), "admission_order")
+		})
+	}
+}
+
+func TestDispatchSubmissionBoundaries(t *testing.T) {
+	const id = "boundary-command"
+	s := &RelaySnapshot{Execution: RelayExecutionStateIdle, NativeSessionID: new("native"), LatestOrdinal: 5}
+	step := func(event DispatchEvent) SubmitResult {
+		t.Helper()
+		reply := dsStep(s, event).(DispatchEffectReply)
+		if reply.Err != nil {
+			t.Fatalf("%T: %v", event, reply.Err)
+		}
+		return reply.Result
+	}
+	want := func(got, expected SubmitResult) {
+		t.Helper()
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("got %#v, want %#v", got, expected)
+		}
+	}
+	refused := func(got SubmitResult, code RelayErrorCode, retry bool) {
+		t.Helper()
+		r, ok := got.(SubmitResultRefused)
+		if !ok || r.Refusal.Code != code || r.Refusal.Retryable != retry {
+			t.Fatalf("got %#v, want refusal %v retryable=%v", got, code, retry)
+		}
+	}
+	inspect := func(raw, normalized RelayCommand, facts DispatchEventInspectSubmission) SubmitResult {
+		t.Helper()
+		if facts.CommandID == "" {
+			facts.CommandID = id
+		}
+		got := step(DispatchEventSubmit{CommandID: facts.CommandID, Command: raw, Codex: true})
+		want(got, SubmitResultInspect{Command: normalized})
+		facts.Command = got.(SubmitResultInspect).Command
+		return step(facts)
+	}
+
+	const invalid, unavailable = RelayErrorCodeInvalidRequest, RelayErrorCodeInvalidState
+	compact := RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock("/compact details")}}
+	refused(step(DispatchEventSubmit{CommandID: id, Command: compact, Codex: true}), invalid, false)
+	clearPrompt := RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock("/clear")}}
+	clearCommand := RelayCommandClearContext{}
+	// The wake ID is checked against the original prompt before normalization.
+	const wake = "mailbox-wake-boundary"
+	refused(step(DispatchEventSubmit{CommandID: wake, Command: clearCommand}), invalid, false)
+	clearFacts := DispatchEventInspectSubmission{CommandID: wake, ClearSupported: true}
+	want(inspect(clearPrompt, clearCommand, clearFacts), SubmitResultNew{Command: clearCommand})
+	clearFacts.BackgroundWork = true
+	refused(inspect(clearPrompt, clearCommand, clearFacts), unavailable, false)
+
+	held := DispatchEventInspectSubmission{CheckpointOnly: true}
+	local := RelayCommandRecordNotice{Text: "saved"}
+	want(inspect(local, local, held), SubmitResultNew{Command: local})
+	prompt := dmPrompt()
+	refused(inspect(prompt, prompt, held), unavailable, false)
+
+	facts := DispatchEventInspectSubmission{}
+	reminder := RelayCommandHandbackReminder{CompletedCommandID: "finished", CompletedOrdinal: 4}
+	s.TurnCompletion = &TurnCompletion{CommandID: "finished", CompletedOrdinal: 4}
+	s.LatestPromptAcceptedOrdinal = new(uint64(5))
+	refused(inspect(reminder, reminder, facts), unavailable, false)
+	s.LatestPromptAcceptedOrdinal = nil
+	got := inspect(reminder, reminder, facts)
+	want(got, SubmitResultNeedsActivity{Command: reminder})
+	activity := DispatchEventSubmissionActivity{Command: got.(SubmitResultNeedsActivity).Command,
+		Facts: ActivityFacts{Execution: RelayExecutionStateIdle, CheckpointBarrier: true}}
+	refused(step(activity), unavailable, true)
+	activity.Facts.CheckpointBarrier = false
+	want(step(activity), SubmitResultNew{Command: reminder})
+
+	s.RecoveryFloorOrdinal = 2
+	digest := strings.Repeat("a", 64)
+	for _, through := range []RelayCursor{
+		{Ordinal: 1, Digest: digest}, {Ordinal: 6, Digest: digest},
+		{Ordinal: 3, Digest: "bad"}, {Ordinal: 3, Digest: digest},
+	} {
+		floor := RelayCommandAdvanceRecoveryFloor{Through: through}
+		got := inspect(floor, floor, facts)
+		want(got, SubmitResultFlush{Command: floor})
+		got = step(DispatchEventSubmissionFlushed{CommandID: id, Command: got.(SubmitResultFlush).Command})
+		if through.Ordinal != 3 || through.Digest != digest {
+			refused(got, unavailable, false)
+			continue
+		}
+		want(got, SubmitResultNeedsDigest{Floor: floor})
+		read := DispatchEventSubmissionDigest{Floor: got.(SubmitResultNeedsDigest).Floor, Digest: digest}
+		refused(step(read), unavailable, false)
+		read.Found, read.Digest = true, strings.Repeat("b", 64)
+		refused(step(read), unavailable, false)
+		read.Digest = digest
+		want(step(read), SubmitResultNew{Command: floor})
+	}
+
+	s.Dispatches = map[string]RelayDispatchRecord{
+		"close-command": {State: RelayDispatchStatePending, Command: dmClose()},
+	}
+	s.CheckpointBarrier, s.CheckpointReadyThrough = new("barrier"), new(uint64(5))
+	refused(inspect(prompt, prompt, facts), unavailable, false)
+	broken := DispatchEventInspectSubmission{AttachmentErr: fmt.Errorf("missing attachment")}
+	refused(inspect(prompt, prompt, broken), invalid, false)
+	s.Execution = RelayExecutionStateClosing
+	complete := RelayCommandCompleteCheckpoint{BarrierCommandID: "barrier"}
+	want(inspect(complete, complete, facts), SubmitResultNew{Command: complete})
+}

@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -600,81 +599,6 @@ func dispatchLastEffect(effects []core.DispatchEffect) core.DispatchEffect {
 	return effects[len(effects)-1]
 }
 
-// validateTurnControl returns the refusal text as an error (Rust's
-// Result<(), String>).
-func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
-	holdsQueue := r.snapshot.Steering != nil && r.snapshot.Steering.HoldsQueue()
-	switch command := command.(type) {
-	case core.RelayCommandDismissQuestion:
-		request := r.snapshot.OpenRequest()
-		if request == nil || request.Question != command.Question ||
-			r.snapshot.ActivePrompt != nil ||
-			r.snapshot.HarnessTurn != nil ||
-			len(r.snapshot.QueuedPrompts) > 0 ||
-			len(r.snapshot.AssessmentQuestions) > 0 {
-			return errors.New(core.PublicRefusalQuestionInactive)
-		}
-	case core.RelayCommandBeginCheckpoint:
-		if refusal := r.snapshot.CheckpointSteeringRefusal(command); refusal != "" {
-			return errors.New(refusal)
-		}
-	case core.RelayCommandCancelTurnTarget:
-		current := r.resolveTurnInterruptTarget()
-		active, currentActive := current.(core.TurnInterruptTargetActivePrompt)
-		promoted := false
-		switch target := command.Target.(type) {
-		case core.TurnInterruptTargetQueuedRestart:
-			promoted = currentActive && target.CommandID == active.CommandID && core.IsRestartContinuation(target.CommandID)
-		case core.TurnInterruptTargetCapacityRetry:
-			promoted = currentActive && target.CommandID == active.CommandID && core.IsCapacityRetryCommand(target.CommandID)
-		default:
-		}
-		heldClaudeTurn := currentActive && r.hasHeldClaudeTurn()
-		if heldClaudeTurn || (!reflect.DeepEqual(current, command.Target) && !promoted) {
-			return errors.New(core.PublicRefusalTurnChanged)
-		}
-	case core.RelayCommandCancelTurnFor:
-		active, ok := r.resolveTurnInterruptTarget().(core.TurnInterruptTargetActivePrompt)
-		if r.hasHeldClaudeTurn() || !ok || active.CommandID != command.ActivePromptID {
-			return errors.New(core.PublicRefusalTurnChanged)
-		}
-	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor:
-		controls := r.turnControls()
-		validation := core.SteerValidation{Command: command, Interrupt: controls.Interrupt}
-		if controls.Primary != nil {
-			validation.Primary = controls.Primary.Command
-		}
-		machine := core.DispatchMachineBorrowed(&r.snapshot)
-		if valid, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventValidateSteer{Validation: validation})).(core.DispatchEffectSteerValid); ok && valid.Valid {
-			return nil
-		}
-		return errors.New(core.PublicRefusalTurnChanged)
-	case core.RelayCommandCancelTurn:
-		if r.turnCancellationPending() {
-			return errors.New(core.PublicRefusalCancelPending)
-		}
-	case core.RelayCommandResolveSteering:
-		machine := core.DispatchMachineBorrowed(&r.snapshot)
-		resolution, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventResolveSteer{SteeringID: command.SteeringID})).(core.DispatchEffectSteerResolution)
-		if !ok {
-			panic("steering resolution must be decided")
-		}
-		if resolution.Refusal != "" {
-			return errors.New(resolution.Refusal)
-		}
-	case core.RelayCommandRemoveQueuedPrompt:
-		if holdsQueue && r.snapshot.Steering.QueuedPromptID == command.QueuedCommandID && r.snapshot.ActivePrompt != nil {
-			return errors.New(core.PublicRefusalWaitRemovePrompt)
-		}
-	case core.RelayCommandClearQueuedPrompts:
-		if holdsQueue && r.snapshot.ActivePrompt != nil {
-			return errors.New(core.PublicRefusalWaitClearQueue)
-		}
-	default:
-	}
-	return nil
-}
-
 // DeliverAgentMessage queues a message from Mjolnir for this worker's own
 // agent through the same mailbox that carries peer and sub-agent messages:
 // it arrives at the agent's next tool boundary or turn start and never
@@ -730,10 +654,7 @@ func (r *DurableRelay) submitCommand(commandID string, command core.RelayCommand
 
 // quiescedRejection is the refusal of a change to a quiesced relay.
 func (r *DurableRelay) quiescedRejection() *core.RelayProtocolError {
-	if !r.isQuiesced() {
-		return nil
-	}
-	return relayProtocolRefusal(core.RelayErrorCodeInvalidState, "relay session is quiescing", false)
+	return core.QuiescedRejection(r.isQuiesced())
 }
 
 // verifyExpectedStoreID refuses an in-place Move request bound to another
@@ -1129,422 +1050,82 @@ func (r *DurableRelay) submitPeerMailbox(commandID string, event core.MailboxEve
 	}, nil, nil
 }
 
+// Admission is serialized with the journal. Each step reads the current
+// snapshot, including any text the previous step asked us to flush.
 func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCommand, insertAtFront bool, stage func(*core.RelaySnapshot)) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
-	invalidRequest := func(message string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
-		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidRequest, message, false), nil
+	var event core.DispatchEvent = core.DispatchEventSubmit{
+		CommandID: commandID, Command: command, Codex: r.isCodex(), Quiesced: r.isQuiesced(), ParkQuestionGranted: r.parkQuestionGranted,
 	}
-	invalidState := func(message string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
-		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState, message, false), nil
-	}
-	// Normalize context commands for identity without rejecting a retry: its
-	// original acceptance predates today's validation rules.
-	invalidContext := false
-	if prompt, ok := command.(core.RelayCommandPrompt); ok {
-		if maintenance, args, isContext := core.ContextCommandOf(prompt.Prompt); isContext {
-			invalidContext = len(prompt.Prompt) != 1 ||
-				(maintenance == core.ContextCommandClear && args != "") ||
-				(maintenance == core.ContextCommandCompact && args != "" && r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindCodex)
+	for {
+		machine := core.DispatchMachineBorrowed(&r.snapshot)
+		reply, ok := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectReply)
+		if !ok {
+			panic("submit decision must reply")
 		}
-	}
-	submitted := command
-	if !invalidContext {
-		submitted = core.NormalizeRelayCommand(command)
-	}
-
-	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	reply, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventSubmit{CommandID: commandID, Command: submitted})).(core.DispatchEffectReply)
-	if !ok {
-		panic("submit decision must reply")
-	}
-	if reply.Err != nil {
-		return nil, nil, reply.Err
-	}
-	switch result := reply.Result.(type) {
-	case core.SubmitResultConflict:
-		return invalidRequest("command ID was already used for a different command")
-	case core.SubmitResultDuplicate:
-		// A relay-local command was finished in the commit that accepted it.
-		return core.RelayResponsePayloadAccepted{CommandID: commandID, Ordinal: result.Ordinal}, nil, nil
-	case core.SubmitResultNew:
-		if _, retired := command.(core.RelayCommandCancel); retired {
-			return invalidRequest("cancel is retired. Use the worker's published turn controls")
+		if reply.Err != nil {
+			return nil, nil, reply.Err
 		}
-	}
-	if delivery, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
-		key := delivery.Event.Key
-		_, delivered := r.snapshot.DeliveredMailboxEventKeys[key]
-		known := delivered || slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(pending core.MailboxEvent) bool {
-			return pending.Key == key
-		})
-		if lease := r.snapshot.MailboxHookLease; lease != nil {
-			known = known || slices.ContainsFunc(lease.Events, func(leased core.MailboxEvent) bool {
-				return leased.Key == key
-			})
-		}
-		if known {
-			// A producer may retry after losing the ACK, or independently
-			// submit the same event under a fresh command ID. Pending events
-			// are always deduplicated; delivered keys cover the retry window.
-			return core.RelayResponsePayloadAccepted{CommandID: commandID, Ordinal: r.snapshot.LatestOrdinal}, nil, nil
-		}
-	}
-	if refusal := r.quiescedRejection(); refusal != nil {
-		return nil, refusal, nil
-	}
-	if err := core.EnsureSerializedBudget(command, core.RelayCommandByteBudget, "relay command"); err != nil {
-		return invalidRequest(err.Error())
-	}
-	if !core.ValidCommandID(commandID) {
-		return invalidRequest("invalid command ID")
-	}
-	// A wake is known by its ID wherever its type is gone: restored from a
-	// checkpoint or replayed, it is a plain prompt under its wake ID. So a
-	// wake needs that ID, and that ID names only a wake or such a prompt.
-	wakeID := core.CarriesMailboxWake(commandID)
-	var misnamed bool
-	switch command.(type) {
-	case core.RelayCommandMailboxWake:
-		misnamed = !wakeID
-	case core.RelayCommandPrompt:
-		misnamed = false
-	default:
-		misnamed = wakeID
-	}
-	if misnamed {
-		return invalidRequest("a mailbox-wake command ID names only a mailbox wake or the prompt it was saved as")
-	}
-	// The park question is known by its ID as well.
-	_, parkQuestion := command.(core.RelayCommandParkQuestion)
-	if parkQuestion != core.IsParkQuestion(commandID) {
-		return invalidRequest("a park-question command ID names only the park question")
-	}
-	if parkQuestion && r.parkQuestionGranted != commandID {
-		return invalidState("this worker did not look at its processes")
-	}
-	if invalidContext {
-		return invalidRequest("This context command does not support these arguments or attachments")
-	}
-	command = submitted
-	if r.snapshot.ClearContextInProgress() {
-		return invalidState("Context is being cleared; wait for the new conversation")
-	}
-	if install, ok := command.(core.RelayCommandInstallPromptContext); ok &&
-		(strings.TrimSpace(install.Text) == "" ||
-			r.snapshot.ActivePrompt != nil ||
-			(r.snapshot.PendingPromptContext != nil && r.snapshot.PendingPromptContext.AttachedCommandID != nil)) {
-		return invalidRequest("cannot install empty prompt context or replace context attached to an active prompt")
-	}
-	if _, clear := command.(core.RelayCommandClearContext); clear {
-		if !r.supportsClearContext() {
-			return invalidState("This harness does not support /clear")
-		}
-		if r.snapshot.NativeSessionID == nil ||
-			r.snapshot.Execution != core.RelayExecutionStateIdle ||
-			r.unfinishedDispatch() ||
-			len(r.snapshot.QueuedPrompts) > 0 ||
-			r.snapshot.Goal.Running() ||
-			r.snapshot.Goal.Active() ||
-			r.snapshot.Goal.PendingResume != nil ||
-			r.snapshot.Goal.Decision != nil ||
-			r.snapshot.HarnessTurn != nil ||
-			len(r.snapshot.ActiveUserShells) > 0 ||
-			len(r.backgroundCommands()) > 0 ||
-			r.nativeAgentCount() > 0 ||
-			r.snapshot.CheckpointBarrier != nil ||
-			r.snapshot.CapacityRetry != nil {
-			return invalidState("/clear requires an idle session with no queued or background work; finish or cancel that work first")
-		}
-	}
-	if prompt, ok := command.(core.RelayCommandPrompt); ok {
-		if err := relayVerifyPromptAttachments(r.root, prompt.Prompt); err != nil {
-			return invalidRequest(err.Error())
-		}
-	}
-	pendingCloseBarrier, closePending := r.pendingCloseBarrierID()
-	completesPendingClose := false
-	if complete, ok := command.(core.RelayCommandCompleteCheckpoint); ok && closePending {
-		completesPendingClose = complete.BarrierCommandID == pendingCloseBarrier
-	}
-	if closePending && !completesPendingClose {
-		return invalidState("relay session is sealed for close")
-	}
-	if (r.snapshot.Execution == core.RelayExecutionStateClosing || r.snapshot.Execution == core.RelayExecutionStateClosed) &&
-		!completesPendingClose {
-		return invalidState("relay session is closing")
-	}
-	if prompt, ok := command.(core.RelayCommandPrompt); ok && len(prompt.Prompt) == 0 {
-		return invalidRequest("prompt is empty")
-	}
-	if shell, ok := command.(core.RelayCommandRunUserShell); ok && strings.TrimSpace(shell.Command) == "" {
-		return invalidRequest("shell command is empty")
-	}
-	if cancel, ok := command.(core.RelayCommandCancelUserShell); ok {
-		if _, active := r.snapshot.ActiveUserShells[cancel.ShellCommandID]; !active {
-			return invalidState("there is no active shell command with that ID")
-		}
-	}
-	if config, ok := command.(core.RelayCommandSetConfig); ok &&
-		(strings.TrimSpace(config.Key) == "" || strings.TrimSpace(config.Value) == "") {
-		return invalidRequest("configuration key and value are required")
-	}
-	if notice, ok := command.(core.RelayCommandRecordNotice); ok && strings.TrimSpace(notice.Text) == "" {
-		return invalidRequest("notice text is required")
-	}
-	if delivery, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
-		// Journal the effective wake decision once, after deduplication and
-		// before budget checks. Retrying the same mailbox key after idle
-		// cannot make it wake again.
-		if r.snapshot.OperatorInterruptID != "" {
-			delivery.Event.Wake = false
-			command = delivery
-		}
-		event := delivery.Event
-		if strings.TrimSpace(event.Key) == "" ||
-			len(event.Key) > core.RelayMailboxKeyByteBudget ||
-			strings.TrimSpace(event.Source) == "" ||
-			!event.HasRenderableContent() {
-			return invalidRequest("mailbox event key, source, and content are required")
-		}
-		pending := slices.Clone(r.snapshot.PendingMailboxEvents)
-		if lease := r.snapshot.MailboxHookLease; lease != nil {
-			pending = append(pending, lease.Events...)
-		}
-		pending = append(pending, event)
-		if core.EnsureSerializedBudget(pending, core.RelayMailboxByteBudget, "pending mailbox events") != nil {
-			return invalidRequest("session mailbox is full; deliver pending events before adding another")
-		}
-	}
-	if wake, ok := command.(core.RelayCommandMailboxWake); ok {
-		var partition *bool
-		if r.isCodex() && len(wake.Events) > 0 {
-			parent := wake.Events[0].IsParentMessage()
-			partition = &parent
-		}
-		if !slices.ContainsFunc(wake.Events, func(event core.MailboxEvent) bool { return event.Wake }) ||
-			!relayMailboxEventsEqual(r.pendingMailboxPartition(partition), wake.Events) {
-			return invalidState("mailbox wake must carry all pending events of its partition, including a waking event")
-		}
-	}
-	// A late cancellation must not advance the checkpoint cursor or leave a
-	// cancellation queued for a future turn after the barrier releases.
-	switch command.(type) {
-	case core.RelayCommandCancelTurn, core.RelayCommandGoalControl:
-		if r.snapshot.CheckpointBarrier != nil {
-			return invalidState("the checkpoint barrier is already admitted")
-		}
-	default:
-	}
-	// Mail changes what the agent sees, so it cannot slide into a cut that is
-	// already being captured. The daemon's durable outbox owns the event and
-	// retries this same command after the barrier ends, or after a close
-	// resumes the session: the cut stays exactly what the barrier made, and
-	// the agent still receives the message once. This is the one serialized
-	// decision point for mailbox delivery and checkpoint cuts; a checkpoint's
-	// own project-memory notice is enqueued while its barrier is admitted and
-	// must be deferred by this refusal.
-	if _, mail := command.(core.RelayCommandDeliverMailboxEvent); mail && (r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier()) {
-		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
-			"the checkpoint barrier is already admitted; deliver mailbox events after it", true), nil
-	}
-	refusal := r.snapshot.ValidateNotificationCommand(command)
-	if refusal == nil {
-		refusal = r.validateTurnControl(command)
-	}
-	if refusal != nil {
-		return invalidState(refusal.Error())
-	}
-	if remove, ok := command.(core.RelayCommandRemoveQueuedPrompt); ok {
-		// Protect normal wakes from user queue removal, while still allowing
-		// explicit discard of a legacy unconfirmed steering hold.
-		if !r.snapshot.RemovableQueuedPrompt(remove.QueuedCommandID) {
-			return invalidRequest("cannot remove a mailbox wake")
-		}
-		if !slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
-			return queued.CommandID == remove.QueuedCommandID
-		}) {
-			return invalidRequest("unknown queued prompt")
-		}
-	}
-	var barrierCommandID *string
-	switch barrier := command.(type) {
-	case core.RelayCommandCompleteCheckpoint:
-		barrierCommandID = &barrier.BarrierCommandID
-	case core.RelayCommandReleaseCheckpoint:
-		barrierCommandID = &barrier.BarrierCommandID
-	default:
-	}
-	if barrierCommandID != nil &&
-		(r.snapshot.CheckpointBarrier == nil || *r.snapshot.CheckpointBarrier != *barrierCommandID ||
-			r.snapshot.CheckpointReadyThrough == nil) {
-		return invalidState("checkpoint barrier is not active")
-	}
-	switch command.(type) {
-	case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandClose, core.RelayCommandSetQuotaRecovery,
-		core.RelayCommandResumeAfterQuota, core.RelayCommandSeedAssessmentContext:
-		if err := r.flushPendingTextChunk(); err != nil {
-			return nil, nil, err
-		}
-	default:
-	}
-	if floor, ok := command.(core.RelayCommandAdvanceRecoveryFloor); ok {
-		message, refused, err := r.recoveryFloorRejection(&floor.Through)
-		if err != nil {
-			return nil, nil, err
-		}
-		if refused {
-			return invalidState(message)
-		}
-	}
-	if closeCommand, ok := command.(core.RelayCommandClose); ok {
-		if message, refused := r.closeCutRefusal(closeCommand.BarrierCommandID, &closeCommand.Expected); refused {
-			return invalidState(message)
-		}
-	}
-
-	if r.checkpointOnly && !core.RelayCommandIsRelayLocal(command) {
-		switch command.(type) {
-		case core.RelayCommandBeginCheckpoint, core.RelayCommandClose:
-		default:
-			return invalidState("session is being preserved for Move; resume it to run commands")
-		}
-	}
-	if _, prompt := command.(core.RelayCommandPrompt); r.snapshot.ManagedSubagent && prompt {
-		producer := core.GeneratedPromptQuotaRetry
-		ordinal, ordinalRetry := producer.RetryOrdinal(commandID)
-		activeMoveRetry := insertAtFront && r.snapshot.InPlaceMoveHold != nil &&
-			producer.CommandID(r.snapshot.InPlaceMoveHold.OperationID) == commandID
-		continuation := &r.snapshot.Continuation
-		assessment := r.snapshot.Assessment
-		ordinalInvalid := ordinalRetry &&
-			!(assessment != nil && assessment.CompletedOrdinal == ordinal &&
-				!r.turnHandedBack(assessment.TurnID) &&
-				continuation.UserCommandID != nil &&
-				r.quotaRecoveryAdmissibleWithQueue(*continuation.UserCommandID, assessment.TurnID,
-					insertAtFront && r.snapshot.InPlaceMoveHold != nil))
-		moveHandedBack := activeMoveRetry &&
-			((assessment != nil && r.turnHandedBack(assessment.TurnID)) ||
-				(continuation.CompletedCommandID != nil && r.turnHandedBack(*continuation.CompletedCommandID)))
-		if ordinalInvalid || moveHandedBack {
-			return invalidRequest("the child quota continuation no longer matches its completed turn")
-		}
-	}
-	if schedule, ok := command.(core.RelayCommandSetQuotaRecovery); ok {
-		valid := schedule.Expected.Ordinal == r.snapshot.LatestOrdinal &&
-			schedule.Expected.Digest == r.snapshot.LatestDigest
-		if recovery := schedule.Recovery; valid && recovery != nil {
-			deadlines := false
-			switch {
-			case recovery.ResetAtMs != nil && recovery.RetryAtMs != nil:
-				reset := *recovery.ResetAtMs
-				deadlines = reset <= math.MaxInt64-60_000 && reset+60_000 == *recovery.RetryAtMs
-			case recovery.ResetAtMs == nil && recovery.RetryAtMs == nil:
-				deadlines = true
+		switch result := reply.Result.(type) {
+		case core.SubmitResultDuplicate:
+			return core.RelayResponsePayloadAccepted{CommandID: commandID, Ordinal: result.Ordinal}, nil, nil
+		case core.SubmitResultConflict:
+			return nil, &result.Refusal, nil
+		case core.SubmitResultRefused:
+			if expected := result.StaleQuota; expected != nil {
+				slog.Info("quota recovery evidence is stale",
+					"command_id", commandID,
+					"expected_ordinal", expected.Ordinal,
+					"expected_digest", expected.Digest,
+					"actual_ordinal", r.snapshot.LatestOrdinal,
+					"actual_digest", r.snapshot.LatestDigest)
 			}
-			valid = r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID) &&
-				(recovery.RetryAtMs == nil || !r.turnHandedBack(recovery.CompletedCommandID)) &&
-				!recovery.Submitted &&
-				len(recovery.Notice) <= 4096 &&
-				recovery.ProfileID != "" &&
-				deadlines
-		}
-		if !valid {
-			slog.Info("quota recovery evidence is stale",
-				"command_id", commandID,
-				"expected_ordinal", schedule.Expected.Ordinal,
-				"expected_digest", schedule.Expected.Digest,
-				"actual_ordinal", r.snapshot.LatestOrdinal,
-				"actual_digest", r.snapshot.LatestDigest)
-			return invalidState("quota recovery evidence is stale")
-		}
-	}
-	// The daemon set the deadline of a quota recovery and decides on its own
-	// clock when it has passed. The checks below only confirm that the recovery
-	// it resumes is still the one recorded here and has a deadline at all.
-	if control, ok := command.(core.RelayCommandGoalControl); ok && core.IsQuotaGoalResume(commandID) {
-		facts := r.ActivityFacts()
-		recovery := r.snapshot.Continuation.QuotaRecovery
-		valid := control.Action == core.GoalControlActionResume &&
-			r.snapshot.Goal.ResumableAfterQuota() &&
-			core.CanSubmit(&facts) &&
-			recovery != nil &&
-			!recovery.Submitted &&
-			!r.turnHandedBack(recovery.CompletedCommandID) &&
-			recovery.RetryAtMs != nil &&
-			r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID)
-		if !valid {
-			return invalidState("quota goal resume has no scheduled recovery or its goal changed")
-		}
-	}
-	if resume, ok := command.(core.RelayCommandResumeAfterQuota); ok {
-		valid := resume.Expected.Ordinal == r.snapshot.LatestOrdinal &&
-			resume.Expected.Digest == r.snapshot.LatestDigest
-		if recovery := r.snapshot.Continuation.QuotaRecovery; valid {
-			valid = recovery != nil &&
-				!recovery.Submitted &&
-				!r.turnHandedBack(resume.CompletedCommandID) &&
-				recovery.CompletedCommandID == resume.CompletedCommandID &&
-				recovery.RetryAtMs != nil
-			if valid {
-				facts := r.ActivityFacts()
-				valid = core.CanSubmit(&facts) &&
-					r.quotaRecoveryAdmissible(recovery.UserCommandID, resume.CompletedCommandID)
+			return nil, &result.Refusal, nil
+		case core.SubmitResultInspect:
+			facts := core.DispatchEventInspectSubmission{
+				CommandID: commandID, Command: result.Command,
+				InsertAtFront: insertAtFront, CheckpointOnly: r.checkpointOnly,
 			}
-		}
-		if !valid {
-			return invalidState("quota recovery is not scheduled or its evidence changed")
-		}
-	}
-	var completedCommandID string
-	var completedOrdinal uint64
-	handback := false
-	switch reminder := command.(type) {
-	case core.RelayCommandHandbackReminder:
-		completedCommandID, completedOrdinal, handback = reminder.CompletedCommandID, reminder.CompletedOrdinal, true
-	case core.RelayCommandHoldFollowUp:
-		completedCommandID, completedOrdinal, handback = reminder.CompletedCommandID, reminder.CompletedOrdinal, true
-	default:
-	}
-	if handback {
-		turn := r.snapshot.TurnCompletion
-		current := turn != nil && turn.CommandID == completedCommandID && turn.CompletedOrdinal == completedOrdinal
-		latestPrompt := r.snapshot.LatestPromptAcceptedOrdinal
-		lastHarnessTurn := r.snapshot.LastHarnessTurnStartedOrdinal
-		nativeOpened := r.snapshot.NativeSessionOpenedOrdinal
-		if !current ||
-			(latestPrompt != nil && *latestPrompt >= completedOrdinal) ||
-			(lastHarnessTurn != nil && *lastHarnessTurn > completedOrdinal) ||
-			(nativeOpened != nil && *nativeOpened > completedOrdinal) ||
-			r.snapshot.ActivePrompt != nil ||
-			len(r.snapshot.QueuedPrompts) > 0 {
-			return invalidState("handback reminder or hold follow-up completion is stale or the worker has accepted newer input")
-		}
-		// The completion is still current. A processes-exited wake also
-		// waits while the harness may be about to start a turn of its own:
-		// admitting it now would either be deferred behind that turn or, once
-		// the turn exists, make this completion permanently stale. Together
-		// with the ordinary availability blockers this is retryable, so the
-		// daemon keeps the hold and retries the same id.
-		facts := r.ActivityFacts()
-		followUp, isFollowUp := command.(core.RelayCommandHoldFollowUp)
-		imminentTurn := isFollowUp && followUp.Kind == core.HoldFollowUpKindProcessesExited &&
-			facts.TurnImminent
-		if _, closing := r.pendingCloseBarrierID(); imminentTurn || !core.CanSubmit(&facts) || closing {
-			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState, "the worker cannot take a prompt right now", true), nil
+			switch command := result.Command.(type) {
+			case core.RelayCommandClearContext:
+				facts.ClearSupported = r.supportsClearContext()
+				facts.BackgroundWork = len(r.backgroundCommands()) > 0 || r.nativeAgentCount() > 0
+			case core.RelayCommandPrompt:
+				facts.AttachmentErr = relayVerifyPromptAttachments(r.root, command.Prompt)
+			case core.RelayCommandMailboxWake:
+				facts.WakePartition = r.pendingMailboxPartition(result.ParentPartition)
+			case core.RelayCommandCancelTurnTarget, core.RelayCommandCancelTurnFor:
+				facts.InterruptTarget = r.resolveTurnInterruptTarget()
+				facts.HeldClaudeTurn = r.hasHeldClaudeTurn()
+			case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor:
+				facts.Controls = r.turnControls()
+			default:
+			}
+			event = facts
+		case core.SubmitResultFlush:
+			if err := r.flushPendingTextChunk(); err != nil {
+				return nil, nil, err
+			}
+			flushed := core.DispatchEventSubmissionFlushed{CommandID: commandID, Command: result.Command, CheckpointOnly: r.checkpointOnly}
+			if _, closeCommand := result.Command.(core.RelayCommandClose); closeCommand {
+				flushed.WorkReserved = r.hasInFlightWorkReservation()
+				flushed.CutSpoiledFor = r.cutSpoiledFor
+			}
+			event = flushed
+		case core.SubmitResultNeedsDigest:
+			digest, found, err := r.digestAt(result.Floor.Through.Ordinal)
+			if err != nil {
+				return nil, nil, err
+			}
+			event = core.DispatchEventSubmissionDigest{Floor: result.Floor, Digest: digest, Found: found}
+		case core.SubmitResultNeedsActivity:
+			event = core.DispatchEventSubmissionActivity{Command: result.Command, Facts: r.ActivityFacts()}
+		case core.SubmitResultNew:
+			return r.acceptCommand(commandID, result.Command, insertAtFront, stage)
 		}
 	}
-	// Legacy: automatic continuation was removed (#1532). Journals still
-	// replay the command, but a live one is never accepted.
-	if _, legacy := command.(core.RelayCommandContinueAuthorizedWork); legacy {
-		return invalidState("automatic continuation is no longer supported")
-	}
-	if seed, ok := command.(core.RelayCommandSeedAssessmentContext); ok {
-		evidence := seed.Context.Evidence()
-		if seed.Expected.Ordinal != r.snapshot.LatestOrdinal ||
-			seed.Expected.Digest != r.snapshot.LatestDigest ||
-			evidence.Validate() != nil {
-			return invalidState("assessment context frontier changed or evidence is invalid")
-		}
-	}
+}
+
+func (r *DurableRelay) acceptCommand(commandID string, command core.RelayCommand, insertAtFront bool, stage func(*core.RelaySnapshot)) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 	observation := core.RelayObservationCommandQueued{
 		CommandID:     commandID,
 		Command:       command,
@@ -1572,9 +1153,8 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		settle, err = r.commitCommandBatch(&machine, &batch)
 	}
 	if err != nil {
-		var budget *core.RelayBudgetExceeded
-		if errors.As(err, &budget) {
-			return invalidState("The session queue is full. Wait for queued prompts to run or remove queued input, then try again.")
+		if refusal := core.CommandAcceptanceRefusal(err); refusal != nil {
+			return nil, refusal, nil
 		}
 		return nil, nil, err
 	}
@@ -1592,41 +1172,6 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 // relayTextBlock is a text content block, Rust's ContentBlock::from(String).
 func relayTextBlock(text string) acpschema.ContentBlock {
 	return acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}
-}
-
-// relayMailboxEventsEqual is Rust's Vec<MailboxEvent> equality.
-func relayMailboxEventsEqual(left, right []core.MailboxEvent) bool {
-	return len(left) == len(right) && (len(left) == 0 || reflect.DeepEqual(left, right))
-}
-
-// recoveryFloorRejection is the refusal of an AdvanceRecoveryFloor to
-// through, if any.
-//
-// Journal garbage collection retains history through this ordinal, so a
-// cursor off this relay's own event chain would discard events that no
-// installed archive covers. The floor therefore only moves forward, only
-// within the durable frontier, and only to a matching digest.
-func (r *DurableRelay) recoveryFloorRejection(through *core.RelayCursor) (string, bool, error) {
-	if through.Ordinal > r.snapshot.LatestOrdinal {
-		return fmt.Sprintf("recovery floor %d is ahead of the relay frontier %d", through.Ordinal, r.snapshot.LatestOrdinal), true, nil
-	}
-	if through.Ordinal < r.snapshot.RecoveryFloorOrdinal {
-		return fmt.Sprintf("recovery floor %d is behind the current floor %d", through.Ordinal, r.snapshot.RecoveryFloorOrdinal), true, nil
-	}
-	if core.ValidateRelayDigest(through.Digest, "recovery floor digest") != nil {
-		return "recovery floor digest is malformed", true, nil
-	}
-	expected, ok, err := r.digestAt(through.Ordinal)
-	if err != nil {
-		return "", false, err
-	}
-	if !ok {
-		return fmt.Sprintf("relay digest is unavailable at event %d", through.Ordinal), true, nil
-	}
-	if through.Digest != expected {
-		return fmt.Sprintf("recovery floor digest does not match the relay event chain at event %d", through.Ordinal), true, nil
-	}
-	return "", false, nil
 }
 
 // finishRelayLocalCommand finishes an accepted relay-local command whose
@@ -2246,35 +1791,6 @@ func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]cor
 		}
 	}
 	return claimed, nil
-}
-
-func (r *DurableRelay) turnHandedBack(completed string) bool {
-	return slices.ContainsFunc(r.snapshot.RecordedHandbacks, func(handback core.SubagentHandback) bool {
-		return handback.Answers(completed)
-	})
-}
-
-// quotaRecoveryAdmissible is whether a quota recovery for this completion
-// may be recorded. A turn, background work, a goal or plan mode does not
-// prevent that, since none gets past the limit; resuming also needs
-// CanSubmit.
-func (r *DurableRelay) quotaRecoveryAdmissible(user, completed string) bool {
-	return r.quotaRecoveryAdmissibleWithQueue(user, completed, false)
-}
-
-func (r *DurableRelay) quotaRecoveryAdmissibleWithQueue(user, completed string, allowQueued bool) bool {
-	c := &r.snapshot.Continuation
-	assessment := r.snapshot.Assessment
-	_, closing := r.pendingCloseBarrierID()
-	return !c.QuotaSuppressed &&
-		(assessment == nil ||
-			(assessment.Current() && assessment.Action != nil && *assessment.Action == core.AssessmentActionRecoverQuota)) &&
-		len(r.snapshot.AssessmentQuestions) == 0 &&
-		!r.snapshot.Goal.BudgetLimited() &&
-		c.UserCommandID != nil && *c.UserCommandID == user &&
-		c.CompletedCommandID != nil && *c.CompletedCommandID == completed &&
-		(allowQueued || len(r.snapshot.QueuedPrompts) == 0) &&
-		!closing
 }
 
 // authenticationRetryIntent is the accepted ordinal and the rejected login
@@ -3208,20 +2724,6 @@ func (r *DurableRelay) returnMailboxHookLease(reason core.MailboxHookLeaseReturn
 	}
 	_, err := r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseReturned{LeaseID: lease.LeaseID, Reason: reason})
 	return err
-}
-
-// unfinishedDispatch is whether any dispatch is still waiting or running.
-// Terminal records stay in the ledger until the daemon acknowledges their
-// events, so they are history, not work.
-func (r *DurableRelay) unfinishedDispatch() bool {
-	for _, dispatch := range r.snapshot.Dispatches {
-		switch dispatch.State {
-		case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
-			return true
-		default:
-		}
-	}
-	return false
 }
 
 func (r *DurableRelay) configurationDispatchInProgress() bool {
