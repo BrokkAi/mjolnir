@@ -347,6 +347,7 @@ func (f viewerFrameDecisionCardRemoved) MarshalJSON() ([]byte, error) {
 type viewerFeed struct {
 	previous         *viewerFeedCapture
 	previousMetadata jsonvalue.Object
+	previousSnapshot *ViewerSnapshot
 	scope            *browserFeedScope
 	knownInterned    map[string]struct{}
 	// previousConversationVersions are the transcript cursors already sent to
@@ -462,6 +463,7 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 	}
 
 	f.previousMetadata = nil
+	f.previousSnapshot = nil
 	scope := browserFeedScopeOf(current)
 	f.scope = &scope
 	conversationVersions = filterConversationVersions(conversationVersions, scope)
@@ -626,18 +628,20 @@ func (f *viewerFeed) delta(
 ) ([]encodedFrame, bool, error) {
 	now := core.EpochMillis()
 	before := f.previousMetadata
+	base := f.previousSnapshot
 	if before == nil {
 		var err error
+		base = previous
 		before, err = wireMetadata(previous, now, f.language)
 		if err != nil {
 			return nil, false, err
 		}
 	}
-	after, err := wireMetadata(current, now, f.language)
+	metadata, after, err := wireMetadataDelta(base, before, current, now, f.language)
 	if err != nil {
 		return nil, false, err
 	}
-	metadata := compareMetadata(before, after)
+	f.previousSnapshot = current
 	f.previousMetadata = after
 	var sessions []viewerDeltaSession
 	var detailChanged []string
@@ -728,6 +732,7 @@ func (f *viewerFeed) delta(
 	}
 
 	f.previousMetadata = nil
+	f.previousSnapshot = nil
 	body, err := wireSnapshotWithScope(current, *f.scope, &cursor, now, f.language)
 	if err != nil {
 		return nil, false, err
