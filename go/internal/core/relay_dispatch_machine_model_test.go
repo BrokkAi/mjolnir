@@ -338,26 +338,20 @@ func dmQueuedID(snapshot *RelaySnapshot) (string, bool) {
 	if dispatch, ok := snapshot.Dispatches["close"]; ok && dispatch.State == RelayDispatchStateQueued {
 		return "close", true
 	}
-	if snapshot.Execution == RelayExecutionStateClosing {
-		return "", false
-	}
+	id := dmPromotionID(snapshot)
+	return id, id != ""
+}
+
+// R1 and R2 run with a configured harness and no transient worker holds.
+func dmPromotionID(snapshot *RelaySnapshot) string {
 	machine := DispatchMachineBorrowed(snapshot)
-	effects := DispatchStep(&machine, DispatchEventQueuedDispatchHold{})
-	if held, ok := effects[len(effects)-1].(DispatchEffectQueuedDispatchHeld); ok && held.Held {
-		return "", false
+	effects := DispatchStep(&machine, DispatchEventPromoteQueued{AcpReady: true})
+	if len(effects) != 0 {
+		if id := effects[0].(DispatchEffectQueuePromotion).CommandID; id != nil {
+			return *id
+		}
 	}
-	var head *string
-	if len(snapshot.QueuedPrompts) > 0 {
-		head = ptrTo(snapshot.QueuedPrompts[0].CommandID)
-	}
-	effects = DispatchStep(&machine, DispatchEventSteeringQueueAllowed{CommandID: head})
-	if allowed, ok := effects[len(effects)-1].(DispatchEffectSteeringQueueAllowed); ok && !allowed.Allowed {
-		return "", false
-	}
-	if head == nil {
-		return "", false
-	}
-	return *head, true
+	return ""
 }
 
 func (m *dmRelayModel) stageJournal(s *dmState, id string, observation RelayObservation, interruption bool) {
@@ -972,4 +966,148 @@ func dmCloneBlocks(blocks []acpschema.ContentBlock) []acpschema.ContentBlock {
 		panic(err)
 	}
 	return result
+}
+
+// Exercise the promotion boundary independently of R1's journal faults.
+// A hold can arrive before or after ordinary input and a restart. Put the
+// restart behind that input so selecting the FIFO head blindly is visible.
+type dmPromotionState struct {
+	ordinary bool
+	restart  bool
+	hold     string
+}
+
+func (s dmPromotionState) Clone() dmPromotionState { return s }
+func (s dmPromotionState) Key() string {
+	return dmLines([]any{s.ordinary, s.restart, s.hold})
+}
+
+var dmPromotionHolds = []string{
+	"parked-move", "live-baseline", "in-place-move", "plan", "checkpoint-only",
+	"no-acp", "active-prompt", "harness-turn", "cancelling", "pending-cancel",
+	"configuration", "steering", "active-checkpoint", "queued-checkpoint",
+	"closing", "closed", "pending-close",
+}
+
+type dmPromotionModel struct{ mutant string }
+
+func (dmPromotionModel) Name() string { return "promotion" }
+func (dmPromotionModel) Moves(s dmPromotionState) iter.Seq2[string, dmPromotionState] {
+	return func(yield func(string, dmPromotionState) bool) {
+		if !s.ordinary && !yield("queue prompt", dmPromotionState{ordinary: true, hold: s.hold}) {
+			return
+		}
+		if s.ordinary && !s.restart && !yield("queue restart", dmPromotionState{ordinary: true, restart: true, hold: s.hold}) {
+			return
+		}
+		if s.hold == "" {
+			for _, hold := range dmPromotionHolds {
+				s.hold = hold
+				if !yield("hold "+hold, s) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmPromotionModel) check(s dmPromotionState) error {
+	snapshot := NewRelaySnapshot("promotion")
+	restart := RestartContinuationID("original")
+	if s.ordinary {
+		dmAdd(&snapshot, "prompt", dmPrompt(), 1)
+	}
+	if s.restart && m.mutant != "head-only" {
+		dmAdd(&snapshot, restart, dmPrompt(), 2)
+	}
+	event := DispatchEventPromoteQueued{AcpReady: true}
+	hold := s.hold
+	if m.mutant == hold {
+		hold = ""
+	}
+	switch hold {
+	case "parked-move":
+		event.ParkedMove = true
+	case "live-baseline":
+		event.LiveBaseline = true
+	case "in-place-move":
+		snapshot.InPlaceMoveHold = &InPlaceMoveHold{OperationID: "move"}
+	case "plan":
+		snapshot.Config = map[string]string{PlanRecoveryID: string(AskPlan)}
+	case "checkpoint-only":
+		event.CheckpointOnly = true
+	case "no-acp":
+		event.AcpReady = false
+	case "active-prompt":
+		snapshot.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+	case "harness-turn":
+		snapshot.HarnessTurn = &StoredHarnessTurn{}
+	case "cancelling":
+		snapshot.CancellingPromptID = ptrTo("active")
+	case "pending-cancel":
+		snapshot.Dispatches["cancel"] = RelayDispatchRecord{Command: RelayCommandCancelTurn{}, State: RelayDispatchStateInFlight}
+	case "configuration":
+		snapshot.Dispatches["config"] = RelayDispatchRecord{Command: RelayCommandSetConfig{}, State: RelayDispatchStatePending}
+	case "steering":
+		snapshot.Steering = &SteeringOperation{Status: SteeringStatusUnconfirmed, QueuedPromptID: "prompt"}
+	case "active-checkpoint":
+		snapshot.CheckpointBarrier = ptrTo("checkpoint")
+	case "queued-checkpoint":
+		dmAdd(&snapshot, "checkpoint", RelayCommandBeginCheckpoint{}, 3)
+		if m.mutant == "seal-on-queue" {
+			snapshot.CheckpointBarrier = ptrTo("checkpoint")
+		}
+	case "closing":
+		snapshot.Execution = RelayExecutionStateClosing
+	case "closed":
+		snapshot.Execution = RelayExecutionStateClosed
+	case "pending-close":
+		dmAdd(&snapshot, "close", dmClose(), 3)
+	}
+	// Only an unsealed checkpoint and a steering hold admit recovery.
+	// Ordinary input and mailbox consideration do not require a ready ACP.
+	want := "held"
+	switch {
+	case s.restart && (s.hold == "" || s.hold == "queued-checkpoint" || s.hold == "steering"):
+		want = restart
+	case !s.restart && (s.hold == "" || s.hold == "no-acp"):
+		want = "mailbox"
+		if s.ordinary {
+			want = "prompt"
+		}
+	}
+	got := "held"
+	if effect := dsStep(&snapshot, event); effect != nil {
+		got = "mailbox"
+		if id := effect.(DispatchEffectQueuePromotion).CommandID; id != nil {
+			got = *id
+		}
+	}
+	if got != want {
+		return fmt.Errorf("promotion was %q, want %q", got, want)
+	}
+	return nil
+}
+
+func (m dmPromotionModel) system() *modelcheck.System[dmPromotionState] {
+	return modelcheck.New(dmPromotionState{}).Actor(m).Invariant("fifo_promotion", m.check)
+}
+
+func TestFIFOPromotionRespectsHoldsAndRecoveryPriority(t *testing.T) {
+	t.Parallel()
+	sys := dmPromotionModel{}.system().Acyclic("settles")
+	sys.Reachable("recovery_behind_checkpoint", func(s dmPromotionState) bool {
+		return s.restart && s.hold == "queued-checkpoint"
+	})
+	dmCheck(t, sys, "recovery_behind_checkpoint")
+}
+
+func TestFIFOPromotionMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range slices.Concat(dmPromotionHolds, []string{"head-only", "seal-on-queue"}) {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmPromotionModel{mutant: mutant}.system(), "fifo_promotion")
+		})
+	}
 }

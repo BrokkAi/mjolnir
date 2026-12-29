@@ -3196,7 +3196,7 @@ func (r *DurableRelay) UndeliveredCancellationOrClosePending() bool {
 		return true
 	}
 	for _, dispatch := range r.snapshot.Dispatches {
-		if isCancellationCommand(dispatch.Command) &&
+		if core.RelayCommandIsCancellation(dispatch.Command) &&
 			(dispatch.State == core.RelayDispatchStateQueued || dispatch.State == core.RelayDispatchStatePending) {
 			return true
 		}
@@ -3204,38 +3204,8 @@ func (r *DurableRelay) UndeliveredCancellationOrClosePending() bool {
 	return false
 }
 
-// Old journal entries still hold the queue until their recorded outcome.
-func isCancellationCommand(command core.RelayCommand) bool {
-	switch command.(type) {
-	case core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor,
-		core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor:
-		return true
-	default:
-	}
-	return false
-}
-
 func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		switch dispatch.State {
-		case core.RelayDispatchStateCompleted, core.RelayDispatchStateRejected, core.RelayDispatchStateInterrupted:
-			continue
-		default:
-		}
-		if closeCommand, ok := dispatch.Command.(core.RelayCommandClose); ok {
-			return closeCommand.BarrierCommandID, true
-		}
-	}
-	return "", false
-}
-
-// recoveryCommandID is the command ID of the restart recovery entry, if any.
-func recoveryCommandID(recovery *core.QueuedRelayPrompt) *string {
-	if recovery == nil {
-		return nil
-	}
-	return &recovery.CommandID
+	return r.snapshot.PendingCloseBarrierID()
 }
 
 // promoteNextQueuedCommand starts the head of the durable command queue once
@@ -3243,56 +3213,22 @@ func recoveryCommandID(recovery *core.QueuedRelayPrompt) *string {
 // previously queued input. It returns the ordinal of the promotion it
 // journaled, if any.
 func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
+	parked := r.pendingParkedMove != nil
+	event := core.DispatchEventPromoteQueued{
+		ParkedMove:     parked,
+		LiveBaseline:   !parked && r.liveBaselinePending(),
+		CheckpointOnly: r.checkpointOnly,
+		AcpReady:       r.isAcpReady(),
+	}
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	hold, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventQueuedDispatchHold{})).(core.DispatchEffectQueuedDispatchHeld)
+	promotion, ok := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectQueuePromotion)
 	if !ok {
-		panic("queue hold decision must return a result")
-	}
-	if r.pendingParkedMove != nil || r.liveBaselinePending() || hold.Held {
-		return 0, false, nil
-	}
-	var recovery *core.QueuedRelayPrompt
-	if index := slices.IndexFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
-		return core.IsRestartContinuation(queued.CommandID)
-	}); index >= 0 {
-		queued := r.snapshot.QueuedPrompts[index]
-		recovery = &queued
-	}
-	machine = core.DispatchMachineBorrowed(&r.snapshot)
-	steeringAllows, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventSteeringQueueAllowed{CommandID: recoveryCommandID(recovery)})).(core.DispatchEffectSteeringQueueAllowed)
-	steeringAllowsQueue := ok && steeringAllows.Allowed
-	// Keep turn-starting entries and configuration queue entries in this
-	// durable FIFO during a live turn. Claude's adapter queues mid-cycle
-	// prompts internally and cancel may discard them; ACP rejects
-	// configuration changes while its prompt loop is running.
-	if r.checkpointOnly ||
-		(recovery != nil && !r.isAcpReady()) ||
-		r.turnInProgress() ||
-		// A cancel can outlive its prompt result. Drain it before a
-		// replacement turn starts, so it cannot reach the newer turn.
-		r.turnCancellationPending() ||
-		// Uncertain steering still holds its input, but must not block
-		// recovery of the interrupted turn. We never redeliver that input.
-		!steeringAllowsQueue ||
-		r.configurationDispatchInProgress() ||
-		r.snapshot.CheckpointBarrier != nil ||
-		r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed ||
-		(recovery == nil && r.pendingCheckpointBarrier()) ||
-		r.closeRequested() {
 		return 0, false, nil
 	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return 0, false, err
 	}
-	// Interruption atomically transfers the payload to the recovery queue
-	// entry, preserving priority across process restarts.
-	queued := recovery
-	if queued == nil && len(r.snapshot.QueuedPrompts) > 0 {
-		head := r.snapshot.QueuedPrompts[0]
-		queued = &head
-	}
-	if queued == nil {
+	if promotion.CommandID == nil {
 		if r.mailboxWakeIsAllowed() {
 			var parentOnly *bool
 			if r.isCodex() {
@@ -3308,8 +3244,9 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		}
 		return 0, false, nil
 	}
+	commandID := *promotion.CommandID
 	queuedOrdinal := uint64(math.MaxUint64)
-	if handled, ok := r.snapshot.HandledCommands[queued.CommandID]; ok {
+	if handled, ok := r.snapshot.HandledCommands[commandID]; ok {
 		queuedOrdinal = handled.AcceptedOrdinal
 	}
 	for commandID := range r.snapshot.ActiveUserShells {
@@ -3317,7 +3254,6 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 			return 0, false, nil
 		}
 	}
-	commandID := queued.CommandID
 	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
 		CommandID:   commandID,
 		StartedAtMs: core.EpochMillis(),
@@ -3340,18 +3276,7 @@ func (r *DurableRelay) mailboxWakeIsAllowed() bool {
 }
 
 func (r *DurableRelay) turnCancellationPending() bool {
-	if r.snapshot.CancellingPromptID != nil {
-		return true
-	}
-	for _, dispatch := range r.snapshot.Dispatches {
-		if isCancellationCommand(dispatch.Command) &&
-			(dispatch.State == core.RelayDispatchStateQueued ||
-				dispatch.State == core.RelayDispatchStatePending ||
-				dispatch.State == core.RelayDispatchStateInFlight) {
-			return true
-		}
-	}
-	return false
+	return r.snapshot.TurnCancellationPending()
 }
 
 func (r *DurableRelay) isCodex() bool {
@@ -3738,43 +3663,16 @@ func (r *DurableRelay) unfinishedDispatch() bool {
 	return false
 }
 
-// configurationDispatchInProgress: a promoted configuration change leaves
-// execution idle while it reaches ACP, so the queue needs its own guard to
-// stay sequential. Completion, rejection, and interruption all promote the
-// next entry.
 func (r *DurableRelay) configurationDispatchInProgress() bool {
-	for _, dispatch := range r.snapshot.Dispatches {
-		if dispatch.State != core.RelayDispatchStatePending && dispatch.State != core.RelayDispatchStateInFlight {
-			continue
-		}
-		if core.RelayCommandIsConfiguration(dispatch.Command) {
-			return true
-		}
-	}
-	return false
+	return r.snapshot.ConfigurationDispatchInProgress()
 }
 
 func (r *DurableRelay) pendingCheckpointBarrier() bool {
 	return r.pendingCheckpointBarrierOtherThan(nil)
 }
 
-// pendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
-// commandID is queued, pending or in flight.
 func (r *DurableRelay) pendingCheckpointBarrierOtherThan(commandID *string) bool {
-	for id, dispatch := range r.snapshot.Dispatches {
-		if commandID != nil && *commandID == id {
-			continue
-		}
-		if _, checkpoint := dispatch.Command.(core.RelayCommandBeginCheckpoint); !checkpoint {
-			continue
-		}
-		switch dispatch.State {
-		case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
-			return true
-		default:
-		}
-	}
-	return false
+	return r.snapshot.PendingCheckpointBarrierOtherThan(commandID)
 }
 
 func mailboxPromptEligible(command core.RelayCommand) bool {
