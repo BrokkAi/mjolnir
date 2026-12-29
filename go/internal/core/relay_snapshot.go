@@ -1483,7 +1483,7 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		AcpReady:               s.ACPReady,
 		CheckpointOnly:         s.CheckpointOnly,
 		CheckpointBarrier:      s.CheckpointBarrier != nil,
-		CapacityRetryArmed:     s.CapacityRetry != nil && !s.CapacityRetry.Submitted,
+		CapacityRetryArmed:     s.CapacityRetry.Armed(),
 		LastAcpActivityAtMs:    s.LastACPActivityAtMs,
 		CurrentStepStartedAtMs: s.CurrentStepStartedAtMs,
 		TurnImminent:           s.TurnImminent,
@@ -1530,7 +1530,7 @@ func (s *RelayOperationalState) RunningTurnOrRetry() (string, bool) {
 		{s.ActivePrompt != nil, "a prompt is active"},
 		{s.HarnessTurn != nil, "the harness is in a turn"},
 		{s.Goal.Running(), "a goal is running"},
-		{s.CapacityRetry != nil && !s.CapacityRetry.Submitted, "a capacity retry is armed"},
+		{s.CapacityRetry.Armed(), "a capacity retry is armed"},
 		{s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted, "a quota recovery is armed"},
 	} {
 		if check.fired {
@@ -2785,7 +2785,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		}
 	}
 	var capacityRetry *CapacityRetry
-	if s.CapacityRetry != nil && !s.CapacityRetry.Submitted {
+	if s.CapacityRetry.Armed() {
 		retry := *s.CapacityRetry
 		capacityRetry = &retry
 	}
