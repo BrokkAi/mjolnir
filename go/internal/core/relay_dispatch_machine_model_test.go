@@ -34,10 +34,9 @@ const (
 )
 
 type dmWrite struct {
-	kind         dmWriteKind
-	snapshot     RelaySnapshot
-	id           string
-	interruption bool
+	kind     dmWriteKind
+	snapshot RelaySnapshot
+	id       string
 }
 
 type dmReceipt struct {
@@ -163,7 +162,7 @@ func (s dmState) Key() string {
 		case dmWriteClaim:
 			write = []any{"claim", dmImage(&s.write.snapshot), s.write.id}
 		case dmWriteJournal:
-			write = []any{"journal", dmImage(&s.write.snapshot), s.write.id, s.write.interruption}
+			write = []any{"journal", dmImage(&s.write.snapshot), s.write.id}
 		case dmWriteCloseRecovery:
 			write = []any{"close", dmImage(&s.write.snapshot)}
 		}
@@ -355,27 +354,19 @@ func dmPromotionID(snapshot *RelaySnapshot) string {
 	return ""
 }
 
-func (m *dmRelayModel) stageJournal(s *dmState, id string, observation RelayObservation, interruption bool) {
+func (m *dmRelayModel) stageJournal(s *dmState, id string, observation RelayObservation) {
 	next := s.machine.snapshot().Clone()
-	if interruption {
-		event := RelayEvent{
-			Format:       RelayEventFormatV2,
-			Ordinal:      next.LatestOrdinal + 1,
-			Digest:       "digest",
-			RecordedAtMs: 0,
-			CommandID:    &id,
-			Observation:  observation,
-		}
-		effects := DispatchStep(&s.machine, DispatchEventPreparedInterrupt{Event: event})
-		persist, ok := effects[len(effects)-1].(DispatchEffectPersistJournal)
-		if !ok {
-			panic("interruption must persist")
-		}
-		dmApply(m.t, &next, persist.Event.Observation)
-	} else {
-		dmApply(m.t, &next, observation)
+	event := RelayEvent{
+		Format:      RelayEventFormatV2,
+		Ordinal:     next.LatestOrdinal + 1,
+		Digest:      "digest",
+		CommandID:   &id,
+		Observation: observation,
 	}
-	s.write = &dmWrite{kind: dmWriteJournal, snapshot: next, id: id, interruption: interruption}
+	effects := DispatchStep(&s.machine, DispatchEventPreparedJournal{Event: event})
+	persist := effects[len(effects)-1].(DispatchEffectPersistJournal)
+	dmApply(m.t, &next, persist.Event.Observation)
+	s.write = &dmWrite{kind: dmWriteJournal, snapshot: next, id: id}
 }
 
 func (m *dmRelayModel) InitStates() []dmState {
@@ -552,16 +543,11 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 				}
 				s.durable = snapshot.Clone()
 			}
-			if write.interruption {
-				var durable *RelaySnapshot
-				if success {
-					boxed := snapshot.Clone()
-					durable = &boxed
-				}
-				DispatchStep(&s.machine, DispatchEventJournalCommitted{Durable: durable})
-			} else if success {
-				s.machine = NewDispatchMachine(snapshot.Clone())
+			var result DispatchEventJournalCommitted
+			if success {
+				result.Durable = ptrTo(snapshot.Clone())
 			}
+			DispatchStep(&s.machine, result)
 			if success {
 				if handled, ok := snapshot.HandledCommands[write.id]; ok && handled.Outcome != nil {
 					s.completed = true
@@ -666,7 +652,7 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 			dmActionResend, dmActionSetHold, dmActionClearHold, dmActionLivelock:
 			panic("unreachable")
 		}
-		m.stageJournal(&s, id, observation, action.kind == dmActionInterrupt)
+		m.stageJournal(&s, id, observation)
 	case dmActionCrash:
 		s.crashes--
 		for _, dispatch := range s.durable.Dispatches {
@@ -715,7 +701,7 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 			if !ok {
 				panic("recovery interruption")
 			}
-			m.stageJournal(&s, id, record.Observation, true)
+			m.stageJournal(&s, id, record.Observation)
 		}
 	}
 	return s, true
@@ -750,6 +736,9 @@ func (m *dmRelayModel) system() *modelcheck.System[dmState] {
 			}
 		}
 		return true
+	}))
+	sys.Invariant("journal_frontier", dmInvariant(func(s dmState) bool {
+		return s.machine.committed == nil || s.machine.snapshot().LatestOrdinal == s.durable.LatestOrdinal
 	}))
 	sys.Invariant("same_id_same_result", dmInvariant(func(s dmState) bool { return s.replyValid }))
 	sys.Invariant("no_claim_under_hold", dmInvariant(func(s dmState) bool { return !s.claimedUnderHold }))
@@ -1564,6 +1553,405 @@ func TestClaimOrderMutantsAreCaught(t *testing.T) {
 		t.Run(mutant, func(t *testing.T) {
 			t.Parallel()
 			dmMutantCheck(t, dmClaimModel{mutant: mutant}.system(), "claim_order")
+		})
+	}
+}
+
+// A prompt is running when a steer and a turn cancellation are claimed
+// together. Sends leave the committed batch in order. Both replies can be
+// outstanding, and either control can settle first. The ACP driver settles
+// a pending steer before publishing the prompt's finish.
+type dmBatchResult struct{ ID, Result string }
+
+type dmBatchState struct {
+	snapshot    RelaySnapshot
+	claimed     bool
+	sends       []ClaimedRelayCommand
+	outstanding []dmBatchResult
+	terminal    []dmBatchResult
+	fault       string
+}
+
+func (s dmBatchState) Clone() dmBatchState {
+	s.snapshot = s.snapshot.Clone()
+	s.sends = DeepClone(s.sends)
+	s.outstanding = slices.Clone(s.outstanding)
+	s.terminal = slices.Clone(s.terminal)
+	return s
+}
+
+func (s dmBatchState) Key() string {
+	return dmLines([]any{&s.snapshot, s.claimed, s.sends, s.outstanding, s.terminal, s.fault})
+}
+
+type dmBatchModel struct {
+	t        *testing.T
+	mutant   string
+	base     uint64
+	accepted []ClaimedRelayCommand
+	faults   bool
+}
+
+// Keep faults in the same search but out of the paths proving progress.
+func (m dmBatchModel) Name() string {
+	if m.faults {
+		return "fault"
+	}
+	return "batch"
+}
+
+type dmBatchWrite struct {
+	name string
+	kind dmActionKind
+}
+
+func (m dmBatchModel) writes() []dmBatchWrite {
+	if m.faults {
+		return []dmBatchWrite{{"rollback", dmActionFailBefore}, {"lost-commit", dmActionFailAfter}}
+	}
+	return []dmBatchWrite{{"commit", dmActionCommit}}
+}
+
+func (m dmBatchModel) Moves(s dmBatchState) iter.Seq2[string, dmBatchState] {
+	return func(yield func(string, dmBatchState) bool) {
+		if s.fault != "" || len(s.terminal) == 3 {
+			return
+		}
+		if !s.claimed {
+			m.claim(s, yield)
+			return
+		}
+		if m.faults && !yield("crash", m.restart(s.Clone(), "crash")) {
+			return
+		}
+		if !m.faults && len(s.sends) > 0 && s.validPayload(s.sends[0]) {
+			id := s.sends[0].CommandID
+			results := []string{"cancelled"}
+			if id == "steer" {
+				results = []string{"applied", "returned", "unknown"}
+			}
+			for _, result := range results {
+				next := s.Clone()
+				next.sends = next.sends[1:]
+				next.outstanding = append(next.outstanding, dmBatchResult{id, result})
+				if !yield("receive "+id+" "+result, next) {
+					return
+				}
+			}
+		}
+		for i, reply := range s.outstanding {
+			if reply.ID == "active" && (len(s.terminal) < 2 || m.mutant == "stall") {
+				continue
+			}
+			if !m.settle(s, i, yield) {
+				return
+			}
+		}
+	}
+}
+
+func (m dmBatchModel) claim(s dmBatchState, yield func(string, dmBatchState) bool) {
+	selected := dsStep(&s.snapshot, DispatchEventSelectClaims{Maximum: 2, SteeringUsesAcp: true}).(DispatchEffectClaimable)
+	var claims []ClaimedRelayCommand
+	for _, c := range selected.Claims {
+		claim := ClaimedRelayCommand{CommandID: c.CommandID, AcceptedOrdinal: c.Ordinal, Command: s.snapshot.Dispatches[c.CommandID].Command}
+		if steer, ok := claim.Command.(RelayCommandSteer); ok {
+			prompt := s.snapshot.Dispatches[steer.QueuedPromptID].Command.(RelayCommandPrompt)
+			claim.SteeringPrompt = &ClaimedSteeringPrompt{QueuedCommandID: steer.QueuedPromptID, Prompt: slices.Clone(prompt.Prompt)}
+		}
+		claims = append(claims, claim)
+	}
+	machine := dsMachine(&s.snapshot)
+	persist := dsLast(DispatchStep(&machine, DispatchEventClaimReady{Claims: claims})).(DispatchEffectPersist)
+	for _, action := range m.writes() {
+		next := s.Clone()
+		next.claimed = action.kind != dmActionFailBefore
+		if next.claimed {
+			next.snapshot = persist.Snapshot.Clone()
+		}
+		pending := machine.DetachClaim()
+		send, _ := dsLast(DispatchStep(&pending, DispatchEventCommitted{Success: action.kind == dmActionCommit})).(DispatchEffectSendToHarness)
+		if action.kind != dmActionCommit {
+			next = m.restart(next, action.name+" claim")
+			if m.mutant == "send-on-error" {
+				send.Claims = claims
+			}
+		}
+		// Observe the actual send effect even when an error forced a
+		// restart. Neither failed commit may release the batch.
+		next.sends = slices.Clone(send.Claims)
+		if action.kind == dmActionCommit {
+			switch m.mutant {
+			case "drop-send":
+				next.sends = next.sends[:1]
+			case "drop-steering-prompt":
+				next.sends[0].SteeringPrompt = nil
+			case "reverse":
+				slices.Reverse(next.sends)
+			case "duplicate":
+				next.sends[1] = next.sends[0]
+			}
+		}
+		if !yield(action.name+" claim", next) {
+			return
+		}
+	}
+}
+
+// A reply is an input, not a prepared snapshot. Stage it against the
+// latest durable image only when the single journal writer takes it.
+func (m dmBatchModel) settle(s dmBatchState, i int, yield func(string, dmBatchState) bool) bool {
+	reply := s.outstanding[i]
+	var observation RelayObservation
+	if reply.Result == "unknown" {
+		interrupted := dsStep(&s.snapshot, DispatchEventInterrupt{CommandID: reply.ID, Reason: OutcomeReasonRuntimeFailure, Message: "unknown delivery"}).(DispatchEffectInterrupted)
+		observation = interrupted.Decision.(InterruptDecisionRecord).Observation
+	} else {
+		var outcome RelayCommandOutcome
+		switch reply.Result {
+		case "applied":
+			outcome = RelayCommandOutcomeSteered{QueuedCommandID: "prompt"}
+		case "returned":
+			outcome = RelayCommandOutcomeSteeringReturned{QueuedCommandID: "prompt"}
+		case "cancelled":
+			outcome = RelayCommandOutcomeCancelled{}
+		case "finished":
+			outcome = RelayCommandOutcomePrompt{StopReason: "cancelled"}
+		}
+		decision := dsStep(&s.snapshot, DispatchEventComplete{CommandID: reply.ID, Outcome: outcome}).(DispatchEffectOutcome)
+		observation = decision.Observation
+	}
+	writer := dmRelayModel{t: m.t}
+	staged := dmState{machine: dsMachine(&s.snapshot), durable: s.snapshot, failures: 1}
+	writer.stageJournal(&staged, reply.ID, observation)
+	for _, action := range m.writes() {
+		written, _ := writer.NextState(staged, dmAction{kind: action.kind})
+		next := s.Clone()
+		next.snapshot = written.durable
+		next.outstanding = slices.Delete(next.outstanding, i, i+1)
+		if action.kind != dmActionFailBefore {
+			next.terminal = append(next.terminal, reply)
+		}
+		switch m.mutant {
+		case "forget-sibling":
+			next.outstanding = nil
+		case "forget-receipt":
+			if action.kind == dmActionCommit {
+				delete(next.snapshot.HandledCommands, reply.ID)
+			}
+		case "swap-commit":
+			if action.kind == dmActionFailAfter {
+				next.snapshot = s.snapshot.Clone()
+			}
+		}
+		name := action.name + " " + reply.ID
+		if action.kind != dmActionCommit {
+			next = m.restart(next, name)
+		}
+		if !yield(name, next) {
+			return false
+		}
+	}
+	return true
+}
+
+// After one fault, stop at reopen before the next claim poll. The
+// independent ledger expects an interruption for every still in-flight
+// ID in acceptance order. A rolled-back claim leaves both controls pending.
+func (m dmBatchModel) restart(s dmBatchState, fault string) dmBatchState {
+	s.fault = fault
+	s.sends = nil
+	if m.mutant != "stale-reply" {
+		s.outstanding = nil
+	}
+	for _, accepted := range m.accepted {
+		id := accepted.CommandID
+		if (id == "active" || s.claimed) && !slices.ContainsFunc(s.terminal, func(r dmBatchResult) bool { return r.ID == id }) {
+			s.terminal = append(s.terminal, dmBatchResult{id, "restarted"})
+		}
+	}
+	dsRecoverAll(m.t, &s.snapshot)
+	if m.mutant == "release-hold" && dsSteeringHeld(&s.snapshot) {
+		s.snapshot.Steering.Status = SteeringStatusResolved
+	}
+	return s
+}
+
+func (s dmBatchState) validPayload(send ClaimedRelayCommand) bool {
+	if send.CommandID != "steer" {
+		return send.SteeringPrompt == nil
+	}
+	prompt, ok := s.snapshot.Dispatches["prompt"].Command.(RelayCommandPrompt)
+	return ok && send.SteeringPrompt != nil && send.SteeringPrompt.QueuedCommandID == "prompt" &&
+		ValueEqual(send.SteeringPrompt.Prompt, prompt.Prompt)
+}
+
+func (m dmBatchModel) check(s dmBatchState) error {
+	snapshot := &s.snapshot
+	if snapshot.LatestOrdinal != m.base+uint64(len(s.terminal)) {
+		return fmt.Errorf("frontier %d disagrees with ledger %v", snapshot.LatestOrdinal, s.terminal)
+	}
+	work := make(map[string]int)
+	for i, send := range s.sends {
+		if i > 0 && send.AcceptedOrdinal <= s.sends[i-1].AcceptedOrdinal {
+			return fmt.Errorf("send order: %v", s.sends)
+		}
+		if send.AcceptedOrdinal != snapshot.HandledCommands[send.CommandID].AcceptedOrdinal || !RelayCommandsEqual(send.Command, snapshot.Dispatches[send.CommandID].Command) {
+			return fmt.Errorf("wrong send identity: %v", send)
+		}
+		if !s.validPayload(send) {
+			return fmt.Errorf("wrong steering payload for %s: %+v", send.CommandID, send.SteeringPrompt)
+		}
+		work[send.CommandID]++
+	}
+	for _, reply := range s.outstanding {
+		work[reply.ID]++
+	}
+	status := SteeringStatusPending
+	var consumedAt *uint64
+	for _, accepted := range m.accepted {
+		id := accepted.CommandID
+		// A retried submission must still find its original receipt,
+		// including after terminal dispatch compaction.
+		reply := dsStep(snapshot, DispatchEventSubmit{CommandID: id, Command: accepted.Command}).(DispatchEffectReply)
+		if reply.Err != nil || reply.Result != (SubmitResultDuplicate{Ordinal: accepted.AcceptedOrdinal}) {
+			return fmt.Errorf("lost receipt for %s: %+v", id, reply)
+		}
+		handled := snapshot.HandledCommands[id]
+		index := slices.IndexFunc(s.terminal, func(r dmBatchResult) bool { return r.ID == id })
+		inFlight := index < 0 && (id == "active" || s.claimed)
+		validate := dsStep(snapshot, DispatchEventValidateCompletion{CommandID: id}).(DispatchEffectCompletionValidation)
+		if (validate.Err == nil) != inFlight {
+			return fmt.Errorf("completion gate for %s, in flight %t: %v", id, inFlight, validate.Err)
+		}
+		count := work[id]
+		delete(work, id)
+		if count > 1 || (count == 1) != inFlight {
+			return fmt.Errorf("outstanding work for %s: %d, in flight %t", id, count, inFlight)
+		}
+		if index < 0 {
+			if handled.TerminalOrdinal != nil || (!inFlight && snapshot.Dispatches[id].State != RelayDispatchStatePending) {
+				return fmt.Errorf("premature terminal %s", id)
+			}
+			continue
+		}
+		ordinal := m.base + uint64(index) + 1
+		if handled.TerminalOrdinal == nil || *handled.TerminalOrdinal != ordinal {
+			return fmt.Errorf("wrong terminal ordinal for %s, want %d", id, ordinal)
+		}
+		result := s.terminal[index].Result
+		var valid bool
+		switch result {
+		case "applied":
+			status, consumedAt = SteeringStatusApplied, &ordinal
+			valid = handled.Outcome == (RelayCommandOutcomeSteered{QueuedCommandID: "prompt"})
+		case "returned":
+			status = SteeringStatusResolved
+			valid = handled.Outcome == (RelayCommandOutcomeSteeringReturned{QueuedCommandID: "prompt"})
+		case "cancelled":
+			valid = handled.Outcome == (RelayCommandOutcomeCancelled{})
+		case "finished":
+			prompt, ok := handled.Outcome.(RelayCommandOutcomePrompt)
+			valid = ok && prompt.StopReason == "cancelled"
+		case "unknown", "restarted":
+			if id == "steer" {
+				status = SteeringStatusUnconfirmed
+			}
+			message := "worker restarted"
+			if result == "unknown" {
+				message = "unknown delivery"
+			}
+			valid = handled.Outcome == nil && handled.Failure != nil && *handled.Failure == message
+		}
+		if !valid {
+			return fmt.Errorf("wrong receipt for %s: want %s, got %+v", id, result, handled)
+		}
+	}
+	if len(work) != 0 {
+		return fmt.Errorf("unclaimed work: %v", work)
+	}
+	steer := snapshot.Steering
+	if steer == nil || steer.CommandID != "steer" || steer.ActivePromptID != "active" || steer.QueuedPromptID != "prompt" || steer.Status != status {
+		return fmt.Errorf("steering hold: got %+v, want %s", steer, status)
+	}
+	target, ok := snapshot.HandledCommands["prompt"]
+	if !ok || !ValueEqual(target.TerminalOrdinal, consumedAt) {
+		return fmt.Errorf("steered prompt receipt disagrees with %v", s.terminal)
+	}
+	var queued []string
+	if consumedAt == nil {
+		queued = []string{"prompt"}
+	}
+	if !slices.Equal(slices.Collect(QueuedRelayPromptIDs(snapshot.QueuedPrompts)), queued) {
+		return fmt.Errorf("queue after %v: got %v, want %v", s.terminal, snapshot.QueuedPrompts, queued)
+	}
+	if (status == SteeringStatusPending || status == SteeringStatusUnconfirmed) && dmPromotionID(snapshot) == "prompt" {
+		return fmt.Errorf("promoted during %s steer", status)
+	}
+	return nil
+}
+
+func dmBatchSystem(t *testing.T, mutant string) *modelcheck.System[dmBatchState] {
+	steering := dsSteeringModel{t: t}
+	admitted, _ := steering.NextState(steering.InitStates()[0], dsAction{kind: dsActionAdmitSteer})
+	snapshot := admitted.snapshot
+	dmApply(t, &snapshot, RelayObservationCommandQueued{CommandID: "cancel", Command: RelayCommandCancelTurn{}})
+	starts := dsStep(&snapshot, DispatchEventSelectStarts{Maximum: 2}).(DispatchEffectStartCommands)
+	if !slices.Equal(starts.CommandIDs, []string{"steer", "cancel"}) {
+		t.Fatalf("control starts: %v", starts.CommandIDs)
+	}
+	for _, id := range starts.CommandIDs {
+		dmApply(t, &snapshot, RelayObservationCommandStarted{CommandID: id})
+	}
+	m := dmBatchModel{t: t, mutant: mutant, base: snapshot.LatestOrdinal}
+	for _, id := range []string{"active", "steer", "cancel"} {
+		m.accepted = append(m.accepted, ClaimedRelayCommand{CommandID: id, AcceptedOrdinal: snapshot.HandledCommands[id].AcceptedOrdinal, Command: snapshot.Dispatches[id].Command})
+	}
+	initial := dmBatchState{snapshot: snapshot, outstanding: []dmBatchResult{{"active", "finished"}}}
+	sys := modelcheck.New(initial).Actor(m).Invariant("batch_ownership", m.check)
+	m.faults = true
+	return sys.Actor(m).Recoverable("drains", func(s dmBatchState) bool {
+		return len(s.sends) == 0 && len(s.outstanding) == 0 && (s.fault != "" || len(s.terminal) == 3)
+	}, "batch")
+}
+
+func TestConcurrentRelayOutcomesSurviveCommitAndRestart(t *testing.T) {
+	t.Parallel()
+	sys := dmBatchSystem(t, "")
+	sys.Reachable("two_sends", func(s dmBatchState) bool { return len(s.sends) == 2 })
+	sys.Reachable("three_outcomes", func(s dmBatchState) bool { return len(s.outstanding) == 3 })
+	sys.Reachable("cancel_first", func(s dmBatchState) bool {
+		return s.fault == "" && len(s.terminal) == 3 && s.terminal[0].ID == "cancel" && s.terminal[1].Result == "returned"
+	})
+	sys.Reachable("steer_first", func(s dmBatchState) bool {
+		return s.fault == "" && len(s.terminal) == 3 && s.terminal[0].Result == "applied" && s.terminal[1].Result == "cancelled"
+	})
+	sys.Reachable("crash_between_replies", func(s dmBatchState) bool {
+		return s.fault == "crash" && len(s.terminal) == 3 && s.terminal[0].Result == "cancelled" && s.terminal[1].Result == "restarted"
+	})
+	sys.Reachable("uncertain_restart", func(s dmBatchState) bool { return s.fault == "rollback steer" && dsSteeringHeld(&s.snapshot) })
+	sys.Reachable("applied_restart", func(s dmBatchState) bool {
+		return s.fault == "lost-commit steer" && s.snapshot.Steering != nil && s.snapshot.Steering.Status == SteeringStatusApplied
+	})
+	sys.Reachable("unconfirmed_finish", func(s dmBatchState) bool {
+		return s.fault == "" && len(s.terminal) == 3 && dsSteeringHeld(&s.snapshot)
+	})
+	res := sys.Acyclic("finite").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("truncated batch search")
+	}
+}
+
+func TestConcurrentRelayOutcomeMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	t.Run("stall", func(t *testing.T) {
+		t.Parallel()
+		dmMutantCheck(t, dmBatchSystem(t, "stall"), "drains")
+	})
+	for _, mutant := range []string{"send-on-error", "drop-send", "drop-steering-prompt", "reverse", "duplicate", "forget-sibling", "forget-receipt", "swap-commit", "stale-reply", "release-hold"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmBatchSystem(t, mutant), "batch_ownership")
 		})
 	}
 }

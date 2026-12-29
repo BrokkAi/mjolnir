@@ -348,6 +348,11 @@ type DispatchEventSteeringTransition struct{ Transition SteeringEvent }
 
 type DispatchEventFinalizeSteering struct{}
 
+// The worker checks controls before automatic steering and checkpoints
+// after queue promotion. Each check sees its own committed snapshot.
+type DispatchEventCheckControls struct{ CancellableTurn *StoredHarnessTurn }
+type DispatchEventCheckCheckpoints struct{}
+
 type DispatchEventSelectStarts struct {
 	Maximum              int
 	MaxCheckpointOrdinal *uint64
@@ -383,7 +388,7 @@ type DispatchEventReject struct {
 
 type DispatchEventRecoverCommand struct{ CommandID string }
 
-type DispatchEventPreparedInterrupt struct{ Event RelayEvent }
+type DispatchEventPreparedJournal struct{ Event RelayEvent }
 
 type DispatchEventCommitted struct{ Success bool }
 
@@ -402,6 +407,8 @@ func (DispatchEventAutomaticSteerCheckpoint) isDispatchEvent() {}
 func (DispatchEventAutomaticSteerClose) isDispatchEvent()      {}
 func (DispatchEventSteeringTransition) isDispatchEvent()       {}
 func (DispatchEventFinalizeSteering) isDispatchEvent()         {}
+func (DispatchEventCheckControls) isDispatchEvent()            {}
+func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
 func (DispatchEventInterrupt) isDispatchEvent()                {}
@@ -409,7 +416,7 @@ func (DispatchEventValidateCompletion) isDispatchEvent()       {}
 func (DispatchEventComplete) isDispatchEvent()                 {}
 func (DispatchEventReject) isDispatchEvent()                   {}
 func (DispatchEventRecoverCommand) isDispatchEvent()           {}
-func (DispatchEventPreparedInterrupt) isDispatchEvent()        {}
+func (DispatchEventPreparedJournal) isDispatchEvent()          {}
 func (DispatchEventCommitted) isDispatchEvent()                {}
 func (DispatchEventJournalCommitted) isDispatchEvent()         {}
 
@@ -447,6 +454,8 @@ type DispatchClaimable struct {
 	Ordinal   uint64
 	CommandID string
 }
+
+type DispatchEffectRejections struct{ Rejections []DispatchEventReject }
 
 type DispatchEffectStartCommands struct{ CommandIDs []string }
 
@@ -492,6 +501,7 @@ func (DispatchEffectReply) isDispatchEffect()                         {}
 func (DispatchEffectInterrupted) isDispatchEffect()                   {}
 func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
+func (DispatchEffectRejections) isDispatchEffect()                    {}
 func (DispatchEffectStartCommands) isDispatchEffect()                 {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
@@ -554,6 +564,95 @@ func (snapshot *RelaySnapshot) NextQueuedCheckpoint() (string, uint64, bool) {
 		return "", 0, false
 	}
 	return ids[0], snapshot.HandledCommands[ids[0]].AcceptedOrdinal, true
+}
+
+// UncertainHeldPrompt is the queued prompt an Unconfirmed steer holds, or
+// "" when no steer is uncertain.
+func (s *RelaySnapshot) UncertainHeldPrompt() string {
+	if s.Steering == nil {
+		return ""
+	}
+	prompt, _ := s.Steering.UncertainHeldPrompt()
+	return prompt
+}
+
+// Admission, ACP claim and checkpoint-only dispatch must agree on what
+// can preserve an unresolved delivery.
+func (s *RelaySnapshot) CheckpointSteeringRefusal(checkpoint RelayCommandBeginCheckpoint) string {
+	if !checkpoint.PreservesUncertainSteering && s.UncertainHeldPrompt() != "" {
+		return PublicRefusalUncertainSteering
+	}
+	return ""
+}
+
+func (dispatch RelayDispatchRecord) GoalResumeInFlight() bool {
+	control, ok := dispatch.Command.(RelayCommandGoalControl)
+	return dispatch.State == RelayDispatchStateInFlight && ok && control.Action == GoalControlActionResume
+}
+
+// OwnsUnpromptedInterrupt checks the same turn at claim and at delivery.
+func (s *RelaySnapshot) OwnsUnpromptedInterrupt(target TurnInterruptTarget, turn *StoredHarnessTurn) bool {
+	if s.ActivePrompt != nil {
+		return false
+	}
+	switch target := target.(type) {
+	case TurnInterruptTargetAutonomous:
+		stop := s.CancellingHarnessTurn
+		return turn != nil && turn.FirstOrdinal == target.StartOrdinal &&
+			stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied
+	case TurnInterruptTargetGoalResume:
+		return turn == nil && s.Dispatches[target.CommandID].GoalResumeInFlight()
+	default:
+		return false
+	}
+}
+
+// Select the whole pass before the first rejection can promote other work.
+func (s *RelaySnapshot) preClaimRejections(refusal func(RelayDispatchRecord) string) []DispatchEffect {
+	var rejected DispatchEffectRejections
+	for _, id := range slices.Sorted(maps.Keys(s.Dispatches)) {
+		if message := refusal(s.Dispatches[id]); message != "" {
+			rejected.Rejections = append(rejected.Rejections, DispatchEventReject{
+				CommandID: id, Reason: OutcomeReasonAdmissionRejected, Message: message,
+			})
+		}
+	}
+	return []DispatchEffect{rejected}
+}
+
+func (s *RelaySnapshot) staleControl(command RelayCommand, turn *StoredHarnessTurn) string {
+	active := func(id string) bool { return s.ActivePrompt != nil && s.ActivePrompt.CommandID == id }
+	switch command := command.(type) {
+	case RelayCommandCancelTurnTarget:
+		var matches bool
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetActivePrompt:
+			matches = active(target.CommandID)
+		case TurnInterruptTargetQueuedRestart:
+			matches = active(target.CommandID)
+		case TurnInterruptTargetCapacityRetry:
+			matches = active(target.CommandID)
+		default:
+			matches = s.OwnsUnpromptedInterrupt(target, turn)
+		}
+		if !matches {
+			return InterruptTurnChanged
+		}
+	case RelayCommandCancelTurnFor:
+		if !active(command.ActivePromptID) {
+			return InterruptTurnChanged
+		}
+	case RelayCommandSteer:
+		if !active(command.ActivePromptID) {
+			return PublicRefusalTurnChangedBeforeDelivery
+		}
+	case RelayCommandApplyQueuedFor:
+		if !active(command.ActivePromptID) || len(s.QueuedPrompts) == 0 || s.QueuedPrompts[0].CommandID != command.QueuedCommandID {
+			return PublicRefusalTurnChangedBeforeDelivery
+		}
+	default:
+	}
+	return ""
 }
 
 func selectStarts(snapshot *RelaySnapshot, event DispatchEventSelectStarts) []string {
@@ -850,7 +949,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			}
 		}
 		return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
-	case DispatchEventPreparedInterrupt:
+	case DispatchEventPreparedJournal:
 		machine.pending = &pendingCommit{journal: true}
 		return []DispatchEffect{DispatchEffectPersistJournal{Event: event.Event}}
 	case DispatchEventJournalCommitted:
@@ -884,6 +983,25 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		default:
 		}
 		return []DispatchEffect{effect}
+	case DispatchEventCheckControls:
+		s := machine.snapshot()
+		return s.preClaimRejections(func(dispatch RelayDispatchRecord) string {
+			if dispatch.State != RelayDispatchStateQueued && dispatch.State != RelayDispatchStatePending {
+				return ""
+			}
+			return s.staleControl(dispatch.Command, event.CancellableTurn)
+		})
+	case DispatchEventCheckCheckpoints:
+		s := machine.snapshot()
+		if s.UncertainHeldPrompt() == "" {
+			return []DispatchEffect{DispatchEffectRejections{}}
+		}
+		return s.preClaimRejections(func(dispatch RelayDispatchRecord) string {
+			if checkpoint, ok := dispatch.Command.(RelayCommandBeginCheckpoint); ok && dispatch.State == RelayDispatchStateQueued {
+				return s.CheckpointSteeringRefusal(checkpoint)
+			}
+			return ""
+		})
 	case DispatchEventSelectStarts:
 		return []DispatchEffect{DispatchEffectStartCommands{CommandIDs: selectStarts(machine.snapshot(), event)}}
 	case DispatchEventSelectClaims:

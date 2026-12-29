@@ -7822,15 +7822,31 @@ func TestApplyQueuedRechecksItsHeadBeforeDispatch(t *testing.T) {
 	submitRelay(relay, "apply-queued", command)
 	submitRelay(relay, "remove-model", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "model-change"})
 	submitRelay(relay, "other-setting", setConfig("effort", "high"))
-	rtNoClaims(t, relay)
+	submitRelay(relay, "goal-resume", core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+
+	before := relay.snapshot.Clone()
+	relay.injectCommitWriteFaultAfter(0)
+	claims, err := relay.ClaimPendingCommands(true)
+	relay.clearCommitFault()
+	if err == nil || len(claims) != 0 {
+		t.Fatalf("failed stale rejection returned claims %v, error %v", claims, err)
+	}
+	rtEqual(t, relay.snapshot.Dispatches, before.Dispatches)
+	rtEqual(t, relay.snapshot.HandledCommands, before.HandledCommands)
+	rtEqual(t, relay.snapshot.CancellingPromptID, rtString("prompt-first"))
+
+	goal := rtOnlyClaimed(t, rtMust(relay.ClaimPendingCommands(true)), "retry must release only the newer goal control")
+	rtEqual(t, goal.CommandID, "goal-resume")
 	if _, ok := relay.snapshot.Dispatches["apply-queued"]; ok {
-		t.Fatal("the stale apply is no longer dispatched")
+		t.Fatal("stale apply still dispatched after retry")
 	}
-	if relay.snapshot.HandledCommands["apply-queued"].TerminalOrdinal == nil {
-		t.Fatal("the stale apply is terminal")
+	receipt := relay.snapshot.HandledCommands["apply-queued"]
+	if receipt.TerminalOrdinal == nil {
+		t.Fatal("missing terminal receipt for stale apply")
 	}
+	rtEqual(t, receipt.Failure, rtString(core.PublicRefusalTurnChangedBeforeDelivery))
 	if relay.snapshot.CancellingPromptID != nil {
-		t.Fatal("the stale apply cancels nothing")
+		t.Fatal("the stale apply cancelled the turn")
 	}
 	rtEqual(t, relay.snapshot.ActivePrompt.CommandID, "prompt-first")
 	rtEqual(t, queuedCommandIDs(relay), []string{"other-setting"})

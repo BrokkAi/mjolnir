@@ -99,7 +99,34 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 	if err != nil {
 		return 0, err
 	}
-	return r.commitPreparedRelayEvent(event, ack)
+	// A single command outcome uses the same write/result handshake whether
+	// it completed, was rejected before a claim, or was interrupted.
+	switch observation.(type) {
+	case core.RelayObservationCommandCompleted, core.RelayObservationCommandRejected, core.RelayObservationCommandInterrupted:
+		machine := core.DispatchMachineBorrowed(&r.snapshot)
+		return r.commitCommandOutcome(&machine, event, ack)
+	default:
+		return r.commitPreparedRelayEvent(event, ack)
+	}
+}
+
+// Settlement may journal more work or fail after the receipt is durable.
+// Report the outcome's own publication before either can happen.
+func (r *DurableRelay) commitCommandOutcome(machine *core.DispatchMachine, event core.RelayEvent, ack leaseAck) (uint64, error) {
+	persist := dispatchLastEffect(core.DispatchStep(machine, core.DispatchEventPreparedJournal{Event: event})).(core.DispatchEffectPersistJournal)
+	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(persist.Event, ack)
+	var result core.DispatchEventJournalCommitted
+	if err == nil {
+		result.Durable = &r.snapshot
+	}
+	core.DispatchStep(machine, result)
+	if err != nil {
+		return 0, err
+	}
+	if err := r.settleCommittedEvents(recordedAtMs); err != nil {
+		return 0, err
+	}
+	return ordinal, nil
 }
 
 // prepareRelayEvent builds the next event of the journal without committing
@@ -227,17 +254,27 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 	return event, nil
 }
 
-// commitPreparedRelayEvent makes a prepared event durable and applies it. An
-// event that moves no state beyond the frontier commits without staging a
-// snapshot.
 func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack leaseAck) (uint64, error) {
+	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(event, ack)
+	if err != nil {
+		return 0, err
+	}
+	if err := r.settleCommittedEvents(recordedAtMs); err != nil {
+		return 0, err
+	}
+	return ordinal, nil
+}
+
+// publishPreparedRelayEvent returns the requested event's ordinal and the
+// last published event's timestamp, including any mode restatements.
+func (r *DurableRelay) publishPreparedRelayEvent(event core.RelayEvent, ack leaseAck) (uint64, int64, error) {
 	ordinal := event.Ordinal
 	var nextSnapshot *core.RelaySnapshot
 	if _, isStateful := core.RelayObservationStateful(event.Observation); isStateful {
 		started := time.Now()
 		next, err := stageRelayEvent(&r.snapshot, &event)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		r.timing.stageCloneUs += uint64(time.Since(started).Microseconds())
 		if restated := core.ModeRestatements(&r.snapshot, &next, event.Observation); len(restated) != 0 {
@@ -246,27 +283,28 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack lease
 			// journal holds one without the other.
 			batch := relayEventBatch{base: &r.snapshot, events: []core.RelayEvent{event}, after: []core.RelaySnapshot{next}}
 			if err := r.stageModeRestatements(&batch, restated); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
-			if err := r.commitRelayEventBatch(&batch); err != nil {
-				return 0, err
+			recordedAtMs, err := r.publishRelayEventBatch(&batch)
+			if err != nil {
+				return 0, 0, err
 			}
-			return ordinal, nil
+			return ordinal, recordedAtMs, nil
 		}
 		started = time.Now()
 		if err := core.EnsureSerializedBudget(next.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		r.timing.budgetSerializeUs += uint64(time.Since(started).Microseconds())
 		started = time.Now()
 		err = r.commitImage(&next, []core.RelayEvent{event})
 		r.timing.journalSyncUs += uint64(time.Since(started).Microseconds())
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		r.countJournalAppend(&event)
 		if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		nextSnapshot = &next
 	} else {
@@ -278,19 +316,16 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack lease
 		err := r.commitFrontierImage(&event)
 		r.timing.journalSyncUs += uint64(time.Since(started).Microseconds())
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		r.timing.journalAppends++
 		if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
 			r.snapshot.AdvanceFrontier(previousOrdinal, previousDigest)
-			return 0, err
+			return 0, 0, err
 		}
 	}
 	r.publishCommittedEvent(event, nextSnapshot, ack)
-	if err := r.settleCommittedEvents(event.RecordedAtMs); err != nil {
-		return 0, err
-	}
-	return ordinal, nil
+	return ordinal, event.RecordedAtMs, nil
 }
 
 // stageRelayEvent is the snapshot event leaves when it follows base.
@@ -380,17 +415,24 @@ func (r *DurableRelay) stageModeRestatements(batch *relayEventBatch, restated []
 	return nil
 }
 
-// commitRelayEventBatch makes the staged events durable in one transaction,
-// then publishes them in order as single appends do. A failure writes
-// nothing and leaves the relay as it was.
 func (r *DurableRelay) commitRelayEventBatch(batch *relayEventBatch) error {
 	if len(batch.events) == 0 {
 		return nil
 	}
+	recordedAtMs, err := r.publishRelayEventBatch(batch)
+	if err != nil {
+		return err
+	}
+	return r.settleCommittedEvents(recordedAtMs)
+}
+
+// publishRelayEventBatch commits a nonempty batch in one transaction and
+// publishes its events in order before any follow-up writes.
+func (r *DurableRelay) publishRelayEventBatch(batch *relayEventBatch) (int64, error) {
 	relayDebugAssert(batch.events[0].Ordinal == r.snapshot.LatestOrdinal+1, "the relay journaled an event while a batch was staged")
 	final := &batch.after[len(batch.after)-1]
 	if err := core.EnsureSerializedBudget(final.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
-		return err
+		return 0, err
 	}
 	previousGC := r.acknowledgementGCPending
 	if batch.releasesHistory && len(prunableCommandIDs(final, final.RetainedThrough())) != 0 {
@@ -402,18 +444,18 @@ func (r *DurableRelay) commitRelayEventBatch(batch *relayEventBatch) error {
 	if err != nil {
 		// A batch that failed leaves the relay as it was.
 		r.acknowledgementGCPending = previousGC
-		return err
+		return 0, err
 	}
 	for index := range batch.events {
 		r.countJournalAppend(&batch.events[index])
 	}
 	if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
-		return err
+		return 0, err
 	}
 	for index := range batch.events {
 		r.publishCommittedEvent(batch.events[index], &batch.after[index], leaseAckNone)
 	}
-	return r.settleCommittedEvents(batch.events[len(batch.events)-1].RecordedAtMs)
+	return batch.events[len(batch.events)-1].RecordedAtMs, nil
 }
 
 // publishCommittedEvent applies a durable event to the relay's memory:

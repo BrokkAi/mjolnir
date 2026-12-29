@@ -1604,6 +1604,22 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	direct := loopbackAuthenticated(state, r.Header)
 	if !direct {
+		if err := validatePublicID(selection.SessionID); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	// Move takes a full id or a unique prefix, as `mj message` does, and
+	// refuses an unknown or ambiguous one in the same words, for every caller.
+	resolved, err := backend.ResolveMessageTarget(ctx, selection.SessionID)
+	if err != nil {
+		return nil, ApiFailureFromError(ctx, err)
+	}
+	selection.SessionID = resolved
+	if !direct {
 		view, err := currentViewerSnapshot(state)
 		if err != nil {
 			return nil, err
@@ -1612,17 +1628,13 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 			return nil, err
 		}
 	}
-	backend, err := viewerBackend(state)
-	if err != nil {
-		return nil, err
-	}
 	result, err := backend.PrepareMove(ctx, selection, direct)
 	if err != nil {
 		return nil, err
 	}
 	if result.Failed {
 		if refusal := result.Err; refusal != nil {
-			return nil, apiErrorFromRefusal(http.StatusConflict, *refusal)
+			return nil, apiErrorFromCallerRefusal(*refusal)
 		}
 		return nil, newApiErrorf(http.StatusConflict, "move preparation was rejected; refresh and try again")
 	}
