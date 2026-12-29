@@ -3942,10 +3942,16 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 			core.RemoveLeftover(published.Name(), core.LeftoverScratch)
 		}
 	}()
+	// Git can spend much of the capture counting and compressing objects
+	// before it writes any pack bytes. Report those phases on stderr.
+	progress := "--quiet"
+	if ctx, ok := localGitContext(runner); ok && core.HasLiveSyncProgress(ctx) {
+		progress = "--progress"
+	}
 	// A snapshot has one pack artifact; ignore repository-configured
 	// splitting.
 	output, err := runToFile(runner, checkout, &GitCommand{
-		Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", "--quiet"},
+		Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", progress},
 		Stdin:     revisionInput(tips, exclusions),
 	}, published)
 	if err != nil {

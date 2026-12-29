@@ -16,8 +16,15 @@ import (
 )
 
 func TestLiveSyncSilentWorker(t *testing.T) {
-	for _, request := range []core.RelayRequest{core.RelayRequestPrepareSync{}, core.RelayRequestReadSyncRange{}, core.RelayRequestReleaseSync{}} {
-		t.Run(core.RelayRequestMethodName(request), func(t *testing.T) {
+	for _, test := range []struct {
+		request core.RelayRequest
+		want    time.Duration
+	}{
+		{core.RelayRequestPrepareSync{}, reviewCaptureTimeout},
+		{core.RelayRequestReadSyncRange{}, relayObservationTimeout},
+		{core.RelayRequestReleaseSync{}, relayObservationTimeout},
+	} {
+		t.Run(core.RelayRequestMethodName(test.request), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				controller, peer := net.Pipe()
 				client := duplexRelayClient(controller, SessionID)
@@ -31,17 +38,17 @@ func TestLiveSyncSilentWorker(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*reviewCaptureTimeout)
 				defer cancel()
 				start := time.Now()
-				_, err := client.Call(ctx, request)
-				if err == nil || !strings.Contains(err.Error(), "no progress") || time.Since(start) != relayObservationTimeout || client.abandoned == nil {
-					t.Fatalf("silent worker waited %v, want idle expiry at %v and abandoned connection, got %v", time.Since(start), relayObservationTimeout, err)
+				_, err := client.Call(ctx, test.request)
+				if err == nil || !strings.Contains(err.Error(), "no progress") || time.Since(start) != test.want || client.abandoned == nil {
+					t.Fatalf("silent worker waited %v, want idle expiry at %v and abandoned connection, got %v", time.Since(start), test.want, err)
 				}
 			})
 		})
 	}
 }
 
-// Each gap fits the idle budget. Neither the capture nor the range body
-// fits in one window, even though the peer keeps making progress.
+// A single opaque step can take most of the capture window. A new worker
+// reports between steps. A legacy worker sends only the terminal response.
 func TestLiveSyncProgressAcrossWindows(t *testing.T) {
 	for _, version := range []uint32{core.RelayLiveSyncProgressProtocol, core.RelayMergeAutostashProtocol} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
@@ -62,14 +69,16 @@ func TestLiveSyncProgressAcrossWindows(t *testing.T) {
 						reply := func(payload core.RelayResponsePayload) core.RelayResponseEnvelope {
 							return core.RelayResponseEnvelope{RequestID: req.RequestID, ProtocolVersion: req.ProtocolVersion, Body: core.RelayResponseBodyOk{Payload: payload}}
 						}
-						for i := range 3 {
-							time.Sleep(relayObservationTimeout * 3 / 4)
-							if version >= core.RelayLiveSyncProgressProtocol {
+						gap := syncIdleWindow(req.Request, version) * 3 / 4
+						if version >= core.RelayLiveSyncProgressProtocol {
+							for i := range 3 {
+								time.Sleep(gap)
 								if err := writeResponseFrame(peer, reply(core.RelayResponsePayloadLiveSyncProgress{Sequence: uint64(i + 1)})); err != nil {
 									return err
 								}
 							}
 						}
+						time.Sleep(gap)
 						if err := writeResponseFrame(peer, reply(core.RelayResponsePayloadSyncPrepared{PrepareID: "capture"})); err != nil {
 							return err
 						}
@@ -122,6 +131,8 @@ func TestLiveSyncProgressEndsWithDisconnect(t *testing.T) {
 				if reason == "legacy progress" {
 					client.protocolVersion = core.RelayMergeAutostashProtocol
 				}
+				request := core.RelayRequestPrepareSync{}
+				window := syncIdleWindow(request, client.protocolVersion)
 				defer client.Close()
 				defer peer.Close()
 				ctx, cancel := context.WithCancel(t.Context())
@@ -131,7 +142,7 @@ func TestLiveSyncProgressEndsWithDisconnect(t *testing.T) {
 					reader := bufio.NewReader(peer)
 					req, err := readRequestFrame(reader)
 					if err == nil {
-						time.Sleep(relayObservationTimeout / 2)
+						time.Sleep(window / 2)
 						if reason == "wrong ID" {
 							req.RequestID = "crossed"
 						}
@@ -150,13 +161,13 @@ func TestLiveSyncProgressEndsWithDisconnect(t *testing.T) {
 					done <- err
 				}()
 				start := time.Now()
-				_, err := client.Call(ctx, core.RelayRequestPrepareSync{})
+				_, err := client.Call(ctx, request)
 				if err == nil || client.abandoned == nil {
 					t.Fatalf("expected abandonment, got %v", err)
 				}
 				switch reason {
 				case "idle":
-					if !strings.Contains(err.Error(), "no progress") || time.Since(start) != 3*relayObservationTimeout/2 {
+					if !strings.Contains(err.Error(), "no progress") || time.Since(start) != 3*window/2 {
 						t.Fatal(err, time.Since(start))
 					}
 				case "cancel":
@@ -190,12 +201,15 @@ func TestLiveSyncInventoryWritesAndStalledPartialReply(t *testing.T) {
 		client := duplexRelayClient(controller, SessionID)
 		defer client.Close()
 		defer peer.Close()
+		dirs := []string{strings.Repeat("d", 128<<10)}
+		request := core.RelayRequestPrepareSync{ReportDirectories: &dirs}
+		window := syncIdleWindow(request, client.protocolVersion)
 		done := make(chan error, 1)
 		go func() {
 			// Let more than one idle window elapse as the inventory drains.
 			buf := make([]byte, 32<<10)
 			for {
-				time.Sleep(relayObservationTimeout / 2)
+				time.Sleep(window / 2)
 				n, err := peer.Read(buf)
 				if err != nil {
 					done <- err
@@ -205,14 +219,13 @@ func TestLiveSyncInventoryWritesAndStalledPartialReply(t *testing.T) {
 					break
 				}
 			}
-			time.Sleep(relayObservationTimeout / 2)
+			time.Sleep(window / 2)
 			_, err := io.WriteString(peer, `{"request_id":`)
 			done <- err
 		}()
-		dirs := []string{strings.Repeat("d", 128<<10)}
 		start := time.Now()
-		_, err := client.Call(t.Context(), core.RelayRequestPrepareSync{ReportDirectories: &dirs})
-		if err == nil || !strings.Contains(err.Error(), "no progress") || time.Since(start) != 4*relayObservationTimeout {
+		_, err := client.Call(t.Context(), request)
+		if err == nil || !strings.Contains(err.Error(), "no progress") || time.Since(start) != 4*window {
 			t.Fatalf("expected expiry one window after the partial reply, got %v after %s", err, time.Since(start))
 		}
 		if err := <-done; err != nil {

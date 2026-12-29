@@ -553,7 +553,7 @@ func (o *boundedOutput) take() []byte {
 
 // readBounded reads pipe into output until end of file, failing once the
 // output passes max bytes.
-func readBounded(pipe *os.File, output *boundedOutput, max int) error {
+func readBounded(pipe io.Reader, output *boundedOutput, max int) error {
 	chunk := make([]byte, 8192)
 	for {
 		count, err := pipe.Read(chunk)
@@ -877,8 +877,15 @@ func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte,
 		finished <- nil
 	}()
 	go func() {
-		if err := readBounded(pipes.stderrRead, &stderr, math.MaxInt); err != nil {
-			finished <- fmt.Errorf("read captured stderr: %w", err)
+		var reader io.Reader = pipes.stderrRead
+		if output != nil && HasLiveSyncProgress(ctx) {
+			reader = LiveSyncReader(ctx, reader)
+		}
+		if err := readBounded(reader, &stderr, math.MaxInt); err != nil {
+			if err != ctx.Err() {
+				err = fmt.Errorf("read captured stderr: %w", err)
+			}
+			finished <- err
 			return
 		}
 		finished <- nil

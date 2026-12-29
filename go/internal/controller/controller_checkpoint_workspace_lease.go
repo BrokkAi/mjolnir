@@ -47,13 +47,10 @@ type IdleWorkspaceLease struct {
 // running sync. A swap that retries on its own takes the slot only when it is
 // free, so that its attempts never keep a sync from finishing.
 func holdLiveSyncForWorkerStop(ctx context.Context, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sessionID string) (*core.ProjectMemorySyncGuard, error) {
-	// Give the slot its own idle reservation window. Waiting must not use up
-	// the deadline for the operation that follows.
+	// Slot queueing must not spend the worker reservation deadline.
 	slotWait := executor.PauseDeadline()
 	defer slotWait.End()
-	bounded, cancel := context.WithTimeout(ctx, idleWorkerReservationTimeout)
-	defer cancel()
-	wait, finish := core.CommandExecutorCancellationContext(bounded, executor, "wait for live sync before stopping the worker")
+	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync before stopping the worker")
 	guard, err := manager.HoldLiveSync(wait, sessionID)
 	// A free slot can win even when cancellation is already observable.
 	if err == nil {

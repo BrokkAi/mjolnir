@@ -81,6 +81,24 @@ func TestCaptureWithInputFeedsStdinWhileBothOutputsFillTheirPipes(t *testing.T) 
 	}
 }
 
+func TestCaptureWithInputToFileReportsStderrBeforeOutput(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	// Only a live stderr notification can cancel this child before the deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx = WithLiveSyncProgress(ctx, cancel)
+	command := exec.Command(TestPython(), "-c",
+		"import os, time; os.write(2, b'e'*262144); time.sleep(30)")
+	_, err = CaptureWithInputToFile(ctx, command, nil, output)
+	if err != context.Canceled {
+		t.Fatalf("expected cancellation on stderr progress, got %v", err)
+	}
+}
+
 func TestCaptureWithInputIgnoresAChildThatNeverReadsStdin(t *testing.T) {
 	input := bytes.Repeat([]byte{'x'}, 512*1024)
 	output, err := CaptureWithInput(context.Background(), exec.Command(subprocessShell(t), "-c", "echo done"), input)

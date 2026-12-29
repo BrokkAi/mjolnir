@@ -1196,10 +1196,16 @@ func sqliteNativeDatabaseSnapshotFile(ctx context.Context, harness core.HarnessK
 					}
 				}
 			}
-			// VACUUM rebuilds the file, so no freed page keeps a deleted
-			// login.
-			_, err := copy.ExecContext(ctx, "VACUUM;")
-			return err
+			// VACUUM rebuilds the file so no freed page keeps a deleted login.
+			// The driver owns SQLite's progress handler for cancellation.
+			// Report the completed edits and rebuild separately.
+			if err := core.LiveSyncProgress(ctx); err != nil {
+				return err
+			}
+			if _, err := copy.ExecContext(ctx, "VACUUM;"); err != nil {
+				return err
+			}
+			return core.LiveSyncProgress(ctx)
 		})
 	}
 	return sqliteSnapshotFileIn(ctx, path, harness.DisplayName(), staging, func(*sql.Conn) error { return nil })

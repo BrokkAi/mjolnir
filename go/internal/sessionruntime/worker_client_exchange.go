@@ -433,13 +433,16 @@ func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest, 
 	return c.exchange(ctx, &envelope, operation, &timeout, ExchangeKindHandshake)
 }
 
-// A loaded worker can be silent past the bookkeeping budget (#1870, #1920).
-// Use the existing loaded-worker observation window between signs of life.
-// Older workers cannot report capture steps, so allow the full Git capture
-// budget between transfers while still bounding a wedged connection.
+// Allow the existing review capture budget between observable steps of
+// PrepareSync. Git diff, write-tree, pack delta search and OpenCode VACUUM
+// can be silent for longer than the worker observation window. Progress
+// frames renew the budget across files, repositories and pack writes.
 func syncIdleWindow(request core.RelayRequest, protocol uint32) time.Duration {
 	switch request.(type) {
-	case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+	case core.RelayRequestPrepareSync:
+		return reviewCaptureTimeout
+	case core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+		// Legacy workers send no progress frames during staging cleanup.
 		if protocol < core.RelayLiveSyncProgressProtocol {
 			return reviewCaptureTimeout
 		}

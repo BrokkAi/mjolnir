@@ -148,6 +148,7 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		"set_review_open":           `{"open":false}`,
 		"keep_s3_scanned":           `{"files":[],"skipped_symlinks":0}`,
 		"keep_s3_uploaded":          `{"uploads":[]}`,
+		"live_sync_progress":        `{"sequence":1}`,
 		"sync_prepared":             `{"prepare_id":"","files":[],"worker_fields_ordinal":0,"git":[]}`,
 		"sync_range":                `{"data":""}`,
 		"record_local_handback":     `{"handback":{"command_id":"","message":"","recorded_at_ms":0}}`,

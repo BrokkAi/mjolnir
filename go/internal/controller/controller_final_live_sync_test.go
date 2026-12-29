@@ -83,7 +83,7 @@ func TestFinalLiveSyncShutdown(t *testing.T) {
 }
 
 func TestSuspendCaptureSlotWait(t *testing.T) {
-	for _, mode := range []string{"timeout", "shutdown", "already cancelled"} {
+	for _, mode := range []string{"caller cancellation", "shutdown", "already cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -94,10 +94,9 @@ func TestSuspendCaptureSlotWait(t *testing.T) {
 				capture := suspendCapture{manager: &sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}}
 				slot := capture.manager.SessionGate.ProjectMemorySyncSlot("session")
 				var held *core.ProjectMemorySyncGuard
-				want := context.DeadlineExceeded
+				want := context.Canceled
 				if mode == "already cancelled" {
 					cancel()
-					want = context.Canceled
 				} else {
 					held, _ = slot.TryExclusive()
 				}
@@ -106,9 +105,14 @@ func TestSuspendCaptureSlotWait(t *testing.T) {
 					done <- capture.hold(ctx, core.NewShutdownOnly(executor), "session")
 				}()
 				synctest.Wait()
-				if mode == "shutdown" {
+				switch mode {
+				case "shutdown":
+					// The idle reservation deadline only applies after the slot wait.
+					time.Sleep(idleWorkerReservationTimeout + time.Second)
 					stop()
 					want = core.ErrOperationCancelled
+				case "caller cancellation":
+					cancel()
 				}
 				err := <-done
 				held.Release()
