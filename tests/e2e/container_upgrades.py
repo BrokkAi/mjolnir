@@ -295,7 +295,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         # without `gh`, v2.51.0 runs `apt-get` in parallel with harness prep).
         # Include run_id in the label so concurrent runs never share image IDs.
         self.podman(
-            "build", "--quiet", "--tag", tag, "-f", "-", str(context),
+            "build", "--pull=never", "--quiet", "--tag", tag, "-f", "-", str(context),
             input=(
                 f"FROM {base_image}\n"
                 "USER 0:0\n"
