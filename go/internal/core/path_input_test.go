@@ -99,6 +99,39 @@ func TestExpandsHomeByTheSSHHostsSeparators(t *testing.T) {
 	if _, err := ExpandHomeForSSH(SshHostOsWindows, `~alice\x`, &windows); err == nil {
 		t.Error("a Windows host expanded a named user")
 	}
+	if expanded, err := ExpandHomeForSSH(SshHostOsPosix, "~/foo:bar", &posix); err != nil || expanded != "/home/dev/foo:bar" {
+		t.Errorf("a POSIX host's `:` is a name character: %q, %v", expanded, err)
+	}
+}
+
+// A drive or stream below a Windows home would leave it (`~/D:/repo` joins
+// to `D:\repo`), so it is refused, whichever function expands it.
+func TestAWindowsHomeRefusesADriveOrStreamBelowIt(t *testing.T) {
+	home := `C:\Users\Jörg`
+	expanders := map[string]func(string) (string, error){
+		"ExpandHomeForSSH": func(path string) (string, error) { return ExpandHomeForSSH(SshHostOsWindows, path, &home) },
+		"ExpandHome":       func(path string) (string, error) { return ExpandHome(path, &home) },
+	}
+	for name, expand := range expanders {
+		for _, path := range []string{"~/D:/repo", "~/a:stream", "~/dir/D:"} {
+			if expanded, err := expand(path); err == nil {
+				t.Errorf("%s expanded %q to %q", name, path, expanded)
+			}
+		}
+		for path, want := range map[string]string{"~": home, "~/": home, "~/.": home, "~/dir/repo": `C:\Users\Jörg\dir\repo`} {
+			if expanded, err := expand(path); err != nil || expanded != want {
+				t.Errorf("%s %q = %q, %v; want %q", name, path, expanded, err, want)
+			}
+		}
+	}
+	for _, path := range []string{`~\D:\repo`, `~\a:stream`} {
+		if expanded, err := ExpandHomeForSSH(SshHostOsWindows, path, &home); err == nil {
+			t.Errorf("expanded %q to %q", path, expanded)
+		}
+	}
+	if expanded, err := ExpandHomeForSSH(SshHostOsWindows, `~\`, &home); err != nil || expanded != home {
+		t.Errorf("~\\ = %q, %v", expanded, err)
+	}
 }
 
 // A draft does not yet know its target, so a Windows target's `~\` passes
@@ -108,10 +141,15 @@ func TestDraftPathsAcceptAWindowsHomeThatOnlyThisMachineReads(t *testing.T) {
 	if err := ValidateAbsoluteInput(`~\dir\repo`); err != nil {
 		t.Fatalf("refused ~\\dir\\repo: %v", err)
 	}
-	for _, path := range []string{`~\dir\..\repo`, `~\dir/../repo`} {
+	for _, path := range []string{`~\dir\..\repo`, `~\dir/../repo`, `~\D:\repo`, `~\a:stream`} {
 		if err := ValidateAbsoluteInput(path); err == nil {
 			t.Errorf("accepted %q", path)
 		}
+	}
+	// `:` is an ordinary character in a POSIX name; a Windows target refuses
+	// it when it expands the path.
+	if err := ValidateAbsoluteInput("~/foo:bar"); err != nil {
+		t.Errorf("refused ~/foo:bar: %v", err)
 	}
 	token := `~\token`
 	err := GithubConfig{SessionTokenPath: &token}.Validate()

@@ -3248,6 +3248,7 @@
     "Paste failed: %s": "Falló el pegado: %s",
     "Paste failed: %v": "Falló el pegado: %v",
     "Paste failed: %v; this agent accepts only clipboard text": "Falló el pegado: %v; este agente solo acepta texto del portapapeles",
+    "Path below ~ must not name a drive or alternate stream.": "La ruta bajo ~ no debe indicar una unidad ni un flujo de datos alternativo.",
     "Path completion failed: %s": "Falló el autocompletado de la ruta: %s",
     "Path must not contain '..'.": "La ruta no debe contener '..'.",
     "Path to the mj executable on the destination": "Ruta del ejecutable mj en el destino",

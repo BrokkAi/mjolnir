@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -118,13 +119,18 @@ func ExpandHome(path string, home *string) (string, error) {
 	if err := usableHome(home); err != nil {
 		return "", err
 	}
-	rest := ""
-	for _, component := range pathComponents(path)[1:] {
-		rest = rustPathPush(rest, component.text)
-	}
+	components := pathComponents(path)[1:]
 	// A Windows target's home joins with `\`, whatever this controller is.
 	if IsWindowsAbsolute(*home) {
-		return JoinForSSH(SshHostOsWindows, *home, rest), nil
+		rest := make([]string, 0, len(components))
+		for _, component := range components {
+			rest = append(rest, component.text)
+		}
+		return joinBelowHomeForSSH(SshHostOsWindows, *home, rest)
+	}
+	rest := ""
+	for _, component := range components {
+		rest = rustPathPush(rest, component.text)
 	}
 	return Join(*home, rest), nil
 }
@@ -142,11 +148,24 @@ func ExpandHomeForSSH(os SshHostOs, path string, home *string) (string, error) {
 	if err := usableHome(home); err != nil {
 		return "", err
 	}
-	rest := namedComponentsForSSH(os, path)[1:]
+	return joinBelowHomeForSSH(os, *home, namedComponentsForSSH(os, path)[1:])
+}
+
+// joinBelowHomeForSSH joins the components after `~` onto home by os's
+// separators. On Windows none may hold a `:`: JoinForSSH would let a drive
+// (`~/D:/repo`) replace home, and a stream is no directory.
+func joinBelowHomeForSSH(os SshHostOs, home string, rest []string) (string, error) {
 	if len(rest) == 0 {
-		return *home, nil
+		return home, nil
 	}
-	return JoinForSSH(os, *home, strings.Join(rest, "/")), nil
+	if os.IsWindows() && slices.ContainsFunc(rest, func(component string) bool { return strings.Contains(component, ":") }) {
+		return "", refuseDriveBelowHome()
+	}
+	return JoinForSSH(os, home, strings.Join(rest, "/")), nil
+}
+
+func refuseDriveBelowHome() error {
+	return RefusalUnusablef("Path below ~ must not name a drive or alternate stream.")
 }
 
 func usableHome(home *string) error {
@@ -187,6 +206,9 @@ func ValidateAbsoluteInput(path string) error {
 			}
 			if HasParentDirForSSH(SshHostOsWindows, path) {
 				return RefusalUnusablef("Path must not contain '..'.")
+			}
+			if strings.Contains(path, ":") {
+				return refuseDriveBelowHome()
 			}
 			return nil
 		}

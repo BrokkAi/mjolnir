@@ -14618,6 +14618,11 @@
         "internal/chat/chat_composer.go"
       ]
     },
+    "Path below ~ must not name a drive or alternate stream.": {
+      "in": [
+        "internal/core/path_input.go"
+      ]
+    },
     "Path completion failed: %s": {
       "in": [
         "internal/tui/wizards_dashboard_paths.go"
