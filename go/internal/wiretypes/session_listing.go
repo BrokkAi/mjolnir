@@ -2,7 +2,10 @@ package wiretypes
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // SessionListing is the entries at a path on a session's target.
@@ -16,14 +19,14 @@ type SessionListing struct {
 	Total *uint64 `json:"total,omitempty"`
 }
 
-// MarshalJSON writes nil Entries as [], as serde writes an empty Vec.
-func (l SessionListing) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes nil Entries as [], as serde writes an empty Vec.
+func (l SessionListing) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain SessionListing
 	value := plain(l)
 	if value.Entries == nil {
 		value.Entries = []ListedEntry{}
 	}
-	return FeedMarshalJSON(value)
+	return core.SerdeEncode(enc, value)
 }
 
 func (l *SessionListing) UnmarshalJSON(data []byte) error {

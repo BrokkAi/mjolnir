@@ -870,3 +870,101 @@ func TestPriorityDeltaRoundTripAndTerminalScope(t *testing.T) {
 		t.Fatalf("terminal scope: %+v", scoped.Projection.PriorityActivity)
 	}
 }
+
+func TestStreamingRuntimeFrameWire(t *testing.T) {
+	const cursor = `{"alert_sequence":0,"incarnation":"","sequence":0}`
+	const delta = `{"revision":null,"records":[],"subagents":[],"sessions":[],"verdicts":[],"moves":[],"native_agents":[],"session_cpu":[],"metadata":null}`
+	metadata := RuntimeMetadata{}
+	metadata.UnreadFrontiers.Insert("session", 42)
+	raw, err := metadata.MarshalJSON()
+	if err != nil || strings.Contains(string(raw), `"container_sizes":`) || !strings.Contains(string(raw), `"unread_frontiers":{"session":42}`) {
+		t.Fatalf("metadata %s, %v", raw, err)
+	}
+	projection := RuntimeProjection{Metadata: metadata}
+	snapshot, err := core.SerdeJSON(projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		frame RuntimeFrame
+		want  string
+	}{
+		{RuntimeFrame{Kind: RuntimeFrameResetRequired}, `"ResetRequired"`},
+		{RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &projection}, `{"Snapshot":{"cursor":` + cursor + `,"projection":` + string(snapshot) + `}}`},
+		{RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{}}, `{"Delta":{"from":` + cursor + `,"cursor":` + cursor + `,"changes":` + delta + `}}`},
+		{RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{Metadata: &metadata}}, `{"Delta":{"from":` + cursor + `,"cursor":` + cursor + `,"changes":` + strings.TrimSuffix(delta, "null}") + string(raw) + `}}}`},
+	} {
+		data, err := core.SerdeJSON(tc.frame)
+		if err != nil || string(data) != tc.want {
+			t.Fatalf("frame %s, %v, want %s", data, err, tc.want)
+		}
+		decoded := feedWire(t, tc.frame)
+		if decoded.Kind != tc.frame.Kind {
+			t.Fatalf("kind %v", decoded.Kind)
+		}
+		if decoded.Projection != nil && !decoded.Projection.Metadata.UnreadFrontiers.ContainsKey("session") {
+			t.Fatal("snapshot lost metadata")
+		}
+		if tc.frame.Changes != nil && tc.frame.Changes.Metadata != nil && (decoded.Changes.Metadata == nil || !decoded.Changes.Metadata.UnreadFrontiers.ContainsKey("session")) {
+			t.Fatal("delta lost metadata")
+		}
+	}
+}
+
+func TestScopedMetadataFollowsRecordsAndAgents(t *testing.T) {
+	var full RuntimeProjection
+	full.Records.Insert("owner", core.SessionRecord{ID: "owner", State: core.SessionStateStopped})
+	agent := core.NativeAgent{OwnerSessionID: "owner", SessionID: "agent"}
+	id := agent.ViewID()
+	full.NativeAgents.Insert(id, core.NativeAgentSummary{Agent: agent})
+	for _, key := range []string{"owner", id} {
+		full.Metadata.SessionAttention.Insert(key, core.SessionAttentionIdle)
+		full.Metadata.UnreadFrontiers.Insert(key, 1)
+		full.Metadata.NotificationDismissals.Insert(key, core.NotificationDismissalReadThrough{Value: 1})
+	}
+	scoped := NewScopedProjection(&full, nil)
+	for i, state := range []core.SessionAttention{core.SessionAttentionUnread, core.SessionAttentionFailed, core.SessionAttentionFailed, core.SessionAttentionIdle} {
+		after := full
+		after.Metadata.SessionAttention.Insert("owner", state)
+		if i == 0 || i == 2 {
+			after.Metadata.UnreadFrontiers.Insert("owner", uint64(i+2))
+			after.Metadata.NotificationDismissals.Insert("owner", core.NotificationDismissalReadThrough{Value: uint64(i + 2)})
+			after.Metadata.SessionAttention.Insert(id, state)
+		}
+		next := scoped.Advance(&full, &after)
+		fresh := NewScopedProjection(&after, nil)
+		m := &next.Projection.Metadata
+		if !m.Equal(&fresh.Projection.Metadata) {
+			t.Fatalf("step %d differs from fresh scope", i)
+		}
+		visible := state == core.SessionAttentionFailed
+		if m.SessionAttention.ContainsKey(id) != visible || m.SessionAttention.ContainsKey("owner") != visible ||
+			m.UnreadFrontiers.ContainsKey("owner") != visible || m.NotificationDismissals.ContainsKey("owner") != visible ||
+			m.UnreadFrontiers.ContainsKey(id) || m.NotificationDismissals.ContainsKey(id) {
+			t.Fatalf("step %d wrong metadata scope", i)
+		}
+		delta := RuntimeDeltaBetween(&scoped.Projection, &next.Projection)
+		if (delta.Metadata == nil) != (i == 0) {
+			t.Fatalf("step %d unexpected metadata delta", i)
+		}
+		full, scoped = after, next
+	}
+}
+
+func BenchmarkRuntimeFrameMarshalJSON(b *testing.B) {
+	var m RuntimeMetadata
+	for i := range 11238 {
+		id := fmt.Sprintf("%032x", i)
+		m.UnreadFrontiers.Insert(id, uint64(i))
+		m.SessionAttention.Insert(id, core.SessionAttentionInactive)
+	}
+	frame := RuntimeFrame{Kind: RuntimeFrameDelta, From: feedCursor("daemon", 1), Cursor: feedCursor("daemon", 2), Changes: &RuntimeDelta{Metadata: &m}}
+	b.ReportAllocs()
+	for b.Loop() {
+		data, err := core.SerdeJSON(frame)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.SetBytes(int64(len(data)))
+	}
+}
