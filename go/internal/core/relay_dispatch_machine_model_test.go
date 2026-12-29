@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"reflect"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"os"
 	"slices"
@@ -1953,5 +1955,135 @@ func TestConcurrentRelayOutcomeMutantsAreCaught(t *testing.T) {
 			t.Parallel()
 			dmMutantCheck(t, dmBatchSystem(t, mutant), "batch_ownership")
 		})
+	}
+}
+
+func TestDispatchLocalFinishFromStagedPrefix(t *testing.T) {
+	t.Parallel()
+	const id = "local"
+	restart := RestartContinuationID("original")
+	cancel := RelayCommandCancelTurnTarget{Target: TurnInterruptTargetQueuedRestart{CommandID: restart}}
+	retry := GeneratedPromptQuotaRetry.CommandID(7)
+	words := l10n.Msg("Test notice")
+	notice := RelayCommandOutcomeNoticeRecorded{}
+	cancelled := RelayCommandOutcomeCancelled{}
+	for _, tc := range []struct {
+		name                                     string
+		command                                  RelayCommand
+		outcome                                  RelayCommandOutcome
+		notice                                   *RelayObservationNotice
+		barrier                                  *string
+		release, started, interrupt, interrupted bool
+	}{
+		{name: "remove", command: RelayCommandRemoveQueuedPrompt{QueuedCommandID: "early"}, outcome: RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{"early"}}},
+		{name: "late clear", command: RelayCommandClearQueuedPrompts{}, started: true, outcome: RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{"early"}}},
+		{name: "handback", command: RelayCommandRecordLocalHandback{Handback: SubagentHandback{CommandID: "other"}}, outcome: notice},
+		{name: "withdraw retry", command: RelayCommandRecordLocalHandback{Handback: SubagentHandback{CommandID: "turn"}}, outcome: RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{retry}}},
+		{name: "started notice", command: RelayCommandRecordNotice{Text: words.English(), Words: &words}, started: true, notice: &RelayObservationNotice{Message: words.English(), Words: &words}, outcome: notice},
+		{name: "quota", command: RelayCommandSetQuotaRecovery{Recovery: &QuotaRecovery{Notice: "quota"}}, notice: &RelayObservationNotice{Message: "quota"}, outcome: notice},
+		{name: "unset quota", command: RelayCommandSetQuotaRecovery{}, outcome: notice},
+		{name: "checkpoint", command: RelayCommandCompleteCheckpoint{BarrierCommandID: "begin"}, barrier: ptrTo("begin"), release: true, outcome: RelayCommandOutcomeCheckpointCompleted{}},
+		{name: "release", command: RelayCommandReleaseCheckpoint{BarrierCommandID: "begin"}, barrier: ptrTo("begin"), outcome: RelayCommandOutcomeCheckpointReleased{}},
+		{name: "floor", command: RelayCommandAdvanceRecoveryFloor{}, release: true, outcome: RelayCommandOutcomeRecoveryFloorAdvanced{}},
+		{name: "queued restart", command: cancel, interrupt: true, outcome: cancelled},
+		{name: "already interrupted", command: cancel, interrupted: true, outcome: cancelled},
+		{name: "armed retry", command: RelayCommandCancelTurnTarget{Target: TurnInterruptTargetCapacityRetry{CommandID: "armed"}}, outcome: cancelled},
+		{name: "quota cancel", command: RelayCommandCancelTurnTarget{Target: TurnInterruptTargetQuotaRecovery{}}, outcome: cancelled},
+		{name: "unknown"},
+		{name: "nonlocal", command: dmPrompt()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := NewRelaySnapshot("local")
+			dmAdd(&s, "early", dmPrompt(), 1)
+			if tc.command != nil {
+				dmAdd(&s, id, tc.command, 2)
+			}
+			if tc.started {
+				if err := s.ApplyCommandStarted(id, 0, 5); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dmAdd(&s, "late", dmPrompt(), 3)
+			if _, ok := tc.command.(RelayCommandRecordLocalHandback); ok {
+				s.Assessment = &TurnAssessment{TurnID: "turn", CompletedOrdinal: 7}
+				dmAdd(&s, retry, dmPrompt(), 4)
+			}
+			if tc.interrupt || tc.interrupted {
+				s.CancellingPromptID = &restart
+				if tc.interrupted {
+					s.HandledCommands[restart] = HandledRelayCommand{TerminalOrdinal: ptrTo(uint64(4))}
+				} else {
+					dmAdd(&s, restart, dmPrompt(), 0)
+				}
+			}
+			m := DispatchMachineBorrowed(&s)
+			finish := DispatchEventFinishLocal{CommandID: id}
+			effects := DispatchStep(&m, finish)
+			if len(effects) != 1 {
+				t.Fatalf("finish effects = %#v", effects)
+			}
+			got := effects[0].(DispatchEffectLocalFinish)
+			complete := DispatchEventCompleteLocal{CommandID: id}
+			if tc.outcome == nil {
+				if got.Err == nil {
+					t.Fatalf("expected rejection, got %#v", got)
+				}
+				effects = DispatchStep(&m, complete)
+				if len(effects) != 1 || effects[0].(DispatchEffectOutcome).Err == nil {
+					t.Fatalf("expected completion rejection, got %#v", effects)
+				}
+				return
+			}
+			start := !tc.started && tc.outcome != cancelled
+			if got.Err != nil || got.Start != start || got.ReleasesHistory != tc.release || !reflect.DeepEqual(got.Notice, tc.notice) || (got.Interrupt != nil) != tc.interrupt {
+				t.Fatalf("finish = %#v", got)
+			}
+			if e := got.Interrupt; e != nil && (e.CommandID != restart || e.Reason != OutcomeReasonRequestedCancellation || e.Words == nil || e.Message != e.Words.English()) {
+				t.Fatalf("interrupt = %#v", e)
+			}
+			if start {
+				if err := s.ApplyCommandStarted(id, 0, 5); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kind := RelayCommandKindOf(tc.command)
+			want := RelayObservationCommandCompleted{CommandID: id, Command: &kind, BarrierCommandID: tc.barrier, Outcome: tc.outcome}
+			effects = DispatchStep(&m, complete)
+			if !reflect.DeepEqual(effects, []DispatchEffect{DispatchEffectOutcome{Observation: want}}) {
+				t.Fatalf("completion = %#v, want %#v", effects, want)
+			}
+			s.HandledCommands[id] = HandledRelayCommand{TerminalOrdinal: ptrTo(uint64(6))}
+			if effects := DispatchStep(&m, finish); len(effects) != 0 {
+				t.Fatalf("terminal finish = %#v", effects)
+			}
+		})
+	}
+}
+
+func TestCommandBatchSettlesOnlyAfterPublication(t *testing.T) {
+	t.Parallel()
+	base := NewRelaySnapshot("local")
+	machine := NewDispatchMachine(base)
+	interrupted := RelayObservationCommandInterrupted{
+		CommandID: RestartContinuationID("turn"), Command: RelayCommandKindPrompt,
+		Reason: ptrTo(OutcomeReasonRequestedCancellation), Message: "cancelled",
+	}
+	events := []RelayEvent{
+		{Ordinal: 1, Observation: interrupted},
+		{Ordinal: 2, Observation: RelayObservationCommandCompleted{CommandID: "cancel", Outcome: RelayCommandOutcomeCancelled{}}},
+	}
+	if got := DispatchStep(&machine, DispatchEventPreparedCommandBatch{Events: events}); !reflect.DeepEqual(got, []DispatchEffect{DispatchEffectPersistCommandBatch{}}) {
+		t.Fatalf("before publication got %+v", got)
+	}
+	rollback := machine.Clone()
+	if got := DispatchStep(&rollback, DispatchEventJournalCommitted{}); len(got) != 0 || rollback.Snapshot().LatestOrdinal != base.LatestOrdinal {
+		t.Fatalf("rollback released work or advanced the frontier: %+v", got)
+	}
+	committed := base.Clone()
+	committed.LatestOrdinal = 2
+	want := DispatchEffectSettleInterruption{CommandID: interrupted.CommandID, Command: interrupted.Command, Reason: *interrupted.Reason, Message: interrupted.Message}
+	if got := DispatchStep(&machine, DispatchEventJournalCommitted{Durable: &committed}); !reflect.DeepEqual(got, []DispatchEffect{want}) || machine.Snapshot().LatestOrdinal != 2 {
+		t.Fatalf("published batch got %+v, want %+v", got, want)
 	}
 }

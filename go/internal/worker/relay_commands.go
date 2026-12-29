@@ -1560,7 +1560,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	acceptedOrdinal, err := r.stageRelayEvent(&batch, &commandID, observation)
 	var settle func() error
 	if err == nil && batch.current().IsRelayLocalCommand(command) {
-		settle, err = r.stageRelayLocalFinish(&batch, commandID)
+		err = r.stageRelayLocalFinish(&batch, commandID)
 	}
 	if err == nil {
 		// A scheduled delivery consumes its occurrence in the same transaction
@@ -1568,7 +1568,8 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		if stage != nil && len(batch.after) > 0 {
 			stage(&batch.after[len(batch.after)-1])
 		}
-		err = r.commitRelayEventBatch(&batch)
+		machine := core.DispatchMachineBorrowed(&r.snapshot)
+		settle, err = r.commitCommandBatch(&machine, &batch)
 	}
 	if err != nil {
 		var budget *core.RelayBudgetExceeded
@@ -1639,149 +1640,59 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		return err
 	}
 	batch := r.newRelayEventBatch()
-	settle, err := r.stageRelayLocalFinish(&batch, commandID)
-	if err != nil {
+	if err := r.stageRelayLocalFinish(&batch, commandID); err != nil {
 		return err
 	}
-	if err := r.commitRelayEventBatch(&batch); err != nil {
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	settle, err := r.commitCommandBatch(&machine, &batch)
+	if err != nil || settle == nil {
 		return err
 	}
-	if settle != nil {
-		return settle()
-	}
-	return nil
+	return settle()
 }
 
-// stageRelayLocalFinish stages the events that finish an accepted
-// relay-local command, from its dispatch record in the batch. The returned
-// settle, when set, runs once the batch is durable.
-func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID string) (func() error, error) {
-	before := batch.current()
-	if handled, ok := before.HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
-		return nil, nil
+// Ask again on the staged view after the prefix. A queued cancellation
+// interrupts its target first, and a queue change uses the queue at finish.
+func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID string) error {
+	machine := core.DispatchMachineBorrowed(batch.current())
+	effects := core.DispatchStep(&machine, core.DispatchEventFinishLocal{CommandID: commandID})
+	if len(effects) == 0 {
+		return nil
 	}
-	var settle func() error
-	if before.IsQueuedRecoveryCancel(before.Dispatches[commandID].Command) {
-		target := *before.CancellingPromptID
-		if before.HandledCommands[target].TerminalOrdinal == nil {
-			var err error
-			settle, err = r.stageInterruption(batch, target, core.OutcomeReasonRequestedCancellation,
-				l10n.Msg("User cancelled queued restart recovery"))
-			if err != nil {
-				return nil, err
-			}
+	finish := dispatchLastEffect(effects).(core.DispatchEffectLocalFinish)
+	if finish.Err != nil {
+		return finish.Err
+	}
+	if interrupt := finish.Interrupt; interrupt != nil {
+		recorded, _, err := interruptionDecision(batch.current(), *interrupt)
+		if err != nil {
+			return err
+		}
+		if _, err := r.stageRelayEvent(batch, &interrupt.CommandID, recorded); err != nil {
+			return err
 		}
 	}
-	dispatch, ok := batch.current().Dispatches[commandID]
-	if !ok {
-		return nil, fmt.Errorf("unknown relay-local command %s", commandID)
-	}
-	if batch.current().IsRelayLocalInterrupt(dispatch.Command) {
-		kind := core.RelayCommandKindCancelTurn
-		_, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandCompleted{
-			CommandID: commandID,
-			Command:   &kind,
-			Outcome:   core.RelayCommandOutcomeCancelled{},
-		})
-		return settle, err
-	}
-	if !core.RelayCommandIsRelayLocal(dispatch.Command) {
-		return nil, fmt.Errorf("command %s is not relay-local", commandID)
-	}
-	command := dispatch.Command
-	state := dispatch.State
-	// Recorded before the command starts, and unguarded by dispatch state: a
-	// legacy journal that already holds it repeats it harmlessly because the
-	// projection keys the transcript line on this command, not on the event
-	// ordinal.
-	var notice *string
-	var noticeWords *l10n.Message
-	switch command := command.(type) {
-	case core.RelayCommandRecordNotice:
-		notice, noticeWords = &command.Text, command.Words
-	case core.RelayCommandSetQuotaRecovery:
-		if command.Recovery != nil {
-			notice = &command.Recovery.Notice
-		}
-	default:
-	}
-	if notice != nil {
-		if _, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationNotice{Message: *notice, Words: noticeWords}); err != nil {
-			return nil, err
+	if finish.Notice != nil {
+		if _, err := r.stageRelayEvent(batch, &commandID, *finish.Notice); err != nil {
+			return err
 		}
 	}
-	if state == core.RelayDispatchStateQueued {
+	if finish.Start {
 		if _, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
+			CommandID: commandID, StartedAtMs: core.EpochMillis(),
 		}); err != nil {
-			return nil, err
+			return err
 		}
 	}
-
-	removedCommandIDs := []string{}
-	switch command := command.(type) {
-	case core.RelayCommandRecordLocalHandback:
-		removedCommandIDs = core.RecordLocalHandback(batch.current(), &command.Handback, false).Withdraw
-	case core.RelayCommandRemoveQueuedPrompt:
-		if slices.ContainsFunc(batch.current().QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
-			return queued.CommandID == command.QueuedCommandID
-		}) {
-			removedCommandIDs = append(removedCommandIDs, command.QueuedCommandID)
-		}
-	case core.RelayCommandClearQueuedPrompts:
-		removedCommandIDs = batch.current().ClearedQueuedPrompts(commandID)
-	default:
+	machine = core.DispatchMachineBorrowed(batch.current())
+	completed := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventCompleteLocal{CommandID: commandID})).(core.DispatchEffectOutcome)
+	if completed.Err != nil {
+		return completed.Err
 	}
-	var outcome core.RelayCommandOutcome
-	switch command.(type) {
-	case core.RelayCommandCompleteCheckpoint:
-		outcome = core.RelayCommandOutcomeCheckpointCompleted{}
-	case core.RelayCommandReleaseCheckpoint:
-		outcome = core.RelayCommandOutcomeCheckpointReleased{}
-	case core.RelayCommandAdvanceRecoveryFloor:
-		outcome = core.RelayCommandOutcomeRecoveryFloorAdvanced{}
-	case core.RelayCommandRecordLocalHandback:
-		if len(removedCommandIDs) != 0 {
-			outcome = core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: removedCommandIDs}
-		} else {
-			outcome = core.RelayCommandOutcomeNoticeRecorded{}
-		}
-	case core.RelayCommandSetReviewOpen, core.RelayCommandRecordLocalFinish,
-		core.RelayCommandRecordNotice, core.RelayCommandSetSubagentWait, core.RelayCommandSetQuotaRecovery,
-		core.RelayCommandSeedAssessmentContext, core.RelayCommandDismissQuestion, core.RelayCommandClearNotifications,
-		core.RelayCommandNotificationsRead, core.RelayCommandInstallPromptContext, core.RelayCommandDeliverMailboxEvent,
-		core.RelayCommandResolveSteering:
-		outcome = core.RelayCommandOutcomeNoticeRecorded{}
-	default:
-		outcome = core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: removedCommandIDs}
+	if _, err := r.stageRelayEvent(batch, &commandID, completed.Observation); err != nil {
+		return err
 	}
-	current := batch.current().Dispatches[commandID].Command
-	kind := core.RelayCommandKindOf(current)
-	if _, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandCompleted{
-		BarrierCommandID: checkpointBarrierOf(current),
-		Command:          &kind,
-		CommandID:        commandID,
-		Outcome:          outcome,
-	}); err != nil {
-		return nil, err
-	}
-	batch.releasesHistory = batch.releasesHistory || core.ReleasesHistory(command)
-	return settle, nil
-}
-
-// checkpointBarrierOf is the barrier a CompleteCheckpoint or
-// ReleaseCheckpoint names, which its completion records.
-func checkpointBarrierOf(command core.RelayCommand) *string {
-	switch command := command.(type) {
-	case core.RelayCommandCompleteCheckpoint:
-		barrier := command.BarrierCommandID
-		return &barrier
-	case core.RelayCommandReleaseCheckpoint:
-		barrier := command.BarrierCommandID
-		return &barrier
-	default:
-	}
+	batch.releasesHistory = batch.releasesHistory || finish.ReleasesHistory
 	return nil
 }
 
@@ -2685,9 +2596,9 @@ func (r *DurableRelay) recordWordedInterruption(commandID string, reason core.Ou
 
 // interruptionDecision is what interrupting a command records against
 // snapshot; terminal holds the ordinal when it already ended.
-func interruptionDecision(snapshot *core.RelaySnapshot, commandID string, reason core.OutcomeReason, message string, words *l10n.Message) (recorded core.RelayObservationCommandInterrupted, terminal *uint64, err error) {
+func interruptionDecision(snapshot *core.RelaySnapshot, event core.DispatchEventInterrupt) (recorded core.RelayObservationCommandInterrupted, terminal *uint64, err error) {
 	machine := core.DispatchMachineBorrowed(snapshot)
-	interrupted, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message, Words: words})).(core.DispatchEffectInterrupted)
+	interrupted, ok := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectInterrupted)
 	if !ok {
 		panic("interruption must return a decision")
 	}
@@ -2707,24 +2618,8 @@ func interruptionDecision(snapshot *core.RelaySnapshot, commandID string, reason
 	return recorded, nil, nil
 }
 
-// stageInterruption stages a command's interruption in a batch. The
-// returned settle runs what follows the interruption once the batch is
-// durable.
-func (r *DurableRelay) stageInterruption(batch *relayEventBatch, commandID string, reason core.OutcomeReason, words l10n.Message) (func() error, error) {
-	message := words.English()
-	recorded, terminal, err := interruptionDecision(batch.current(), commandID, reason, message, &words)
-	if err != nil || terminal != nil {
-		return nil, err
-	}
-	command := core.RelayCommandKindOf(batch.current().Dispatches[commandID].Command)
-	if _, err := r.stageRelayEvent(batch, &commandID, recorded); err != nil {
-		return nil, err
-	}
-	return func() error { return r.settleInterruption(commandID, command, reason, message) }, nil
-}
-
 func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeReason, message string, words *l10n.Message) (uint64, error) {
-	recorded, terminal, err := interruptionDecision(&r.snapshot, commandID, reason, message, words)
+	recorded, terminal, err := interruptionDecision(&r.snapshot, core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message, Words: words})
 	if err != nil {
 		return 0, err
 	}

@@ -115,11 +115,7 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 func (r *DurableRelay) commitCommandOutcome(machine *core.DispatchMachine, event core.RelayEvent, ack leaseAck) (uint64, error) {
 	persist := dispatchLastEffect(core.DispatchStep(machine, core.DispatchEventPreparedJournal{Event: event})).(core.DispatchEffectPersistJournal)
 	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(persist.Event, ack)
-	var result core.DispatchEventJournalCommitted
-	if err == nil {
-		result.Durable = &r.snapshot
-	}
-	core.DispatchStep(machine, result)
+	r.reportJournalPublication(machine, err)
 	if err != nil {
 		return 0, err
 	}
@@ -127,6 +123,14 @@ func (r *DurableRelay) commitCommandOutcome(machine *core.DispatchMachine, event
 		return 0, err
 	}
 	return ordinal, nil
+}
+
+func (r *DurableRelay) reportJournalPublication(machine *core.DispatchMachine, err error) core.DispatchEffect {
+	var result core.DispatchEventJournalCommitted
+	if err == nil {
+		result.Durable = &r.snapshot
+	}
+	return dispatchLastEffect(core.DispatchStep(machine, result))
 }
 
 // prepareRelayEvent builds the next event of the journal without committing
@@ -413,6 +417,33 @@ func (r *DurableRelay) stageModeRestatements(batch *relayEventBatch, restated []
 			"the daemon cannot tell this mode restatement from an event of its own")
 	}
 	return nil
+}
+
+// commitCommandBatch publishes an acceptance or legacy finish as one write.
+// Only return the interruption callback once ordinary settlement succeeds.
+func (r *DurableRelay) commitCommandBatch(machine *core.DispatchMachine, batch *relayEventBatch) (func() error, error) {
+	if len(batch.events) == 0 {
+		return nil, nil
+	}
+	effects := core.DispatchStep(machine, core.DispatchEventPreparedCommandBatch{Events: batch.events})
+	if _, ok := dispatchLastEffect(effects).(core.DispatchEffectPersistCommandBatch); !ok {
+		panic("a staged command batch must request persistence")
+	}
+	recordedAtMs, err := r.publishRelayEventBatch(batch)
+	effect := r.reportJournalPublication(machine, err)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.settleCommittedEvents(recordedAtMs); err != nil {
+		return nil, err
+	}
+	if effect == nil {
+		return nil, nil
+	}
+	interrupted := effect.(core.DispatchEffectSettleInterruption)
+	return func() error {
+		return r.settleInterruption(interrupted.CommandID, interrupted.Command, interrupted.Reason, interrupted.Message)
+	}, nil
 }
 
 func (r *DurableRelay) commitRelayEventBatch(batch *relayEventBatch) error {

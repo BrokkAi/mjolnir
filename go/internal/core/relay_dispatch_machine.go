@@ -267,6 +267,7 @@ type DispatchMachine struct {
 type pendingCommit struct {
 	claims  []ClaimedRelayCommand
 	journal bool
+	settle  *DispatchEffectSettleInterruption
 }
 
 // NewDispatchMachine is DispatchMachine::new.
@@ -296,6 +297,7 @@ func (m DispatchMachine) Clone() DispatchMachine {
 	if m.pending != nil {
 		pending := *m.pending
 		pending.claims = DeepClone(pending.claims)
+		pending.settle = DeepClone(pending.settle)
 		clone.pending = &pending
 	}
 	return clone
@@ -388,6 +390,10 @@ type DispatchEventReject struct {
 
 type DispatchEventRecoverCommand struct{ CommandID string }
 
+type DispatchEventFinishLocal struct{ CommandID string }
+type DispatchEventCompleteLocal struct{ CommandID string }
+type DispatchEventPreparedCommandBatch struct{ Events []RelayEvent }
+
 type DispatchEventPreparedJournal struct{ Event RelayEvent }
 
 type DispatchEventCommitted struct{ Success bool }
@@ -416,6 +422,9 @@ func (DispatchEventValidateCompletion) isDispatchEvent()       {}
 func (DispatchEventComplete) isDispatchEvent()                 {}
 func (DispatchEventReject) isDispatchEvent()                   {}
 func (DispatchEventRecoverCommand) isDispatchEvent()           {}
+func (DispatchEventFinishLocal) isDispatchEvent()              {}
+func (DispatchEventCompleteLocal) isDispatchEvent()            {}
+func (DispatchEventPreparedCommandBatch) isDispatchEvent()     {}
 func (DispatchEventPreparedJournal) isDispatchEvent()          {}
 func (DispatchEventCommitted) isDispatchEvent()                {}
 func (DispatchEventJournalCommitted) isDispatchEvent()         {}
@@ -491,6 +500,23 @@ type DispatchEffectRecoveryCommand struct {
 	Shell   RelayCommandOutcomeUserShell
 }
 
+type DispatchEffectLocalFinish struct {
+	Interrupt       *DispatchEventInterrupt
+	Notice          *RelayObservationNotice
+	Start           bool
+	ReleasesHistory bool
+	Err             error
+}
+
+type DispatchEffectPersistCommandBatch struct{}
+
+type DispatchEffectSettleInterruption struct {
+	CommandID string
+	Command   RelayCommandKind
+	Reason    OutcomeReason
+	Message   string
+}
+
 type DispatchEffectPersistJournal struct{ Event RelayEvent }
 
 type DispatchEffectPersist struct{ Snapshot *RelaySnapshot }
@@ -515,6 +541,9 @@ func (DispatchEffectFinalizeSteering) isDispatchEffect()              {}
 func (DispatchEffectRetryAllowed) isDispatchEffect()                  {}
 func (DispatchEffectRecoveryCommands) isDispatchEffect()              {}
 func (DispatchEffectRecoveryCommand) isDispatchEffect()               {}
+func (DispatchEffectLocalFinish) isDispatchEffect()                   {}
+func (DispatchEffectPersistCommandBatch) isDispatchEffect()           {}
+func (DispatchEffectSettleInterruption) isDispatchEffect()            {}
 func (DispatchEffectPersistJournal) isDispatchEffect()                {}
 func (DispatchEffectPersist) isDispatchEffect()                       {}
 func (DispatchEffectSendToHarness) isDispatchEffect()                 {}
@@ -825,6 +854,99 @@ func debugAssert(ok bool, message string) {
 	}
 }
 
+func (s *RelaySnapshot) localDispatch(id string) (RelayDispatchRecord, error) {
+	dispatch, ok := s.Dispatches[id]
+	if !ok {
+		return dispatch, fmt.Errorf("unknown relay-local command %s", id)
+	}
+	if !s.IsRelayLocalCommand(dispatch.Command) {
+		return dispatch, fmt.Errorf("command %s is not relay-local", id)
+	}
+	return dispatch, nil
+}
+
+// localFinish chooses the observations before completion. A notice precedes
+// the start even on replay, where the transcript keys it on the command ID.
+func localFinish(s *RelaySnapshot, id string) []DispatchEffect {
+	if s.HandledCommands[id].TerminalOrdinal != nil {
+		return nil
+	}
+	dispatch, err := s.localDispatch(id)
+	if err != nil {
+		return []DispatchEffect{DispatchEffectLocalFinish{Err: err}}
+	}
+	command := dispatch.Command
+	if s.IsRelayLocalInterrupt(command) {
+		var finish DispatchEffectLocalFinish
+		if s.IsQueuedRecoveryCancel(command) {
+			target := *s.CancellingPromptID
+			if s.HandledCommands[target].TerminalOrdinal == nil {
+				words := l10n.Msg("User cancelled queued restart recovery")
+				finish.Interrupt = &DispatchEventInterrupt{CommandID: target, Reason: OutcomeReasonRequestedCancellation, Message: words.English(), Words: &words}
+			}
+		}
+		return []DispatchEffect{finish}
+	}
+	finish := DispatchEffectLocalFinish{Start: dispatch.State == RelayDispatchStateQueued, ReleasesHistory: ReleasesHistory(command)}
+	switch command := command.(type) {
+	case RelayCommandRecordNotice:
+		finish.Notice = &RelayObservationNotice{Message: command.Text, Words: command.Words}
+	case RelayCommandSetQuotaRecovery:
+		if command.Recovery != nil {
+			finish.Notice = &RelayObservationNotice{Message: command.Recovery.Notice}
+		}
+	default:
+	}
+	return []DispatchEffect{finish}
+}
+
+// localOutcome reads the staged view after any interruption, notice and start.
+func localOutcome(s *RelaySnapshot, id string, command RelayCommand) RelayCommandOutcome {
+	if s.IsRelayLocalInterrupt(command) {
+		return RelayCommandOutcomeCancelled{}
+	}
+	switch command := command.(type) {
+	case RelayCommandCompleteCheckpoint:
+		return RelayCommandOutcomeCheckpointCompleted{}
+	case RelayCommandReleaseCheckpoint:
+		return RelayCommandOutcomeCheckpointReleased{}
+	case RelayCommandAdvanceRecoveryFloor:
+		return RelayCommandOutcomeRecoveryFloorAdvanced{}
+	case RelayCommandRecordLocalHandback:
+		if ids := RecordLocalHandback(s, &command.Handback, false).Withdraw; len(ids) != 0 {
+			return RelayCommandOutcomeQueueChanged{RemovedCommandIds: ids}
+		}
+	case RelayCommandRemoveQueuedPrompt:
+		ids := []string{}
+		if queuedIndex(s, command.QueuedCommandID) >= 0 {
+			ids = append(ids, command.QueuedCommandID)
+		}
+		return RelayCommandOutcomeQueueChanged{RemovedCommandIds: ids}
+	case RelayCommandClearQueuedPrompts:
+		return RelayCommandOutcomeQueueChanged{RemovedCommandIds: s.ClearedQueuedPrompts(id)}
+	default:
+	}
+	return RelayCommandOutcomeNoticeRecorded{}
+}
+
+func commandCompletion(id string, command RelayCommand, outcome RelayCommandOutcome) []DispatchEffect {
+	var barrierCommandID *string
+	switch command := command.(type) {
+	case RelayCommandCompleteCheckpoint:
+		barrierCommandID = ptrTo(command.BarrierCommandID)
+	case RelayCommandReleaseCheckpoint:
+		barrierCommandID = ptrTo(command.BarrierCommandID)
+	default:
+	}
+	kind := RelayCommandKindOf(command)
+	return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{
+		BarrierCommandID: barrierCommandID,
+		Command:          &kind,
+		CommandID:        id,
+		Outcome:          outcome,
+	}}}
+}
+
 // DispatchStep applies one event to the machine and returns the effects the
 // caller must carry out.
 func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffect {
@@ -835,26 +957,21 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 	switch event := event.(type) {
 	case DispatchEventRetryDue:
 		return []DispatchEffect{DispatchEffectRetryAllowed{Allowed: mayRetryDispatchNow(machine.snapshot(), event.Facts, event.Kind)}}
+	case DispatchEventFinishLocal:
+		return localFinish(machine.snapshot(), event.CommandID)
+	case DispatchEventCompleteLocal:
+		snapshot := machine.snapshot()
+		dispatch, err := snapshot.localDispatch(event.CommandID)
+		if err != nil {
+			return []DispatchEffect{DispatchEffectOutcome{Err: err}}
+		}
+		return commandCompletion(event.CommandID, dispatch.Command, localOutcome(snapshot, event.CommandID, dispatch.Command))
 	case DispatchEventComplete:
 		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
 		if !ok {
 			panic(fmt.Sprintf("dispatch %s is not in the snapshot", event.CommandID))
 		}
-		var barrierCommandID *string
-		switch command := dispatch.Command.(type) {
-		case RelayCommandCompleteCheckpoint:
-			barrierCommandID = ptrTo(command.BarrierCommandID)
-		case RelayCommandReleaseCheckpoint:
-			barrierCommandID = ptrTo(command.BarrierCommandID)
-		default:
-		}
-		kind := RelayCommandKindOf(dispatch.Command)
-		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{
-			BarrierCommandID: barrierCommandID,
-			Command:          &kind,
-			CommandID:        event.CommandID,
-			Outcome:          event.Outcome,
-		}}}
+		return commandCompletion(event.CommandID, dispatch.Command, event.Outcome)
 	case DispatchEventReject:
 		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
 		if !ok {
@@ -949,6 +1066,21 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			}
 		}
 		return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
+	case DispatchEventPreparedCommandBatch:
+		// One acceptance or legacy finish can interrupt one queued restart.
+		// Only the committed interruption releases its follow-up work.
+		pending := &pendingCommit{journal: true}
+		for _, staged := range event.Events {
+			if interrupted, ok := staged.Observation.(RelayObservationCommandInterrupted); ok {
+				debugAssert(pending.settle == nil, "one command batch interrupted two targets")
+				pending.settle = &DispatchEffectSettleInterruption{
+					CommandID: interrupted.CommandID, Command: interrupted.Command,
+					Reason: *interrupted.Reason, Message: interrupted.Message,
+				}
+			}
+		}
+		machine.pending = pending
+		return []DispatchEffect{DispatchEffectPersistCommandBatch{}}
 	case DispatchEventPreparedJournal:
 		machine.pending = &pendingCommit{journal: true}
 		return []DispatchEffect{DispatchEffectPersistJournal{Event: event.Event}}
@@ -956,9 +1088,13 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		if machine.pending == nil || !machine.pending.journal {
 			panic("journal commit result without pending journal write")
 		}
+		settle := machine.pending.settle
 		machine.pending = nil
 		if event.Durable != nil {
 			machine.committed = DispatchSnapshotOwned(*event.Durable)
+			if settle != nil {
+				return []DispatchEffect{*settle}
+			}
 		}
 		return nil
 	case DispatchEventRecoverCommand:
