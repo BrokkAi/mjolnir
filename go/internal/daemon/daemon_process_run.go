@@ -526,7 +526,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			}
 		}
 		if len(outstanding) > 0 {
-			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
+			slog.Warn("retired-harness sessions still own environments",
+				"details_command", core.MjCommand("doctor"), "remove_command", core.MjCommand("destroy --session <id>"),
 				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
 		}
 		for index := range retired {

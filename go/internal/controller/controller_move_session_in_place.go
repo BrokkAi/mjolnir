@@ -17,15 +17,15 @@ import (
 func PreReleaseWorkerManualRefusal(sessionID string) string {
 	return fmt.Sprintf("this session's worker predates credential-preserving in-place Move (relay protocol 93). Restart the agent first; "+
 		"that restarts its worker and stops every process it is running. Then move. "+
-		"(Run `mj restart --session %s` or choose Restart agent in the UI.)", sessionID)
+		"(Run `%s` or choose Restart agent in the UI.)", core.MjCommand("restart --session "+sessionID))
 }
 
 // Unattended reloads need a worker that checks for work at bridge retirement.
 func PreReleaseWorkerQuotaNotice(sessionID string) string {
 	return fmt.Sprintf("automatic quota Move skipped for %s: this session's worker predates "+
 		"the final activity check for in-place Move (relay protocol %d required). "+
-		"Waiting for quota reset, or run `mj restart --session %s` first.",
-		sessionID, core.RelayIdleMoveProtocol, sessionID)
+		"Waiting for quota reset, or run `%s` first.",
+		sessionID, core.RelayIdleMoveProtocol, core.MjCommand("restart --session "+sessionID))
 }
 
 // Format a deferred environment change notice for a same-target Move.

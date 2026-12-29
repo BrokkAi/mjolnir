@@ -422,3 +422,21 @@ func TestWindowsKimiZipRejectsUnexpectedEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsMiseSkipsBatchShimsAndIncompleteInstallsOnPath(t *testing.T) {
+	shims, standalone, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	native := filepath.Join(bin, "mise.exe")
+	for _, path := range []string{
+		filepath.Join(shims, "mise.cmd"), filepath.Join(shims, "mise.exe.cmd"),
+		filepath.Join(standalone, "mise.exe"),
+		native, filepath.Join(bin, "mise-shim.exe"),
+	} {
+		if err := os.WriteFile(path, nil, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := EnsureMiseRuntime(context.Background(), map[string]string{"Path": shims + ";" + standalone + ";" + bin})
+	if err != nil || got != native {
+		t.Fatalf("mise selected %q: %v", got, err)
+	}
+}

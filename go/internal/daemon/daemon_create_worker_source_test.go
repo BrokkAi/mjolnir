@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -128,4 +129,12 @@ func TestLaunchWorkerSourceIgnoresOtherPendingAlias(t *testing.T) {
 	if launch.Config.Images.Bundles["canonical"][platform] != "" || launch.Config.Images.Bundles["b-pending"][platform] != "example/custom" {
 		t.Fatal("directory admission moved another alias's image")
 	}
+}
+
+func checkLaunchWorkerSource(targetID, bundleID string) error {
+	launch, err := new(RuntimeState).prepareSessionLaunch(context.Background(), &ApiBackend{})
+	if err != nil {
+		return err
+	}
+	return launch.WorkerSourceCheck(targetID, bundleID)
 }

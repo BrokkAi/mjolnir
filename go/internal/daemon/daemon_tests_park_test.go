@@ -1022,19 +1022,18 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		t.Fatal(err)
 	}
 	const (
-		failedStart = "55555555555555555555555555555555"
-		cleanup     = "66666666666666666666666666666666"
-		idle        = "77777777777777777777777777777777"
-		topLevel    = "88888888888888888888888888888888"
+		cleanup  = "66666666666666666666666666666666"
+		idle     = "77777777777777777777777777777777"
+		topLevel = "88888888888888888888888888888888"
 	)
-	// The failed start and the cleanup hang in the worker's stop command. The
+	// The cleanup hangs in the worker's stop command. The
 	// idle parks, of a sub-agent and of a top-level session, hang before it, in
 	// the wait for the worker's idle lease.
 	saved := map[string]core.SessionRecord{}
 	for _, child := range []struct {
 		id    string
 		state core.SessionState
-	}{{failedStart, core.SessionStateError}, {cleanup, core.SessionStateStartupCleanup}, {idle, core.SessionStateRunning}, {topLevel, core.SessionStateRunning}} {
+	}{{cleanup, core.SessionStateStartupCleanup}, {idle, core.SessionStateRunning}, {topLevel, core.SessionStateRunning}} {
 		workerRoot := filepath.Join(root, child.id)
 		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
 			t.Fatal(err)
@@ -1075,12 +1074,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 
 	// The idle park must reach the worker, past the review startup gate.
 	reviewHostReady(t, state)
-	parks := make(chan error, 3)
-	go func() {
-		cause := "startup rejected"
-		_, err := state.stopIdleSubagent(ctx, failedStart, &cause, nil)
-		parks <- err
-	}()
+	parks := make(chan error, 2)
 	go func() {
 		_, err := state.ParkSubagent(ctx, idle, 0)
 		parks <- err
@@ -1094,11 +1088,10 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	}
 	waitUntilHung := time.Now().Add(parkTestTimeout)
 	for {
-		_, failedStartErr := os.Stat(filepath.Join(root, "stopping-"+failedStart))
 		_, cleanupErr := os.Stat(filepath.Join(root, "stopping-"+cleanup))
 		_, idleParking := activeLifecycleKind(state, idle)
 		_, topLevelParking := activeLifecycleKind(state, topLevel)
-		if failedStartErr == nil && cleanupErr == nil && idleParking && topLevelParking {
+		if cleanupErr == nil && idleParking && topLevelParking {
 			break
 		}
 		select {
@@ -1107,7 +1100,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		case <-time.After(10 * time.Millisecond):
 		}
 		if time.Now().After(waitUntilHung) {
-			t.Fatalf("not every stop began: failed start %v, cleanup %v, idle park %v, top-level park %v", failedStartErr, cleanupErr, idleParking, topLevelParking)
+			t.Fatalf("not every stop began: cleanup %v, idle park %v, top-level park %v", cleanupErr, idleParking, topLevelParking)
 		}
 	}
 
@@ -1116,7 +1109,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	if err := state.cancelAndWaitLifecycles(joinCtx); err != nil {
 		t.Fatalf("shutdown did not end the hung stops: %s", errorChainText(err))
 	}
-	for range 3 {
+	for range 2 {
 		if err := <-parks; err == nil {
 			t.Fatal("an interrupted park reported success")
 		}

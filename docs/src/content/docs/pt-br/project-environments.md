@@ -62,10 +62,16 @@ do worker da sessão, para que o agente possa corrigir a receita e executar
 `mise install` novamente. Uma falha também mostra um aviso na sessão; a sessão em
 si não é afetada. Encerrar a sessão interrompe a instalação.
 
+As sessões locais do Windows e por SSH recebem as mesmas raízes de cópias de
+trabalho das sessões em contêiner. O worker confia em cada cópia de trabalho do
+projeto durante a sessão, verifica o que falta e executa `mise install`. Um
+comando `[hooks] postinstall` é executado na conta do Windows em cada início
+novo, mesmo quando as ferramentas já estão instaladas. As sessões em contêiner
+aplicam ainda os pacotes do sistema da receita.
+
 Os pacotes do sistema precisam de root, que as sessões do Podman têm; no Docker e
 no Apple container, o usuário da imagem precisa ser root ou ter `sudo` sem senha.
-As sessões em destinos bare nunca executam essa etapa: caso contrário, os pacotes
-do sistema seriam instalados na sua própria máquina.
+As sessões em destinos bare POSIX omitem essa etapa.
 
 A instalação é executada em cada novo contêiner, portanto o download de uma
 toolchain sem cache se repete a cada sessão. Rust e Node na imagem padrão levam

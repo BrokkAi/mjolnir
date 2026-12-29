@@ -106,9 +106,10 @@ func NewStoreFenced(destination, fencedAt, fencedHost, fencedDataDir string, not
 
 func (f StoreFenced) Error() string {
 	var text strings.Builder
+	unfence := MjCommand("daemon unfence")
 	if f.IsCopy {
-		fmt.Fprintf(&text, "This Mjolnir store is a copy fenced on %s at %s. Finish editing it, then run `mj daemon unfence` to activate it here.",
-			f.FencedHost, f.FencedDataDir)
+		fmt.Fprintf(&text, "This Mjolnir store is a copy fenced on %s at %s. Finish editing it, then run `%s` to activate it here.",
+			f.FencedHost, f.FencedDataDir, unfence)
 	} else {
 		fmt.Fprintf(&text, "This Mjolnir store was moved to %s on %s. No daemon will start here.",
 			f.Destination, f.FencedAt)
@@ -116,7 +117,7 @@ func (f StoreFenced) Error() string {
 	if f.Note != nil {
 		fmt.Fprintf(&text, " Note: %s", *f.Note)
 	}
-	text.WriteString(" If you are an agent running inside a Mjolnir session, `mj` commands on this host no longer reach a daemon. Do not run `mj daemon unfence`; tell the user.")
+	fmt.Fprintf(&text, " If you are an agent running inside a Mjolnir session, `mj` commands on this host no longer reach a daemon. Do not run `%s`; tell the user.", unfence)
 	return text.String()
 }
 

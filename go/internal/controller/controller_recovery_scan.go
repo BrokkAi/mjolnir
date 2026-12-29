@@ -1458,7 +1458,7 @@ func ValidateRecoveryDestroyConfirmation(sessionID, confirmation string) error {
 // would match a bare machine's worker, whose resource is empty.
 func ValidateRecoveryResource(resource *string) error {
 	if resource != nil && strings.TrimSpace(*resource) == "" {
-		return core.RefusalPreconditionf("--resource is blank. Give it a container or EC2 instance that `mj recover scan` lists, or leave it out.")
+		return core.RefusalPreconditionf("--resource is blank. Give it a container or EC2 instance that `%s` lists, or leave it out.", core.MjCommand("recover scan"))
 	}
 	return nil
 }

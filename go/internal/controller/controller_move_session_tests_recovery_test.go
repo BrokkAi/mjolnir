@@ -98,6 +98,7 @@ func TestLegacyResumingDestinationRunningCrashWindowFinishesForward(t *testing.T
 }
 
 func TestInPlaceProtocolGateAndDeferredNoticeContract(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
 	if err := EnsureWorkerSupportsInPlaceMove("s1", 93, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestInPlaceProtocolGateAndDeferredNoticeContract(t *testing.T) {
 		t.Fatal("a protocol 90 worker was accepted for a manual Move")
 	}
 	manual := err.Error()
-	if !strings.Contains(manual, "mj restart --session s1") {
+	if !strings.Contains(manual, "mj --instance=-work restart --session s1") {
 		t.Fatal(manual)
 	}
 	if !strings.Contains(manual, "Restart agent") {
@@ -117,7 +118,7 @@ func TestInPlaceProtocolGateAndDeferredNoticeContract(t *testing.T) {
 		t.Fatal("a protocol 90 worker was accepted for an automatic quota Move")
 	}
 	quota := err.Error()
-	if !strings.Contains(quota, "Waiting for quota reset") {
+	if !strings.Contains(quota, "Waiting for quota reset") || !strings.Contains(quota, "mj --instance=-work restart --session s1") {
 		t.Fatal(quota)
 	}
 	if got, want := DeferredEnvironmentChangeNotice("Container mounts").English(), "Container mounts takes effect when this session's environment is next recreated"; got != want {

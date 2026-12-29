@@ -250,7 +250,7 @@ const SessionMessageMCPEnv = "MJ_SESSION_MESSAGE_MCP"
 const MemoryMcpServer = "mj-memory"
 
 // SessionProjectToolsRoots is controller-authored JSON checkout roots for
-// container-only project tool installation. The worker consumes this
+// project tools in containers and on Windows. The worker consumes this
 // directive before starting a harness.
 const SessionProjectToolsRoots = "MJ_SESSION_PROJECT_TOOLS_ROOTS"
 

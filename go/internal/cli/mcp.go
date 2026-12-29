@@ -158,8 +158,8 @@ func mcpAdd(args mcpCommandAdd) error {
 	name := args.name
 	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		if _, exists := config.Mcp.Servers[name]; exists {
-			return struct{}{}, l10n.Errorf("an MCP server named %s is already configured; remove it first with `mj mcp remove %s`",
-				core.RustDebugString(name), name)
+			return struct{}{}, l10n.Errorf("an MCP server named %s is already configured; remove it first with `%s`",
+				core.RustDebugString(name), core.MjCommand("mcp remove "+name))
 		}
 		if config.Mcp.Servers == nil {
 			config.Mcp.Servers = map[string]core.McpServerConfig{}
@@ -170,7 +170,7 @@ func mcpAdd(args mcpCommandAdd) error {
 		return err
 	}
 	printReportLine(l10n.F("added MCP server %s", name))
-	fmt.Println(l10n.T("New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`."))
+	fmt.Println(l10n.F("New sessions receive it; apply it to a running session with `%s` or to a stopped one with `%s`.", core.MjCommand("restart --session <session>"), core.MjCommand("resume --session <session>")))
 	return nil
 }
 
@@ -271,6 +271,6 @@ func mcpRemove(args mcpCommandRemove) error {
 		return err
 	}
 	printReportLine(l10n.F("removed MCP server %s", name))
-	fmt.Println(l10n.T("Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`."))
+	fmt.Println(l10n.F("Apply the change to a running session with `%s` or to a stopped one with `%s`.", core.MjCommand("restart --session <session>"), core.MjCommand("resume --session <session>")))
 	return nil
 }

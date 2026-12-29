@@ -1097,41 +1097,8 @@ func TestStopIdleWorkerSkipsConfirmedTerminatedEc2HostWithoutSSH(t *testing.T) {
 		t.Fatalf("top-level idle park = (%v, %q), want (NotRunning, \"\")", outcome, refused)
 	}
 
-	// 2. Error sub-agent (both direct TargetRuntime and legacy borrower with nil TargetRuntime)
-	// settles FailSubagentStartWorker without probing SSH and preserves its original LastError.
-	originalErr := "the suspension did not finish"
-	errChild := store.CheckpointTestSession("11111111111111111111111111111111")
-	errChild.State = core.SessionStateError
-	errChild.LastError = &originalErr
-	errChild.TargetTemplateID = parent.TargetTemplateID
 	borrowedTarget := parent.Target.(core.TargetLocatorSshPodman)
 	borrowedTarget.BorrowedFrom = &parent.ID
-	errChild.Target, errChild.TargetRuntime = borrowedTarget, parent.TargetRuntime
-	errRel := failedSubagentRelation(errChild.ID)
-	errRel.ParentSessionID = parent.ID
-	errRel.RequestKey = "req-err"
-	requireNoError(t, store.SaveSubagentSession(&errChild, &errRel))
-
-	for _, nilRuntime := range []bool{false, true} {
-		ctrl = loadedParkController(t)
-		if nilRuntime {
-			ctrl.State.Sessions.IndexMut(errChild.ID).TargetRuntime = nil
-		}
-		admission := store.SessionAdmission(errChild.ID)
-		outcome, err = ctrl.FailSubagentStartWorker(ctx, &admission, errChild.ID, "later startup rejection", exec, &channels.Control)
-		requireNoError(t, err)
-		if outcome != ParkOutcomeParked {
-			t.Fatalf("error child (nilRuntime=%v) outcome = %v, want Parked", nilRuntime, outcome)
-		}
-		stored, err := store.ReadDurableSessionRecord(errChild.ID)
-		requireNoError(t, err)
-		if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != originalErr {
-			t.Fatalf("error child (nilRuntime=%v) stored = %v / %v, want Error / %q", nilRuntime, stored.State, stored.LastError, originalErr)
-		}
-	}
-
-	// 3. Running sub-agent: housekeeping ParkSubagentWorker skips without SSH, while
-	// FailSubagentStartWorker records Error with cause without SSH.
 	runChild := store.CheckpointTestSession("22222222222222222222222222222222")
 	runChild.State = core.SessionStateRunning
 	runChild.TargetTemplateID = parent.TargetTemplateID
@@ -1147,18 +1114,6 @@ func TestStopIdleWorkerSkipsConfirmedTerminatedEc2HostWithoutSSH(t *testing.T) {
 	requireNoError(t, err)
 	if outcome != ParkOutcomeNotRunning {
 		t.Fatalf("running child housekeeping park = %v, want NotRunning", outcome)
-	}
-	ctrl = loadedParkController(t)
-	runCause := "startup config rejected"
-	outcome, err = ctrl.FailSubagentStartWorker(ctx, &runAdmission, runChild.ID, runCause, exec, &channels.Control)
-	requireNoError(t, err)
-	if outcome != ParkOutcomeParked {
-		t.Fatalf("running child FailSubagentStartWorker = %v, want Parked", outcome)
-	}
-	stored, err := store.ReadDurableSessionRecord(runChild.ID)
-	requireNoError(t, err)
-	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != runCause {
-		t.Fatalf("running child after fail = %v / %v, want Error / %q", stored.State, stored.LastError, runCause)
 	}
 	if calls := exec.recordedPurposes(); len(calls) != 0 {
 		t.Fatalf("unexpected SSH/worker commands on confirmed-terminated EC2 host: %v", calls)

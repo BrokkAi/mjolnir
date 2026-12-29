@@ -111,8 +111,12 @@ func SSHHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
 // SSHHostStorageCommand measures the free space at each of storagePaths on a
 // host (relative paths are under the SSH user's home).
 func SSHHostStorageCommand(ssh *core.SshTarget, storagePaths []string) core.CommandSpec {
+	const purpose = "measure deployment host free space"
+	if ssh.Os.IsWindows() {
+		return core.SSHWindowsStorageCommand(ssh, storagePaths).WithPurpose(purpose)
+	}
 	words := append([]string{"sh", "-c", core.StorageProbeScript, "mj-storage"}, storagePaths...)
-	return core.SSHCommand(core.SshTrafficClassControl, ssh, words).WithPurpose("measure deployment host free space")
+	return core.SSHCommand(core.SshTrafficClassControl, ssh, words).WithPurpose(purpose)
 }
 
 // SSHNitroHostCapacityCommand is SSHHostCapacityCommand for a host with

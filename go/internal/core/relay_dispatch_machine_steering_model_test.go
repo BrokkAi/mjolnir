@@ -49,6 +49,8 @@ type dsState struct {
 	snapshot                  RelaySnapshot
 	retry                     dsRetry
 	admitted                  bool
+	automaticProbe            string
+	automaticAllowed          bool
 	steerClaimed              bool
 	pendingWrite              *RelaySnapshot
 	pendingEvent              *RelayEvent
@@ -111,10 +113,8 @@ func (s dsState) Clone() dsState {
 }
 
 func (s dsState) Key() string {
-	var pendingWrite any
-	if s.pendingWrite != nil {
-		pendingWrite = dmImage(s.pendingWrite)
-	}
+	// This model uses fixed clocks and digests. Key the complete images
+	// directly instead of decoding and normalizing them on every edge.
 	var pendingEvent any
 	if s.pendingEvent != nil {
 		pendingEvent = dmJSON(s.pendingEvent.Observation)
@@ -124,11 +124,13 @@ func (s dsState) Key() string {
 		failedWriteKind = s.failedWriteKind
 	}
 	return dmLines([]any{
-		dmImage(&s.snapshot),
+		&s.snapshot,
 		s.retry.String(),
 		s.admitted,
+		s.automaticProbe,
+		s.automaticAllowed,
 		s.steerClaimed,
-		pendingWrite,
+		s.pendingWrite,
 		pendingEvent,
 		s.failureLeft,
 		s.holdLeft,
@@ -177,20 +179,23 @@ const (
 	dsActionCrash
 	dsActionSetHold
 	dsActionClearHold
+	dsActionProbeAutomatic
 )
 
 // dsAction is Rust's Action; Delivered is Unknown(bool)'s field.
 type dsAction struct {
 	kind      dsActionKind
 	delivered bool
+	block     string
 }
 
 // dsSteeringModel is Rust's SteeringModel: OldGate is Option<Retry>, nil for
 // none.
 type dsSteeringModel struct {
-	t            *testing.T
-	oldGate      *dsRetry
-	nativeMutant bool
+	t                  *testing.T
+	oldGate            *dsRetry
+	nativeMutant       bool
+	omitAutomaticGuard string
 }
 
 func dsSteer() RelayCommand {
@@ -212,6 +217,106 @@ func dsLast(effects []DispatchEffect) DispatchEffect {
 func dsStep(snapshot *RelaySnapshot, event DispatchEvent) DispatchEffect {
 	machine := dsMachine(snapshot)
 	return dsLast(DispatchStep(&machine, event))
+}
+
+// Each probe supplies one blocker to the same gate used for admission.
+var dsAutomaticBlocks = []string{
+	"disabled", "checkpoint-only", "held-claude-turn", "antigravity-elicitation",
+	"hook-turn-end", "no-active-prompt", "park-question", "missing-dispatch",
+	"unclaimed-prompt", "cancelling-prompt", "checkpoint-barrier", "queued-checkpoint", "pending-close",
+}
+
+// These probes start from a committed uncertain outcome.
+var dsSteeringBlocks = []string{"uncertain", "earlier-turn-hold", "same-turn-failure"}
+
+func (m *dsSteeringModel) automaticSteer(snapshot RelaySnapshot, block string) bool {
+	// Mutants hide only the blocking fact from DispatchStep. The model
+	// retains the original state and still requires a refusal.
+	omit := block != "" && block == m.omitAutomaticGuard
+	context := AutomaticSteerContext{Enabled: true}
+	var checkpoint, closing bool
+	switch block {
+	case "":
+	case "disabled":
+		context.Enabled = omit
+	case "checkpoint-only":
+		context.CheckpointOnly = !omit
+	case "held-claude-turn":
+		context.HeldClaudeTurn = !omit
+	case "antigravity-elicitation":
+		snapshot.PendingElicitations = map[string]*ElicitationRequest{"ask": {ID: "ask"}}
+		context.Antigravity = !omit
+	case "hook-turn-end":
+		context.HookTurnEnd = !omit
+	case "no-active-prompt":
+		if !omit {
+			snapshot.ActivePrompt = nil
+		}
+	case "park-question", "missing-dispatch", "unclaimed-prompt":
+		if omit {
+			break
+		}
+		snapshot = snapshot.Clone()
+		id := snapshot.ActivePrompt.CommandID
+		dispatch := snapshot.Dispatches[id]
+		switch block {
+		case "park-question":
+			// Keep the question in flight so only its identity blocks steering.
+			snapshot.ActivePrompt.CommandID = ParkQuestionCommandID(1)
+			snapshot.Dispatches[snapshot.ActivePrompt.CommandID] = dispatch
+		case "missing-dispatch":
+			delete(snapshot.Dispatches, id)
+		case "unclaimed-prompt":
+			dispatch.State = RelayDispatchStatePending
+			snapshot.Dispatches[id] = dispatch
+		}
+	case "cancelling-prompt":
+		if !omit {
+			snapshot.CancellingPromptID = ptrTo("active")
+		}
+	case "checkpoint-barrier":
+		if !omit {
+			snapshot.CheckpointBarrier = ptrTo("checkpoint")
+		}
+	case "queued-checkpoint":
+		checkpoint = !omit
+	case "pending-close":
+		closing = !omit
+	case "uncertain", "earlier-turn-hold", "same-turn-failure":
+		// On the original turn both steering guards apply. Vary the
+		// target or the outcome to exercise each guard in isolation.
+		steering := *snapshot.Steering
+		if block == "earlier-turn-hold" {
+			steering.ActivePromptID = "earlier"
+		}
+		if block == "same-turn-failure" {
+			steering.Status = SteeringStatusFailed
+		}
+		snapshot.Steering = &steering
+		if omit {
+			snapshot.Steering = nil
+		}
+	default:
+		panic(block)
+	}
+
+	machine := dsMachine(&snapshot)
+	effect := dsLast(DispatchStep(&machine, DispatchEventAutomaticSteer{Context: context}))
+	if effect == (DispatchEffectAutomaticSteerAllowed{Allowed: false}) {
+		return false
+	}
+	if _, ok := effect.(DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
+		panic(fmt.Sprintf("automatic steer was %#v", effect))
+	}
+	effect = dsLast(DispatchStep(&machine, DispatchEventAutomaticSteerCheckpoint{Pending: checkpoint}))
+	if effect == (DispatchEffectAutomaticSteerAllowed{Allowed: false}) {
+		return false
+	}
+	if _, ok := effect.(DispatchEffectAutomaticSteerNeedsClose); !ok {
+		panic(fmt.Sprintf("checkpoint check was %#v", effect))
+	}
+	effect = dsLast(DispatchStep(&machine, DispatchEventAutomaticSteerClose{Pending: closing}))
+	return effect.(DispatchEffectAutomaticSteerAllowed).Allowed
 }
 
 func dsSteeringHeld(snapshot *RelaySnapshot) bool {
@@ -399,6 +504,20 @@ func (m *dsSteeringModel) Actions(s dsState) []dsAction {
 	if !s.admitted && s.snapshot.ActivePrompt != nil && s.snapshot.ActivePrompt.CommandID == "active" {
 		out = append(out, dsAction{kind: dsActionAdmitSteer})
 	}
+	// A refusal changes no relay state. Record one probe, then rejoin
+	// ordinary transitions without permuting independent refusals.
+	if s.automaticProbe == "" && s.snapshot.ActivePrompt != nil {
+		var blocks []string
+		switch {
+		case !s.admitted:
+			blocks = dsAutomaticBlocks
+		case dsSteeringHeld(&s.snapshot):
+			blocks = dsSteeringBlocks
+		}
+		for _, block := range blocks {
+			out = append(out, dsAction{kind: dsActionProbeAutomatic, block: block})
+		}
+	}
 	steer, steerKnown := s.snapshot.Dispatches["steer"]
 	if s.admitted && !s.steerClaimed && steerKnown && steer.State == RelayDispatchStateQueued {
 		out = append(out, dsAction{kind: dsActionClaimSteer})
@@ -448,21 +567,18 @@ func (m *dsSteeringModel) Actions(s dsState) []dsAction {
 func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool) {
 	t := m.t
 	s := old.Clone()
+	s.automaticProbe, s.automaticAllowed = "", false
 	switch action.kind {
+	case dsActionProbeAutomatic:
+		s.automaticProbe = action.block
+		s.automaticAllowed = m.automaticSteer(s.snapshot, action.block)
 	case dsActionAdmitSteer:
 		command := QueuedTurnTarget(&s.snapshot, true)
 		if command == nil {
 			panic("active turn and queue head")
 		}
-		automatic := dsStep(&s.snapshot, DispatchEventAutomaticSteer{Context: AutomaticSteerContext{Enabled: true}})
-		if _, ok := automatic.(DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
-			panic(fmt.Sprintf("automatic steer was %#v", automatic))
-		}
-		if _, ok := dsStep(&s.snapshot, DispatchEventAutomaticSteerCheckpoint{Pending: false}).(DispatchEffectAutomaticSteerNeedsClose); !ok {
-			panic("the checkpoint check did not ask for the close check")
-		}
-		if allowed, ok := dsStep(&s.snapshot, DispatchEventAutomaticSteerClose{Pending: false}).(DispatchEffectAutomaticSteerAllowed); !ok || !allowed.Allowed {
-			panic("the close check did not allow the steer")
+		if !m.automaticSteer(s.snapshot, "") {
+			panic("automatic steer refused without a blocker")
 		}
 		effect := dsStep(&s.snapshot, DispatchEventValidateSteer{Validation: SteerValidation{
 			Command: command,
@@ -554,7 +670,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 		case dsActionAdmitSteer, dsActionClaimSteer, dsActionUnknown, dsActionCommitSteer,
 			dsActionFinishActive, dsActionTryRetry, dsActionResolve, dsActionPromote,
 			dsActionFinishPrompt, dsActionFinishContinuation, dsActionResend, dsActionCrash,
-			dsActionSetHold, dsActionClearHold:
+			dsActionSetHold, dsActionClearHold, dsActionProbeAutomatic:
 			panic("unreachable")
 		}
 		if action.kind == dsActionUnknownWritten {
@@ -645,6 +761,7 @@ func (m *dsSteeringModel) system() *modelcheck.System[dsState] {
 		return !s.promptStartedUnderHold && (!dsSteeringHeld(&s.snapshot) || !dsMayPromote(&s.snapshot, "prompt"))
 	}))
 	sys.Invariant("no_claim_under_hold", dmInvariant(func(s dsState) bool { return !s.promptStartedUnderHold }))
+	sys.Invariant("blocked_automatic_steer_refused", dmInvariant(func(s dsState) bool { return !s.automaticAllowed }))
 	sys.Invariant("retry_respects_hold", dmInvariant(func(s dsState) bool { return !s.retryUnderHold }))
 	sys.Invariant("same_id_same_result", dmInvariant(func(s dsState) bool { return s.replyValid }))
 	sys.Invariant("original_input_rendered_once", dmInvariant(func(s dsState) bool {
@@ -720,7 +837,24 @@ func (m *dsSteeringModel) Moves(s dsState) iter.Seq2[string, dsState] {
 func TestSteeringAndBothRetriesRespectUncertainHold(t *testing.T) {
 	t.Parallel()
 	model := &dsSteeringModel{t: t}
-	dmCheck(t, model.system().Acyclic("settles"), "crashed_promoted_prompt", "unknown_received", "unknown_not_received", "hold_blocks_retry", "capacity_hold_blocks_retry", "authentication_hold_blocks_retry", "retry_after_resolution", "resolved_prompt_finishes", "uncertain_recovered", "steer_write_failure_recovered", "rolled_back_recovered", "unknown_written_recovered", "unknown_unwritten_recovered", "move_hold_during_uncertain_steer", "move_hold_cleared_while_uncertain", "retry_blocked_after_recovery")
+	sys := model.system().Acyclic("settles")
+	witnesses := slices.Concat(dsAutomaticBlocks, dsSteeringBlocks)
+	for _, block := range witnesses {
+		sys.Reachable(block, func(s dsState) bool { return s.automaticProbe == block && !s.automaticAllowed })
+	}
+	witnesses = append(witnesses, "crashed_promoted_prompt", "unknown_received", "unknown_not_received", "hold_blocks_retry", "capacity_hold_blocks_retry", "authentication_hold_blocks_retry", "retry_after_resolution", "resolved_prompt_finishes", "uncertain_recovered", "steer_write_failure_recovered", "rolled_back_recovered", "unknown_written_recovered", "unknown_unwritten_recovered", "move_hold_during_uncertain_steer", "move_hold_cleared_while_uncertain", "retry_blocked_after_recovery")
+	dmCheck(t, sys, witnesses...)
+}
+
+func TestAutomaticSteerGuardMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, block := range slices.Concat(dsAutomaticBlocks, dsSteeringBlocks) {
+		t.Run(block, func(t *testing.T) {
+			t.Parallel()
+			model := &dsSteeringModel{t: t, omitAutomaticGuard: block}
+			dmMutantCheck(t, model.system(), "blocked_automatic_steer_refused")
+		})
+	}
 }
 
 func TestNativeUseOmissionMutantIsCaughtDuringSteering(t *testing.T) {

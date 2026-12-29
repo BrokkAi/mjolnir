@@ -165,7 +165,7 @@ func (r *sshReachability) find(ssh core.SshTarget) *sshConnectionAnswer {
 	// The probe's command depends on the host's OS as configured, so two
 	// targets that configure it differently do not share an answer.
 	index := slices.IndexFunc(r.asked, func(entry *sshConnectionAnswer) bool {
-		return targets.SSHTargetsEqual(entry.ssh, ssh) && entry.ssh.Os == ssh.Os
+		return targets.SSHTargetsEqual(entry.ssh, ssh)
 	})
 	if index < 0 {
 		return nil
@@ -722,9 +722,6 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				remediations = append(remediations, remediation)
 			}
 		}
-		fail := func(destination string, detail string, remediation string) {
-			unmeasured(l10n.F("Could not measure free space through %s: %s", destination, detail), remediation)
-		}
 		if target.Local {
 			measuredHome, measured, err := targets.MeasureLocalStorage(target.LocalStoragePaths, executor)
 			if err != nil {
@@ -751,10 +748,13 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				return DoctorCheck{}, false
 			}
 			// Every probe runs at once, as the daemon runs them, so one
-			// whose `df` hangs costs the others nothing; the answers are
+			// that hangs costs the others nothing; the answers are
 			// read in probe order.
 			type answer struct {
 				output core.CommandOutput
+				// sample is a Windows connection's measurement, which
+				// core.MeasureWindowsSSHStorage makes in two commands.
+				sample *core.HostStorageSample
 				err    error
 			}
 			handles := make([]scopedJoinHandle[answer], len(target.StorageProbes))
@@ -764,8 +764,12 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				}
 				probe := &target.StorageProbes[index]
 				handles[index] = spawnScoped(func() answer {
+					if probe.IsWindowsCommand() {
+						sample, err := core.MeasureWindowsSSHStorage(probe, executor.Execute)
+						return answer{sample: &sample, err: err}
+					}
 					output, err := executor.Execute(probe)
-					return answer{output, err}
+					return answer{output: output, err: err}
 				})
 			}
 			destinations := make([]string, len(target.StorageProbes))
@@ -792,17 +796,35 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 					unmeasured(l10n.F("Free space through %s was not measured because its SSH access check failed", destination), l10n.T("Fix the failed SSH access check for this host first."))
 					continue
 				}
+				fail := func(detail, remediation string) {
+					if probe.IsWindowsCommand() {
+						// The measurement runs Git for Windows' own tools.
+						command := destinations[index] + " git --version"
+						remediation = l10n.F("Verify `ssh %s` succeeds, then run `%s` again.", command, core.MjCommand("doctor"))
+					}
+					unmeasured(l10n.F("Could not measure free space through %s: %s", destination, detail), remediation)
+				}
 				answer := join(handles[index])
 				output, err := answer.output, answer.err
 				switch {
 				case err != nil:
-					fail(destination, alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
+					fail(alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
+				case answer.sample != nil:
+					if len(answer.sample.Filesystems) == 0 {
+						fail(l10n.T("The probe reported no filesystem."), l10n.T("Check that `df -Pk` runs on the host."))
+						break
+					}
+					evaluate(probe.StorageConnection(), answer.sample.Home, answer.sample.Filesystems)
+					// Name the connection without exposing private paths.
+					if len(answer.sample.UnmeasuredPaths) > 0 {
+						unmeasured(l10n.F("Some configured paths through %s were not measured", destination), l10n.T("Check the configured drives and shares under that login."))
+					}
 				case output.Status == 0:
 					// Each connection's paths are read against its own home,
 					// as on the daemon's storage board.
 					measuredHome, measured := core.ParseStorageLines(output.Stdout)
 					if len(measured) == 0 {
-						fail(destination, l10n.T("The probe reported no filesystem."), l10n.T("Check that `df -Pk` runs on the host."))
+						fail(l10n.T("The probe reported no filesystem."), l10n.T("Check that `df -Pk` runs on the host."))
 						break
 					}
 					evaluate(probe.StorageConnection(), measuredHome, measured)
@@ -817,7 +839,7 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 					if probe.SSHDestination != nil && output.Status == core.SSHTransportExitStatus {
 						remediation = l10n.T("Check that the host is reachable and `df` runs on it.")
 					}
-					fail(destination, detail, remediation)
+					fail(detail, remediation)
 				}
 			}
 		}
@@ -986,7 +1008,7 @@ func machineRuntimeCheck(probe MachineProbe) DoctorCheck {
 			checkID,
 			title,
 			l10n.F("Machine %s has no runtime, so no session can run there. It can run these runtimes: %s.", id, strings.Join(kinds, ", ")),
-			l10n.T("Start `mj` to add them."),
+			l10n.F("Start `%s` to add them.", core.MjCommand("")),
 		)
 	default:
 		panic(fmt.Sprintf("unknown MachineProbeOutcome %T", outcome))

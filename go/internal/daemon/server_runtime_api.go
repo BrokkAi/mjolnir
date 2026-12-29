@@ -780,8 +780,21 @@ func (w *wakeNotReady) Error() string {
 	return w.value
 }
 
+type launchBackend struct {
+	config  *core.Config
+	runtime *RuntimeState
+}
+
+// Only the request-local copy has a launch. Reports and reservations
+// remain shared across concurrent requests.
+func (a ApiBackend) forLaunch(r *RuntimeState, config *core.Config) *ApiBackend {
+	a.launch = &launchBackend{config, r}
+	return &a
+}
+
 // The backend the `/api/v1` routes drive sessions through.
 type ApiBackend struct {
+	launch *launchBackend
 	// The trait's default bodies, for the methods ApiBackend does not
 	// override (Rust's `impl SubagentBackend for ApiBackend`).
 	server.SubagentBackendDefaults
@@ -886,7 +899,13 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost, kind candidat
 	if p := host.Placed; p != nil {
 		return candidateCheck{config: p.Config, site: p.Site, placed: true, bundle: p.Bundle, attached: p.Attached}, nil
 	}
-	placing, err := a.exports.CandidatePlacement(host)
+	var placing CandidatePlacing
+	var err error
+	if a.launch != nil && host.SessionID == "" {
+		placing.Config = *a.launch.config
+	} else {
+		placing, err = a.exports.CandidatePlacement(host)
+	}
 	if err != nil {
 		return candidateCheck{}, err
 	}
@@ -1045,7 +1064,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 // passes the same checks (partitionEligibleProfiles). Discovery, quota and
 // health, which the draw then weighs, are not asked.
 func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.CandidateHost, profileID string) (bool, error) {
-	candidates, err := a.profileCatalogField.ConfiguredCandidates()
+	candidates, err := a.configuredCandidates()
 	if err != nil {
 		return false, err
 	}
@@ -1223,7 +1242,13 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	V0 string
 	V1 core.HarnessKind
 }, candidateKind candidateKind) (accounts.SubagentCandidates, error) {
-	config, err := a.profileCatalogField.Live()
+	var config core.Config
+	var err error
+	if a.launch != nil {
+		config = *a.launch.config
+	} else {
+		config, err = a.profileCatalogField.Live()
+	}
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -1240,7 +1265,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// One discovery per profile, so a profile whose harness cannot be
 	// discovered drops out on its own instead of failing the whole answer.
 	type discovered struct {
-		choices []core.ProfileConfig
+		choices core.ProfileConfig
 		err     error
 	}
 	discoveries := make([]discovered, len(eligible))
@@ -1249,11 +1274,17 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			choices, err := a.profileCatalogField.Capabilities(ctx, []string{entry.V0})
+			choices, err := a.profileChoices(ctx, entry.V0, nil, false)
 			discoveries[index] = discovered{choices, err}
 		}()
 	}
 	group.Wait()
+	for _, discovery := range discoveries {
+		if a.launch != nil && profilecatalog.IsStaleConfiguration(discovery.err) {
+			a.launch.runtime.reloadAfterStaleConfiguration(ctx, discovery.err)
+			return accounts.SubagentCandidates{}, discovery.err
+		}
+	}
 	reports := a.quotaReports.Lock()
 	defer a.quotaReports.Unlock()
 	health := accounts.ProfileHealthShared()
@@ -1262,16 +1293,12 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	for index, entry := range eligible {
 		profileID, harness := entry.V0, entry.V1
 		discovery := discoveries[index]
-		if discovery.err == nil && len(discovery.choices) == 0 {
-			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its discovery returned nothing")})
-			continue
-		}
 		if discovery.err != nil {
 			slog.Warn("profile left out of model selection", "profile_id", profileID, "error", discovery.err)
 			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err)})
 			continue
 		}
-		choices := discovery.choices[len(discovery.choices)-1]
+		choices := discovery.choices
 		addCandidate(&candidates, *reports, &health.Health, &config, profileID, harness, choices)
 	}
 	if len(candidates.Offered) == 0 && len(candidates.Unavailable) != 0 {
@@ -3542,7 +3569,7 @@ func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *cor
 		}
 	}
 	if _, life, _, found := exports.ChildParkSnapshot(record.ID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
+		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `%s` first", record.ID, core.MjCommand("resume --session "+record.ID))
 	}
 	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
 }
@@ -6085,6 +6112,9 @@ func (a *ApiBackend) ProfileLoginErrors() (map[string]string, error) {
 
 // Rust: `SubagentBackend::subagent_config`.
 func (a *ApiBackend) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
+	if a.launch != nil {
+		return a.launch.config.Subagents, nil
+	}
 	return a.exports.SubagentConfig(), nil
 }
 
@@ -6224,20 +6254,29 @@ func (a *ApiBackend) RemoveProject(ctx context.Context, id string) error {
 
 // Rust: `SubagentBackend::profile_config`.
 func (a *ApiBackend) ProfileConfig(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
-	switch {
-	case model != nil && !refresh:
-		return a.profileCatalogField.ModelCapabilities(ctx, profile, *model)
-	case model == nil && !refresh:
+	choices, err := a.profileChoices(ctx, profile, model, refresh)
+	if a.launch != nil {
+		a.launch.runtime.reloadAfterStaleConfiguration(ctx, err)
+	}
+	return choices, err
+}
+
+func (a *ApiBackend) profileChoices(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
+	if a.launch == nil && !refresh {
+		if model != nil {
+			return a.profileCatalogField.ModelCapabilities(ctx, profile, *model)
+		}
 		choices, err := a.profileCatalogField.Capabilities(ctx, []string{profile})
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
 		return choices[0], nil
 	}
-	// A forced refresh bypasses the catalogue's cache, not its
-	// allow-list: an explicit request cannot select a model the
-	// picker hides.
+	// Only the default probe grants a model an exemption from the offer.
 	choices, defaultModel, err := refreshedProfileChoices(ctx, model, func(ctx context.Context, model *string) (core.ProfileConfig, error) {
+		if a.launch != nil {
+			return a.profileCatalogField.AdmissionCapabilities(ctx, a.launch.config, profile, model, refresh)
+		}
 		return profilecatalog.Discover(ctx, profile, model, refresh)
 	})
 	if err != nil {
@@ -6245,7 +6284,12 @@ func (a *ApiBackend) ProfileConfig(ctx context.Context, profile string, model *s
 	}
 	selected := choices.Model
 	choices.Model = defaultModel
-	offer := a.profileCatalogField.ModelOffer(profile)
+	var offer core.ModelOffer
+	if a.launch != nil {
+		offer = a.launch.config.Profiles[profile].ModelOffer()
+	} else {
+		offer = a.profileCatalogField.ModelOffer(profile)
+	}
 	choices = choices.RestrictedTo(&offer)
 	choices.Model = selected
 	return choices, nil
@@ -6484,9 +6528,16 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 	return ready, nil
 }
 
+func (a *ApiBackend) configuredCandidates() ([]profilecatalog.ProfileCandidate, error) {
+	if a.launch != nil {
+		return profilecatalog.ConfiguredCandidates(a.launch.config), nil
+	}
+	return a.profileCatalogField.ConfiguredCandidates()
+}
+
 // Rust: `SubagentBackend::session_profile_candidates`.
 func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, filter server.SessionProfileFilter) (accounts.SubagentCandidates, error) {
-	ids, err := a.profileCatalogField.ConfiguredCandidates()
+	ids, err := a.configuredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}

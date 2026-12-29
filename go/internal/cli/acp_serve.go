@@ -698,8 +698,8 @@ func acpSuspendSession(ctx context.Context, client *apiClient, sessionID string,
 	// person to handle.
 	accepted, err := client.suspend(ctx, sessionID, &core.SuspendConsent{})
 	if err != nil {
-		return fmt.Errorf("suspend session %s; it was left %s, and `mj suspend --session %s` retries: %w", //l10n:ignore error text for the editor (see acpServe)
-			sessionID, session.State, sessionID, err)
+		return fmt.Errorf("suspend session %s; it was left %s, and `%s` retries: %w", //l10n:ignore error text for the editor (see acpServe)
+			sessionID, session.State, core.MjCommand("suspend --session "+sessionID), err)
 	}
 	if accepted.Warning != nil {
 		slog.Warn("suspending a session that has sub-agents at work", "session_id", sessionID, "warning", *accepted.Warning)
@@ -721,8 +721,8 @@ func acpSuspendSession(ctx context.Context, client *apiClient, sessionID string,
 			return acpVerdictPending
 		case sessionruntime.ViewerLifecycleCategoryLive, sessionruntime.ViewerLifecycleCategoryStarting:
 			if failure := acpLifecycleFailure(session); failure != nil {
-				return acpVerdictFailed(fmt.Sprintf("%s; it is still %s, and `mj suspend --session %s` retries",
-					*failure, session.State, sessionID))
+				return acpVerdictFailed(fmt.Sprintf("%s; it is still %s, and `%s` retries",
+					*failure, session.State, core.MjCommand("suspend --session "+sessionID)))
 			}
 			// The daemon has not taken the suspension up yet.
 			return acpVerdictPending
@@ -761,7 +761,7 @@ func acpDestroySession(ctx context.Context, client *apiClient, sessionID string,
 		return acpVerdictFailed(fmt.Sprintf("it is in the unknown lifecycle %q", session.Lifecycle))
 	})
 	if settled != nil {
-		return fmt.Errorf("%s; it was not destroyed, and `mj destroy --session %s` removes it", settled.Error(), sessionID) //l10n:ignore error text for the editor (see acpServe)
+		return fmt.Errorf("%s; it was not destroyed, and `%s` removes it", settled.Error(), core.MjCommand("destroy --session "+sessionID)) //l10n:ignore error text for the editor (see acpServe)
 	}
 	before, err := acpLook(ctx, client, sessionID)
 	if err != nil {
@@ -771,8 +771,8 @@ func acpDestroySession(ctx context.Context, client *apiClient, sessionID string,
 		return nil
 	}
 	if err := client.destroy(ctx, sessionID); err != nil {
-		return fmt.Errorf("destroy session %s; it was left as it was, and `mj destroy --session %s` retries: %w", //l10n:ignore error text for the editor (see acpServe)
-			sessionID, sessionID, err)
+		return fmt.Errorf("destroy session %s; it was left as it was, and `%s` retries: %w", //l10n:ignore error text for the editor (see acpServe)
+			sessionID, core.MjCommand("destroy --session "+sessionID), err)
 	}
 	progress := acpProgressSince(before)
 	return acpWatch(ctx, client, sessionID, timing, timing.finish, "destroy", func(session *server.ApiSession) acpVerdict {
@@ -791,8 +791,8 @@ func acpDestroySession(ctx context.Context, client *apiClient, sessionID string,
 			sessionruntime.ViewerLifecycleCategoryStarting,
 			sessionruntime.ViewerLifecycleCategorySuspended:
 			if failure := acpLifecycleFailure(session); failure != nil {
-				return acpVerdictFailed(fmt.Sprintf("%s; it is still %s, and `mj destroy --session %s` retries",
-					*failure, session.State, sessionID))
+				return acpVerdictFailed(fmt.Sprintf("%s; it is still %s, and `%s` retries",
+					*failure, session.State, core.MjCommand("destroy --session "+sessionID)))
 			}
 			// The daemon has not taken the destruction up yet.
 			return acpVerdictPending
@@ -890,8 +890,8 @@ func acpWatch(
 			if session != nil {
 				last = session.State + acpReason(session)
 			}
-			return fmt.Errorf("could not %s session %s within %ds; it was last %s, and `mj sessions --session %s` shows whether the daemon finished", //l10n:ignore error text for the editor (see acpServe)
-				operation, sessionID, int64(within/time.Second), last, sessionID)
+			return fmt.Errorf("could not %s session %s within %ds; it was last %s, and `%s` shows whether the daemon finished", //l10n:ignore error text for the editor (see acpServe)
+				operation, sessionID, int64(within/time.Second), last, core.MjCommand("sessions --session "+sessionID))
 		}
 		if err := sleepContext(ctx, timing.poll); err != nil {
 			return err
@@ -950,8 +950,8 @@ func acpWaitForSessionStart(ctx context.Context, client *apiClient, sessionID st
 	}
 	if err != nil && bounded.Err() != nil {
 		// Time ran out, whichever step it ran out in.
-		return fmt.Errorf("session %s did not become ready within %d seconds; inspect it with `mj sessions --session %s`: %w", //l10n:ignore error text for the editor (see acpServe)
-			sessionID, int64(timeout/time.Second), sessionID, errAcpDeadlineElapsed)
+		return fmt.Errorf("session %s did not become ready within %d seconds; inspect it with `%s`: %w", //l10n:ignore error text for the editor (see acpServe)
+			sessionID, int64(timeout/time.Second), core.MjCommand("sessions --session "+sessionID), errAcpDeadlineElapsed)
 	}
 	return err
 }

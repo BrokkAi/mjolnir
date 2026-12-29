@@ -155,7 +155,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		return updated, changed && park, err
 	}
 	pause := func(op string) (core.Ec2HostReplacementRecord, bool, error) {
-		msg := l10n.F("EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s", op, row.Account, row.Region, op, row.Region)
+		msg := l10n.F("EC2 replacement attempt %s in account %s, region %s needs attention. Run %s", op, row.Account, row.Region, ec2DestroyCommand(op, row.Region))
 		return finish(core.Ec2ReplacementPhasePaused, msg)
 	}
 	ready := func(op string) (core.Ec2HostReplacementRecord, bool, error) {
