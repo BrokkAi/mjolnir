@@ -414,10 +414,6 @@ func SecretsPermissionProblem(path string) (string, bool, error) {
 		return "", false, fmt.Errorf("inspect %s: %w", path, err)
 	}
 	defer file.Close() //nolint:errcheck // read-only handle
-	return secretsPermissionProblem(file)
-}
-
-func secretsPermissionProblem(file *os.File) (string, bool, error) {
 	if err := CheckOwnerOnlyFile(file); err != nil {
 		var errno windows.Errno
 		if errors.As(err, &errno) {

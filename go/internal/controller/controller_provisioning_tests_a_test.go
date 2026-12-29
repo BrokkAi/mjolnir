@@ -1510,7 +1510,7 @@ func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
 				t.Setenv("MJ_INSTANCE", instance)
 				home := t.TempDir()
 				for name, text := range tc.files {
-					if err := core.AtomicWrite(filepath.Join(home, name), []byte(text)); err != nil {
+					if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}

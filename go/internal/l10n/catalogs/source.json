@@ -12586,11 +12586,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "Mjolnir cannot use %[1]s from %[2]s in the DSH profile's home. In Advanced Security Settings, make the daemon account the owner, disable inheritance and grant access only to that account.": {
-      "in": [
-        "internal/core/config_secrets.go"
-      ]
-    },
     "Mjolnir cannot use its database: %s": {
       "in": [
         "internal/chat/chat_active.go",

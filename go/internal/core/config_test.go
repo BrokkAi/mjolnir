@@ -91,13 +91,6 @@ func configTestWrite(t *testing.T, path, body string) {
 	}
 }
 
-func configTestWritePrivate(t *testing.T, path, body string) {
-	t.Helper()
-	if err := AtomicWrite(path, []byte(body)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func configTestTOML(t *testing.T, value any) string {
 	t.Helper()
 	text, err := marshalTOML(value)
@@ -515,24 +508,31 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 // A DSH profile authenticates with the key saved in DSH itself first, then
 // the exported key, then the DSH home's `.env`, then Mjolnir's own secret.
 // The store is read as DSH writes it: comments, grant records it does not
-// interpret, and a file it refuses when others can read it.
+// interpret, and a file it refuses on Unix when others can read it.
 // Hard-won: b526c21ff: DSH sessions ignored the key saved in DSH and refused to start
 func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.T) {
 	home := t.TempDir()
 	credentials := filepath.Join(home, ".credentials.yaml")
 	dotenv := filepath.Join(home, ".env")
+	// A normal Windows write inherits the DSH home's ACL.
+	writeStore := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(credentials, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The layout from dsh-credentials-local's README, as the Models settings
 	// write it.
-	configTestWritePrivate(t, credentials, "version: 1\n\n"+
-		"refs:\n  "+
-		"# saved from the Models page\n  "+
-		"DEEPSEEK_API_KEY: sk-saved-in-dsh\n  "+
-		"OPENAI_API_KEY: sk-other\n\n"+
-		"records:\n  "+
-		"llm-pi-ai/openai-codex:\n    "+
-		"kind: grant\n    "+
-		"payload:\n      "+
-		"type: oauth\n      "+
+	writeStore("version: 1\n\n" +
+		"refs:\n  " +
+		"# saved from the Models page\n  " +
+		"DEEPSEEK_API_KEY: sk-saved-in-dsh\n  " +
+		"OPENAI_API_KEY: sk-other\n\n" +
+		"records:\n  " +
+		"llm-pi-ai/openai-codex:\n    " +
+		"kind: grant\n    " +
+		"payload:\n      " +
+		"type: oauth\n      " +
 		"access: eyJhbGciOi\n")
 	configTestWrite(t, dotenv, "export DEEPSEEK_API_KEY=\"sk-from-dotenv\" # home\n")
 	text := fmt.Sprintf("version = %d\n\n[profiles.dsh]\nkind = \"dsh\"\nhome = %s\n\n"+
@@ -575,7 +575,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 
 	// A browser sign-in is no key dsh-acp can send; say so rather than
 	// reporting the key as simply missing.
-	configTestWritePrivate(t, credentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	writeStore("version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
 	textWithoutSecret := strings.Replace(text,
 		"\n[profiles.dsh.environment]\nDEEPSEEK_API_KEY = { from_secret = \"DEEPSEEK_API_KEY\" }\n", "", 1)
 	signedInConfig := func(text string) Config {
@@ -594,25 +594,32 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	configTestLacks(t, chain, "account-token")
 	configTestContains(t, chain, "run `mj --instance=work daemon restart`")
 
-	// Never use a shared store. A key from another source still works.
-	configTestWritePrivate(t, credentials, "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-in-dsh\n")
-	shareSecretForTest(t, credentials)
-	if got := key(read(exported)); got != "sk-exported" {
-		t.Fatalf("key %q", got)
-	}
-	err = signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
-	if err == nil {
-		t.Fatal("readable by others")
-	}
-	chain = strings.Join(ErrorChain(err), ": ")
-	configTestContains(t, chain, credentials)
-	configTestLacks(t, chain, "sk-saved-in-dsh")
-	configTestLacks(t, err.Error(), credentials)
+	// With no other source, Windows still accepts the inherited ACL.
+	// On Unix a shared store must fall back to another key or report the fix.
+	writeStore("version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-in-dsh\n")
 	if runtime.GOOS == "windows" {
-		configTestContains(t, err.Error(), "disable inheritance")
-		configTestLacks(t, chain, "chmod")
+		saved := signedInConfig(textWithoutSecret)
+		if err := saved.Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS())); err != nil {
+			t.Fatal(err)
+		}
+		if got := key(saved); got != "sk-saved-in-dsh" {
+			t.Fatalf("key %q", got)
+		}
 	} else {
+		if err := os.Chmod(credentials, 0o644); err != nil {
+			t.Fatalf("chmod 644: %v", err)
+		}
+		if got := key(read(exported)); got != "sk-exported" {
+			t.Fatalf("key %q", got)
+		}
+		err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
+		if err == nil {
+			t.Fatal("readable by others")
+		}
+		chain := strings.Join(ErrorChain(err), ": ")
 		configTestContains(t, chain, "run `chmod 600 "+credentials+"`")
+		configTestLacks(t, chain, "sk-saved-in-dsh")
+		configTestLacks(t, err.Error(), credentials)
 		configTestContains(t, err.Error(), "run `chmod 600 .credentials.yaml` in that home")
 	}
 }

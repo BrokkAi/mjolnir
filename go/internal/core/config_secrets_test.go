@@ -230,7 +230,7 @@ func TestASharedSecretsFileIsReported(t *testing.T) {
 	if _, found, err := SecretsPermissionProblem(path); err == nil || found {
 		t.Fatalf("missing file: found %v, %v", found, err)
 	}
-	configTestWritePrivate(t, path, "")
+	must(t, os.WriteFile(path, nil, 0o600))
 	shareSecretForTest(t, path)
 	// Inspection must not repair the user's file.
 	for range 2 {
@@ -238,7 +238,7 @@ func TestASharedSecretsFileIsReported(t *testing.T) {
 			t.Fatalf("problem %q, found %v, %v", problem, found, err)
 		}
 	}
-	configTestWritePrivate(t, path, "")
+	must(t, SaveSecrets(path, map[string]string{"KEY": "value"}))
 	if _, found, err := SecretsPermissionProblem(path); err != nil || found {
 		t.Fatalf("found %v, %v", found, err)
 	}

@@ -71,22 +71,3 @@ func SecretsPermissionProblem(path string) (string, bool, error) {
 	}
 	return secretsModeProblem(path, info)
 }
-
-func secretsPermissionProblem(file *os.File) (string, bool, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return "", false, err
-	}
-	return secretsModeProblem(file.Name(), info)
-}
-
-func secretsModeProblem(path string, info os.FileInfo) (string, bool, error) {
-	if !info.Mode().IsRegular() {
-		return "", false, fmt.Errorf("%s is not a regular file", path)
-	}
-	mode := info.Mode().Perm()
-	if mode&0o077 != 0 {
-		return fmt.Sprintf("%s is readable by other users (mode %03o)", path, uint32(mode)), true, nil
-	}
-	return "", false, nil
-}
