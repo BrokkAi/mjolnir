@@ -311,32 +311,46 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
     return None
 
 
-def wait_staging_cleared(lab: Lab, staged: set[pathlib.Path]) -> None:
-    """Wait until the running daemon removed what a crashed one staged."""
+def wait_removed(paths: set[pathlib.Path]) -> None:
     deadline = time.monotonic() + TIMEOUT
-    while left := [path for path in staged if path.exists()]:
+    while left := [path for path in paths if path.exists()]:
         if time.monotonic() >= deadline:
-            raise ScenarioFailure(f"a crashed daemon's staged logins stayed on disk: {sorted(map(str, left))}")
+            raise ScenarioFailure(f"cleanup left paths on disk: {sorted(map(str, left))}")
         time.sleep(0.05)
-    lab.record_action("staging-cleared", count=len(staged))
 
 
-def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int, *, rearm: bool = False) -> object:
+def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int, *, rearm_session: str | None = None) -> None:
     pid = wait_hook(lab, hook)
     wait_slow_probe(lab)
     staged = set((lab.data / "private-staging").glob(f"p{pid}-*"))
     if not staged:
         raise ScenarioFailure("the running slow probe has no staged directory")
     kill_hook_owner(lab, hook, pid)
-    if rearm:
+    lab.daemon_pid = None
+    if rearm_session is None:
+        restart_after_daemon_crash(lab, port, ordinal)
+    else:
         # The old daemon is dead and the next one has not started yet.
         (lab.hooks / f"{hook}.reached").unlink()
         (lab.hooks / f"{hook}.continue").unlink()
-    if lab.daemon_pid == pid:
-        lab.daemon_pid = None
-    client = restart_after_daemon_crash(lab, port, ordinal)
-    wait_staging_cleared(lab, staged)
-    return client
+        root = lab.data / "workers" / rearm_session
+        wait_removed(set((root / "sync-staging").iterdir()))
+        worker = int((root / "worker.pid").read_text())
+        if worker not in lab.owned_pids():
+            raise ScenarioFailure(f"cannot pause unowned worker {worker}")
+        # Keep the first build current until the startup sweep takes its
+        # snapshot. Only that sweep can remove this unpublished directory.
+        orphan = lab.data / "session-mirrors" / rearm_session / "orphan"
+        orphan.mkdir()
+        os.kill(worker, signal.SIGSTOP)
+        try:
+            restart_after_daemon_crash(lab, port, ordinal)
+            wait_removed({orphan})
+            lab.record_action("mirror-sweep-observed", session_id=rearm_session)
+        finally:
+            os.kill(worker, signal.SIGCONT)
+    wait_removed(staged)
+    lab.record_action("staging-cleared", count=len(staged))
 
 
 def run_hook(lab: Lab, hook: str) -> None:
@@ -528,7 +542,7 @@ def run_hook(lab: Lab, hook: str) -> None:
             if previous is None:
                 raise ScenarioFailure("publication hook reached without a published generation")
             old_build = lab.data / "session-mirrors" / session_id / previous[1]
-            crash_and_restart_daemon(lab, hook, port, 1, rearm=True)
+            crash_and_restart_daemon(lab, hook, port, 1, rearm_session=session_id)
             # Reattachment triggers another sync, held before old-build cleanup.
             wait_hook(lab, hook)
             replacement = published_mirror(lab, session_id)
@@ -537,11 +551,7 @@ def run_hook(lab: Lab, hook: str) -> None:
             if not old_build.is_dir():
                 raise ScenarioFailure(f"old build already removed at publication: {old_build}")
             crash_and_restart_daemon(lab, hook, port, 2)
-            deadline = time.monotonic() + TIMEOUT
-            while old_build.exists():
-                if time.monotonic() >= deadline:
-                    raise ScenarioFailure(f"restart did not clean up {old_build}")
-                time.sleep(0.05)
+            wait_removed({old_build})
             lab.record_action("replacement-cleaned", previous=previous, published=replacement)
         else:
             crash_and_restart_daemon(lab, hook, port, 1)
