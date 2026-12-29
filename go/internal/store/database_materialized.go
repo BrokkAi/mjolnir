@@ -4615,11 +4615,15 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	// to its own retry. A handback or live attempt takes precedence.
 	for _, stop := range quotaStops {
 		root := core.CarriedCommand(stop.CommandID)
-		if turnsByRoot[root].turn != stop {
+		current := turnsByRoot[root]
+		if current.turn != stop {
 			continue
 		}
 		if retry := turnsByRoot[core.GeneratedPromptQuotaRetry.CommandID(stop.CompletedOrdinal)]; retry != nil {
-			turnsByRoot[root] = retry
+			// Only the original carrier inherits its pre-retry history.
+			resolved := *retry
+			resolved.earlierInterruptedOrCancelled = resolved.earlierInterruptedOrCancelled || current.earlierInterruptedOrCancelled
+			turnsByRoot[root] = &resolved
 		}
 	}
 	type stateRow struct {
@@ -4683,7 +4687,8 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 				if unanswered(turn) {
 					// An empty recovery cannot say what the interrupted
 					// attempt saw.
-					interrupted := core.IsRestartContinuation(turn.CommandID) &&
+					_, isQuotaRetry := core.GeneratedPromptQuotaRetry.RetryOrdinal(turn.CommandID)
+					interrupted := (core.IsRestartContinuation(turn.CommandID) || isQuotaRetry) &&
 						indexed.earlierInterruptedOrCancelled
 					if interrupted {
 						status = core.ProjectedMailboxStatusUnknown

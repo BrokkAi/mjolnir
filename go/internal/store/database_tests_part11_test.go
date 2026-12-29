@@ -1942,15 +1942,20 @@ func TestMailboxDeliveryStateDerivesTurnOutcomesAndExplicitAcknowledgements(t *t
 
 // #1916: a recovered wake still exposed the original quota failure to the parent.
 func TestMailboxDeliveryStateFollowsQuotaRetries(t *testing.T) {
+	unanswered := core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}
 	for _, tc := range []struct {
-		name    string
-		stops   int
-		outcome core.TurnOutcomeKind
-		status  core.ProjectedMailboxStatus
-		reason  *string
+		name             string
+		stops            int
+		interruptAttempt int // One-based, zero for no interruption.
+		outcome          core.TurnOutcomeKind
+		status           core.ProjectedMailboxStatus
+		reason           *string
 	}{
-		{"retry succeeds", 1, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}, core.ProjectedMailboxStatusAcknowledged, nil},
-		{"second retry fails", 2, core.TurnOutcomeKindRejected{Message: "provider failed"}, core.ProjectedMailboxStatusFailed, dtPtr("provider failed")},
+		{"retry succeeds", 1, 0, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}, core.ProjectedMailboxStatusAcknowledged, nil},
+		{"second retry fails", 2, 3, core.TurnOutcomeKindRejected{Message: "provider failed"}, core.ProjectedMailboxStatusFailed, dtPtr("provider failed")},
+		{"interrupted wake then unanswered retry", 1, 1, unanswered, core.ProjectedMailboxStatusUnknown, nil},
+		{"unanswered retry without interruption", 1, 0, unanswered, core.ProjectedMailboxStatusUnanswered, nil},
+		{"interrupted retry then unanswered second retry", 2, 2, unanswered, core.ProjectedMailboxStatusUnknown, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := dtDatabase(t, "store.sqlite3")
@@ -1977,7 +1982,17 @@ func TestMailboxDeliveryStateFollowsQuotaRetries(t *testing.T) {
 				}
 			}
 			ordinal := uint64(4)
-			for stop := range tc.stops {
+			for attempt := 1; ; attempt++ {
+				if attempt == tc.interruptAttempt {
+					interrupted := core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: dtPtr(core.OutcomeReasonWorkerRestarted)}
+					mailboxInsertTurn(t, connection, "INSERT", child.ID, mailboxTurn(command, ordinal, interrupted))
+					check(core.ProjectedMailboxStatusUnknown, nil)
+					command = core.RestartContinuationID(command)
+					ordinal += 2
+				}
+				if attempt > tc.stops {
+					break
+				}
 				turn := mailboxTurn(command, ordinal, core.TurnOutcomeKindCompleted{StopReason: core.QuotaStopReason})
 				turn.Diagnostic = &core.TurnDiagnostic{Message: "You've hit your weekly limit · resets Dec 9, 11pm (UTC)", Code: dtPtr("usageLimitExceeded")}
 				mailboxInsertTurn(t, connection, "INSERT", child.ID, turn)
@@ -1985,12 +2000,10 @@ func TestMailboxDeliveryStateFollowsQuotaRetries(t *testing.T) {
 
 				// Only a retry carrying this completion ordinal answers the wake.
 				command = core.GeneratedPromptQuotaRetry.CommandID(ordinal)
-				if stop == 0 {
+				if attempt == 1 {
 					ordinal += 2
 					mailboxInsertTurn(t, connection, "INSERT", child.ID, mailboxTurn("unrelated", ordinal, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}))
 					check(core.ProjectedMailboxStatusFailed, &turn.Diagnostic.Message)
-				} else {
-					command = core.RestartContinuationID(command)
 				}
 				ordinal += 2
 				dtOK(t, replaceMaterializedQueuedPromptsIn(path, child.ID, []core.MaterializedQueuedPrompt{{
