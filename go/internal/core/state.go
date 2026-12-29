@@ -4946,9 +4946,11 @@ func projectDirectoryIsSafe(directory string, localBare bool, hostOS SshHostOs) 
 	if localBare {
 		return localHostPathIsSafe(directory)
 	}
+	// A POSIX host keeps the legacy allowance of any path absolute on this
+	// controller; a Windows host reads a drive, network or verbatim path.
 	var absolute bool
 	if hostOS.IsWindows() {
-		absolute = IsWindowsAbsolute(directory)
+		absolute = IsAbsoluteForSSH(hostOS, directory)
 	} else {
 		absolute = IsAbsoluteOnHostOrTarget(directory)
 	}

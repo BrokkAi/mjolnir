@@ -29,6 +29,9 @@ func TestWindowsFetchSourceMapping(t *testing.T) {
 		{`C:\repo\file`, win, posix, "C:/repo/file"},
 		{`D:/repo\file`, win, posix, "D:/repo/file"},
 		{`\\?\C:\repo\file`, win, posix, "C:/repo/file"},
+		{`\\server\share\file`, win, posix, "//server/share/file"},
+		{`//server/share/file`, win, posix, "//server/share/file"},
+		{`\\?\UNC\server\share\file`, win, posix, "//server/share/file"},
 		{`C:\repo\file`, win, win, `C:\repo\file`},
 		{`/repo/back\slash`, posix, posix, `/repo/back\slash`},
 		{`/repo/notes.txt`, posix, win, `/repo/notes.txt`},
@@ -39,8 +42,10 @@ func TestWindowsFetchSourceMapping(t *testing.T) {
 			t.Fatalf("%q: got %q, %v; want %q", tc.source, got, err, tc.want)
 		}
 	}
-	if _, err := fetchSourceForStore(`\\server\share\file`, win, posix); err == nil {
-		t.Fatal("UNC source must be refused until #2046")
+	for _, source := range []string{`\\.\pipe\name`, `\\?\Volume{1}\file`, `relative\file`, `\\`, `\\server`, `1:\file`} {
+		if got, err := fetchSourceForStore(source, win, posix); err == nil {
+			t.Fatalf("%q mapped to %q; want a refusal", source, got)
+		}
 	}
 }
 

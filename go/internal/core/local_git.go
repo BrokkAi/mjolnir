@@ -632,7 +632,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	common, err = ResolveGitPath(directory, common)
+	common, err = ResolveGitPath(ThisMachineOS(), directory, common)
 	if err != nil {
 		return "", err
 	}
@@ -770,7 +770,7 @@ func gitDirectoryIsBare(directory, gitDir string, git func(directory string, arg
 // A leading tilde uses a home directory. A colon before the first slash
 // names a transport or an scp-style remote.
 func RelativeGitURL(os SshHostOs, url string) bool {
-	if url == "" || strings.HasPrefix(url, "~") || IsAbsoluteIncludingUNCForSSH(os, url) {
+	if url == "" || strings.HasPrefix(url, "~") || IsAbsoluteForSSH(os, url) {
 		return false
 	}
 	return gitPathSpelling(url)
@@ -877,25 +877,26 @@ func GitOutputLine(output string) string {
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git
-// configuration path against its working directory.
-func ResolveGitPath(directory string, output string) (string, error) {
-	if !IsProjectAbsolute(directory) {
+// configuration path against its working directory, as the machine running
+// Git (of operating system os) reads paths. A Windows machine's Git prints a
+// drive path as `C:/x` and a network path as `//server/share/x`; an absolute
+// value is kept as Git printed it.
+func ResolveGitPath(os SshHostOs, directory string, output string) (string, error) {
+	if !IsAbsoluteForSSH(os, directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
 	value := GitOutputLine(output)
 	if value == "" || strings.HasPrefix(value, "--") {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}
-	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
-	// controller's path rules would read it as a relative name, so keep Git's
-	// text.
-	if IsWindowsAbsolute(value) {
+	if IsAbsoluteForSSH(os, value) {
 		return value, nil
 	}
 	// Git separates its output with `/`. Parsed on its own rather than joined
 	// as text: inside a verbatim `\\?\` directory `/` is a file name
 	// character.
-	valueComponents := pathComponents(value)
+	windows := os.IsWindows()
+	valueComponents := pathComponentsForOS(value, windows)
 	hasRoot := false
 	for _, component := range valueComponents {
 		if component.kind == pathComponentRootDir {
@@ -904,7 +905,7 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	}
 	var all []pathComponent
 	if !hasRoot {
-		all = append(all, pathComponents(directory)...)
+		all = append(all, pathComponentsForOS(directory, windows)...)
 	}
 	all = append(all, valueComponents...)
 	var common []pathComponent
@@ -923,17 +924,12 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	}
 	path := ""
 	for _, component := range common {
-		path = rustPathPush(path, component.text)
+		path = rustPathPushForOS(path, component.text, windows)
 	}
-	if !IsProjectAbsolute(path) {
+	if !IsAbsoluteForSSH(os, path) {
 		return "", errors.New("Git path must be absolute")
 	}
-	// Pushing separates components with `\` on Windows; a path on a session
-	// target keeps POSIX separators.
-	if IsAbsolute(directory) {
-		return Text(path), nil
-	}
-	return path, nil
+	return TextForSSH(os, path), nil
 }
 
 func localStatus(path string) (*string, error) {

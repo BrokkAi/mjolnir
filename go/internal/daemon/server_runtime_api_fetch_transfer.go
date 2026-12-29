@@ -76,8 +76,8 @@ func storeBaseArguments(session string) []string {
 
 // fetchSourceForStore maps a source path into an argument the destination's
 // worker store-fetch can turn into a unique location on its filesystem.
-// Windows-to-POSIX maps the Windows drive (such as C:) to the first POSIX
-// component; UNC sources remain unsupported by #2046. POSIX-to-Windows passes
+// Windows-to-POSIX maps the Windows drive (such as C:) or network share (such
+// as //server/share) to the first POSIX components. POSIX-to-Windows passes
 // through only conservatively Windows-safe lowercase components and digests
 // every other component, because a Windows volume treats / and \ alike, folds
 // case, and alters reserved or trailing-dot/space names. Every destination gets
@@ -87,12 +87,16 @@ func storeBaseArguments(session string) []string {
 func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
 	switch {
 	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
-		windowsPath := core.TextForSSH(core.SshHostOsWindows, source)
-		// A verbatim drive path names the same drive component; verbatim UNC and
-		// device namespaces do not pass the drive-root check below.
-		windowsPath = strings.TrimPrefix(windowsPath, `\\?\`)
-		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
-			return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
+		// A verbatim drive or UNC path names the same volume as its ordinary
+		// spelling. Only a drive path or a complete `\\server\share` path names
+		// a volume: a device namespace (`\\.\`, other `\\?\` names) and an
+		// incomplete `\\` or `\\server` have none.
+		windowsPath := core.WindowsPathWithoutVerbatimPrefix(core.TextForSSH(core.SshHostOsWindows, source))
+		rest, network := strings.CutPrefix(windowsPath, `\\`)
+		server, share, _ := strings.Cut(rest, `\`)
+		network = network && server != "" && server != "." && server != "?" && share != "" && share[0] != '\\'
+		if !network && !core.IsWindowsAbsolute(windowsPath) {
+			return "", fmt.Errorf("Windows fetch source is not a drive or network path: %s", source)
 		}
 		return checkpoint.FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
 	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:

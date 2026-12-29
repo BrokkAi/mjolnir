@@ -369,7 +369,7 @@ func restoreWorkspaceParent(backend *core.TargetsTargetLocator, path string) (st
 		return "", false
 	}
 	parent := core.ParentForSSH(os, path)
-	if core.IsAbsoluteIncludingUNCForSSH(os, path) && parent == core.TextForSSH(os, path) {
+	if core.IsAbsoluteForSSH(os, path) && parent == core.TextForSSH(os, path) {
 		return "", false
 	}
 	return parent, true
@@ -382,7 +382,7 @@ func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 	switch backend.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		components := core.ComponentsForSSH(os, path)
-		if !core.IsAbsoluteIncludingUNCForSSH(os, path) && (len(components) == 0 || components[0] != "~") {
+		if !core.IsAbsoluteForSSH(os, path) && (len(components) == 0 || components[0] != "~") {
 			path = core.JoinForSSH(os, "~", path)
 		}
 	default:

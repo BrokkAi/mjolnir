@@ -414,7 +414,7 @@ func InstallPrePushHook(runner checkpoint.GitCommandRunner, root string) (HookIn
 	if err != nil {
 		return nil, err
 	}
-	directory, err := core.ResolveGitPath(workTree, directoryText)
+	directory, err := core.ResolveGitPath(core.ThisMachineOS(), workTree, directoryText)
 	if err != nil {
 		return nil, err
 	}

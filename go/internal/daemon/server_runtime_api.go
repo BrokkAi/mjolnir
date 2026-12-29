@@ -4923,11 +4923,10 @@ func pathArguments(path, requested string) []string {
 // fetchTargetPath resolves a caller path to the export root it resolves
 // under and the target-side path the worker receives.
 func fetchTargetPath(layout *controller.SessionExportLayout, path string) (string, string, error) {
-	// The path belongs to the target, not the daemon. Keep the existing POSIX
-	// classification and recognize drive-rooted paths on a Windows target.
+	// The path belongs to the target, not the daemon: the target's own rules
+	// say whether it is absolute (a drive, network or verbatim path on Windows).
 	var root, targetPath string
-	_, windows := targets.WindowsTargetOf(&layout.Backend)
-	if (windows && core.IsAbsoluteForSSH(core.SshHostOsWindows, path)) || (!windows && pathHasRoot(path)) {
+	if core.IsAbsoluteForSSH(layout.Backend.HostOS(), path) {
 		exportRoot, _, err := exportRootAndPath(layout, ".")
 		if err != nil {
 			return "", "", err

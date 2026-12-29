@@ -827,7 +827,8 @@ func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput
 }
 
 // ValidateBareProjectPath requires an absolute path without `..`, as the
-// host of the given operating system reads it.
+// host of the given operating system reads it: on Windows a drive, network or
+// verbatim path (see IsAbsoluteForSSH), on POSIX one that starts with `/`.
 func ValidateBareProjectPath(os SshHostOs, path string) error {
 	if !IsAbsoluteForSSH(os, path) || HasParentDirForSSH(os, path) {
 		return RefusalUnusablef("bare project directory must be an absolute safe path")

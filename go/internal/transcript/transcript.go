@@ -1144,7 +1144,7 @@ func stringValue(value *string) string {
 // Commands may come from a different OS. Only drive and network paths
 // identify Windows separators unambiguously enough for a saved preview.
 func windowsCommandPath(text string) bool {
-	return core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, text)
+	return core.IsAbsoluteForSSH(core.SshHostOsWindows, text)
 }
 
 func executableBasename(executable string) string {

@@ -22,7 +22,7 @@ func TestGitCommonDirectoryResolvesRelativeOutputAndRejectsEchoedOptions(t *test
 		{"/projects/app/src/nested", "../../.git\n", "/projects/app/.git"},
 		{"/worktrees/side", "/projects/app/.git\n", "/projects/app/.git"},
 	} {
-		resolved, err := ResolveGitPath(row[0], row[1])
+		resolved, err := ResolveGitPath(SshHostOsPosix, row[0], row[1])
 		if err != nil {
 			t.Fatalf("%q: %v", row[1], err)
 		}
@@ -37,18 +37,15 @@ func TestGitCommonDirectoryResolvesRelativeOutputAndRejectsEchoedOptions(t *test
 		"--path-format=absolute\n",
 		"../../../../.git\n",
 	} {
-		if _, err := ResolveGitPath("/projects/app", output); err == nil {
+		if _, err := ResolveGitPath(SshHostOsPosix, "/projects/app", output); err == nil {
 			t.Fatalf("accepted %q", output)
 		}
 	}
 }
 
 func TestResolveGitPathKeepsColonNameRelativeOnPOSIX(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a numeric drive prefix has different host path semantics on Windows")
-	}
 	for _, value := range []string{"1:/exclude", `\\server\share`} {
-		got, err := ResolveGitPath("/projects/app", value+"\n")
+		got, err := ResolveGitPath(SshHostOsPosix, "/projects/app", value+"\n")
 		if err != nil || got != "/projects/app/"+value {
 			t.Fatalf("%q resolved = %q, %v", value, got, err)
 		}
@@ -1019,11 +1016,11 @@ func TestParsesGitVersions(t *testing.T) {
 
 // A Windows host's Git prints drive paths with `/`; they are kept as printed.
 func TestAWindowsGitPathIsKeptAsGitPrintedIt(t *testing.T) {
-	resolved, err := ResolveGitPath(`C:\work\repo`, "C:/work/repo/.git")
+	resolved, err := ResolveGitPath(SshHostOsWindows, `C:\work\repo`, "C:/work/repo/.git")
 	if err != nil || comparePaths(resolved, "C:/work/repo/.git") != 0 {
 		t.Fatalf("resolved = %q, %v", resolved, err)
 	}
-	if _, err := ResolveGitPath("relative", "C:/work/repo/.git"); err == nil {
+	if _, err := ResolveGitPath(SshHostOsWindows, "relative", "C:/work/repo/.git"); err == nil {
 		t.Fatal("accepted a relative directory")
 	}
 }
