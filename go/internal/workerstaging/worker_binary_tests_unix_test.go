@@ -7,6 +7,7 @@ package workerstaging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -607,3 +608,84 @@ func TestProbingAWorkerInstallsTheControlWorkerItself(t *testing.T) {
 }
 
 var _ io.Reader = (*strings.Reader)(nil)
+
+func TestUnreadableWorkerPinKeepsOriginalSource(t *testing.T) {
+	const isolated = "MJ_TEST_UNREADABLE_WORKER_PIN"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+
+	replacement := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(replacement, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", replacement)
+	// A regular file as the parent forces ENOTDIR even when running as root.
+	original := WorkerBinaryAvailabilityLocal{Path: filepath.Join(replacement, "original")}
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{
+		cacheRoot: root,
+		Entries:   map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: original}},
+	})
+	got, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local, ok := got.(WorkerBinaryAvailabilityLocal); !ok || local.Path != filepath.Join(root, digest, pinnedWorkerFileName()) {
+		t.Fatalf("expected cached replacement for this call, got %v", got)
+	}
+	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != original {
+		t.Fatalf("read failure replaced %v with %v", original, pin)
+	}
+}
+
+func TestWindowsCleanupUnreadableLocalPin(t *testing.T) {
+	checkWindowsHostPin(t, false, func(path, _ string) {
+		dir := filepath.Dir(path)
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, syscall.ENOTDIR) {
+			t.Fatalf("expected ENOTDIR, got %v", err)
+		}
+	})
+}
+
+func TestWindowsCleanupConcurrentRepairLoser(t *testing.T) {
+	const isolated = "MJ_TEST_WINDOWS_REPAIR_LOSER"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	initial := &WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "missing at startup"}}}
+	PinnedWorkerBinarySources.Set(initial)
+	want := strings.Repeat("a", 64)
+	// The winner's cache file is already gone when the second fill arrives.
+	winner := WorkerBinaryAvailabilityLocal{Path: filepath.Join(root, want, pinnedWorkerFileName())}
+	if _, published := PinnedWorkerBinarySources.fill(key, winner); !published {
+		t.Fatal("first fill lost")
+	}
+	candidate := WorkerBinaryAvailabilityLocal{Path: filepath.Join(root, strings.Repeat("b", 64), pinnedWorkerFileName())}
+	if got, published := PinnedWorkerBinarySources.fill(key, candidate); published || got != winner {
+		t.Fatalf("second fill returned %v published=%v", got, published)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	}}
+	source, digest, err := windowsPinnedSource(t.Context(), executor, locator, true)
+	if err != nil || source != winner || digest != want || PinnedWorkerBinarySources.Get().Entries[key].Availability != winner {
+		t.Fatalf("expected published %v, got %v digest=%s err=%v", winner, source, digest, err)
+	}
+}
