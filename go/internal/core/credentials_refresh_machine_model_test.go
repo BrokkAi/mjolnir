@@ -24,8 +24,9 @@
 // outlive their holder.
 //
 // Third-party behaviour is a parameter of the harness under test, from
-// LockSlot (who takes which lock) and CopiesOmitRefreshToken (who holds a
-// refresh token), or of the scenario (single-use rotation).
+// LockSlot (who takes which lock), CopiesOmitRefreshToken (who holds a
+// refresh token) and the harness's own refresh rule (rmEnv.nativeRule), or of
+// the scenario (single-use rotation).
 //
 // One renewal owner per login slot: the scheduled check and the usage query
 // (WakeUsage) are two ways into the same Wanting, Locked and Decide steps of a
@@ -66,6 +67,9 @@ const (
 	// rmMaxFlights bounds the requests in flight: one per request kind and
 	// refresher.
 	rmMaxFlights = 8
+	// rmCodexRefreshInterval: Codex refreshes a login whose `last_refresh` is
+	// older than this (`TOKEN_REFRESH_INTERVAL`, codex-auth-behaviour.md).
+	rmCodexRefreshInterval = 8 * 24 * time.Hour
 )
 
 type rmMutant int
@@ -175,7 +179,7 @@ type rmGrant struct {
 	family uint8
 	// stamp strictly rises with every issue, across families.
 	stamp uint8
-	// tick is the tick at which it was issued.
+	// tick is the clock position (rmWorld.now) at which it was issued.
 	tick uint8
 	// refresh is whether the file holds the refresh token.
 	refresh bool
@@ -222,6 +226,9 @@ type rmEnv struct {
 	native       NativeLocking
 	rule         RefreshRule
 	hasRule      bool
+	// nativeRule is the rule by which the harness itself (in the session, and
+	// as the person's CLI) decides that a login is due.
+	nativeRule RefreshRule
 }
 
 const (
@@ -243,8 +250,20 @@ func rmNewEnv(kind HarnessKind, mutant rmMutant) rmEnv {
 	}
 	rule, hasRule := kind.RefreshRule()
 	var lead int64
+	nativeRule := RefreshRuleAtExpiry
 	if hasRule {
 		lead = rule.LeadMs(&lifeMs)
+		nativeRule = rule
+	}
+	if kind == HarnessKindCodex {
+		// Codex refreshes once the access token's JWT has expired or
+		// `last_refresh` is older than its interval. The model's token expires
+		// a life after `last_refresh`, so the interval is a lead.
+		nativeRule = RefreshRule{
+			MinimumLeadMs: lifeMs - rmCodexRefreshInterval.Milliseconds(),
+			UnitMs:        1,
+			Inclusive:     false,
+		}
 	}
 	spec, err := LockSlot(kind, rmCanonicalDir)
 	if err != nil {
@@ -281,15 +300,16 @@ func rmNewEnv(kind HarnessKind, mutant rmMutant) rmEnv {
 		native:       spec.Native,
 		rule:         rule,
 		hasRule:      hasRule,
+		nativeRule:   nativeRule,
 	}
 }
 
 func (e *rmEnv) expiryMs(grant rmGrant) int64 {
-	return e.tickMs*int64(grant.tick) + e.lifeMs + int64(grant.stamp)*1000
+	return e.nowMs(grant.tick) + e.lifeMs + int64(grant.stamp)*1000
 }
 
 func (e *rmEnv) bytes(grant rmGrant) []byte {
-	freshness := e.tickMs*int64(grant.tick) + int64(grant.stamp)*1000
+	freshness := e.nowMs(grant.tick) + int64(grant.stamp)*1000
 	access := fmt.Sprintf("access-%d-%d", grant.family, grant.stamp)
 	refresh := fmt.Sprintf("refresh-%d-%d", grant.family, grant.stamp)
 	rfc3339 := func(ms int64) string {
@@ -335,7 +355,27 @@ func (e *rmEnv) bytes(grant rmGrant) []byte {
 	return encoded
 }
 
-func (e *rmEnv) nowMs(tick uint8) int64 { return e.tickMs * int64(tick) }
+// nowMs is the time at clock position now: tick now/2, and at an odd
+// position the native point past it.
+func (e *rmEnv) nowMs(now uint8) int64 {
+	ms := e.tickMs * int64(now/2)
+	if now%2 == 1 {
+		ms += e.nativePointMs()
+	}
+	return ms
+}
+
+// nativePointMs is how far past a tick a login issued at the tick is due by
+// the harness's own rule and not yet by the daemon's, or 0 when the harness's
+// rule is not due first. The 16 s past the native lead cover the stamp
+// offsets, as in tickMs; the daemon's longer lead keeps the point before it.
+func (e *rmEnv) nativePointMs() int64 {
+	native := e.nativeRule.LeadMs(&e.lifeMs)
+	if !e.hasRule || native <= e.rule.LeadMs(&e.lifeMs) {
+		return 0
+	}
+	return e.lifeMs - native + 16_000
+}
 
 // facts is what a refresher reads from grant.
 func (e *rmEnv) facts(grant rmGrant, mutant rmMutant, refused *uint64) GrantFacts {
@@ -418,6 +458,9 @@ type rmStep struct {
 	usage bool
 	token rmGrant
 	new   rmGrant
+	// early: the person's CLI spent token while the daemon's rule did not
+	// yet hold it due.
+	early bool
 }
 
 // admitted: holds the daemon's handoff admission.
@@ -482,6 +525,8 @@ type rmHarness struct {
 	kind  rmHarnessKind
 	token rmGrant
 	new   rmGrant
+	// early: spent while the daemon's rule did not yet hold token due.
+	early bool
 }
 
 type rmSpender struct {
@@ -604,7 +649,10 @@ type rmWorld struct {
 	latest    [2]uint8
 	revoked   [2]bool
 	nextStamp uint8
-	now       uint8
+	// now is the clock position: tick now/2, and at an odd position the point
+	// past it where a login issued at the tick is due by the harness's own
+	// rule and not yet by the daemon's (rmEnv.nativePointMs).
+	now uint8
 	// locks is the profile's slot lock, by the name each refresher knows it
 	// by.
 	locks [2]rmLock
@@ -646,6 +694,9 @@ type rmWorld struct {
 	checked bool
 	// usageRenewed: a usage query renewed the login.
 	usageRenewed bool
+	// nativeFirst: a daemon began an exchange while a native one, begun
+	// before the daemon's rule held its login due, was in flight.
+	nativeFirst bool
 	// refusedSeen: per daemon, the refresh tokens it has seen the provider
 	// refuse since it started.
 	refusedSeen [rmRefreshers]uint16
@@ -699,6 +750,9 @@ type rmActionKind uint8
 
 const (
 	rmActTick rmActionKind = iota
+	// rmActTickNative: the clock reaches the point where a login issued at the
+	// tick is due by the harness's own rule, and not yet by the daemon's.
+	rmActTickNative
 	rmActWake
 	// rmActWakeUsage: a usage query finds the login expired and renews it
 	// itself.
@@ -759,7 +813,7 @@ const (
 )
 
 var rmActionNames = [...]string{
-	"Tick", "Wake", "WakeUsage", "Cancel", "Logout", "CheckUnreadable", "Check",
+	"Tick", "TickNative", "Wake", "WakeUsage", "Cancel", "Logout", "CheckUnreadable", "Check",
 	"SkipRefused", "DecideTransient", "WakeDeferred", "Acquire", "Decide", "Persist",
 	"ExchangeDeadline", "CommitTimedOut", "BeginHandoff", "FinishHandoff",
 	"SyncBegin", "SyncDecide", "SyncPush", "SyncPull", "Adopt", "AdoptRun",
@@ -784,7 +838,7 @@ func (a rmAction) String() string {
 		return fmt.Sprintf("%s(%d)", rmActionNames[a.kind], a.n)
 	case rmActDeliver, rmActLose:
 		return fmt.Sprintf("%s(%v)", rmActionNames[a.kind], a.req)
-	case rmActTick, rmActWakeUsage, rmActLogout, rmActCheckUnreadable, rmActCheck,
+	case rmActTick, rmActTickNative, rmActWakeUsage, rmActLogout, rmActCheckUnreadable, rmActCheck,
 		rmActSkipRefused, rmActSyncBegin, rmActSyncDecide, rmActSyncPush,
 		rmActSyncPull, rmActAdopt, rmActAdoptRun, rmActAdoptStage, rmActAdoptSync,
 		rmActAdoptWrite, rmActHarnessWake, rmActHarnessPersist, rmActLogin,
@@ -983,7 +1037,7 @@ func rmAdoption(kind HarnessKind, mutant rmMutant) rmLogin {
 	model.enabled = false
 	newer := rmOld
 	newer.stamp = 2
-	newer.tick = 1
+	newer.tick = 2 // tick 1
 	model.init = []rmInit{
 		{canon: modelSome(rmOld), copy: modelSome(newer)},
 		{copy: modelSome(model.copyOf(newer))},
@@ -1104,6 +1158,7 @@ func rmKindOf(decision RefreshDecision) rmDecisionKind {
 }
 
 func (m rmLogin) decision(
+	r int,
 	first rmGrant,
 	admission RefreshAdmission,
 	reread rmOptGrant,
@@ -1111,12 +1166,16 @@ func (m rmLogin) decision(
 	usage bool,
 	refused rmOptGrant,
 ) rmDecisionKind {
-	// A usage query renews no earlier than it must.
+	// A usage query renews no earlier than it must; the person's CLI renews
+	// by the harness's own rule.
 	rule := RefreshRuleAtExpiry
-	if !usage {
-		if !m.env.hasRule {
-			panic("a harness the daemon refreshes")
-		}
+	switch {
+	case usage:
+	case !m.env.hasRule:
+		panic("a harness the daemon refreshes")
+	case r == rmCLI:
+		rule = m.env.nativeRule
+	default:
 		rule = m.env.rule
 	}
 	var refusedFingerprint *uint64
@@ -1146,12 +1205,21 @@ func (m rmLogin) decision(
 	return decision
 }
 
-// harnessDue is whether grant is due, the way the harness itself decides.
-func (m rmLogin) harnessDue(w *rmWorld, grant rmGrant) bool {
+// daemonDue is whether grant is due by the daemon's rule.
+func (m rmLogin) daemonDue(w *rmWorld, grant rmGrant) bool {
 	rule := RefreshRuleAtExpiry
 	if m.env.hasRule {
 		rule = m.env.rule
 	}
+	return m.dueBy(rule, w, grant)
+}
+
+// nativeDue is whether grant is due, the way the harness itself decides.
+func (m rmLogin) nativeDue(w *rmWorld, grant rmGrant) bool {
+	return m.dueBy(m.env.nativeRule, w, grant)
+}
+
+func (m rmLogin) dueBy(rule RefreshRule, w *rmWorld, grant rmGrant) bool {
 	facts := m.env.facts(grant, rmMutantNone, nil)
 	dueAt, ok := RefreshDueAt(rule, &facts)
 	return ok && dueAt <= m.env.nowMs(w.now)
@@ -1213,14 +1281,14 @@ func rmWaitsOnOthers(sync rmSync) bool {
 // lost reply). A protocol that settles only because a later crash restarts
 // its tasks has not settled.
 func (m rmLogin) quiescent(s rmState) bool {
-	timeOver := s.budget.ticks == 0 || s.world.now == rmMaxNow
+	timeOver := s.budget.ticks == 0 || s.world.now/2 == rmMaxNow
 	if !timeOver {
 		return false
 	}
 	for _, action := range m.Actions(s) {
 		switch action.kind {
 		case rmActTick, rmActDaemonCrash, rmActWorkerCrash, rmActLose, rmActLogin,
-			rmActWakeUsage, rmActCancel, rmActLogout, rmActSkipRefused,
+			rmActTickNative, rmActWakeUsage, rmActCancel, rmActLogout, rmActSkipRefused,
 			rmActCheckUnreadable, rmActBeginHandoff:
 		default:
 			return false
@@ -1320,7 +1388,7 @@ func (m rmLogin) wantsRefresh(s rmState, r int) (rmGrant, rmDecisionKind, bool) 
 	if rs.draining {
 		admission = RefreshAdmissionDraining
 	}
-	return first, m.decision(first, admission, rmOptGrant{}, w.now, false, m.refusedFor(w, r, false)), true
+	return first, m.decision(r, first, admission, rmOptGrant{}, w.now, false, m.refusedFor(w, r, false)), true
 }
 
 // refusedFor is the refresh token the renewal owner of daemon r's slot
@@ -1350,7 +1418,7 @@ func (m rmLogin) usageRead(s rmState) (rmGrant, rmDecisionKind, bool) {
 	if rs.draining {
 		admission = RefreshAdmissionDraining
 	}
-	decision := m.decision(first, admission, rmOptGrant{}, w.now, true, m.refusedFor(w, 0, true))
+	decision := m.decision(0, first, admission, rmOptGrant{}, w.now, true, m.refusedFor(w, 0, true))
 	return first, decision, true
 }
 
@@ -1515,8 +1583,11 @@ func (m rmLogin) Actions(s rmState) []rmAction {
 	var out []rmAction
 	w := &s.world
 	b := &s.budget
-	if b.ticks > 0 && w.now < rmMaxNow {
+	if b.ticks > 0 && w.now/2 < rmMaxNow {
 		out = append(out, rmAction{kind: rmActTick})
+		if w.now%2 == 0 && m.env.nativePointMs() > 0 {
+			out = append(out, rmAction{kind: rmActTickNative})
+		}
 	}
 	for r := 0; r < rmRefreshers; r++ {
 		if r != rmCLI && !m.daemonExists(r) {
@@ -1572,7 +1643,7 @@ func (m rmLogin) Actions(s rmState) []rmAction {
 			w.ownerRefused[0].ok != w.expectedRecord() {
 			due := false
 			if w.canon.ok {
-				due = m.decision(w.canon.v, RefreshAdmissionOpen, rmOptGrant{}, w.now, false,
+				due = m.decision(0, w.canon.v, RefreshAdmissionOpen, rmOptGrant{}, w.now, false,
 					m.refusedFor(w, 0, false)) == rmDecisionLock
 			}
 			if !due {
@@ -1635,7 +1706,7 @@ func (m rmLogin) Actions(s rmState) []rmAction {
 	switch w.harness.kind {
 	case rmHarnessIdle:
 		if w.workerAlive && b.harnessSpends > 0 && w.copy.ok && w.copy.v.refresh &&
-			m.harnessDue(w, w.copy.v) {
+			m.nativeDue(w, w.copy.v) {
 			out = append(out, rmAction{kind: rmActHarnessWake})
 		}
 	case rmHarnessPersisting:
@@ -1681,6 +1752,8 @@ func (m rmLogin) NextState(last rmState, action rmAction) (rmState, bool) {
 	switch action.kind {
 	case rmActTick:
 		b.ticks--
+		w.now = w.now/2*2 + 2
+	case rmActTickNative:
 		w.now++
 	case rmActWake:
 		r := action.n
@@ -1771,7 +1844,7 @@ func (m rmLogin) NextState(last rmState, action rmAction) (rmState, bool) {
 		}
 		decision := rmDecisionWait
 		if reread.ok {
-			decision = m.decision(step.seen, RefreshAdmissionOpen, reread, now, step.usage,
+			decision = m.decision(r, step.seen, RefreshAdmissionOpen, reread, now, step.usage,
 				m.refusedFor(w, r, step.usage))
 		}
 		if decision == rmDecisionExchange {
@@ -1794,9 +1867,19 @@ func (m rmLogin) NextState(last rmState, action rmAction) (rmState, bool) {
 			if r == rmCLI {
 				spender = rmSpender{kind: 1}
 			}
+			early := false
+			if r == rmCLI {
+				early = !m.daemonDue(w, token)
+			} else {
+				cli := w.refreshers[rmCLI].step
+				if (cli.kind == rmStepExchanging && cli.early) ||
+					(w.harness.kind == rmHarnessExchanging && w.harness.early) {
+					w.nativeFirst = true
+				}
+			}
 			flight := m.providerSpend(w, token, spender)
 			w.flights.send(flight)
-			w.refreshers[r].step = rmStep{kind: rmStepExchanging, token: token}
+			w.refreshers[r].step = rmStep{kind: rmStepExchanging, token: token, early: early}
 		} else {
 			if step.usage && decision == rmDecisionWait && reread.ok &&
 				m.env.expiryMs(reread.v) > m.env.nowMs(w.now) {
@@ -1807,7 +1890,7 @@ func (m rmLogin) NextState(last rmState, action rmAction) (rmState, bool) {
 			}
 			if decision == rmDecisionReuse {
 				w.reuseSkipped = true
-				if reread.ok && m.harnessDue(w, reread.v) {
+				if reread.ok && m.daemonDue(w, reread.v) {
 					w.reusedWhileDue = true
 				}
 			}
@@ -1827,7 +1910,7 @@ func (m rmLogin) NextState(last rmState, action rmAction) (rmState, bool) {
 			return last, false
 		}
 		reread := w.canon.v
-		decision := m.decision(step.seen, RefreshAdmissionOpen, modelSome(reread), w.now, step.usage,
+		decision := m.decision(r, step.seen, RefreshAdmissionOpen, modelSome(reread), w.now, step.usage,
 			m.refusedFor(w, r, step.usage))
 		if decision != rmDecisionExchange {
 			return last, false
@@ -2017,7 +2100,7 @@ func (m rmLogin) NextState(last rmState, action rmAction) (rmState, bool) {
 		b.harnessSpends--
 		flight := m.providerSpend(w, token, rmSpender{kind: 2})
 		w.flights.send(flight)
-		w.harness = rmHarness{kind: rmHarnessExchanging, token: token}
+		w.harness = rmHarness{kind: rmHarnessExchanging, token: token, early: !m.daemonDue(w, token)}
 	case rmActHarnessPersist:
 		if w.harness.kind != rmHarnessPersisting {
 			return last, false
@@ -2288,6 +2371,7 @@ func (s rmState) Key() string {
 	number(int64(s.world.refreshers[0].step.new.stamp))
 	number(int64(s.world.refreshers[0].step.new.tick))
 	flag(s.world.refreshers[0].step.new.refresh)
+	flag(s.world.refreshers[0].step.early)
 	flag(s.world.refreshers[0].armed)
 	flag(s.world.refreshers[0].draining)
 	flag(s.world.refreshers[0].cancelled)
@@ -2308,6 +2392,7 @@ func (s rmState) Key() string {
 	number(int64(s.world.refreshers[1].step.new.stamp))
 	number(int64(s.world.refreshers[1].step.new.tick))
 	flag(s.world.refreshers[1].step.new.refresh)
+	flag(s.world.refreshers[1].step.early)
 	flag(s.world.refreshers[1].armed)
 	flag(s.world.refreshers[1].draining)
 	flag(s.world.refreshers[1].cancelled)
@@ -2328,6 +2413,7 @@ func (s rmState) Key() string {
 	number(int64(s.world.refreshers[2].step.new.stamp))
 	number(int64(s.world.refreshers[2].step.new.tick))
 	flag(s.world.refreshers[2].step.new.refresh)
+	flag(s.world.refreshers[2].step.early)
 	flag(s.world.refreshers[2].armed)
 	flag(s.world.refreshers[2].draining)
 	flag(s.world.refreshers[2].cancelled)
@@ -2359,6 +2445,7 @@ func (s rmState) Key() string {
 	number(int64(s.world.harness.new.stamp))
 	number(int64(s.world.harness.new.tick))
 	flag(s.world.harness.new.refresh)
+	flag(s.world.harness.early)
 	b.WriteByte(10)
 	b.WriteString("workerAlive=")
 	flag(s.world.workerAlive)
@@ -2494,6 +2581,9 @@ func (s rmState) Key() string {
 	b.WriteByte(10)
 	b.WriteString("usageRenewed=")
 	flag(s.world.usageRenewed)
+	b.WriteByte(10)
+	b.WriteString("nativeFirst=")
+	flag(s.world.nativeFirst)
 	b.WriteByte(10)
 	b.WriteString("refusedSeen[0]=")
 	number(int64(s.world.refusedSeen[0]))
@@ -2644,7 +2734,7 @@ func rmProperties(m rmLogin) []rmProperty {
 			if s.world.visible {
 				return true
 			}
-			return rmValid(&s.world, s.world.canon.v) && !m.harnessDue(&s.world, s.world.canon.v)
+			return rmValid(&s.world, s.world.canon.v) && !m.daemonDue(&s.world, s.world.canon.v)
 		}),
 		// A login handed back as another process's renewal is not due when it
 		// is read: the decision is made at the time of the read.
@@ -2721,6 +2811,11 @@ func rmProperties(m rmLogin) []rmProperty {
 		// not merely absent.
 		rmReachable("refused_token_is_skipped", func(s rmState) bool { return s.world.skippedRefused }),
 		rmReachable("commit_times_out", func(s rmState) bool { return s.world.commitTimedOut }),
+		// A native exchange begun before the daemon's rule held its login due
+		// is still in flight when the daemon begins its own.
+		rmReachable("native_exchange_in_flight_when_daemon_spends", func(s rmState) bool {
+			return s.world.nativeFirst
+		}),
 	}
 }
 
@@ -2843,6 +2938,12 @@ func rmRequiredWitnesses(name string, kind HarnessKind) []string {
 		return []string{"usage_query_renews", "refused_token_is_skipped"}
 	case "adoption":
 		return []string{"copy_adopted"}
+	case "outsider":
+		// The person's CLI renews by the harness's own rule, which for Codex
+		// is due a day before the daemon's.
+		if env := rmNewEnv(kind, rmMutantNone); env.nativePointMs() > 0 {
+			return []string{"native_exchange_in_flight_when_daemon_spends"}
+		}
 	case "copies":
 		if kind.CopiesOmitRefreshToken() {
 			return []string{"exchange_renews"}
@@ -3321,6 +3422,21 @@ func TestLoginRefreshMachineCommitLockHeldAcrossIoLosesAGrant(t *testing.T) {
 	rmFinds(t, "across io",
 		rmOutsider(HarnessKindCodex, rmMutantCommitLockAcrossIo).withCommitLock(rmCommitLockLocal),
 		"commit_times_out")
+}
+
+// Codex renews a login whose `last_refresh` is older than eight days, a day
+// before the daemon does, so the person's CLI and the session's harness can
+// begin an exchange the daemon does not yet want, and the daemon can begin
+// its own while that one is in flight. With the daemon's rule for the harness
+// the clock has no such point, and the ordering is never explored.
+func TestLoginRefreshMachineCodexRenewsBeforeTheDaemon(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []func(HarnessKind, rmMutant) rmLogin{rmOutsider, rmCopies} {
+		model := scenario(HarnessKindCodex, rmMutantNone)
+		rmFinds(t, "codex", model, "native_exchange_in_flight_when_daemon_spends")
+		model.env.nativeRule = model.env.rule
+		rmRun(t, model).AssertNoDiscovery(t, "native_exchange_in_flight_when_daemon_spends")
+	}
 }
 
 // -- coverage of the catalogue -----------------------------------------------
