@@ -119,7 +119,7 @@ func createPrivateDirectory(path string, security *windows.SecurityAttributes) e
 	file, err := OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if err == nil {
-		err = errors.Join(requirePersistentACLs(file), file.Close())
+		err = errors.Join(requirePersistentDirectoryACLs(file, security.SecurityDescriptor), file.Close())
 	}
 	if err != nil {
 		return errors.Join(err, os.Remove(path))
@@ -140,6 +140,36 @@ func requirePersistentACLs(file *os.File) error {
 		return verifyPrivateACL(file, err)
 	}
 	return requireACLFlag(file, flags)
+}
+
+var errPrivateDirectoryACL = errors.New("directory owner or inheritable DACL differs from the requested descriptor")
+
+// An effective grant on the directory alone says nothing about grants that
+// SQLite files and other children will inherit. Require the requested OICI ACL.
+func requirePersistentDirectoryACLs(file *os.File, desired *windows.SECURITY_DESCRIPTOR) error {
+	flags, volumeErr := volumeFlagsByHandle(file)
+	if volumeErr == nil {
+		return requireACLFlag(file, flags)
+	}
+	defer runtime.KeepAlive(file)
+	sd, err := windows.GetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, ownerAndDACL)
+	if err == nil && !securityDescriptorMatches(sd, desired) {
+		err = errPrivateDirectoryACL
+	}
+	if err != nil {
+		return fmt.Errorf("query volume for %s: %w, verify directory owner and DACL: %w", file.Name(), volumeErr, err)
+	}
+	return nil
+}
+
+func securityDescriptorMatches(sd, desired *windows.SECURITY_DESCRIPTOR) bool {
+	if sd == nil || desired == nil {
+		return false
+	}
+	want := desired.String()
+	got := sd.String()
+	// Windows can retain the auto-inheritance bookkeeping flag after creation or repair.
+	return want != "" && got != "" && strings.Replace(got, "D:PAI(", "D:P(", 1) == want
 }
 
 // FAT can silently ignore a creation descriptor. A successful volume
@@ -226,8 +256,7 @@ func secureExisting(file *os.File, security *windows.SecurityAttributes) error {
 		return errors.New("missing security descriptor")
 	}
 	desired := security.SecurityDescriptor
-	// Windows can retain the auto-inheritance bookkeeping flag after repair.
-	if got := sd.String(); got != "" && strings.Replace(got, "D:PAI(", "D:P(", 1) == desired.String() {
+	if securityDescriptorMatches(sd, desired) {
 		return nil
 	}
 	if info.NumberOfLinks != 1 {

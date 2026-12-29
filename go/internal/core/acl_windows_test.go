@@ -291,18 +291,48 @@ func TestWindowsACLVolumeQueryFailureWithWiderACLFailsClosed(t *testing.T) {
 		aclTestSet(t, file.Name(), "(A;;FA;;;WD)")
 		return 0, queryFailed
 	})
-	parent := aclTestShared(t)
-	dir, created := filepath.Join(parent, "dir"), filepath.Join(parent, "created")
-	_, fileErr := CreateOwnerOnlyFile(created)
-	for _, err := range []error{CreateOwnerOnlyDirectory(dir), fileErr} {
-		if !errors.Is(err, queryFailed) || !strings.Contains(err.Error(), "another SID") {
-			t.Fatalf("unexpected error %v", err)
+	path := filepath.Join(aclTestShared(t), "created")
+	_, err := CreateOwnerOnlyFile(path)
+	if !errors.Is(err, queryFailed) || !strings.Contains(err.Error(), "another SID") {
+		t.Fatalf("unexpected error %v", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("%s was left behind: %v", path, err)
+	}
+}
+
+func TestWindowsACLVolumeDirectoryInheritance(t *testing.T) {
+	user := aclTestUser(t)
+	grant := "(A;OICI;FA;;;" + user + ")"
+	security, err := ownerSecurity(true)
+	must(t, err)
+	for _, control := range []string{"D:P", "D:PAI"} {
+		sd, err := windows.SecurityDescriptorFromString("O:" + user + control + grant)
+		must(t, err)
+		if !securityDescriptorMatches(sd, security.SecurityDescriptor) {
+			t.Fatalf("rejected private descriptor %s", sd)
 		}
 	}
-	for _, path := range []string{dir, created} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatalf("%s was left behind: %v", path, err)
-		}
+	for name, entries := range map[string]string{
+		"everyone":     "(A;;FA;;;WD)",
+		"children":     grant + "(A;OICIIO;FA;;;WD)",
+		"no inherit":   "(A;;FA;;;" + user + ")",
+		"no propagate": "(A;OICINP;FA;;;" + user + ")",
+	} {
+		t.Run(name, func(t *testing.T) {
+			aclTestVolume(t, func(file *os.File) (uint32, error) {
+				aclTestSet(t, file.Name(), entries)
+				return 0, windows.ERROR_NOT_SUPPORTED
+			})
+			path := filepath.Join(aclTestShared(t), "dir")
+			err := CreateOwnerOnlyDirectory(path)
+			if !errors.Is(err, windows.ERROR_NOT_SUPPORTED) || !errors.Is(err, errPrivateDirectoryACL) {
+				t.Fatalf("expected volume and directory ACL errors, got %v", err)
+			}
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatalf("%s was left behind: %v", path, err)
+			}
+		})
 	}
 }
 
