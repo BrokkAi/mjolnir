@@ -1374,6 +1374,7 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 	if err != nil {
 		return nil, err
 	}
+	ctx, _ := localGitContext(runner)
 	refs := map[string]string{}
 	for _, line := range gitLines(string(output)) {
 		fields := strings.Split(line, "\x00")
@@ -1390,6 +1391,9 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 		// Keep local symbolic aliases as ordinary refs at their resolved OID.
 		if localSnapshotRef(name) || (symbolic == "" && strings.HasPrefix(name, "refs/remotes/")) {
 			refs[name] = oid
+		}
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return nil, err
 		}
 	}
 	return refs, nil
@@ -1979,7 +1983,7 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 	if err != nil {
 		return snapshotTempFile{}, err
 	}
-	return copyIndex(index)
+	return copyIndex(runner, index)
 }
 
 var errCheckoutMoved = errors.New("HEAD or index changed during capture; retry the checkpoint")
@@ -2029,14 +2033,14 @@ func freezeCheckout(runner GitCommandRunner, checkout string) (*frozenCheckout, 
 			return nil, errCheckoutMoved
 		}
 	}
-	index, err := copyOpenIndex(path, input)
+	index, err := copyOpenIndex(runner, path, input)
 	if err != nil {
 		return nil, err
 	}
 	return &frozenCheckout{inner: runner, directory: checkout, head: head, index: index}, nil
 }
 
-func copyIndex(index string) (snapshotTempFile, error) {
+func copyIndex(runner GitCommandRunner, index string) (snapshotTempFile, error) {
 	input, err := openIndex(index)
 	if err != nil {
 		return snapshotTempFile{}, err
@@ -2044,10 +2048,10 @@ func copyIndex(index string) (snapshotTempFile, error) {
 	if input != nil {
 		defer input.Close() //nolint:errcheck // read-only handle
 	}
-	return copyOpenIndex(index, input)
+	return copyOpenIndex(runner, index, input)
 }
 
-func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
+func copyOpenIndex(runner GitCommandRunner, index string, input *os.File) (snapshotTempFile, error) {
 	parent, ok := checkpointParent(index)
 	if !ok {
 		return snapshotTempFile{}, errors.New("index has no parent")
@@ -2062,7 +2066,8 @@ func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
 		temporary.remove()
 		return temporary, nil
 	}
-	info, err := snapshotCopyOpenFile(input, temporary.path)
+	ctx, _ := localGitContext(runner)
+	info, err := snapshotCopyOpenFile(ctx, input, temporary.path)
 	if err != nil {
 		temporary.remove()
 		return snapshotTempFile{}, err
@@ -2081,7 +2086,7 @@ func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
 // original stages available to Git while converting conflicts to edits.
 func (runner *frozenCheckout) workingState() (*string, []string, error) {
 	checkout := runner.directory
-	temporary, err := copyIndex(runner.index.path)
+	temporary, err := copyIndex(runner, runner.index.path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3902,6 +3907,44 @@ func savedTips(tips []string) []string {
 	return slices.DeleteFunc(tips, func(tip string) bool { return tip == "" })
 }
 
+// watchPackGrowth samples a newly created, empty pack. Only the path read
+// may outlive Git. Join the observer so it cannot report into the next step.
+func watchPackGrowth(ctx context.Context, sample func() (os.FileInfo, error)) func() {
+	// A stalled read must not retain the capture's progress callback.
+	reads, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stop()
+		ticker := time.NewTicker(core.LiveSyncProgressInterval)
+		defer ticker.Stop()
+		var size int64
+		for {
+			select {
+			case <-reads.Done():
+				return
+			case <-ticker.C:
+			}
+			info, err := core.FileReadOffRuntime(reads, "Git pack growth", sample)
+			if reads.Err() != nil {
+				return
+			}
+			if err != nil {
+				slog.Warn("Cannot measure Git pack progress", "error", err)
+				return
+			}
+			if info.Size() > size {
+				size = info.Size()
+				if core.LiveSyncProgress(ctx) != nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
 // writeSnapshotPack packs tips not reachable from exclusions into a new
 // temporary file beside base. It returns the pack's path, or "" for an empty
 // pack; the caller removes a returned pack it does not keep.
@@ -3940,12 +3983,22 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 			core.RemoveLeftover(published.Name(), core.LeftoverScratch)
 		}
 	}()
-	// A snapshot has one pack artifact; ignore repository-configured
-	// splitting.
-	output, err := runToFile(runner, checkout, &GitCommand{
-		Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", "--quiet"},
-		Stdin:     revisionInput(tips, exclusions),
-	}, published)
+	output, err := func() (GitOutput, error) {
+		progress := "--quiet"
+		if ctx, ok := localGitContext(runner); ok && core.HasLiveSyncProgress(ctx) {
+			// Git reports counting and compression on stderr before pack
+			// bytes reach stdout. The sampler owns only the pack's path.
+			progress = "--progress"
+			path := published.Name()
+			stop := watchPackGrowth(ctx, func() (os.FileInfo, error) { return os.Stat(path) })
+			defer stop()
+		}
+		// A snapshot has one pack artifact. Ignore configured splitting.
+		return runToFile(runner, checkout, &GitCommand{
+			Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", progress},
+			Stdin:     revisionInput(tips, exclusions),
+		}, published)
+	}()
 	if err != nil {
 		return "", err
 	}
@@ -4999,12 +5052,16 @@ func packPrerequisites(runner GitCommandRunner, checkout string, tips []string, 
 	if err != nil {
 		return nil, err
 	}
+	ctx, _ := localGitContext(runner)
 	boundary := map[string]bool{}
 	for _, line := range gitLines(text) {
 		if oid, ok := strings.CutPrefix(line, "-"); ok {
 			boundary[oid] = true
 		} else {
 			delete(omitted, line)
+		}
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return nil, err
 		}
 	}
 	for oid := range omitted {
@@ -5412,7 +5469,7 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 
 // teardownPathDependency is the canonical path absolute names, and whether
 // that target is itself removed, when absolute depends on a teardown root.
-func teardownPathDependency(absolute string, roots []string) (string, bool, bool, error) {
+func (c originCandidate) teardownPathDependency(absolute string, roots []string) (string, bool, bool, error) {
 	cursor := absolute
 	var missing []string
 	var canonical string
@@ -5458,7 +5515,8 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 		}
 	}
 	if !snapshotValidUTF8(canonical) {
-		return "", false, false, errors.New("origin dependency must be UTF-8; rename it")
+		cause := fmt.Errorf("origin dependency must be UTF-8: %q", canonical)
+		return "", false, false, core.RefusalPreconditionf("A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.", c.sourceLabel()).Wrap(cause)
 	}
 	return canonical, targetIsRemoved, true, nil
 }
@@ -5515,6 +5573,8 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	found.repository = repository
 	return found, nil
 }
+
+var errInvalidAlternateRoute = errors.New("invalid alternate route")
 
 // inspectLocalOriginProviders is localOriginObjectProviders for the
 // repository Git's transport opens: marker, whose Git directory is private.
@@ -5601,7 +5661,7 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 		for _, path := range snapshotNonEmptyFields(entries, '\n') {
 			unquoted, err := unquoteGitPath(path)
 			if err != nil {
-				return localOriginProviders{}, fmt.Errorf("invalid alternate route in %s: %w", alternates, err)
+				return localOriginProviders{}, fmt.Errorf("%w in %s: %w", errInvalidAlternateRoute, alternates, err)
 			}
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
@@ -5613,6 +5673,14 @@ type originCandidate struct {
 	key          CheckoutKey
 	moduleURLKey *string
 	route        string
+}
+
+// Name the checkout's setting, never the URL or the submodule name.
+func (c originCandidate) sourceLabel() string {
+	if c.moduleURLKey != nil {
+		return formatScopedPath(c.key, ".gitmodules")
+	}
+	return formatScopedPath(c.key, "origin")
 }
 
 // snapshotTreeEntry is an inventory or a nested worktree's, with its path
@@ -5708,7 +5776,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if err != nil {
 			return err
 		}
-		canonical, targetIsRemoved, depends, err := teardownPathDependency(absolute, roots)
+		canonical, targetIsRemoved, depends, err := candidate.teardownPathDependency(absolute, roots)
 		if err != nil {
 			return err
 		}
@@ -5725,6 +5793,9 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		found, cached := providerCache[candidate.route]
 		if !cached {
 			found, err = localOriginObjectProviders(runner, checkout, candidate.route)
+			if errors.Is(err, errInvalidAlternateRoute) {
+				return core.RefusalPreconditionf("A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.", candidate.sourceLabel()).Wrap(err)
+			}
 			if err != nil {
 				return err
 			}
@@ -5756,7 +5827,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		// only borrows objects from it can repack instead.
 		moved := false
 		for _, location := range found.locations {
-			canonical, targetIsRemoved, depends, err := teardownPathDependency(location, roots)
+			canonical, targetIsRemoved, depends, err := candidate.teardownPathDependency(location, roots)
 			if err != nil {
 				return err
 			}
@@ -5775,7 +5846,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			continue
 		}
 		for _, provider := range found.providers {
-			_, _, depends, err := teardownPathDependency(provider, roots)
+			_, _, depends, err := candidate.teardownPathDependency(provider, roots)
 			if err != nil {
 				return err
 			}
@@ -7096,11 +7167,11 @@ func snapshotCopyFile(source string, destination string) error {
 		return err
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
-	_, err = snapshotCopyOpenFile(input, destination)
+	_, err = snapshotCopyOpenFile(context.Background(), input, destination)
 	return err
 }
 
-func snapshotCopyOpenFile(input *os.File, destination string) (fs.FileInfo, error) {
+func snapshotCopyOpenFile(ctx context.Context, input *os.File, destination string) (fs.FileInfo, error) {
 	info, err := input.Stat()
 	if err != nil {
 		return nil, err
@@ -7109,7 +7180,7 @@ func snapshotCopyOpenFile(input *os.File, destination string) (fs.FileInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err := io.Copy(output, input); err != nil {
+	if _, err := io.Copy(output, core.LiveSyncReader(ctx, input)); err != nil {
 		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}

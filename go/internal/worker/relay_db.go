@@ -366,7 +366,7 @@ func relayDBInspectReadOnly(root string, includeEvents bool) (*relayInspectImage
 	}
 	var conn *relayDBConnection
 	if hasWAL {
-		temp, err := os.MkdirTemp("", "relay-inspect-")
+		temp, err := core.CreateOwnerOnlyTempDir("", "relay-inspect-")
 		if err != nil {
 			return nil, fmt.Errorf("create inspection directory: %w", err)
 		}

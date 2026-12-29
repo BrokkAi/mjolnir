@@ -185,6 +185,17 @@ func resumePreflightFailure(sessionID string, err error) resumePreflightResult {
 }
 
 func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID string, projectDirectory *string, executor core.CommandExecutor) (client.PreflightNew, error) {
+	if template, ok := config.Targets[targetID].(core.TargetTemplateSshBare); ok && projectDirectory != nil && template.SSH.Os.IsPosix() {
+		if err := core.ValidateAbsoluteInput(*projectDirectory); err != nil {
+			return client.PreflightNew{}, err
+		}
+		if _, err := config.EnsureTargetEnabled(targetID); err != nil {
+			return client.PreflightNew{}, err
+		}
+		if _, err := detectLaunchWindows(&config, template, "", executor); err != nil {
+			return client.PreflightNew{}, err
+		}
+	}
 	configOnly := controller.ConfigOnlyController(config)
 	resolve := func() (controller.NewSessionPreflight, error) {
 		return configOnly.PreflightNewSession(bundleID, targetID, projectDirectory, executor)

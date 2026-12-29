@@ -532,17 +532,7 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		// request, later body updates preserve when it was raised.
 		var raised int64
 		var seq uint64
-		err := connection.QueryRow(`SELECT seq, recorded_at_ms FROM api_events
-                     WHERE session_id = ?1
-                       AND json_extract(body, '$.type') = 'input_required'
-                       AND json_extract(body, '$.data.request.id') = ?2
-                       AND seq > COALESCE((
-                           SELECT MAX(seq) FROM api_events
-                           WHERE session_id = ?1
-                             AND json_extract(body, '$.type') = 'input_resolved'
-                             AND json_extract(body, '$.data.elicitation_id') = ?2
-                       ), 0)
-                     ORDER BY seq LIMIT 1`, id, request).Scan(&seq, &raised)
+		err := connection.QueryRow(`SELECT seq, recorded_at_ms FROM pending_form_raises WHERE session_id=?1 AND request_id=?2`, id, request).Scan(&seq, &raised)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

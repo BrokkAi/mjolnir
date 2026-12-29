@@ -108,7 +108,7 @@ func WriteMoveStream(writer io.Writer, archivePath string, keepDir *string, skip
 			return MoveStreamExportReport{}, err
 		}
 		if checkpointExists(*keepDir) {
-			temp, err := os.CreateTemp("", ".tmp")
+			temp, err := core.CreateOwnerOnlyTemp("", ".tmp")
 			if err != nil {
 				return MoveStreamExportReport{}, fmt.Errorf("create temp keep tar: %w", err)
 			}
@@ -195,7 +195,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 		return MoveStreamReceipt{}, fmt.Errorf("create archive dir %s: %w", archiveParent, err)
 	}
 
-	archiveTemp, err := os.CreateTemp(archiveParent, ".tmp")
+	archiveTemp, err := core.CreateOwnerOnlyTemp(archiveParent, ".tmp")
 	if err != nil {
 		return MoveStreamReceipt{}, fmt.Errorf("create temp archive in %s: %w", archiveParent, err)
 	}
@@ -249,7 +249,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 		if err := ensureNoSymlinkedKeepAncestors(dest); err != nil {
 			return MoveStreamReceipt{}, err
 		}
-		keepTemp, err := os.CreateTemp("", ".tmp")
+		keepTemp, err := core.CreateOwnerOnlyTemp("", ".tmp")
 		if err != nil {
 			return MoveStreamReceipt{}, fmt.Errorf("create temp keep tar receiver: %w", err)
 		}
@@ -267,7 +267,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 		if err := keepTemp.Sync(); err != nil {
 			return MoveStreamReceipt{}, fmt.Errorf("sync temp keep tar receiver: %w", err)
 		}
-		staged, err := os.MkdirTemp(keepParent, ".mj-keep-stage-")
+		staged, err := core.CreateOwnerOnlyTempDir(keepParent, ".mj-keep-stage-")
 		if err != nil {
 			return MoveStreamReceipt{}, fmt.Errorf("create keep staging dir in %s: %w", keepParent, err)
 		}

@@ -1227,9 +1227,8 @@ func (r *RuntimeState) startPersistedStartupDelivery(sessionID string) {
 	work := context.WithoutCancel(cancelCtx)
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
-	task := core.Spawn(func() struct{} {
-		r.runStartupQueue(work, sessionID, profile, cancelCtx, identity)
-		return struct{}{}
+	task := core.Spawn(func() *store.StartupAnswer {
+		return r.runStartupQueue(work, sessionID, profile, cancelCtx, identity)
 	})
 	queues.running[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
 }
@@ -1277,6 +1276,14 @@ type startupRetry struct {
 	accepted *startupAcceptance
 }
 
+// heldAnswer is the worker's answer for the step, when it names a turn.
+func (r *startupRetry) heldAnswer() *store.StartupAnswer {
+	if r.accepted == nil || r.accepted.ordinal == nil {
+		return nil
+	}
+	return &store.StartupAnswer{CommandID: r.commandID, Ordinal: *r.accepted.ordinal}
+}
+
 // startupAcceptance is a worker's answer that it has a step; ordinal is nil
 // when the step has none.
 type startupAcceptance struct{ ordinal *uint64 }
@@ -1294,8 +1301,10 @@ func (r *startupRetry) attempted(err error) {
 // runStartupQueue is the only owner of retries for a session's durable
 // startup steps. It ends when the queue is empty or cancelled. profile is the
 // session's profile when the queue started; each round takes the record's
-// current one while the record exists.
-func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, profile string, cancel context.Context, identity *arcIdentity) {
+// current one while the record exists. It returns the worker's answer for the
+// last step it tried, which a cancellation saves when the queue could not
+// (cancelAPIFollowup).
+func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, profile string, cancel context.Context, identity *arcIdentity) *store.StartupAnswer {
 	backoff := r.startupRetryBackoff
 	if backoff == 0 {
 		backoff = time.Second
@@ -1308,7 +1317,7 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, pr
 		failing, report, exhausted := &outage, r.reportStartupOutage, false
 		step, err := r.nextStartupStep(ctx, sessionID, cancel)
 		if err == nil && step == nil {
-			return
+			return nil
 		}
 		// A queue that cannot be read is an outage whatever the error is: a row
 		// or a schema that this daemon cannot decode is no local failure.
@@ -1329,7 +1338,7 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, pr
 		}
 		if cancel.Err() != nil {
 			r.retireStartupDrain(sessionID, identity)
-			return
+			return delivery.heldAnswer()
 		}
 		if err == nil {
 			continue
@@ -1344,7 +1353,7 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, pr
 				continue
 			}
 			r.retireStartupDrain(sessionID, identity)
-			return
+			return delivery.heldAnswer()
 		}
 		failing.failures++
 		failing.lastError = errorChainText(err)
@@ -2061,7 +2070,7 @@ var errStartupDrainSlow = errors.New("a startup prompt delivery task did not sto
 // it holds reaches the database while the writer is still running.
 func (r *RuntimeState) cancelAndJoinStartupPrompts(ctx context.Context) error {
 	queues := r.startupPrompts.Lock()
-	var tasks []*core.JoinHandle[struct{}]
+	var tasks []*core.JoinHandle[*store.StartupAnswer]
 	for sessionID, queue := range queues.running {
 		queue.cancel()
 		if queue.task != nil {

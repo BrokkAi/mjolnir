@@ -42,7 +42,7 @@ func parkNoProcesses(*WorkObserver) core.Observed[core.ProcessFacts] {
 
 func parkHasBarrier(relay *RelayCell) bool {
 	return RelayWriteValue(relay, func(owner *DurableRelay) bool {
-		return owner.snapshot.CheckpointBarrier != nil || owner.pendingCheckpointBarrier()
+		return owner.snapshot.CheckpointHeldOrPending()
 	})
 }
 

@@ -28,7 +28,7 @@ func windowsSessionLauncherEntry(args []string) (int, bool) {
 		}
 		return worker.RunLauncherAt(name, args[4], args[5:]), true
 	}
-	if !isLauncher {
+	if !isLauncher || worker.BuildToolLauncher(name) {
 		return 0, false
 	}
 	self, err := os.Executable()

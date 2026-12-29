@@ -39,6 +39,8 @@ type MachineFinding interface {
 
 // MachineFindingAnswered: the machine answered.
 type MachineFindingAnswered struct {
+	// WindowsRecorded is set by Settings when this answer changed the draft OS.
+	WindowsRecorded bool `json:"-"`
 	// Runtimes are the runtimes it can run, under the ids they would like.
 	Runtimes []DaemonPair[string, core.TargetTemplate] `json:"runtimes"`
 	// Rejected are the runtimes it cannot run, with why.

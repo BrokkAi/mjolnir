@@ -507,6 +507,21 @@ func viewerStagingWarning(snapshot *ViewerSnapshot, language l10n.Localizer) str
 	return language.F("Run `%s` on the daemon host to check temporary private data.", core.MjCommand("doctor"))
 }
 
+func capacityShownIn(rows []ViewerTargetCapacity, language l10n.Localizer) []ViewerTargetCapacity {
+	if language.Language() == l10n.English {
+		return rows
+	}
+	shown := slices.Clone(rows)
+	for i, row := range rows {
+		storage := slices.Clone(row.Storage)
+		for j, item := range storage {
+			storage[j].Detail = viewerTextIn(item.Detail, item.DetailWords, language)
+		}
+		shown[i].Storage = storage
+	}
+	return shown
+}
+
 // wireMetadata is the snapshot's metadata members as an ordered object.
 //
 // The notices and the questions in Priority are worded in language, the language
@@ -540,7 +555,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 		NoContainerEngine:       snapshot.NoContainerEngine,
 		Bundles:                 snapshot.Bundles,
 		ReviewConfig:            snapshot.ReviewConfig,
-		Capacity:                snapshot.Capacity,
+		Capacity:                capacityShownIn(snapshot.Capacity, language),
 		LaunchFailures:          launchFailuresDrawn(snapshot.LaunchFailures),
 		StagingWarning:          viewerStagingWarning(snapshot, language),
 		Notices:                 wiretypes.NoticesIn(snapshot.Notices, language),
@@ -628,7 +643,11 @@ func wireMetadataDelta(prev *ViewerSnapshot, before jsonvalue.Object, snapshot *
 	}
 	field("bundles", reflect.DeepEqual(prev.Bundles, snapshot.Bundles), false, bundles)
 	field("review_config", reflect.DeepEqual(prev.ReviewConfig, snapshot.ReviewConfig), false, snapshot.ReviewConfig)
-	field("capacity", reflect.DeepEqual(prev.Capacity, snapshot.Capacity), len(snapshot.Capacity) == 0, snapshot.Capacity)
+	if reflect.DeepEqual(prev.Capacity, snapshot.Capacity) {
+		field("capacity", true, false, nil)
+	} else {
+		field("capacity", false, len(snapshot.Capacity) == 0, capacityShownIn(snapshot.Capacity, language))
+	}
 	if reflect.DeepEqual(prev.LaunchFailures, snapshot.LaunchFailures) {
 		field("launch_failures", true, false, nil)
 	} else {

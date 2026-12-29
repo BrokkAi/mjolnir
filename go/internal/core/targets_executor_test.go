@@ -1270,6 +1270,10 @@ func (c *countingAdmissionExecutor) YieldAdmissionIfResumable() bool {
 	return true
 }
 
+func (c *countingAdmissionExecutor) HoldsUpgradeAdmission() bool {
+	return c.begun.Load() == c.ended.Load()
+}
+
 func (c *countingAdmissionExecutor) EndResumableWork(string) error {
 	c.ended.Add(1)
 	return nil
@@ -1282,16 +1286,22 @@ func TestViewsForwardEachAdmissionCallbackExactlyOnce(t *testing.T) {
 	probe := &countingAdmissionExecutor{}
 	shutdownOnly := NewShutdownOnly(probe)
 	bounded := NewCleanupTimeout(shutdownOnly, time.Second)
-	for _, view := range []CommandExecutor{shutdownOnly, bounded} {
+	for _, view := range []CommandExecutor{NewWithoutDeadline(probe), shutdownOnly, bounded} {
 		before := [3]int64{probe.begun.Load(), probe.yielded.Load(), probe.ended.Load()}
 		if err := view.BeginResumableWork(); err != nil {
 			t.Fatal(err)
+		}
+		if view.HoldsUpgradeAdmission() {
+			t.Fatalf("%T held admission during yield", view)
 		}
 		if !view.YieldAdmissionIfResumable() {
 			t.Fatal("the view did not yield admission")
 		}
 		if err := view.EndResumableWork("test"); err != nil {
 			t.Fatal(err)
+		}
+		if !view.HoldsUpgradeAdmission() {
+			t.Fatalf("%T lost admission after readmission", view)
 		}
 		got := [3]int64{probe.begun.Load() - before[0], probe.yielded.Load() - before[1], probe.ended.Load() - before[2]}
 		if got != [3]int64{1, 1, 1} {

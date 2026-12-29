@@ -6,6 +6,7 @@ import type {
   ViewerProfile,
   ViewerTarget,
 } from '../../../api/types';
+import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch as setupFetch, snapshot } from '../../../test-utils';
@@ -165,6 +166,47 @@ afterEach(() => {
 });
 
 describe('move session', () => {
+  it.each([
+    ['capturing', "capture de l'instantané de la source"],
+    ['transferring', "transfert de l'instantané"],
+    ['restoring', 'restauration de la destination'],
+    ['destination_starting', 'démarrage du worker de destination'],
+    ['destination_owns', 'retrait de la source'],
+    ['source_retired', "admission de la file d'attente de la destination"],
+    ['queue_admitted', 'finalisation du déplacement'],
+    ['dispatch_released', 'reprise de la distribution sur place'],
+    ['completed', 'terminé'],
+    ['failed', 'échec'],
+    ['cancelled', 'annulé'],
+    ['future_phase', 'phase inconnue'],
+  ])('localizes the previous move phase %s', async (phase, label) => {
+    const failure = phase === 'failed' ? 'Destination indisponible.' : undefined;
+    const row = liveRow('s1', {
+      ...SESSION,
+      move_recovery: {
+        operation_id: 'op', phase, failure_notice: failure, queue: 'discard', selection: baseSelection(),
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: 't2',
+        source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: false,
+        source_resource_allocation: null, destination_resource_allocation: null,
+        checkpoint_retained: false, environment_retained: false, destination_ready: false,
+        queue_admission_started: false, queue_admission_finished: false,
+      },
+    });
+    mockFetch({});
+    await configureLanguage('fr');
+    try {
+      useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+        profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+      } }));
+      render(<MoveView workspaceId="w1" sessionId="s1" />);
+      expect(screen.getByText(/^Déplacement précédent/).textContent).toBe(
+        `Déplacement précédent : ${label}.${failure ? ' ' + failure : ''}`,
+      );
+    } finally {
+      await configureLanguage('en');
+    }
+  });
+
   it('describes checkout conversion without calling the move a resume', async () => {
     const prepared: MovePreparation = {
       ...preparation([]),

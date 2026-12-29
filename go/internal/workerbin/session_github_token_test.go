@@ -96,14 +96,8 @@ func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *test
 		if string(installed) != token+"\n" {
 			t.Fatalf("installed token = %q, want %q", installed, token+"\n")
 		}
-		info, err := os.Stat(filepath.Join(root, "github-token"))
-		if err != nil {
+		if err := core.CheckOwnerOnlyPath(filepath.Join(root, "github-token"), 0o600); err != nil {
 			t.Fatal(err)
-		}
-		// Windows has no file modes (Go reports every writable file as
-		// 0666); an owner-only ACL there is #1788.
-		if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
-			t.Fatalf("mode = %o", mode)
 		}
 	}
 	// A malicious destination must not redirect a credential write.

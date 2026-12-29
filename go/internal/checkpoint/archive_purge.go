@@ -181,9 +181,6 @@ func (s *StagedUntrackedPurge) Install() (ArchiveUntrackedPurgeReport, error) {
 	if err := os.Link(temporary, destination); err != nil {
 		return ArchiveUntrackedPurgeReport{}, fmt.Errorf("install purged archive %s: %w", destination, err)
 	}
-	if err := restrictArchivePermissions(destination); err != nil {
-		return ArchiveUntrackedPurgeReport{}, removeInstalled(destination, err)
-	}
 	if err := core.SyncDirectory(parent); err != nil {
 		return ArchiveUntrackedPurgeReport{}, removeInstalled(destination, err)
 	}
@@ -529,7 +526,7 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 		return "", fmt.Errorf("serialize purged archive manifest: %w", err)
 	}
 	// The destination is installed later, and only then.
-	temporary, err := os.CreateTemp(parent, ".tmp")
+	temporary, err := core.CreateOwnerOnlyTemp(parent, ".tmp")
 	if err != nil {
 		return "", fmt.Errorf("create temporary archive in %s: %w", parent, err)
 	}
@@ -540,9 +537,6 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
-	if err := restrictArchivePermissions(temporary.Name()); err != nil {
-		return "", err
-	}
 	writer := newArchiveZipWriter(temporary)
 	if err := streamRewrittenEntries(writer, sourceArchive, manifestBytes, planned, cancelled); err != nil {
 		return "", err
@@ -550,11 +544,8 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 	if err := writer.Close(); err != nil {
 		return "", fmt.Errorf("finish purged archive ZIP: %w", err)
 	}
-	if err := temporary.Sync(); err != nil {
-		return "", fmt.Errorf("fsync purged archive: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("close purged archive: %w", err)
+	if err := finishTemporaryArchive(temporary); err != nil {
+		return "", err
 	}
 	keep = true
 	return temporary.Name(), nil
@@ -831,7 +822,7 @@ func spoolBundle(sourceArchive string, descriptor *core.PayloadDescriptor, cance
 		return nil, err
 	}
 	defer func() { _ = archive.close() }()
-	spool, err := os.CreateTemp("", ".tmp")
+	spool, err := core.CreateOwnerOnlyTemp("", ".tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create a temporary git bundle spool: %w", err)
 	}

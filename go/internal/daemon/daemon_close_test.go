@@ -785,7 +785,19 @@ func testPhoneRestartCancel(t *testing.T, closed bool) {
 	parkedMust(t, err)
 	parkedMust(t, state.bindRestartIntent(id, intent.OperationID))
 	executor := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, id)
+	if !executor.HoldsUpgradeAdmission() {
+		t.Fatal("missing Restart grant")
+	}
+	stale := executor
+	changed := "different operation"
+	stale.operationID = &changed
+	if stale.HoldsUpgradeAdmission() {
+		t.Fatal("stale operation saw Restart grant")
+	}
 	parkedMust(t, executor.BeginResumableWork())
+	if executor.HoldsUpgradeAdmission() {
+		t.Fatal("Restart still holds grant after yield")
+	}
 	gate := core.UpgradeGate()
 	gate.BeginDraining()
 	reply, answer := async.NewOneshot[server.ActionOutcome]()

@@ -460,7 +460,7 @@ func TestSettingsEc2KeepDefaultsAndOverrides(t *testing.T) {
 			},
 		},
 	}
-	added, err := AddProbedRuntimes(&probeDraft, &probeCfg, probe)
+	_, added, err := AddProbedRuntimes(&probeDraft, &probeCfg, *probe)
 	if err != nil || len(added) != 2 {
 		t.Fatalf("AddProbedRuntimes: added=%v err=%v", added, err)
 	}
@@ -530,7 +530,7 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 			}
 			current := edit(tc.after)
 			machines := len(current.Machines)
-			added, err := AddProbedRuntimes(&draft, &current, &probe)
+			_, added, err := AddProbedRuntimes(&draft, &current, probe)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -573,6 +573,14 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 				merge.Rejected[0].Kind != "podman" || merge.Rejected[1].Kind != "bare" || !strings.Contains(merge.Rejected[1].Detail, "workspace_prefix") {
 				t.Fatalf("invalid directory: merge=%+v err=%v", merge, err)
 			}
+			blocked := wiretypes.MachineFindingAnswered{Rejected: merge.Rejected[1:]}
+			answer := DescribeMachineAnswer("builder", blocked, nil, false)
+			if !strings.Contains(answer.Headline, "No usable runtime is configured") || !strings.Contains(strings.Join(answer.Details, " "), saved.Machines["builder"].(core.MachineSsh).WorkspacePrefixError("builder").Error()) {
+				t.Fatalf("missing workspace diagnostic: %+v", answer)
+			}
+			if answer := DescribeMachineAnswer("builder", blocked, MachineRuntimeIDs(draft, "builder"), false); len(answer.Details) != 0 {
+				t.Fatalf("unexpected workspace diagnostic alongside Docker: %+v", answer)
+			}
 			repaired := edit("~/repaired")
 			merge, err = MergeDetection(&draft, repaired, detection, nil)
 			if err != nil || !merge.FoundAny || !slices.Equal(merge.Added, []string{"builder"}) || len(merge.Rejected) != 1 || merge.Rejected[0].Kind != "podman" {
@@ -580,6 +588,93 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 			}
 			if bare, ok := host.Runtimes[0].Second.(core.TargetTemplateSshBare); !ok || bare.WorkspacePrefix != tc.before {
 				t.Errorf("cached Bare candidate changed to %+v", host.Runtimes[0])
+			}
+		})
+	}
+}
+
+func TestWindowsMachineDraftDiscovery(t *testing.T) {
+	for _, mode := range []string{"direct", "merge", "direct-existing", "merge-existing", "stale", "refused", "container"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := core.DefaultConfig()
+			m := core.MachineSsh{SSH: core.SshConnection{Host: "win.test"}, WorkspacePrefix: core.DefaultWorkspacePrefix}
+			win := m.SSH
+			win.Os = core.SshHostOsWindows
+			probe := wiretypes.MachineRuntimeProbe{MachineID: "win", Machine: m, Finding: wiretypes.MachineFindingAnswered{Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{{First: "win", Second: core.TargetTemplateSshBare{SSH: win, WorkspacePrefix: m.WorkspacePrefix, Permissions: core.PermissionModeGuardian}}}}}
+			before := probe
+			host := probe.Finding.(wiretypes.MachineFindingAnswered)
+			host.Runtimes = slices.Clone(host.Runtimes)
+			before.Finding = host
+			var projected wiretypes.MachineRuntimeProbe
+			if mode == "stale" {
+				m.SSH.Host = "other.test"
+			}
+			if mode == "refused" {
+				m.WorkspacePrefix = "/srv/work"
+			}
+			cfg.Machines["win"] = m
+			if mode == "container" {
+				cfg.Targets["win-podman"] = core.TargetTemplateSshPodman{SSH: m.SSH, ContainerTemplate: core.ContainerTemplate{Image: "example.test/image"}}
+			}
+			existing := strings.HasSuffix(mode, "-existing")
+			if existing {
+				cfg.Targets["win"] = core.TargetTemplateSshBare{SSH: m.SSH, WorkspacePrefix: m.WorkspacePrefix, Permissions: core.PermissionModeGuardian}
+			}
+			_, draft := DraftOpen(&cfg)
+			var added []string
+			var err error
+			var notice string
+			if strings.HasPrefix(mode, "merge") {
+				merge, e := MergeDetection(&draft, cfg, SetupDetection{Scope: DetectScopeRuntimes, Config: core.DefaultConfig(), Machines: []wiretypes.MachineRuntimeProbe{probe}}, func(p wiretypes.MachineRuntimeProbe, _ []string) { projected = p })
+				added, err = merge.Added, e
+				notice = DetectionNotice(DetectScopeRuntimes, merge, nil, "")
+			} else {
+				projected, added, err = AddProbedRuntimes(&draft, &cfg, probe)
+				notice = DescribeMachineAnswer("win", projected.Finding, MachineRuntimeIDs(draft, "win"), len(added) > 0).Text()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := ConfigFromDraft(draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := existing || mode == "direct" || mode == "merge"
+			if strings.Contains(notice, "Detected Windows on win and recorded it in the draft. Save to apply the change.") != want || strings.Contains(notice, "already listed") {
+				t.Fatal(notice)
+			}
+			wantAdded := 0
+			if want && !existing {
+				wantAdded = 1
+			}
+			if len(added) != wantAdded || saved.Machines["win"].(core.MachineSsh).SSH.Os.IsWindows() != want || (saved.Targets["win"] != nil) != want {
+				t.Fatal(added, saved.Machines, saved.Targets)
+			}
+			if !reflect.DeepEqual(before, probe) {
+				t.Fatalf("host probe changed: %+v", probe)
+			}
+			finding := projected.Finding.(wiretypes.MachineFindingAnswered)
+			if finding.WindowsRecorded != want || (want && !projected.Machine.(core.MachineSsh).SSH.Os.IsWindows()) {
+				t.Fatalf("projection: %+v", projected)
+			}
+			if mode == "refused" || mode == "container" {
+				if len(finding.Runtimes) != 0 || len(finding.Rejected) != 1 || !finding.Rejected[0].Blocks {
+					t.Fatalf("refusal: %+v", finding)
+				}
+			}
+			// The machine's page says which runtime stops it from being
+			// recorded as Windows, even though that runtime is configured.
+			if mode == "container" {
+				answer := DescribeMachineAnswer("win", projected.Finding, MachineRuntimeIDs(draft, "win"), len(added) > 0)
+				if text := answer.Text(); !answer.Warning || !strings.Contains(text, "win-podman") || !strings.Contains(text, "Settings › Runtimes") {
+					t.Fatalf("%+v", answer)
+				}
+				delete(saved.Targets, "win-podman")
+				_, draft = DraftOpen(&saved)
+				retry, ids, err := AddProbedRuntimes(&draft, &saved, probe)
+				if err != nil || !slices.Equal(ids, []string{"win"}) || !retry.Finding.(wiretypes.MachineFindingAnswered).WindowsRecorded || settingsPath(draft, "machines", "win", "os") != "windows" {
+					t.Fatalf("after removing blocker: %+v, %v, %v", retry, ids, err)
+				}
 			}
 		})
 	}

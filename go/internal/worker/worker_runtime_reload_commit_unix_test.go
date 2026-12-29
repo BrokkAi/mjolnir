@@ -227,13 +227,7 @@ func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
-				t.Fatalf("%s cut %d: receipt mode %o", kind, cut, mode)
-			}
+			requireOwnerOnly(t, path, 0o600)
 			for range 2 {
 				if err := ackRetiredLogin(root, "move", core.CredentialFingerprint(grant(true))); err != nil {
 					t.Fatal(err)
@@ -956,19 +950,11 @@ func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
 			if got := reloadCommitRead(t, path); got != string(core.CredentialCopyForHarness(kind, login)) {
 				t.Fatalf("%s: restored %s", kind, got)
 			}
-			info, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
-				t.Fatalf("%s: login mode %o", kind, mode)
-			}
-			info, err = os.Stat(filepath.Dir(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o700 {
-				t.Fatalf("%s: login directory mode %o", kind, mode)
+			requireOwnerOnly(t, path, 0o600)
+			// The fixture made the home before the reload, so Windows keeps
+			// its ACL; a directory the reload made below it is private.
+			if directory := filepath.Dir(path); directory != filepath.Join(root, "home") || runtime.GOOS != "windows" {
+				requireOwnerOnly(t, directory, 0o700)
 			}
 		}
 	}
@@ -1481,13 +1467,8 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 	if info.Mode()&fs.ModeSymlink != 0 {
 		t.Fatal("the home is still a link")
 	}
-	info, err = os.Stat(filepath.Join(root, "home"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o700 {
-		t.Fatalf("home mode %o", mode)
-	}
+	// The reload made this home where the link was.
+	requireOwnerOnly(t, filepath.Join(root, "home"), 0o700)
 	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
 		t.Fatal(got)
 	}
@@ -1697,13 +1678,7 @@ func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchP
 		if linked := info.Mode()&fs.ModeSymlink != 0; linked != (runtime.GOOS != "windows") {
 			t.Fatalf("cut %d: login linked = %t", cut, linked)
 		}
-		info, err = os.Stat(filepath.Join(root, "launch.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
-			t.Fatalf("cut %d: launch.json mode %o", cut, mode)
-		}
+		requireOwnerOnly(t, filepath.Join(root, "launch.json"), 0o600)
 		if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("cut %d: the write-ahead record survived: %v", cut, err)
 		}

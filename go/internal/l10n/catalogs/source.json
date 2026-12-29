@@ -2751,6 +2751,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "%s (the filesystem reserves %s more for root)": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "%s (timed out)": {
       "in": [
         "internal/tui/review_settings.go"
@@ -2921,6 +2926,11 @@
     "%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `%s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s Recorded that machine %s runs Windows.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
       ]
     },
     "%s Recovery: %s": {
@@ -3245,6 +3255,16 @@
     "%s goes through a symbolic link, not a keep directory": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "%s has %s free on %s": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "%s has %s free on %s within its disk quota": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "%s has an incompatible value": {
@@ -3658,6 +3678,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "%s ran out of disk space: a write failed for lack of space": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "%s refused execution mode %s for this session (%s), so the session continues in its own mode, %s (%s).": {
       "in": [
         "internal/worker/acp_session_config.go"
@@ -3731,6 +3756,16 @@
     "%s runs %s.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "%s runs Windows, and machine %s already records it as a Windows host, so machine %s would describe the same host. Remove one of the two machines in Settings › Machines.": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "%s runs Windows, where Mjolnir runs only a bare harness, but runtime %s (%s) runs on its machine %s. Remove that runtime in Settings › Runtimes, or point it at a Linux or macOS machine.": {
+      "in": [
+        "internal/core/config_machines.go"
       ]
     },
     "%s save task failed: %w": {
@@ -4057,6 +4092,7 @@
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
         "internal/core/elicitation.go",
+        "internal/daemon/daemon_capacity.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
@@ -4151,6 +4187,16 @@
     "%s; %s; %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s; a write on %s failed for lack of space": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "%s; a write there failed for lack of space": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "%s; choose one with `%s`": {
@@ -4577,6 +4623,11 @@
         "internal/store/database_startup.go"
       ]
     },
+    "A Windows machine runs only a bare harness.": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -4635,6 +4686,16 @@
     "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
+    "A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "A note shown with the refusal": {
@@ -5082,7 +5143,13 @@
     },
     "Added agent profiles: %s.": {
       "in": [
-        "internal/client/settings_detection.go"
+        "internal/client/settings_detection.go",
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
+    "Added runtimes for %s: %s.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
       ]
     },
     "Added runtimes: %s.": {
@@ -8833,6 +8900,11 @@
         "internal/client/settings_view.go",
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Detected Windows on %s and recorded it in the draft. Save to apply the change.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "Detection failed: %s": {
@@ -12703,6 +12775,11 @@
         "internal/daemon/daemon_create.go"
       ]
     },
+    "Mjolnir detected Windows on %s and recorded it on machine %s.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
       "in": [
         "internal/cli/main.go"
@@ -15970,6 +16047,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Recorded that machine %s runs Windows.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
     "Recover": {
       "in": [
         "internal/tui/dialogs_render.go",
@@ -18077,6 +18159,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Session %s needs configuration repair: %s. Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
@@ -18570,6 +18657,11 @@
     "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Shared Gradle build caching was skipped because the user Gradle home could not be staged; this session uses its original Gradle home.": {
+      "in": [
+        "internal/worker/worker_runtime_tool_cache.go"
       ]
     },
     "Shared admission budget for compiles (e.g. 8GiB). `none` disables weighting; not a hard cap. Blank keeps mbx default.": {
@@ -25873,6 +25965,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "disk full: %s": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "disk low": {
       "in": [
         "internal/tui/palette.go"
@@ -26134,6 +26231,11 @@
       "in": [
         "internal/client/usage_format.go",
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "expects %s, but profile %s is %s": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "failed": {
@@ -27279,9 +27381,24 @@
         "internal/cli/import_dashboard.go"
       ]
     },
+    "missing bundle %s": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "missing profile %s": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "missing target observation": {
       "in": [
         "internal/core/recovery_gate.go"
+      ]
+    },
+    "missing target template %s": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "mj %s is a development build. Build it again to update it.": {

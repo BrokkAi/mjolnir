@@ -850,6 +850,13 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			}
 			t.Setenv("MJ_TEST_HOOK", hook)
 			t.Setenv("MJ_TEST_HOOK_DIR", root)
+			windowsHost := ""
+			if scenario.container {
+				windowsHost = "old.test"
+			} else if windows {
+				windowsHost = "new.test"
+			}
+			t.Setenv("MJ_TEST_WINDOWS_HOST", windowsHost)
 			script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
@@ -882,7 +889,15 @@ case "$*" in
    esac
    printf 'hel-run-start\n\nhel-run-exit: %d\n' "$status" >&2
    exit "$status";;
- *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *PROCESSOR_ARCHITECTURE*)
+   case " $* " in
+     *" $MJ_TEST_WINDOWS_HOST "*) printf 'AMD64\n';;
+     *) touch "$MJ_TEST_CREATE_HOSTS/unexpected-cmd"; echo '%PROCESSOR_ARCHITECTURE%';;
+   esac
+   exit 0;;
+ *uname*-sm*)
+   case " $* " in *" $MJ_TEST_WINDOWS_HOST "*) exit 1;; esac
+   echo 'Linux x86_64'; exit 0;;
  *tar.exe*) cat >/dev/null; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-new"; exit 0;;
  *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || { printf 'hel-run-missing\r\n'; exit 1; }; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
@@ -970,6 +985,9 @@ esac
 				}
 				if err := state.cancelAndWaitLifecycles(ctx); err != nil {
 					t.Errorf("stop the create lifecycle: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(root, "unexpected-cmd")); !os.IsNotExist(err) {
+					t.Error("unexpected cmd probe on a POSIX destination")
 				}
 			})
 			go func() {

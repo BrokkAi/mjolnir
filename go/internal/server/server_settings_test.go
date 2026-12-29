@@ -905,6 +905,16 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 	if got := answer(detected, "notice"); got != "" {
 		t.Fatalf("notice = %q, want none", got)
 	}
+	win := core.SshConnection{Host: "win", Os: core.SshHostOsWindows, ExtraArgs: []string{}}
+	backend.findings["win"] = wiretypes.MachineFindingAnswered{Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+		{First: "win", Second: core.TargetTemplateSshBare{SSH: win, WorkspacePrefix: core.DefaultWorkspacePrefix, Permissions: core.PermissionModeGuardian}},
+	}}
+	edit([]string{"machines"}, `{"kind":"add","path":["machines"],"name":"win"}`)
+	promoted := edit([]string{"machines", "win"}, `{"kind":"action","id":"machine.test"}`)
+	if got := answer(promoted, "notice"); !strings.Contains(got, "Detected Windows on win") || valueMember(valueMember(valueMember(draft, "machines"), "win"), "os") != "windows" {
+		t.Fatalf("promotion notice = %q", got)
+	}
+
 }
 
 // The daemon draws each browser's settings in that browser's language while

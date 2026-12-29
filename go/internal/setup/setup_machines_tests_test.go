@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -121,7 +122,7 @@ func TestProbedRuntimesAreAddedOnceAndOnlyToTheMachineThatWasProbed(t *testing.T
 		t.Fatal(err)
 	}
 
-	added, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	added, _, err := AddMachineRuntimes(path, probes, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestProbedRuntimesAreAddedOnceAndOnlyToTheMachineThatWasProbed(t *testing.T
 
 	// A second client's probe of the same machine adds nothing and leaves
 	// the file as it is.
-	again, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	again, _, err := AddMachineRuntimes(path, probes, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,16 +353,186 @@ func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
 	}
 }
 
-// A Windows machine is never probed for runtimes: the POSIX batch would only be
-// refused, and it runs a bare harness alone.
-func TestAWindowsMachineIsNotProbedForRuntimes(t *testing.T) {
-	machine := sshMachine("win.example.test").(core.MachineSsh)
-	machine.SSH.Os = core.SshHostOsWindows
-	forbidden := &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
-		panic("a Windows machine runs no probe")
+func TestAddMachineRuntimesReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	cfg := core.DefaultConfig()
+	machine := sshMachine("builder.example.test")
+	cfg.Machines["builder"] = machine
+	name, target, _ := machineRuntime("builder", machine, RuntimeKindPodman)
+	cfg.Targets[name] = target
+	data, err := cfg.MarshalTOML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine = cfg.Machines["builder"]
+	check := func() {
+		t.Helper()
+		probes := []MachineProbe{{
+			MachineID: "builder", Machine: machine, HostOS: core.SshHostOsWindows,
+			Outcome: MachineProbeOutcomeAnswered{Value: []RuntimeProbe{{Kind: RuntimeKindBare, Status: CheckStatusReady}}},
+		}}
+		added, recorded, err := AddMachineRuntimes(path, probes, func() bool { return false })
+		if err != nil || len(added) != 0 || len(recorded) != 0 || !strings.Contains(probes[0].found()[0].Detail, name) {
+			t.Fatalf("added %v, recorded %v, err %v, probes %+v", added, recorded, err, probes)
+		}
+		if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+			t.Fatalf("expected no lock file, stat returned %v", err)
+		}
+	}
+	check()
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		check()
+	}
+}
+
+func TestWindowsMachineDiscovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	var probes []MachineProbe
+	var batches, cmd int
+	arch := "AMD64\r\n"
+	executor := &executorFunc{run: func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Args[len(c.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+			cmd++
+			return output(arch), nil
+		}
+		batches++
+		return core.CommandOutput{Status: 1, Stderr: []byte("'sh' is not recognized")}, nil
 	}}
-	if _, probed := ProbeMachine(mustMachineID(t, "win"), machine, forbidden); probed {
-		t.Fatal("a Windows machine is not probed")
+	_, _, err := core.ConfigUpdateTo(path, func(c *core.Config) (struct{}, error) {
+		for _, id := range []core.MachineID{"blocked", "fresh", "existing"} {
+			m := sshMachine(string(id) + ".example.test")
+			c.Machines[id] = m
+			if id != "fresh" {
+				kind := RuntimeKindBare
+				if id == "blocked" {
+					kind = RuntimeKindPodman
+				}
+				name, target, _ := machineRuntime(string(id), m, kind)
+				c.Targets[name] = target
+			}
+		}
+		// dup-win already records dup's host as Windows, so dup's Windows
+		// answer is refused on its own probe while the others still save.
+		c.Machines["dup"] = sshMachine("dup.example.test")
+		twin := sshMachine("dup.example.test").(core.MachineSsh)
+		twin.SSH.Os = core.SshHostOsWindows
+		c.Machines["dup-win"] = twin
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []core.MachineID{"blocked", "fresh", "existing", "dup"} {
+		p, _ := ProbeMachine(id, cfg.Machines[id], executor)
+		if got := p.Runtimes(); len(got) != 1 || !got[0].Target.(core.TargetTemplateSshBare).SSH.Os.IsWindows() {
+			t.Fatalf("%+v", p)
+		}
+		probes = append(probes, p)
+	}
+	added, recorded, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	if err != nil || len(added) != 1 || len(added["fresh"]) != 1 || !slices.Equal(recorded, []core.MachineID{"existing", "fresh"}) || !strings.Contains(probes[0].found()[0].Detail, "blocked-podman") || !strings.Contains(probes[3].found()[0].Detail, "machine dup-win already records it") {
+		t.Fatalf("%v %v %v %+v", added, recorded, err, probes)
+	}
+	cfg, err = core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"fresh", "existing"} {
+		if !cfg.Targets[id].(core.TargetTemplateSshBare).SSH.Os.IsWindows() {
+			t.Fatal(id)
+		}
+	}
+	win := cfg.Machines["fresh"]
+	again, _ := ProbeMachine("fresh", win, executor)
+	if !cfg.Machines["dup"].(core.MachineSsh).SSH.Os.IsPosix() {
+		t.Fatal(cfg.Machines["dup"])
+	}
+	if batches != 4 || cmd != 5 || len(again.Runtimes()) != 1 {
+		t.Fatalf("%d %d %+v", batches, cmd, again)
+	}
+	arch = "%PROCESSOR_ARCHITECTURE%\r\n"
+	failed, _ := ProbeMachine("fresh", win, executor)
+	if !strings.Contains(fmt.Sprint(failed.Outcome), "reg delete") {
+		t.Fatal(failed)
+	}
+	literal, _ := ProbeMachine("blocked", cfg.Machines["blocked"], executor)
+	if !strings.Contains(literal.Outcome.(MachineProbeOutcomeUnreachable).Detail, "not recognized") {
+		t.Fatal(literal)
+	}
+	for _, test := range []struct {
+		uname     string
+		status    int
+		diagnosis string
+	}{
+		{"MINGW64_NT-10.0 x86_64", 0, "MINGW64_NT"},
+		{"", 0, "operating system None"},
+		{"AMD64", 0, "invalid target platform"},
+		{"ARM64", 0, "invalid target platform"},
+		{"Windows x86_64", 0, "invalid target platform"},
+		{"", 255, "status 255"},
+		{"", -1, "did not run"},
+		{"Darwin arm64", 0, ""},
+	} {
+		results := []machineProbeResult{{"docker", 0, []byte(`{"ServerVersion":"27.5.1","OSType":"linux"}`), ""}}
+		if test.status >= 0 {
+			results = append(results, machineProbeResult{"platform", test.status, []byte(test.uname), ""})
+		}
+		for _, reply := range []string{"AMD64", "%PROCESSOR_ARCHITECTURE%"} {
+			calls := 0
+			p, _ := ProbeMachine("box", sshMachine("box.test"), &executorFunc{run: func(c *core.CommandSpec) (core.CommandOutput, error) {
+				calls++
+				if c.Args[len(c.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+					return output(reply), nil
+				}
+				return core.CommandOutput{Stdout: machineProbeFixture(results...)}, nil
+			}})
+			if test.diagnosis == "" {
+				if calls != 1 || p.HostOS.IsWindows() {
+					t.Fatal(test, calls, p)
+				}
+				continue
+			}
+			if calls != 2 || p.HostOS.IsWindows() != (reply == "AMD64") {
+				t.Fatal(test, reply, calls, p)
+			}
+			if !p.HostOS.IsWindows() {
+				if got := p.Runtimes(); len(got) != 1 || got[0].ID != "box-docker" || !strings.Contains(p.found()[0].Detail, test.diagnosis) {
+					t.Fatal(test, p)
+				}
+			}
+		}
+	}
+
+}
+
+func TestLinuxMachineUsesOneBatch(t *testing.T) {
+	calls := 0
+	p, _ := ProbeMachine("linux", sshMachine("linux.test"), &executorFunc{run: func(c *core.CommandSpec) (core.CommandOutput, error) {
+		calls++
+		return core.CommandOutput{Stdout: machineProbeFixture(machineProbeResult{"platform", 0, []byte("Linux x86_64"), ""})}, nil
+	}})
+	if calls != 1 || len(p.Runtimes()) != 1 || p.HostOS.IsWindows() {
+		t.Fatal(calls, p)
 	}
 }
 
@@ -369,7 +540,10 @@ func TestAWindowsMachineIsNotProbedForRuntimes(t *testing.T) {
 // connectivity check always classified it.
 func TestAMachineWhoseSSHFailsIsUnreachableWithTheSSHError(t *testing.T) {
 	refused := func(stderr *string) core.CommandExecutor {
-		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Args[len(command.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+				t.Fatal("unexpected Windows probe")
+			}
 			if stderr != nil {
 				return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte(*stderr)}, nil
 			}
@@ -478,7 +652,7 @@ permissions = "guardian"
 		}
 	}
 
-	added, err := AddMachineRuntimes(path, []MachineProbe{probe}, func() bool { return false })
+	added, _, err := AddMachineRuntimes(path, []MachineProbe{probe}, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}

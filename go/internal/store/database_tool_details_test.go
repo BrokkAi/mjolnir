@@ -64,6 +64,9 @@ func TestPositionalFramesRejectWrongIDsCorruptionAndTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	original, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

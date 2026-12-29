@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -34,7 +35,8 @@ func TestASubagentsDiskProblemIsTheSameOnTheDashboardAndInThePublishedSession(t 
 		shown, shownFull := dashboard.sessionStorageProblem(session.ID)
 		published, publishedFull := "", false
 		if paths, err := state.SessionStorage(session, &configured); err == nil {
-			published, publishedFull = paths.ProblemIn(views)
+			words, full := paths.ProblemWordsIn(views)
+			published, publishedFull = words.In(l10n.Current()), full
 		}
 		if shownFull != publishedFull || shown != published {
 			t.Errorf("%s: dashboard says (%q, %v), published session says (%q, %v)",

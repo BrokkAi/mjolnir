@@ -26,6 +26,11 @@ func OpenOwnerOnlyFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
 }
 
+// ReadOwnerOnlyFile reads a managed credential without changing its Unix mode.
+func ReadOwnerOnlyFile(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
 // CheckOwnerOnlyPath verifies the expected private mode on a file or directory.
 func CheckOwnerOnlyPath(path string, want os.FileMode) error {
 	info, err := os.Stat(path)
@@ -36,4 +41,23 @@ func CheckOwnerOnlyPath(path string, want os.FileMode) error {
 		return fmt.Errorf("%s mode = %o, want %o", path, mode, want)
 	}
 	return nil
+}
+
+// RestrictExistingPrivateFile is only needed for files created by earlier
+// Windows versions that relied on the profile's inherited permissions.
+func RestrictExistingPrivateFile(string) error { return nil }
+
+// OpenOwnerOnlyAppend reports whether this writer created the file.
+func OpenOwnerOnlyAppend(path string) (*os.File, bool, error) {
+	const flags = os.O_WRONLY | os.O_APPEND
+	file, err := os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0o600)
+	if !os.IsExist(err) {
+		return file, err == nil, err
+	}
+	file, err = os.OpenFile(path, flags, 0)
+	return file, false, err
+}
+
+func createOwnerOnlyDirectoryExclusive(path string) error {
+	return os.Mkdir(path, 0o700)
 }

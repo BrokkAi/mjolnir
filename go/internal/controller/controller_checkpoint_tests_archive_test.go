@@ -6,6 +6,7 @@ package controller
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -470,18 +471,41 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		execute := executor.execute
 		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "start detached Mjolnir worker" {
-				if _, err := os.Stat(filepath.Join(relayRoot, core.WorkerSuspendRestart)); os.IsNotExist(err) {
-					if err := os.Remove(unready); err != nil && !os.IsNotExist(err) {
-						return core.CommandOutput{}, err
-					}
-					return core.CommandOutput{}, sessionruntime.UnsealedSuspendRefusal{}
+				if err := os.Remove(unready); err != nil && !os.IsNotExist(err) {
+					return core.CommandOutput{}, err
 				}
+				return core.CommandOutput{}, sessionruntime.UnsealedSuspendRefusal{}
 			}
 			return execute(command)
+		}
+		// Hand off before the first probe of the retained harness.
+		executor.beginResumable = func() error {
+			saved, err := store.LoadMoveOperation(core.LatchRelaySession)
+			if err != nil {
+				return err
+			}
+			if saved.Error != nil {
+				return errors.New("handoff before harness restoration")
+			}
+			return nil
 		}
 		_, refusal := capture()
 		requireErrorContains(t, refusal, "refused to quiesce")
 		executor.execute = execute
+		executor.beginResumable = nil
+		stored, err := store.LoadMoveOperation(core.LatchRelaySession)
+		requireNoError(t, err)
+		if stored.Error == nil || !strings.Contains(*stored.Error, "refused to quiesce") {
+			t.Fatalf("Move lost its first refusal: %+v", stored)
+		}
+		lifecycleCRequireDurableState(t, core.LatchRelaySession, core.SessionStateClosing, "")
+		restored, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, executor, &channels.Control, LifecycleWorker{})
+		requireNoError(t, err)
+		if restored.Outcome != "failed" || controller.State.Sessions.Index(core.LatchRelaySession).State != core.SessionStateRunning {
+			t.Fatalf("recovery did not restore the source: %+v", restored)
+		}
+		operation.Error = nil
+		requireNoError(t, store.SaveMoveOperation(&operation))
 		launch, err := core.WorkerLaunchConfigRead(filepath.Join(relayRoot, core.FencedWorkerSettingsFile))
 		requireNoError(t, err)
 		if launch.RunMode != core.WorkerRunModeHarness || launch.SuspendCapture != nil {

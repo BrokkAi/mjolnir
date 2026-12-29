@@ -1236,3 +1236,44 @@ func TestLiveSyncMailboxLeaseRestorePolicies(t *testing.T) {
 		})
 	}
 }
+
+// Isolate each reason for the reservation. A blocked monitor start
+// declines, a finish retries, and cancellation still wins over retry.
+func TestCheckpointReservesMonitorAdmissions(t *testing.T) {
+	for _, phase := range []string{"held", "pending"} {
+		t.Run(phase, func(t *testing.T) {
+			relay := readySuspendRelay(t, t.TempDir())
+			defer relay.Shutdown()
+			if relay.workerReserved() || !rtMust(relay.registerMonitor("monitor", "watching")) {
+				t.Fatal("an idle relay refused a monitor")
+			}
+			if phase == "held" {
+				relay.snapshot.CheckpointBarrier = new("held-barrier")
+			} else {
+				submitRelay(relay, "pending-barrier", core.RelayCommandBeginCheckpoint{})
+			}
+			rtEqual(t, relay.snapshot.CheckpointBarrier != nil, phase == "held")
+			rtEqual(t, relay.pendingCheckpointBarrier(), phase == "pending")
+			if !relay.workerReserved() {
+				t.Fatal("the barrier did not reserve the worker")
+			}
+			ordinal, mailbox := relay.snapshot.LatestOrdinal, len(relay.snapshot.PendingMailboxEvents)
+			if rtMust(relay.registerMonitor("other", "other")) || len(relay.activeMonitors) != 1 {
+				t.Fatal("a monitor registered behind the barrier")
+			}
+			rtEqual(t, rtMust(relay.finishMonitorWithWake("monitor", "done")), MonitorFinishOutcomeRetry)
+			if _, registered := relay.activeMonitors["monitor"]; !registered || len(relay.activeMonitors) != 1 {
+				t.Fatal("a refused finish changed the monitors")
+			}
+			rtEqual(t, relay.snapshot.LatestOrdinal, ordinal)
+			rtEqual(t, len(relay.snapshot.PendingMailboxEvents), mailbox)
+			if !relay.cancelMonitor("monitor") {
+				t.Fatal("the monitor was not running")
+			}
+			rtEqual(t, rtMust(relay.finishMonitorWithWake("monitor", "done")), MonitorFinishOutcomeCancelled)
+			if len(relay.activeMonitors) != 0 {
+				t.Fatal("the cancelled monitor stayed registered")
+			}
+		})
+	}
+}

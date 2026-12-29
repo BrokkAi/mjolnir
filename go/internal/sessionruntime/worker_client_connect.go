@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -99,14 +100,16 @@ func ConnectRelayClientWithTimeouts(ctx context.Context, spec *core.CommandSpec,
 // When the proxy runs over a shared SSH connection, a session is leased first
 // (opening a master if needed) and kept for the life of the proxy.
 func connectAttempt(ctx context.Context, spec *core.CommandSpec, expectedSessionID string, requestTimeout time.Duration, handshakeTimeout time.Duration, walk *core.SshWalk) (*RelayClient, *ConnectFailure) {
+	defer enterActorControlWait(ctx)()
 	if spec.SSHDestination == nil {
 		return spawnAndHandshake(ctx, spec, expectedSessionID, requestTimeout, handshakeTimeout, nil)
 	}
 	requestedBulk, hasBulk := spec.SSHBulkVariant()
 	requested := spec.Clone()
-	executor := core.CancellableProcessExecutorWithTimeout(core.SSHMasterOpenTimeout)
-	cancelPreparation := executor.CancelOnDrop()
-	defer cancelPreparation.Cancel()
+	// Bound each master check or open, leaving the wait for another
+	// opener's locks under caller cancellation alone.
+	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+	master := core.NewCleanupTimeout(executor, core.SSHMasterOpenTimeout)
 	// The walk moves into the blocking task, as Rust's `mem::take` moves it,
 	// so an abandoned task never shares it with the caller's next attempt.
 	walked := *walk
@@ -118,7 +121,7 @@ func connectAttempt(ctx context.Context, spec *core.CommandSpec, expectedSession
 		walked  core.SshWalk
 	}
 	handle := core.SpawnBlockingIn(ctx, func() preparation {
-		session, err := requested.OpenSSHSession(executor, &walked)
+		session, err := requested.OpenSSHSession(master, &walked)
 		if err != nil {
 			return preparation{err: err, walked: walked}
 		}
@@ -158,8 +161,66 @@ func (e *relayMarkedError) Error() string { return e.dead.Message + ": " + e.cau
 func (e *relayMarkedError) Unwrap() []error { return []error{e.dead, e.cause} }
 
 func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSessionID string, requestTimeout time.Duration, handshakeTimeout time.Duration, sshSession *core.SshSessionLease) (*RelayClient, *ConnectFailure) {
-	stdio, err := targets.SpawnSessionProxy(ctx, spec, sshSession)
+	return handshakeWithLaunch(ctx, spec, expectedSessionID, requestTimeout, handshakeTimeout, sshSession, targets.SpawnSessionProxy)
+}
+
+type relayProxyLaunch func(context.Context, *core.CommandSpec, *core.SshSessionLease) (*targets.ProxyStdio, error)
+
+// Start can block past cancellation. Only an unbuffered handoff transfers
+// ownership of the proxy and its work count to the handshake.
+func (launch relayProxyLaunch) start(ctx context.Context, spec *core.CommandSpec, sessionID string, lease *core.SshSessionLease) (*targets.ProxyStdio, func(), error) {
+	type result struct {
+		stdio *targets.ProxyStdio
+		err   error
+	}
+	started := make(chan result)
+	proxyEnded := relayProxyWork.begin()
+	go func() {
+		stdio, err := launch(ctx, spec, lease)
+		select {
+		case started <- result{stdio, err}:
+		case <-ctx.Done():
+			if stdio != nil {
+				_ = stdio.Stderr.Close()
+				client := RelayClient{child: stdio.Child, input: stdio.Stdin, outputCloser: stdio.Stdout, sshSession: lease, sessionID: sessionID}
+				client.Close()
+			}
+			proxyEnded()
+		}
+	}()
+	select {
+	case launched := <-started:
+		if launched.err != nil {
+			proxyEnded()
+			return nil, nil, launched.err
+		}
+		return launched.stdio, proxyEnded, nil
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+}
+
+func handshakeWithLaunch(parent context.Context, requested *core.CommandSpec, expectedSessionID string, requestTimeout, handshakeTimeout time.Duration, sshSession *core.SshSessionLease, launch relayProxyLaunch) (*RelayClient, *ConnectFailure) {
+	ctx, cancel := context.WithTimeout(parent, handshakeTimeout)
+	defer cancel()
+	interrupted := func() (*RelayClient, *ConnectFailure) {
+		err := parent.Err()
+		if err == nil {
+			err = fmt.Errorf("relay hello timed out after %s seconds", relaySeconds(handshakeTimeout))
+		}
+		failure := PlainConnectFailure(err)
+		return nil, &failure
+	}
+	if ctx.Err() != nil {
+		return interrupted()
+	}
+
+	spec := requested.Clone()
+	stdio, proxyEnded, err := launch.start(ctx, &spec, expectedSessionID, sshSession)
 	if err != nil {
+		if ctx.Err() != nil {
+			return interrupted()
+		}
 		slog.Debug("could not start relay proxy",
 			"session_id", expectedSessionID,
 			"operation", "connect",
@@ -182,9 +243,6 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 	// The drain keeps logging for the life of the connection, which outlives
 	// this connect's context.
 	drainCtx := context.WithoutCancel(ctx)
-	// The proxy is running from here until its stderr ends, which is when
-	// the last of its processes has gone.
-	proxyEnded := relayProxyWork.begin()
 	draining := core.Spawn(func() struct{} {
 		defer proxyEnded()
 		drainProxyStderr(drainCtx, stdio.Stderr, spec.Purpose, expectedSessionID, stderrTail)
@@ -231,30 +289,23 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 		handshakeComplete:    false,
 		sshSession:           sshSession,
 	}
-	if err := client.completeHandshake(ctx, expectedSessionID, handshakeTimeout); err == nil {
+	if err := client.completeHandshake(ctx, expectedSessionID); err == nil && ctx.Err() == nil {
 		client.handshakeComplete = true
 		// The drain task keeps logging for the life of the connection.
 		return client, nil
 	} else {
 		if ctx.Err() != nil {
-			// The caller gave up on this connection: a retiring actor or a
-			// shutdown. Nothing classifies or retries a cancelled connect, so
-			// stop the proxy now. Waiting below for it to exit by itself, and
-			// then for its stderr, would hold a retirement for up to twice
-			// relayProxyDetachGrace, past the session manager's shutdown
-			// grace, whose abort drops the replies the actor still holds.
-			// Close kills the proxy at once; the stderr drain and the reaper
-			// finish in the background, counted by relayProxyWork.
+			// Neither caller cancellation nor a missed deadline proves that
+			// the worker died. Stop the proxy without waiting for detach grace.
 			client.Close()
-			failure := PlainConnectFailure(err)
-			return nil, &failure
+			return interrupted()
 		}
 		// Read the proxy's exit status before killing it: a connection the
 		// server dropped has already exited 255, and that status is what
 		// separates a refused connection from a broken worker.
 		var status *int
 		if client.child != nil {
-			waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relayProxyDetachGrace)
+			waitCtx, cancel := context.WithTimeout(ctx, relayProxyDetachGrace)
 			exit, waitErr := client.child.Wait(waitCtx)
 			cancel()
 			if waitErr == nil {
@@ -271,6 +322,10 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 			}
 		}
 		tail := proxyStderrTailLines(ctx, draining, stderrTail)
+		if ctx.Err() != nil {
+			client.Close()
+			return interrupted()
+		}
 		stderr := strings.Join(tail, "\n")
 		// Only an SSH launch can be turned away by the transport, and a
 		// session whose command printed the start marker has started: its
@@ -323,7 +378,7 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 // publishes them as it goes.
 func proxyStderrTailLines(ctx context.Context, draining *core.JoinHandle[struct{}], tail *proxyStderrTail) []string {
 	if draining != nil {
-		waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relayProxyDetachGrace)
+		waitCtx, cancel := context.WithTimeout(ctx, relayProxyDetachGrace)
 		_, err := draining.Join(waitCtx)
 		cancel()
 		if err != nil {
@@ -381,11 +436,11 @@ func relayAllASCIIDigits(text string) bool {
 }
 
 // completeHandshake exchanges `Hello` and records what the relay negotiated.
-func (c *RelayClient) completeHandshake(ctx context.Context, expectedSessionID string, handshakeTimeout time.Duration) error {
+func (c *RelayClient) completeHandshake(ctx context.Context, expectedSessionID string) error {
 	response, err := c.callHello(ctx, core.RelayRequestHello{
 		ControllerVersion: core.PackageVersion,
 		Supported:         core.RelayVersionRangeCurrent,
-	}, handshakeTimeout)
+	})
 	if err != nil {
 		return err
 	}

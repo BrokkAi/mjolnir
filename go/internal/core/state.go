@@ -4557,34 +4557,35 @@ func (r *SessionRecord) PublicError() (string, bool) {
 // entire controller. The diagnostic contains only public identifiers, so
 // both UIs can show it.
 func (r *SessionRecord) ConfigurationIssue(config *Config) (string, bool) {
-	return r.ConfigurationIssueIn(r.RecordCheckout(), config)
+	words, ok := r.ConfigurationIssueIn(r.RecordCheckout(), config)
+	return words.English(), ok
 }
 
 // ConfigurationIssueIn is ConfigurationIssue for the checkout State
 // resolved for this session. A sub-agent borrows its owner's checkout,
 // which the record alone cannot name.
-func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) (string, bool) {
+func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) (l10n.Message, bool) {
 	if !r.State.IsActive() {
-		return "", false
+		return l10n.Message{}, false
 	}
-	var issues []string
+	var issues []any
 	if profile, ok := config.Profiles[r.LastProfile]; !ok {
-		issues = append(issues, fmt.Sprintf("missing profile %s", debugString(r.LastProfile)))
+		issues = append(issues, l10n.Msg("missing profile %s", debugString(r.LastProfile)))
 	} else if profile.Kind != r.HarnessKind {
-		issues = append(issues, fmt.Sprintf("expects %s, but profile %s is %s",
+		issues = append(issues, l10n.Msg("expects %s, but profile %s is %s",
 			HarnessKindDebug(r.HarnessKind), debugString(r.LastProfile), HarnessKindDebug(profile.Kind)))
 	}
 	if _, ok := checkout.ProjectDirectory(); !ok && r.ProjectBundle(config) == nil {
-		issues = append(issues, fmt.Sprintf("missing bundle %s", debugString(r.BundleID)))
+		issues = append(issues, l10n.Msg("missing bundle %s", debugString(r.BundleID)))
 	}
 	if _, ok := config.Targets[r.TargetTemplateID]; r.TargetRuntime == nil && !ok {
-		issues = append(issues, fmt.Sprintf("missing target template %s", debugString(r.TargetTemplateID)))
+		issues = append(issues, l10n.Msg("missing target template %s", debugString(r.TargetTemplateID)))
 	}
 	if len(issues) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("Session %s needs configuration repair: %s. Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
-		debugString(r.ID), strings.Join(issues, "; ")), true
+	return l10n.Msg("Session %s needs configuration repair: %s. Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
+		debugString(r.ID), listWords("%s; %s", issues)), true
 }
 
 // HarnessKindDebug is HarnessKind's Rust Debug name.
@@ -4624,7 +4625,7 @@ func (r *SessionRecord) ValidateConfiguration(config *Config) error {
 
 func (r *SessionRecord) ValidateConfigurationIn(checkout Checkout, config *Config) error {
 	if issue, ok := r.ConfigurationIssueIn(checkout, config); ok {
-		return RefusalPrecondition(issue)
+		return RefusalPreconditionMsg(issue)
 	}
 	return nil
 }
@@ -5676,17 +5677,23 @@ func (s *StateState) CheckoutForRecord(sessionID string, session *SessionRecord)
 // A session whose owner is unknown to this projection is judged by its own
 // record.
 func (s *StateState) ConfigurationIssue(session *SessionRecord, config *Config) (string, bool) {
+	issue, ok := s.ConfigurationIssueWords(session, config)
+	return issue.English(), ok
+}
+
+// ConfigurationIssueWords keeps the repair advice in pieces for each reader.
+func (s *StateState) ConfigurationIssueWords(session *SessionRecord, config *Config) (l10n.Message, bool) {
 	checkout, err := s.CheckoutForRecord(session.ID, session)
 	if err != nil {
-		return session.ConfigurationIssue(config)
+		checkout = session.RecordCheckout()
 	}
 	return session.ConfigurationIssueIn(checkout, config)
 }
 
 // ValidateSessionConfiguration is ConfigurationIssue as a refusal.
 func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config *Config) error {
-	if issue, ok := s.ConfigurationIssue(session, config); ok {
-		return RefusalPrecondition(issue)
+	if issue, ok := s.ConfigurationIssueWords(session, config); ok {
+		return RefusalPreconditionMsg(issue)
 	}
 	return nil
 }

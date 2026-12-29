@@ -1557,6 +1557,9 @@ type CommandExecutor interface {
 	// waits for every admission, so call it holding no other admission of
 	// this lifecycle.
 	EndResumableWork(label string) error
+	// HoldsUpgradeAdmission reports the current lifecycle grant. It is
+	// false during a yield and remains false if readmission fails.
+	HoldsUpgradeAdmission() bool
 
 	// ExecuteWithStdin fails when input fails, but the consumer can see EOF
 	// first. It must check completeness (size, hash, parsing, or an archive
@@ -1737,6 +1740,7 @@ func (CommandExecutorDefaults) ReserveMoveDestination() string                  
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }
 func (CommandExecutorDefaults) YieldAdmissionIfResumable() bool                        { return false }
 func (CommandExecutorDefaults) ShutdownInterrupted() bool                              { return false }
+func (CommandExecutorDefaults) HoldsUpgradeAdmission() bool                            { return true }
 func (CommandExecutorDefaults) EndResumableWork(string) error                          { return nil }
 func (CommandExecutorDefaults) ExecuteWithStdin(*CommandSpec, io.Reader) (CommandOutput, error) {
 	return CommandOutput{}, errors.New("this command executor does not support streamed stdin")
@@ -1879,6 +1883,8 @@ func (w *WithoutDeadline) YieldAdmissionIfResumable() bool {
 
 func (w *WithoutDeadline) ShutdownInterrupted() bool { return w.executor.ShutdownInterrupted() }
 
+func (w *WithoutDeadline) HoldsUpgradeAdmission() bool { return w.executor.HoldsUpgradeAdmission() }
+
 func (w *WithoutDeadline) EndResumableWork(label string) error {
 	return w.executor.EndResumableWork(label)
 }
@@ -1975,6 +1981,8 @@ func (v *ShutdownOnly) YieldAdmissionIfResumable() bool {
 
 func (v *ShutdownOnly) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
 
+func (v *ShutdownOnly) HoldsUpgradeAdmission() bool { return v.executor.HoldsUpgradeAdmission() }
+
 func (v *ShutdownOnly) EndResumableWork(label string) error {
 	return v.executor.EndResumableWork(label)
 }
@@ -2053,6 +2061,8 @@ func (v *CleanupTimeout) YieldAdmissionIfResumable() bool {
 }
 
 func (v *CleanupTimeout) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *CleanupTimeout) HoldsUpgradeAdmission() bool { return v.executor.HoldsUpgradeAdmission() }
 
 func (v *CleanupTimeout) EndResumableWork(label string) error {
 	return v.executor.EndResumableWork(label)
