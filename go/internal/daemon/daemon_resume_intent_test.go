@@ -56,6 +56,9 @@ func TestAcceptedRetainedResumeOfDisconnectedRunningSession(t *testing.T) {
 func TestAcceptedRetainedResumeAfterCheckoutStagingRemoval(t *testing.T) {
 	exerciseResumeHandoff(t, "published-checkout")
 }
+func TestPublishedResumeReconnectYieldsToHandoff(t *testing.T) {
+	exerciseResumeHandoff(t, "published-handoff")
+}
 func TestAcceptedRetainedResumeAfterPublication(t *testing.T) { exerciseResumeHandoff(t, "published") }
 func TestAcceptedRetainedResumeParentAfterPublication(t *testing.T) {
 	exerciseResumeHandoff(t, "published-parent")
@@ -73,6 +76,9 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 	launched := filepath.Join(root, "worker-launched")
 	prepare := ": > " + entered + "; while [ ! -f " + release + " ]; do sleep 0.05; done; "
 	proxy := ""
+	if at == "published-handoff" {
+		proxy = "[ \"$2\" = proxy ] && { touch " + entered + "; exit 1; }\n"
+	}
 	if at == "launch" {
 		// The worker runs detached. Block the relay handshake the controller
 		// actually awaits, so Running cannot be published before shutdown.
@@ -152,6 +158,29 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 			_, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, session.ID, nil, session.UpdatedAt, nil, &op)
 			return err
 		}))
+		if at == "published-handoff" {
+			state := testRuntimeStateLoadingTheStore(t)
+			_, _, err = state.recoverResumes(t.Context(), nil, nil)
+			resumeMust(t, err)
+			pollDaemonTest(t, 10*time.Second, "reconnect attempt", func() bool {
+				_, err := os.Stat(entered)
+				return err == nil
+			})
+			gate := core.UpgradeGate()
+			gate.BeginDraining()
+			if !gate.TryClose() {
+				t.Fatalf("reconnect held admission: %v", gate.ActiveLabels())
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			resumeMust(t, state.cancelAndWaitLifecycles(ctx))
+			row, err := store.LoadSessionResumeIntent(session.ID)
+			resumeMust(t, err)
+			if row == nil || row.OperationID != op || row.Phase != store.SessionResumePhasePostRunning {
+				t.Fatalf("handoff lost published intent: %+v", row)
+			}
+			return
+		}
 		channels, state := serveLiveSession(t, clone.relayRoot, false)
 		defer func() { resumeMust(t, channels.Shutdown.Shutdown(t.Context())) }()
 		_, _, err = state.recoverResumes(t.Context(), nil, nil)

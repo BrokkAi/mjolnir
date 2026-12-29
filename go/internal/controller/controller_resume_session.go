@@ -381,29 +381,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, nil, prep, executor, accountHolds)
 	}
-	if _, missing := condition.(resumeEnvironmentCheckoutMissing); missing {
+	if _, missing := condition.(resumeEnvironmentCheckoutMissing); missing && durable.replaying() {
 		ready, err := c.readyCheckoutRecovery(ctx, sessionID, executor)
 		if err != nil {
 			return none, err
 		}
 		if ready != nil {
-			if !durable.replaying() {
-				// A fresh request faces the checks an ordinary in-place repair
-				// does before it accepts; a replay's placement comes from the
-				// session record.
-				if err := validateResumeSourceState(&previous, moveOperation, false); err != nil {
-					return none, err
-				}
-				if err := refuseRunningResume(&previous); err != nil {
-					return none, err
-				}
-				if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
-					return none, err
-				}
-				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
-					return none, err
-				}
-			}
 			if err := acceptRepair(); err != nil {
 				return none, err
 			}
@@ -585,6 +568,22 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		case resumeEnvironmentCheckoutMissing:
 			if err := c.ensureRecoveryCopyOwned(selection.Source, sessionID); err != nil {
 				return none, err
+			}
+			if !durable.replaying() {
+				backend, root, err := c.workerPlacement(ctx, sessionID)
+				if err != nil {
+					return none, err
+				}
+				pending, err := c.pendingCheckoutRecovery(sessionID, &backend, root, executor)
+				if err != nil {
+					if errors.Is(err, errCheckoutIdentityChanged) {
+						return none, err
+					}
+					return none, fmt.Errorf("%w: %w", errCheckoutIdentityChanged, err)
+				}
+				if pending != nil && !checkoutSourceMatches(pending, selection.Source, c.State.Sessions.Index(sessionID).Checkpoint) {
+					return none, errCheckoutIdentityChanged
+				}
 			}
 			if err := acceptRepair(); err != nil {
 				return none, err

@@ -129,6 +129,10 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 	exerciseBundleCheckout(t, "", "", false)
 }
 
+func TestReadyCheckoutRefusesDifferentCheckpointBeforeAcceptance(t *testing.T) {
+	exerciseBundleCheckout(t, "stale", "old", false)
+}
+
 func TestReadyCheckoutRefusesHeldAccountBeforeAcceptance(t *testing.T) {
 	exerciseBundleCheckout(t, "held", "old", false)
 }
@@ -166,7 +170,8 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 	}
 	installIsolatedWriter(t)
 	held := at == "held"
-	if held {
+	stale := at == "stale"
+	if held || stale {
 		at = "ready"
 	}
 	// The primary checkout and the other checkouts are staged by separate
@@ -357,7 +362,9 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
 				repair.durable = &durableRepair{intent: intent}
 				executor.boot, executor.interrupt = boot, at
-				executor.mirror = root
+				if !stale {
+					executor.mirror = root
+				}
 				enableFencedWorkerFixture(t)
 				relayRoot := workerRoot
 				if boot == "dead" && !replacement {
@@ -428,9 +435,19 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 							return l10n.Msg("held"), id == session.LastProfile
 						}
 					}
+					var confirmed *core.ResumeRepositorySourceReceipt
+					if stale {
+						profile, want = session.LastProfile, "pending checkout recovery identity changed; all files were kept"
+						confirmed = &core.ResumeRepositorySourceReceipt{CheckpointSha256: recovery.CheckpointSha256}
+						recovery.CheckpointSha256 = "mirror:previous:" + strings.Repeat("0", 64)
+						data, err := core.SerdeJSON(recovery)
+						requireNoError(t, err)
+						requireNoError(t, os.WriteFile(receipt, data, 0600))
+						requireNoError(t, os.WriteFile(filepath.Join(recovery.StagingRoot, checkpoint.CheckoutRecoveryReadyMarker), []byte(recovery.CheckpointSha256), 0600))
+					}
 					accepted := false
 					err := store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
-						_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, profile, "ssh-bare", fresh, nil, nil, executor, func() { accepted = true }, nil, LifecycleWorker{}, holds)
+						_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, profile, "ssh-bare", fresh, confirmed, nil, executor, func() { accepted = true }, nil, LifecycleWorker{}, holds)
 						return err
 					})
 					if err == nil || !strings.Contains(err.Error(), want) {
@@ -440,6 +457,12 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 					requireNoError(t, loadErr)
 					if accepted || row != nil || executor.publishes != 1 {
 						t.Fatalf("refused Resume: accepted=%v intent=%+v restore commands=%d, want 1", accepted, row, executor.publishes)
+					}
+					if stale {
+						if _, err := os.Stat(recovery.DestinationCheckout); !os.IsNotExist(err) {
+							t.Fatalf("unexpected checkout after refusal: %v", err)
+						}
+						return
 					}
 					requireNoError(t, store.AcceptSessionResumeIntent(*stored, nil))
 				}

@@ -644,22 +644,37 @@ func (c *Controller) FinishPublishedResume(ctx context.Context, sessionID string
 		if err != nil {
 			return false, err
 		}
-		return c.finishPublishedRepair(ctx, sessionID, &backend, root, discardQueue, executor, nil)
+		if err := c.finishWorkerRestartIntent(ctx, sessionID); err != nil {
+			return false, err
+		}
+		if err := executor.BeginResumableWork(); err != nil {
+			return false, err
+		}
+		notice, noticeErr := c.finishParentRecoveryNotice(ctx, sessionID, &backend, root, discardQueue, executor, nil)
+		if readmitErr := executor.EndResumableWork("finish published resume"); readmitErr != nil {
+			return false, readmitErr
+		}
+		return notice, noticeErr
 	})
 	return err
 }
 
 func (c *Controller) finishPublishedRepair(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
-	intent, err := store.LoadWorkerRestart(sessionID)
-	if err != nil {
+	if err := c.finishWorkerRestartIntent(ctx, sessionID); err != nil {
 		return false, err
 	}
-	if intent != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, intent.Target) {
-		if err := store.FinishWorkerRestart(ctx, sessionID, intent.OperationID); err != nil {
-			return false, err
-		}
-	}
 	return c.finishParentRecoveryNotice(ctx, sessionID, backend, root, discardQueue, executor, relay)
+}
+
+func (c *Controller) finishWorkerRestartIntent(ctx context.Context, sessionID string) error {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return err
+	}
+	if intent != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, intent.Target) {
+		return store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+	}
+	return nil
 }
 
 // repairInterrupted reports whether a daemon handoff or shutdown stopped the
@@ -1711,7 +1726,23 @@ func (c *Controller) readyCheckoutRecovery(ctx context.Context, sessionID string
 	if err != nil {
 		return nil, err
 	}
-	cmd := workerstaging.WorkerRecoveryCommand(&backend, root)
+	recovery, err := c.pendingCheckoutRecovery(sessionID, &backend, root, executor)
+	if err != nil || recovery == nil {
+		return nil, err
+	}
+	if exists, err := directoryAvailable(&backend, stripTildePrefix(recovery.StagingRoot), executor); err != nil || !exists {
+		return nil, err
+	}
+	if ready, err := checkoutMarkerMatches(sessionID, &backend, recovery, executor); err != nil || !ready {
+		return nil, err
+	}
+	return &readyCheckout{&backend, root, root + "/resume-checkout-recovery.json"}, nil
+}
+
+var errCheckoutIdentityChanged = errors.New("pending checkout recovery identity changed; all files were kept")
+
+func (c *Controller) pendingCheckoutRecovery(sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (*checkpoint.CheckoutRecoverySpec, error) {
+	cmd := workerstaging.WorkerRecoveryCommand(backend, root)
 	output, err := targets.ExecuteChecked(executor, cmd)
 	if err != nil {
 		return nil, err
@@ -1721,22 +1752,16 @@ func (c *Controller) readyCheckoutRecovery(ctx context.Context, sessionID string
 	}
 	remoteSpec := root + "/resume-checkout-recovery.json"
 	var recovery checkpoint.CheckoutRecoverySpec
-	if err := readCheckoutRecovery(sessionID, &backend, remoteSpec, executor, &recovery); err != nil {
+	if err := readCheckoutRecovery(sessionID, backend, remoteSpec, executor, &recovery); err != nil {
 		return nil, err
 	}
 	if stagesAtReadyMarker(&recovery) {
 		return nil, nil
 	}
-	if err := c.checkCheckoutRecoveryStructure(sessionID, &backend, &recovery); err != nil {
+	if err := c.checkCheckoutRecoveryStructure(sessionID, backend, &recovery); err != nil {
 		return nil, err
 	}
-	if exists, err := directoryAvailable(&backend, stripTildePrefix(recovery.StagingRoot), executor); err != nil || !exists {
-		return nil, err
-	}
-	if ready, err := checkoutMarkerMatches(sessionID, &backend, &recovery, executor); err != nil || !ready {
-		return nil, err
-	}
-	return &readyCheckout{&backend, root, remoteSpec}, nil
+	return &recovery, nil
 }
 
 func checkoutStageParent(destination string, worktree *core.ManagedWorktree) (string, bool) {
@@ -1758,7 +1783,7 @@ func (c *Controller) checkCheckoutRecoveryStructure(sessionID string, backend *c
 		}
 	case core.CheckoutManagedWorkspace:
 	default:
-		return errors.New("pending checkout recovery identity changed; all files were kept")
+		return errCheckoutIdentityChanged
 	}
 	destination, err := resumeCheckoutDirectory(c, sessionID, backend)
 	if err != nil {
@@ -1801,7 +1826,7 @@ func (c *Controller) checkCheckoutRecoveryStructure(sessionID string, backend *c
 		pathHasParentDir(recovery.StagingRoot) ||
 		pathHasParentDir(recovery.StagedCheckout) ||
 		pathHasParentDir(recovery.Restore.WorkspaceRoot) {
-		return errors.New("pending checkout recovery identity changed; all files were kept")
+		return errCheckoutIdentityChanged
 	}
 	return nil
 }
@@ -1932,7 +1957,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 
 	checkIdentity := func(recovery *checkpoint.CheckoutRecoverySpec) error {
 		if !checkoutSourceMatches(recovery, source, record.Checkpoint) {
-			return errors.New("pending checkout recovery identity changed; all files were kept")
+			return errCheckoutIdentityChanged
 		}
 		return c.checkCheckoutRecoveryStructure(sessionID, &backend, recovery)
 	}
