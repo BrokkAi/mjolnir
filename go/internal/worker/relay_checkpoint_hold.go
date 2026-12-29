@@ -45,7 +45,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -77,31 +76,8 @@ type HeldWriteObservation struct {
 func (HeldWriteSessionUpdate) isHeldWrite() {}
 func (HeldWriteObservation) isHeldWrite()   {}
 
-// observationCanWait is whether an observation can wait behind a checkpoint
-// cut. Everything not listed is journaled at once and ends the hold, so a
-// new kind of observation is never delayed until someone decides it can
-// wait.
-func observationCanWait(observation core.RelayObservation) bool {
-	switch observed := observation.(type) {
-	case core.RelayObservationSessionUpdate, core.RelayObservationNotice,
-		core.RelayObservationWarning:
-		return true
-	case core.RelayObservationNativeAgent:
-		_, update := observed.Event.(core.NativeAgentEventUpdate)
-		return update
-	default:
-	}
-	return false
-}
-
-// WorkerWritesHeld is whether the worker's own writes wait for the
-// checkpoint barrier: a barrier is ready, and nothing has ended its hold
-// early.
 func (r *DurableRelay) WorkerWritesHeld() bool {
-	barrier := r.snapshot.CheckpointBarrier
-	return r.snapshot.CheckpointReadyThrough != nil &&
-		barrier != nil &&
-		(r.holdEndedFor == nil || *r.holdEndedFor != *barrier)
+	return r.snapshot.WorkerWritesHeld(r.holdEndedFor)
 }
 
 // workerReserved excludes local admissions while a checkpoint or a
@@ -627,46 +603,30 @@ func (r *DurableRelay) EndCheckpointHold() error {
 // cannot wait, unless it is the barrier's own control or a Close sealed at
 // the cut is pending.
 func (r *DurableRelay) endCheckpointHoldFor(commandID *string, observation core.RelayObservation) error {
-	if !r.WorkerWritesHeld() || r.ClosePending() || r.isCheckpointControl(commandID, observation) {
-		return nil
+	if r.snapshot.EndsCheckpointHold(r.holdEndedFor, commandID, observation) {
+		return r.EndCheckpointHold()
 	}
-	return r.EndCheckpointHold()
-}
-
-// isCheckpointControl is whether the event belongs to a checkpoint barrier
-// or Close command. These are how the cut is made, completed and sealed, not
-// work that spoils it.
-func (r *DurableRelay) isCheckpointControl(commandID *string, observation core.RelayObservation) bool {
-	var command core.RelayCommand
-	if queued, ok := observation.(core.RelayObservationCommandQueued); ok {
-		command = queued.Command
-	} else if commandID != nil {
-		if dispatch, ok := r.snapshot.Dispatches[*commandID]; ok {
-			command = dispatch.Command
-		}
-	}
-	switch command.(type) {
-	case core.RelayCommandBeginCheckpoint, core.RelayCommandCompleteCheckpoint,
-		core.RelayCommandReleaseCheckpoint, core.RelayCommandClose:
-		return true
-	default:
-	}
-	return false
+	return nil
 }
 
 // settleHeldWrites journals the held writes once the barrier ended, or drops
 // them behind the cut a close sealed.
 func (r *DurableRelay) settleHeldWrites() error {
-	if len(r.heldWrites) == 0 || r.WorkerWritesHeld() {
+	if len(r.heldWrites) == 0 {
 		return nil
 	}
-	if r.ClosePending() {
+	switch r.snapshot.SettleHeldWrites(r.holdEndedFor) {
+	case core.KeepHeldWrites:
+		return nil
+	case core.DropHeldWrites:
 		slog.Info("dropped worker writes held behind the cut a close sealed",
 			"session_id", r.snapshot.SessionID, "dropped", len(r.heldWrites))
 		r.heldWrites = nil
 		return nil
+	case core.ReplayHeldWrites:
+		return r.replayHeldWrites()
 	}
-	return r.replayHeldWrites()
+	panic("unknown held write disposition")
 }
 
 // holdObservation returns the observation to journal now, or nil when it
@@ -675,7 +635,7 @@ func (r *DurableRelay) holdObservation(observation core.RelayObservation) (core.
 	if !r.WorkerWritesHeld() {
 		return observation, nil
 	}
-	if !observationCanWait(observation) {
+	if !core.ObservationCanWait(observation) {
 		if err := r.EndCheckpointHold(); err != nil {
 			return nil, err
 		}
@@ -691,11 +651,11 @@ func (r *DurableRelay) holdSessionUpdate(update acpschema.SessionUpdate) (*acpsc
 	if !r.WorkerWritesHeld() {
 		return &update, nil
 	}
-	needed, err := r.sessionUpdateNeedsTheJournalNow(&update)
+	wait, err := r.snapshot.SessionUpdateCanWait(&update, r.updateOpensClaudeTurn)
 	if err != nil {
 		return nil, err
 	}
-	if needed {
+	if !wait {
 		if err := r.EndCheckpointHold(); err != nil {
 			return nil, err
 		}
@@ -705,28 +665,12 @@ func (r *DurableRelay) holdSessionUpdate(update acpschema.SessionUpdate) (*acpsc
 	return nil, nil
 }
 
-// sessionUpdateNeedsTheJournalNow is whether an update changes agent work: a
-// goal change, or output that opens a harness turn.
-//
-// The same decisions RecordSessionUpdate makes, asked before it makes them:
-// a goal change, a Codex goal that starts running, or Claude output that
-// opens a turn of the harness's own.
-func (r *DurableRelay) sessionUpdateNeedsTheJournalNow(update *acpschema.SessionUpdate) (bool, error) {
-	goal := r.snapshot.Goal
-	if _, err := goal.Apply(update); err != nil {
-		return false, err
+func (r *DurableRelay) updateOpensClaudeTurn(update *acpschema.SessionUpdate) bool {
+	if r.harnessTurns != HarnessTurnPolicyClaudeAdapter || r.isClaudeStopAcknowledgement(update) {
+		return false
 	}
-	if !reflect.DeepEqual(goal, r.snapshot.Goal) {
-		return true, nil
-	}
-	claude := r.harnessTurns == HarnessTurnPolicyClaudeAdapter
-	if !claude || r.isClaudeStopAcknowledgement(update) {
-		return false, nil
-	}
-	if _, notice := r.noticeOutsideAnyTurn(update); notice {
-		return false, nil
-	}
-	return r.opensHarnessTurn(update), nil
+	_, notice := r.noticeOutsideAnyTurn(update)
+	return !notice && r.opensHarnessTurn(update)
 }
 
 func (r *DurableRelay) replayHeldWrites() error {

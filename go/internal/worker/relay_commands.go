@@ -6,7 +6,6 @@
 package worker
 
 import (
-	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -1423,7 +1422,7 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 	return r.commitClaims(claimed)
 }
 
-// Neither the harness nor the shell registry may see work until its
+// Release harness, shell and local lifecycle work only after the
 // in-flight snapshot is durable.
 func (r *DurableRelay) commitClaims(claimed []core.ClaimedRelayCommand) ([]core.ClaimedRelayCommand, error) {
 	if len(claimed) == 0 {
@@ -1628,76 +1627,37 @@ func (r *DurableRelay) DispatchPreparationLifecycle() error {
 }
 
 func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
-	type lifecycleCommand struct {
-		accepted uint64
-		id       string
-	}
-	var commands []lifecycleCommand
-	for id, dispatch := range r.snapshot.Dispatches {
-		switch dispatch.Command.(type) {
-		case core.RelayCommandBeginCheckpoint, core.RelayCommandClose:
-		default:
-			continue
-		}
-		if dispatch.State != core.RelayDispatchStateQueued && dispatch.State != core.RelayDispatchStatePending {
-			continue
-		}
-		commands = append(commands, lifecycleCommand{accepted: r.snapshot.HandledCommands[id].AcceptedOrdinal, id: id})
-	}
-	slices.SortFunc(commands, func(a, b lifecycleCommand) int {
-		if order := cmp.Compare(a.accepted, b.accepted); order != 0 {
-			return order
-		}
-		return strings.Compare(a.id, b.id)
-	})
-	for _, entry := range commands {
-		id := entry.id
-		command := r.snapshot.Dispatches[id].Command
-		if checkpoint, ok := command.(core.RelayCommandBeginCheckpoint); ok {
-			if r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling() {
-				continue
+	for _, id := range r.snapshot.LocalLifecycleIDs() {
+		machine := core.DispatchMachineBorrowed(&r.snapshot)
+		event := core.DispatchEventLocalLifecycle{CommandID: id}
+		decision := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectLocalLifecycle)
+		if reject := decision.Reject; reject != nil {
+			if _, err := r.RecordCommandRejected(reject.CommandID, reject.Reason, reject.Message); err != nil {
+				return err
 			}
-			if refusal := r.snapshot.CheckpointSteeringRefusal(checkpoint); refusal != "" {
-				if _, err := r.RecordCommandRejected(id, core.OutcomeReasonAdmissionRejected, refusal); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		// Close is sealed by acceptance but executes only after the controller
-		// releases its verified barrier, just like the ordinary coordinator.
-		if r.snapshot.CheckpointBarrier != nil {
 			continue
 		}
-		if r.snapshot.Dispatches[id].State == core.RelayDispatchStateQueued {
+		if decision.Claim == nil {
+			continue
+		}
+		if decision.Start {
 			if _, err := r.appendRelayEvent(&id, core.RelayObservationCommandStarted{
-				CommandID:   id,
-				StartedAtMs: core.EpochMillis(),
+				CommandID: id, StartedAtMs: core.EpochMillis(),
 			}); err != nil {
 				return err
 			}
 		}
-		next := relayStagedSnapshot(&r.snapshot)
-		dispatch, ok := next.Dispatches[id]
-		if !ok {
-			panic("lifecycle command")
-		}
-		dispatch.State = core.RelayDispatchStateInFlight
-		next.Dispatches[id] = dispatch
-		if err := r.commitSnapshot(next); err != nil {
+		claims, err := r.commitClaims([]core.ClaimedRelayCommand{*decision.Claim})
+		if err != nil {
 			return err
 		}
-		switch command.(type) {
-		case core.RelayCommandBeginCheckpoint:
-			if _, err := r.RecordCheckpointReady(id); err != nil {
-				return err
-			}
-		case core.RelayCommandClose:
-			if _, err := r.RecordCommandCompleted(id, core.RelayCommandOutcomeClosed{}); err != nil {
-				return err
-			}
-		case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandApplyQueuedFor, core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor, core.RelayCommandCancelTurnTarget, core.RelayCommandCancelUserShell, core.RelayCommandClearContext, core.RelayCommandClearNotifications, core.RelayCommandClearQueuedPrompts, core.RelayCommandCompleteCheckpoint, core.RelayCommandContinueAuthorizedWork, core.RelayCommandDeliverMailboxEvent, core.RelayCommandDismissQuestion, core.RelayCommandGoalControl, core.RelayCommandHandbackReminder, core.RelayCommandHoldFollowUp, core.RelayCommandInstallPromptContext, core.RelayCommandMailboxWake, core.RelayCommandNotificationsRead, core.RelayCommandParkQuestion, core.RelayCommandPrompt, core.RelayCommandRecordLocalFinish, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordNotice, core.RelayCommandReleaseCheckpoint, core.RelayCommandRemoveQueuedPrompt, core.RelayCommandResolveSteering, core.RelayCommandRestoreExecutionMode, core.RelayCommandResumeAfterQuota, core.RelayCommandRunUserShell, core.RelayCommandSeedAssessmentContext, core.RelayCommandSetConfig, core.RelayCommandSetQuotaRecovery, core.RelayCommandSetReviewOpen, core.RelayCommandSetSessionMode, core.RelayCommandSetSubagentWait, core.RelayCommandSteer:
-			panic("unreachable")
+		if _, checkpoint := claims[0].Command.(core.RelayCommandBeginCheckpoint); checkpoint {
+			_, err = r.RecordCheckpointReady(id)
+		} else {
+			_, err = r.RecordCommandCompleted(id, core.RelayCommandOutcomeClosed{})
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil

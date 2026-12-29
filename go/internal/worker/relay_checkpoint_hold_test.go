@@ -206,6 +206,37 @@ func TestAReleasedBarrierJournalsWhatWaitedInOrder(t *testing.T) {
 	}
 }
 
+func TestInvalidGoalUpdateLeavesCheckpointHoldIntact(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	defer relay.Shutdown()
+	cut := readyCheckpoint(relay, "goal-barrier")
+	holdRecordNotice(t, relay, "before title")
+	rtMust(relay.RecordSessionUpdate(holdNotification(t, "held title")))
+
+	var invalid acpschema.SessionUpdate
+	rtNoErr(json.Unmarshal([]byte(`{"sessionUpdate":"session_info_update","_meta":{"mjGoalCapability":false}}`), &invalid))
+	if _, err := relay.RecordSessionUpdate(invalid); err == nil || !strings.Contains(err.Error(), "decode goal capability") {
+		t.Fatalf("invalid goal capability returned %v", err)
+	}
+	holdRecordNotice(t, relay, "after title")
+	if !relay.WorkerWritesHeld() || relay.LatestOrdinal() != cut.Ordinal {
+		t.Fatalf("invalid update disturbed cut %d, latest %d", cut.Ordinal, relay.LatestOrdinal())
+	}
+
+	released := submitRelay(relay, "goal-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "goal-barrier"})
+	var updates []uint64
+	for _, event := range holdJournal(t, relay) {
+		if _, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && event.Ordinal > cut.Ordinal {
+			updates = append(updates, event.Ordinal)
+		}
+	}
+	before := holdNoticeAt(t, relay, "before title")
+	after := holdNoticeAt(t, relay, "after title")
+	if !holdTitleRecorded(t, relay, "held title") || len(updates) != 1 || !(released < before && before < updates[0] && updates[0] < after) {
+		t.Fatalf("release %d, notices %d and %d, updates %v", released, before, after, updates)
+	}
+}
+
 // A barrier whose controller disconnects ends the hold the same way.
 func TestACancelledBarrierJournalsWhatWaited(t *testing.T) {
 	relay := holdConfigured(t, t.TempDir())

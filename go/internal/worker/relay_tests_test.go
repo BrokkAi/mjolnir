@@ -2776,6 +2776,66 @@ func TestClaimsWaitForTheCurrentAcpSessionConfiguration(t *testing.T) {
 	rtEqual(t, claimed[0].CommandID, "wait-for-config")
 }
 
+func TestPreparationCheckpointFailedClaimHoldsBarrierUntilDisconnect(t *testing.T) {
+	t.Parallel()
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	submitRelay(relay, "first-barrier", core.RelayCommandBeginCheckpoint{})
+	submitRelay(relay, "another-barrier", core.RelayCommandBeginCheckpoint{})
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFaultAfter(1)
+	if err := relay.DispatchPreparationLifecycle(); err == nil || relay.db.fault != nil {
+		t.Fatalf("expected checkpoint claim write to fail after its durable start, got %v", err)
+	}
+	rtEqual(t, relay.db.committedSnapshot().Dispatches["first-barrier"].State, core.RelayDispatchStatePending)
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	state := relay.OperationalState()
+	rtEqual(t, state.CheckpointBarrier, rtString("first-barrier"))
+	if state.CheckpointReady != nil {
+		t.Fatal("failed claim published a ready cut")
+	}
+
+	// The durable start owns the barrier even though its claim failed.
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	_, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("first-barrier"))
+	if !cancelled {
+		t.Fatal("disconnect did not release the failed checkpoint")
+	}
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	state = relay.OperationalState()
+	rtEqual(t, state.CheckpointBarrier, rtString("another-barrier"))
+	if state.CheckpointReady == nil {
+		t.Fatal("next checkpoint did not become ready")
+	}
+}
+
+func TestPreparationCloseWaitsForBarrierAndRetriesWithoutAnotherStart(t *testing.T) {
+	t.Parallel()
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	cut := readyCheckpoint(relay, "preparation-barrier")
+	submitRelay(relay, "preparation-close", core.RelayCommandClose{BarrierCommandID: "preparation-barrier", Expected: cut})
+	accepted := relay.LatestOrdinal()
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	rtEqual(t, relay.LatestOrdinal(), accepted)
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateClosing)
+
+	submitRelay(relay, "preparation-complete", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "preparation-barrier"})
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFaultAfter(1)
+	if err := relay.DispatchPreparationLifecycle(); err == nil || relay.db.fault != nil {
+		t.Fatalf("expected close claim write to fail after its durable start, got %v", err)
+	}
+	rtEqual(t, relay.db.committedSnapshot().Dispatches["preparation-close"].State, core.RelayDispatchStatePending)
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	events := retainedEvents(relay)
+	rtEqual(t, events[len(events)-1].Observation.(core.RelayObservationCommandStarted).CommandID, "preparation-close")
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateClosing)
+
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	rtEqual(t, relay.LatestOrdinal(), before+2)
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateClosed)
+}
+
 func TestCheckpointBarrierPausesOfflinePromptPromotionUntilRelease(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
