@@ -485,11 +485,8 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 	return append(args, paths...)
 }
 
-// mbxConfigScript writes the session's private mbx policy snapshot, then
-// links every mbx lookup to it. The snapshot is replaced atomically, so a
-// reader sees the whole old or whole new document; links follow the
-// replacement.
-const mbxConfigScript = `export LC_ALL=C
+// Write a whole policy snapshot. Only an accepted launch links it into live homes.
+const writeMbxConfigScript = `export LC_ALL=C
 set -eu
 directory=$1
 shift
@@ -501,7 +498,9 @@ cat > "$temporary"
 chmod -- 600 "$temporary"
 mv -f -- "$temporary" "$directory/config.toml"
 trap - EXIT HUP INT TERM
-for root in "$HOME/.config" "$@"; do
+`
+
+const linkMbxConfigScript = `for root in "$HOME/.config" "$@"; do
     mkdir -p -- "$root/mbx"
     link="$root/mbx/.config.mj-$$"
     ln -s -- "$directory/config.toml" "$link"
@@ -509,9 +508,10 @@ for root in "$HOME/.config" "$@"; do
 done
 `
 
-const checkLegacyMbxAndLinkConfigScript = `set -eu
-bin=$1 source=$2
-shift 2
+const mbxConfigScript = writeMbxConfigScript + linkMbxConfigScript
+
+const inspectLegacyMbxScript = `set -eu
+bin=$1
 scheme=new
 if [ -f "$bin/mbx" ]; then
     if grep -Fqx '# mjolnir-mbx-shim' "$bin/mbx"; then
@@ -527,18 +527,7 @@ if [ -f "$bin/mbx" ]; then
         esac
     fi
 fi
-if [ "$scheme" = legacy ]; then
-    [ -r "$source/config.toml" ] || { echo 'shared machine mbx configuration is missing' >&2; exit 1; }
-    for root in "$HOME/.config" "$@"; do
-        mkdir -p -- "$root/mbx"
-        link="$root/mbx/.config.mj-$$"
-        ln -s -- "$source/config.toml" "$link"
-        mv -Tf -- "$link" "$root/mbx/config.toml"
-    done
-    printf 'legacy'
-else
-    printf 'new'
-fi
+printf '%s' "$scheme"
 `
 
 const installMbxShimsScript = `set -eu
@@ -702,24 +691,136 @@ func SessionMbxPath(workerRoot string) string {
 // directory would dangle once that worker's directory is removed.
 const ContainerMbxConfigDirectory = "/var/lib/hel/mbx-config"
 
-// StageMbxConfiguration writes configuration as the container's mbx policy
-// snapshot, and links the container's `$HOME/.config` and every configRoots
-// entry to it. Nothing is written into the shared cache mount.
-func StageMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, configuration string, configRoots []string) (string, error) {
-	if _, _, _, err := mbxContainer(locator); err != nil {
-		return "", err
+// PreparedMbx keeps the container policy on its own filesystem and the
+// binary and launchers beside their final names. A shared container may
+// have several simultaneous preparations, even for the same worker.
+type PreparedMbx struct {
+	executor    core.CommandExecutor
+	locator     *core.TargetsTargetLocator
+	workerRoot  string
+	configRoots []string
+	name        string
+	legacy      bool
+}
+
+// LiveMbx is for provisioning, where there is no swap left to accept.
+func LiveMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configRoots []string) *PreparedMbx {
+	return &PreparedMbx{executor: executor, locator: locator, workerRoot: workerRoot, configRoots: configRoots}
+}
+
+func NewPreparedMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configRoots []string) (*PreparedMbx, error) {
+	id, err := core.NewCommandID("mbx")
+	if err != nil {
+		return nil, err
 	}
-	directory := ContainerMbxConfigDirectory
-	args := []string{"sh", "-c", mbxConfigScript, "mj-mbx-config", directory}
-	args = append(args, configRoots...)
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, args).
+	p := LiveMbx(executor, locator, workerRoot, configRoots)
+	p.name = ".mbx.mj-" + id
+	return p, nil
+}
+
+func (p *PreparedMbx) root() string {
+	if p.name == "" {
+		return p.workerRoot
+	}
+	return core.Join(p.workerRoot, p.name)
+}
+
+func (p *PreparedMbx) policy() string {
+	if p.name == "" {
+		return ContainerMbxConfigDirectory
+	}
+	return core.Join(ContainerMbxConfigDirectory, p.name)
+}
+
+func (p *PreparedMbx) configCommand() []string {
+	if p.name == "" {
+		return append([]string{"sh", "-c", mbxConfigScript, "mj-mbx-config", p.policy()}, p.configRoots...)
+	}
+	return []string{"sh", "-c", writeMbxConfigScript + `mkdir -m 700 -- "$1"`, "mj-mbx-config", p.policy(), p.root()}
+}
+
+func (p *PreparedMbx) StagePolicy(configuration string) (bool, error) {
+	if _, _, _, err := mbxContainer(p.locator); err != nil {
+		return false, err
+	}
+	command := core.LocatorCommand(core.SshTrafficClassControl, p.locator, p.configCommand()).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx configuration").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
-	if _, err := targets.ExecuteChecked(executor, command); err != nil {
-		return "", err
+	if _, err := targets.ExecuteChecked(p.executor, command); err != nil {
+		return false, err
 	}
-	return directory, nil
+	legacy, err := inspectLegacyMbx(p.executor, p.locator, p.workerRoot)
+	p.legacy = legacy
+	return legacy, err
+}
+
+func (p *PreparedMbx) StageHostMbx(hostBinary, version string) error {
+	if _, err := StageContainerMbx(p.executor, p.locator, p.root(), hostBinary, version); err != nil {
+		return err
+	}
+	return p.StageShims()
+}
+
+// StagePinnedMbx uses the same immutable store as the worker for Nitro.
+func (p *PreparedMbx) StagePinnedMbx(sessionID, source, version string) error {
+	name := "mbx"
+	if p.name != "" {
+		name = core.Join(p.name, name)
+	}
+	binary, err := InstallSessionExecutable(p.executor, p.locator, sessionID, source, name)
+	if err != nil {
+		return err
+	}
+	return VerifyMbxBinary(p.executor, p.locator, binary, version)
+}
+
+func (p *PreparedMbx) StageShims() error {
+	return InstallMbxShims(p.executor, p.locator, p.root(), SessionMbxPath(p.workerRoot))
+}
+
+// Publish uses atomic renames for each live path. All sessions sharing the
+// container link to the same policy file, never into a worker's staging.
+func (p *PreparedMbx) Publish(executor core.CommandExecutor) error {
+	if p.name == "" {
+		return nil
+	}
+	script := `set -eu
+stage=$1 worker=$2 policy=$3 directory=$4
+shift 4
+`
+	if p.locator.Kind != core.TargetsTargetLocatorSshNitro {
+		script += `chmod -- 700 "$directory"
+mv -Tf -- "$policy/config.toml" "$directory/config.toml"
+` + linkMbxConfigScript
+	}
+	if !p.legacy {
+		script += PromoteWorkerBinary + `
+mkdir -p -- "$worker/bin"
+promote_worker_binary "$stage/mbx" "$worker/mbx"
+mv -Tf -- "$stage/bin/mbx" "$worker/bin/mbx"
+mv -Tf -- "$stage/bin/cargo" "$worker/bin/cargo"
+`
+	}
+	args := []string{"sh", "-c", script, "mj-mbx-publish", p.root(), p.workerRoot, p.policy(), ContainerMbxConfigDirectory}
+	command := core.LocatorCommand(core.SshTrafficClassControl, p.locator, append(args, p.configRoots...)).
+		WithPurpose("publish the prepared session mbx")
+	_, err := targets.ExecuteChecked(executor, command)
+	return err
+}
+
+func (p *PreparedMbx) Close() {
+	if p.name == "" {
+		return
+	}
+	args := []string{"rm", "-rf", "--", p.root()}
+	if p.locator.Kind != core.TargetsTargetLocatorSshNitro {
+		args = append(args, p.policy())
+	}
+	command := core.LocatorCommand(core.SshTrafficClassControl, p.locator, args).WithPurpose("discard private mbx staging")
+	if _, err := targets.ExecuteChecked(core.NewShutdownOnly(p.executor), command); err != nil {
+		slog.Warn("mbx staging cleanup failed", "staging", p.name, "error", err)
+	}
 }
 
 // mbxBinaryStageCommands are the commands that copy hostBinary from this
@@ -815,29 +916,11 @@ func StageContainerMbx(executor core.CommandExecutor, locator *core.TargetsTarge
 	return destination, nil
 }
 
-// LinkLegacyMbxConfiguration preserves legacy private mbx installations and
-// links their shared config in the same container command that distinguishes
-// them from generated shims. It reports whether the container has a legacy
-// installation.
-func LinkLegacyMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configuration string, configRoots []string) (bool, error) {
-	var engine string
-	var ssh *core.SshTarget
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalPodman:
-		engine = "podman"
-	case core.TargetsTargetLocatorLocalDocker:
-		engine = "docker"
-	case core.TargetsTargetLocatorSshPodman:
-		engine, ssh = "podman", locator.SSH
-	case core.TargetsTargetLocatorSshDocker:
-		engine, ssh = "docker", locator.SSH
-	default:
-		return false, errors.New("the build cache is only installed into Podman and Docker containers")
-	}
-	args := append([]string{engine, "exec", locator.ContainerID}, core.InContainerArgs([]string{"sh", "-c", checkLegacyMbxAndLinkConfigScript, "sh", workerRoot + "/bin", configuration})...)
-	args = append(args, configRoots...)
-	command := mbxCommand(ssh, args).
-		WithPurpose("inspect legacy mbx and relink its shared configuration").
+// A legacy private executable gets only the policy. Inspecting it never
+// needs to write the live links, even during immediate installation.
+func inspectLegacyMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (bool, error) {
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", inspectLegacyMbxScript, "sh", workerRoot + "/bin"}).
+		WithPurpose("inspect legacy mbx").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	output, err := targets.ExecuteChecked(executor, command)
 	if err != nil {
@@ -889,7 +972,7 @@ const sshResultPrefix = "mj-mbx-result: "
 // separate commands had.
 var sshMbxStepPurposes = [8]string{
 	"stage the session mbx configuration",
-	"inspect legacy mbx and relink its shared configuration",
+	"inspect legacy mbx",
 	"copy the host mbx into the session container",
 	"match the staged mbx to the worker directory owner",
 	"make the staged mbx executable",
@@ -900,17 +983,10 @@ var sshMbxStepPurposes = [8]string{
 
 const removeFailedMbxPurpose = "remove the failed mbx staging file"
 
-// StageSSHContainerMbx stages the session's mbx policy snapshot and
-// executable, and installs its launchers, in one command on the container's
-// SSH host: the work of StageMbxConfiguration, LinkLegacyMbxConfiguration,
-// StageContainerMbx and InstallMbxShims, in that order, which an SSH host
-// used to take a round trip each for. configuration travels on the command's
-// stdin, never in its arguments.
-//
-// A legacy private mbx ends the work after its policy link, as it does
-// there; so does a host with no hostMbx, once the legacy check has had its
-// say.
-func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configuration string, configRoots []string, hostMbx *HostMbx) (SshContainerMbx, error) {
+// StageSSHContainerMbx keeps the host-side copy, verification and launcher
+// generation in one SSH command. The policy travels only on stdin.
+func (p *PreparedMbx) StageSSHContainerMbx(configuration string, hostMbx *HostMbx) (SshContainerMbx, error) {
+	locator, executor, workerRoot := p.locator, p.executor, p.root()
 	engine, containerID, ssh, err := mbxContainer(locator)
 	if err != nil {
 		return SshContainerMbx{}, err
@@ -927,7 +1003,7 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	staged := core.Text(core.Join(workerRoot, ".mbx.mj-"+id))
 	destination := SessionMbxPath(workerRoot)
-	script := sshContainerMbxScript(engine, containerID, workerRoot, configRoots, hostMbx, staged, destination)
+	script := p.sshContainerMbxScript(engine, containerID, hostMbx, staged, destination)
 	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{"sh", "-c", script, "mj-mbx-stage"}).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx in the container").
@@ -957,6 +1033,7 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 	if result != nil {
 		switch *result {
 		case "legacy":
+			p.legacy = true
 			return SshContainerMbx{Kind: SshContainerMbxLegacy}, nil
 		case "unavailable":
 			return SshContainerMbx{Kind: SshContainerMbxHostMbxUnavailable}, nil
@@ -977,7 +1054,8 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 // failed (core.CommandStepOf). A file staged in the container is removed on every
 // exit before it is published, so no path leaves one behind; the host's own mbx
 // is only ever read.
-func sshContainerMbxScript(engine, containerID, workerRoot string, configRoots []string, hostMbx *HostMbx, staged, destination string) string {
+func (p *PreparedMbx) sshContainerMbxScript(engine, containerID string, hostMbx *HostMbx, staged, destination string) string {
+	workerRoot := p.workerRoot
 	quote := core.PosixQuote
 	jsonQuote := func(text string) string {
 		encoded, err := core.SerdeJSON(text)
@@ -987,12 +1065,7 @@ func sshContainerMbxScript(engine, containerID, workerRoot string, configRoots [
 		return quote(string(encoded))
 	}
 	purpose := func(index int) string { return jsonQuote(sshMbxStepPurposes[index]) }
-	quotedRoots := make([]string, 0, len(configRoots))
-	for _, root := range configRoots {
-		quotedRoots = append(quotedRoots, quote(root))
-	}
-	roots := strings.Join(quotedRoots, " ")
-	configurationDirectory := quote(ContainerMbxConfigDirectory)
+	config := core.JoinRemoteCommand(core.InContainerArgs(p.configCommand()))
 	legacy := purpose(1)
 	script := `mj_engine() {
     ` + core.EngineShellWords(engine) + ` "$@"
@@ -1025,8 +1098,8 @@ trap mj_cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mj_step 0 ` + purpose(0) + ` mj_engine exec -i "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(mbxConfigScript) + ` mj-mbx-config ` + configurationDirectory + ` ` + roots + `
-mj_scheme=$(mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(checkLegacyMbxAndLinkConfigScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + configurationDirectory + ` ` + roots + `)
+mj_step 0 ` + purpose(0) + ` mj_engine exec -i "$container" ` + config + `
+mj_scheme=$(mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(inspectLegacyMbxScript) + ` sh ` + quote(workerRoot+"/bin") + `)
 mj_code=$?
 if [ "$mj_code" -ne 0 ]; then
     mj_failed 1 "$mj_code" ` + legacy + `
@@ -1050,7 +1123,7 @@ esac
 	for _, arg := range ownershipArgs {
 		quotedOwnership = append(quotedOwnership, quote(arg))
 	}
-	cargoBody, mbxBody := mbxShimBodies(destination)
+	cargoBody, mbxBody := mbxShimBodies(SessionMbxPath(p.workerRoot))
 	verify := purpose(5)
 	version := quote(hostMbx.Version)
 	return script + `mj_staged=` + quote(staged) + `
@@ -1074,7 +1147,7 @@ if [ "$mj_found" != ` + version + ` ]; then
 fi
 mj_step 6 ` + purpose(6) + ` mj_engine exec "$container" mv -f -- "$mj_staged" ` + quote(destination) + `
 mj_staged=
-mj_step 7 ` + purpose(7) + ` mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(installMbxShimsScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + quote(cargoBody) + ` ` + quote(mbxBody) + `
+mj_step 7 ` + purpose(7) + ` mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(installMbxShimsScript) + ` sh ` + quote(p.root()+"/bin") + ` ` + quote(cargoBody) + ` ` + quote(mbxBody) + `
 printf '` + sshResultPrefix + `staged\n'
 `
 }

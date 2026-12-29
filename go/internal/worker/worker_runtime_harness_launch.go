@@ -159,18 +159,8 @@ func (l *PreparedHarnessLaunch) Release() {
 
 // PrepareHarnessLaunch resolves the login environment, the managed Node.js
 // runtime, the build caches and the harness executable for a bridge launch.
+// Only an accepted launch links the mbx policy into the live home.
 func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
-	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, true)
-}
-
-// prepareHarnessPrivateLaunch is PrepareHarnessLaunch without linking the
-// build cache configuration into the live home, which a staged reload does
-// only after it commits.
-func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
-	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, false)
-}
-
-func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, linkCache bool) (*PreparedHarnessLaunch, error) {
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -211,11 +201,6 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		}
 		applyEnvOverrides(environment, map[string]string{name: path})
 		applyEnvOverrides(spec.Environment, map[string]string{name: path})
-	}
-	if linkCache && supportsToolCache() {
-		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
-			return nil, err
-		}
 	}
 	launch := &PreparedHarnessLaunch{harness: harness, usesBridgeProviders: harnessinstall.IsBuiltInHarnessLaunch(harness, executionPolicy, spec.Command, spec.Args)}
 	// Image launches select only their image's toolchain; other sources may install.

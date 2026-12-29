@@ -561,8 +561,7 @@ func TestLegacyWorkerUpgradeLinksThePrivatePolicySnapshotAndKeepsItsOwnMbx(t *te
 	legacyBinary := filepath.Join(fixture.localRoot, "bin/mbx")
 	requireNoError(t, os.WriteFile(legacyBinary, []byte("legacy copied mbx executable"), 0o666))
 
-	// This is the cache-configuration preflight called by
-	// upgrade_session_worker before it prepares or swaps the worker.
+	// Immediate installation also preserves a legacy executable.
 	controller := fixture.controller()
 	requireNoError(t, controller.prepareBuildCacheLinks(&fixture.session, &fixture.backend, &fixture.launch, fixture.executor))
 
@@ -570,7 +569,7 @@ func TestLegacyWorkerUpgradeLinksThePrivatePolicySnapshotAndKeepsItsOwnMbx(t *te
 	if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "mj-mbx-config") }) {
 		t.Fatalf("the snapshot is staged first: %#v", lines)
 	}
-	if !strings.Contains(fixture.executor.lastCommand().Purpose, "inspect legacy mbx and relink") {
+	if !strings.Contains(fixture.executor.lastCommand().Purpose, "inspect legacy mbx") {
 		t.Fatalf("a legacy private mbx ends the preparation after its link: %#v", lines)
 	}
 	contents, err := os.ReadFile(legacyBinary)

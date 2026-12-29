@@ -115,7 +115,7 @@ func (h *sshContainerHost) stage(t *testing.T, configuration string, hostMbx *Ho
 	if hostMbx != nil && hostMbx.Program == "" {
 		hostMbx = &HostMbx{Program: h.hostMbx, Version: hostMbx.Version}
 	}
-	return StageSSHContainerMbx(h.executor(t), &locator, h.workerRoot, configuration, []string{h.reviewerConfigRoot}, hostMbx)
+	return LiveMbx(h.executor(t), &locator, h.workerRoot, []string{h.reviewerConfigRoot}).StageSSHContainerMbx(configuration, hostMbx)
 }
 
 func (h *sshContainerHost) recorded() []core.CommandSpec {
@@ -370,4 +370,165 @@ func statMode(t *testing.T, path string) os.FileMode {
 		t.Fatal(err)
 	}
 	return info.Mode().Perm()
+}
+
+func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
+	for _, scheme := range []string{"managed", "legacy"} {
+		t.Run(scheme, func(t *testing.T) {
+			host := newSSHContainerHost(t, "1.30.0")
+			executor := host.executor(t)
+			locator := sshPodmanLocator()
+			policy := filepath.Join(host.hel, "mbx-config/config.toml")
+			published := filepath.Join(host.workerRoot, "mbx")
+			mbx := filepath.Join(host.workerRoot, "bin/mbx")
+			cargo := filepath.Join(host.workerRoot, "bin/cargo")
+			old := map[string]string{policy: "old policy", mbx: "legacy executable"}
+			want := SshContainerMbxLegacy
+			if scheme == "managed" {
+				old[published] = "old executable"
+				old[mbx] = "# mjolnir-mbx-shim\nold mbx"
+				old[cargo] = "# mjolnir-mbx-shim\nold cargo"
+				want = SshContainerMbxInstalled
+			}
+			for path, body := range old {
+				writeFixture(t, path, []byte(body))
+			}
+			links := []string{filepath.Join(host.home, ".config/mbx/config.toml"), filepath.Join(host.reviewerConfigRoot, "mbx/config.toml")}
+			// Start with a different, valid link so even an early relink is visible.
+			previous := filepath.Join(host.hel, "previous.toml")
+			writeFixture(t, previous, []byte(old[policy]))
+			for _, link := range links {
+				makeFixtureDir(t, filepath.Dir(link))
+				if err := os.Symlink(previous, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkLive := func() {
+				t.Helper()
+				for path, body := range old {
+					if got := readFixture(t, path); got != body {
+						t.Fatalf("%s changed before publish: %q", path, got)
+					}
+				}
+				for _, link := range links {
+					if target, err := os.Readlink(link); err != nil || target != previous {
+						t.Fatalf("%s before publish: %q, %v", link, target, err)
+					}
+				}
+			}
+			files := func() []string {
+				var paths []string
+				err := filepath.WalkDir(host.hel, func(path string, _ os.DirEntry, err error) error {
+					paths = append(paths, path)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return paths
+			}
+			prepare := func(config string) *PreparedMbx {
+				t.Helper()
+				start := len(host.recorded())
+				p, err := NewPreparedMbx(executor, &locator, host.workerRoot, []string{host.reviewerConfigRoot})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := p.StageSSHContainerMbx(config, &HostMbx{Program: host.hostMbx, Version: "1.30.0"})
+				if err != nil || result.Kind != want {
+					t.Fatalf("prepare: %+v, %v", result, err)
+				}
+				if n := len(host.recorded()) - start; n != 1 {
+					t.Fatalf("prepare used %d SSH commands", n)
+				}
+				checkLive()
+				return p
+			}
+
+			accepted := prepare(mbxPolicy)
+			defer accepted.Close()
+			kept := files()
+			rejected := prepare("rejected policy")
+			rejected.Close()
+			checkLive()
+			if got := files(); !slices.Equal(got, kept) {
+				t.Fatalf("reject changed staging files: %q, want %q", got, kept)
+			}
+			if err := accepted.Publish(executor); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range slices.Concat(links, []string{policy}) {
+				if got := readFixture(t, path); got != mbxPolicy {
+					t.Fatalf("%s: %q", path, got)
+				}
+			}
+			if scheme == "legacy" {
+				if got := readFixture(t, mbx); got != old[mbx] {
+					t.Fatalf("legacy executable replaced: %q", got)
+				}
+				return
+			}
+			if got := readFixture(t, published); got != readFixture(t, host.hostMbx) {
+				t.Fatalf("published executable: %q", got)
+			}
+			for _, path := range []string{cargo, mbx} {
+				if got := readFixture(t, path); !strings.Contains(got, fmt.Sprintf("exec '%s' \"$@\"", published)) {
+					t.Fatalf("%s: %q", path, got)
+				}
+			}
+		})
+	}
+}
+
+func TestPreparedNitroMbxPublishesShimsWithUnchangedPin(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+	// Route sudo -n <worker> microvm exec through the fixture's local engine.
+	core.InstallScriptOnlyFake(filepath.SplitList(host.path)[0], "sudo", `#!/bin/sh
+[ "$3" = microvm ] && [ "$4" = exec ] || exit 97
+shift 3
+exec podman "$@"
+`)
+	locator := sshPodmanLocator()
+	locator.Kind = core.TargetsTargetLocatorSshNitro
+	executor := host.executor(t)
+	p, err := NewPreparedMbx(executor, &locator, host.workerRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	policy := filepath.Join(host.hel, "mbx-config/config.toml")
+	writeFixture(t, policy, []byte(mbxPolicy))
+	stable := SessionMbxPath(host.workerRoot)
+	staged := SessionMbxPath(p.root())
+	makeFixtureDir(t, p.root())
+	for _, path := range []string{stable, staged} {
+		if err := os.Link(host.hostMbx, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.StageShims(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Publish(executor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatalf("expected staged pin removed, got %v", err)
+	}
+	pin, err := os.Stat(host.hostMbx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, err := os.Stat(stable); err != nil || !os.SameFile(pin, live) {
+		t.Fatalf("live mbx lost its pin: %v", err)
+	}
+	for _, name := range []string{"cargo", "mbx"} {
+		got := readFixture(t, filepath.Join(host.workerRoot, "bin", name))
+		if !strings.Contains(got, "\n# mjolnir-mbx-shim\n") || !strings.Contains(got, fmt.Sprintf("exec '%s' \"$@\"", stable)) {
+			t.Fatalf("%s shim: %q", name, got)
+		}
+	}
+	if got := readFixture(t, policy); got != mbxPolicy {
+		t.Fatalf("Nitro policy changed: %q", got)
+	}
 }

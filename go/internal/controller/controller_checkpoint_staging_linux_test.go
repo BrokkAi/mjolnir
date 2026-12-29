@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // Each upload runs its real remote command here. The uploaded file is a link
@@ -98,5 +101,95 @@ exit 1
 				}
 			})
 		}
+	}
+}
+
+func TestDiscardedRestartPreservesLiveMbxLaunchers(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_DISCARD_MBX", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	f := newCachedSessionFixture(t, id)
+	f.executor.hostMbxPresent = false
+	f.executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "create container harness preparation staging" {
+			return core.CommandOutput{}, context.Canceled
+		}
+		return f.executor.run(cmd)
+	}
+	c := f.controller()
+	c.Config = ResumeCompatibilityConfig()
+	c.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, f.home)
+	f.session.ProjectDirectory = &f.directory
+	f.session.Target = core.TargetLocatorLocalPodman{ContainerID: f.backend.ContainerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	c.State.Sessions.Insert(id, f.session)
+	c.State.EnvironmentOwners.Insert(id, id)
+	const shim = "#!/bin/sh\n# mjolnir-mbx-shim\nexec /cache/mbx\n"
+	launcher := filepath.Join(f.localRoot, "bin", "cargo")
+	requireNoError(t, os.WriteFile(launcher, []byte(shim), 0755))
+	p := c.PrepareRestartWorker(context.Background(), id, f.executor)
+	p.Close()
+	if !errors.Is(p.Err, context.Canceled) {
+		t.Fatalf("expected cancellation during harness staging, got %v", p.Err)
+	}
+	got, err := os.ReadFile(launcher)
+	if err != nil || string(got) != shim {
+		t.Fatalf("discarded restart changed live cargo launcher: got %q, err %v", got, err)
+	}
+}
+
+func TestMbxReplacementChangesLiveCacheOnlyOnPublish(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		available bool
+	}{{"refresh", true}, {"disable", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCachedSessionFixture(t, "replace-cache")
+			f.executor.hostMbxPresent = tc.available
+			const oldPolicy = "[gc]\nmax_total_size = '1GB'\n"
+			const oldShim = "#!/bin/sh\n# mjolnir-mbx-shim\nexec /cache/mbx\n"
+			policy := filepath.Join(f.helRoot, "mbx-config/config.toml")
+			requireNoError(t, os.MkdirAll(filepath.Dir(policy), 0700))
+			requireNoError(t, os.WriteFile(policy, []byte(oldPolicy), 0600))
+			launchers := []string{filepath.Join(f.localRoot, "bin/cargo"), filepath.Join(f.localRoot, "bin/mbx")}
+			for _, path := range launchers {
+				requireNoError(t, os.WriteFile(path, []byte(oldShim), 0755))
+			}
+
+			p, err := workerlaunch.PrepareBuildCacheShim(&f.session, &f.backend, &f.launch, f.executor)
+			requireNoError(t, err)
+			defer p.Close()
+			requireFileText(t, policy, oldPolicy)
+			for _, path := range launchers {
+				requireFileText(t, path, oldShim)
+			}
+			if notice := f.executor.noticeText(); notice != "" {
+				t.Fatalf("notice before acceptance: %s", notice)
+			}
+
+			requireNoError(t, p.Publish(f.executor))
+			if !tc.available {
+				for _, path := range launchers {
+					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("expected %s removed, got %v", path, err)
+					}
+				}
+				if notice := f.executor.noticeText(); !strings.Contains(notice, "build cache is unavailable") {
+					t.Fatalf("missing disable notice: %q", notice)
+				}
+				return
+			}
+			requireFileText(t, policy, hostMbxConfig)
+			for _, path := range launchers {
+				shim, err := os.ReadFile(path)
+				requireNoError(t, err)
+				if !strings.Contains(string(shim), "exec '"+filepath.Join(f.localRoot, "mbx")+"' \"$@\"") {
+					t.Fatalf("%s does not run the live mbx: %s", path, shim)
+				}
+			}
+		})
 	}
 }
