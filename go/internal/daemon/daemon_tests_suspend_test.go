@@ -1136,7 +1136,7 @@ func TestOrchestratorRegistrationHoldsAdmissionUntilScheduled(t *testing.T) {
 	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
 	parent.TargetTemplateID = "local"
 	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
-	directory := t.TempDir()
+	directory := controller.CommittedRepository(t)
 	parent.ProjectDirectory = &directory
 	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	parent.Project = &core.ProjectBundleSnapshot{Bundle: bundle, Identities: map[string]core.RepositoryIdentity{"app": core.RepositoryIdentityFromRemote(github)}, NetworkSources: map[string]core.NetworkGitSource{}}

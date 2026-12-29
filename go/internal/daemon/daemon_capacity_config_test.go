@@ -1055,3 +1055,45 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 		})
 	}
 }
+
+// #1911: bare orchestrator refusals suggested the first container even on a full host.
+func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
+	isolateTestStore(t)
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"bare":     core.TargetTemplateLocalBare{},
+		"a-remote": sshPodman(core.SshConnection{Host: "remote"}),
+		"b-remote": sshPodman(core.SshConnection{Host: "remote"}),
+		"docker":   core.TargetTemplateLocalDocker{},
+		"podman":   core.TargetTemplateLocalPodman{},
+	})
+	request := core.SubagentToolRequest{
+		RequestID: "bare-spawn",
+		Action: core.SubagentToolActionSpawnOrchestrator{
+			TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("bare"),
+			Repos: &[]string{"https://github.com/example/project.git"},
+		},
+	}
+	check := func(state *RuntimeState, when, want string) {
+		t.Helper()
+		_, err := state.startOrchestratorSession(t.Context(), "parent", request, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", when, err, want)
+		}
+	}
+	check(newCapacityConfigFixture(t, config, nil).state, "unknown capacity", `use container target "docker"`)
+	state := newCapacityConfigFixture(t, config, map[string]uint64{core.LocalCapacityHostID: 32, "ssh:remote": 32}).state
+	check(state, "both hosts available", `use container target "docker"`)
+	fill := func(id string, size core.SessionResourceAllocation) {
+		t.Helper()
+		input, ready, err := state.containerCapacityInput(t.Context(), &config, id)
+		if err != nil || !ready {
+			t.Fatalf("input for %s: ready = %v, err = %v", id, ready, err)
+		}
+		lease := state.reserveContainerCapacity(t, id, &input, size)
+		t.Cleanup(lease.Drop)
+	}
+	fill("docker", container(32, 4<<30))
+	check(state, "no local CPUs left", `use container target "a-remote"`)
+	fill("a-remote", container(2, 32<<30))
+	check(state, "no remote memory left either", "configure and choose a container target")
+}
