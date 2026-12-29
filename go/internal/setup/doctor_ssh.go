@@ -815,6 +815,10 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 						break
 					}
 					evaluate(probe.StorageConnection(), answer.sample.Home, answer.sample.Filesystems)
+					// Name the connection without exposing private paths.
+					if len(answer.sample.UnmeasuredPaths) > 0 {
+						unmeasured(l10n.F("Some configured paths through %s were not measured", destination), l10n.T("Check the configured drives and shares under that login."))
+					}
 				case output.Status == 0:
 					// Each connection's paths are read against its own home,
 					// as on the daemon's storage board.

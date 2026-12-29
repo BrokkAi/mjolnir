@@ -447,7 +447,7 @@ func storageProblemInputs(views []core.TargetStorageView) iter.Seq[any] {
 		for i := range views {
 			view := &views[i]
 			worst := view.Worst()
-			if view.UnattributedNoSpace == nil && (worst == nil || worst.Condition != core.StorageConditionFull) {
+			if len(view.HeldPaths) == 0 && view.UnattributedNoSpace == nil && (worst == nil || worst.Condition != core.StorageConditionFull) {
 				continue
 			}
 			if !yield(storageProblemInput{
@@ -455,6 +455,7 @@ func storageProblemInputs(views []core.TargetStorageView) iter.Seq[any] {
 				connection:          view.Connection,
 				home:                view.Home,
 				filesystems:         view.Filesystems,
+				heldPaths:           view.HeldPaths,
 				unattributedNoSpace: view.UnattributedNoSpace,
 			}) {
 				return
@@ -469,5 +470,6 @@ type storageProblemInput struct {
 	connection          string
 	home                *string
 	filesystems         []core.FilesystemView
+	heldPaths           []string
 	unattributedNoSpace *string
 }

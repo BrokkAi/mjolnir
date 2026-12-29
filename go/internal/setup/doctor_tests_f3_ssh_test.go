@@ -645,7 +645,10 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 
 // A Windows connection is measured in two commands, a login query and one
 // batch of Git for Windows' tools whose operands travel on stdin, and its
-// failure details carry the exit status, never the host's own output.
+// failure details carry the exit status, never the host's own output. Paths
+// the batch could not measure (a missing drive makes xargs exit 123) are named
+// without their paths beside what was measured: a healthy disk is then a
+// warning and a full one stays fixable.
 func TestDoctorMeasuresAWindowsConnectionThroughGitTools(t *testing.T) {
 	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe\r\n"
 	units := utf16.Encode([]rune(login))
@@ -653,42 +656,93 @@ func TestDoctorMeasuresAWindowsConnectionThroughGitTools(t *testing.T) {
 	for _, unit := range units {
 		encoded = append(encoded, byte(unit), byte(unit>>8))
 	}
-	path := filepath.Join(t.TempDir(), "config.toml")
-	f2ConfigAt(t, "[machines.w]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nos = \"windows\"\n\n[targets.w]\nmachine = \"w\"\nkind = \"bare\"\n", path)
-	var lock sync.Mutex
-	var measured []core.CommandSpec
-	executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Purpose == "verify SSH connectivity" {
-			return output(""), nil
-		}
-		if command.Purpose != "measure deployment host free space" {
-			return failed(""), nil
-		}
-		lock.Lock()
-		defer lock.Unlock()
-		measured = append(measured, *command)
-		input, ok := command.SensitiveStdin()
-		if !ok {
-			return core.CommandOutput{Status: 0, Stdout: encoded, Stderr: []byte{}}, nil
-		}
-		var rows strings.Builder
-		for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
-			rows.WriteString(operand + "\t2ccca6e200000000\t4096\t124721407\t79885893\t79885893\x00")
-		}
-		return core.CommandOutput{Status: 0, Stdout: []byte(rows.String()), Stderr: []byte{}}, nil
-	}}
-	checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
-	index := slices.IndexFunc(checks, func(check DoctorCheck) bool { return check.ID == "storage:ssh:example.test" })
-	if index < 0 || checks[index].Status != CheckStatusReady {
-		t.Fatalf("storage check %+v of %v", checks, f3CheckIDs(checks))
-	}
-	if len(measured) != 2 {
-		t.Fatalf("%d storage commands, want login query and stat batch", len(measured))
-	}
-	for index := range measured {
-		if strings.Contains(strings.Join(measured[index].Args, " "), "mj-storage") {
-			t.Fatalf("POSIX probe ran on a Windows connection: %q", measured[index].Args)
-		}
+	const (
+		roomy = "\t2ccca6e200000000\t4096\t124721407\t79885893\t79885893\x00"
+		full  = "\t2ccca6e200000000\t4096\t124721407\t0\t0\x00"
+		// The unmeasured advice for the connection.
+		unmeasuredClause = "Some configured paths through alice@example.test were not measured"
+		unmeasuredAdvice = "Check the configured drives and shares under that login."
+	)
+	for _, c := range []struct {
+		name string
+		// rows is each measured operand's row; missingD omits the D drive.
+		rows     string
+		missingD bool
+		status   CheckStatus
+		// detail and absent are substrings of the detail and remediation.
+		detail, absent []string
+	}{
+		{"every path measures", roomy, false, CheckStatusReady, nil, []string{unmeasuredClause}},
+		{"a missing drive leaves the others measured", roomy, true, CheckStatusWarning, []string{"volume 2ccca6e200000000:", " free", unmeasuredClause}, []string{"D:", "git --version"}},
+		{"a missing drive does not hide a full disk", full, true, CheckStatusFixable, []string{"Disk full on volume 2ccca6e200000000", "0 B free", unmeasuredClause}, []string{"D:", "git --version"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			f2ConfigAt(t, "[machines.w]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nos = \"windows\"\nworkspace_prefix = 'D:\\work'\n\n[targets.w]\nmachine = \"w\"\nkind = \"bare\"\n", path)
+			var lock sync.Mutex
+			var measured []core.CommandSpec
+			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.Purpose == "verify SSH connectivity" {
+					return output(""), nil
+				}
+				if command.Purpose != "measure deployment host free space" {
+					return failed(""), nil
+				}
+				lock.Lock()
+				defer lock.Unlock()
+				measured = append(measured, *command)
+				input, ok := command.SensitiveStdin()
+				if !ok {
+					return core.CommandOutput{Status: 0, Stdout: encoded, Stderr: []byte{}}, nil
+				}
+				var rows strings.Builder
+				status := 0
+				for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
+					if c.missingD && strings.HasPrefix(operand, "D:") {
+						// stat omits an operand it cannot read, and xargs
+						// then exits 123.
+						status = 123
+						continue
+					}
+					rows.WriteString(operand + c.rows)
+				}
+				return core.CommandOutput{Status: status, Stdout: []byte(rows.String()), Stderr: []byte{}}, nil
+			}}
+			checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
+			index := slices.IndexFunc(checks, func(check DoctorCheck) bool { return check.ID == "storage:ssh:example.test" })
+			if index < 0 {
+				t.Fatalf("no storage check: %v", f3CheckIDs(checks))
+			}
+			check := checks[index]
+			remediation := ""
+			if check.Remediation != nil {
+				remediation = *check.Remediation
+			}
+			if check.Status != c.status {
+				t.Fatalf("%s %q %q, want %s", check.Status, check.Detail, remediation, c.status)
+			}
+			for _, want := range c.detail {
+				if !strings.Contains(check.Detail, want) {
+					t.Errorf("detail %q lacks %q", check.Detail, want)
+				}
+			}
+			if c.missingD && !strings.Contains(remediation, unmeasuredAdvice) {
+				t.Errorf("remediation %q lacks %q", remediation, unmeasuredAdvice)
+			}
+			for _, unwanted := range c.absent {
+				if strings.Contains(check.Detail, unwanted) || strings.Contains(remediation, unwanted) {
+					t.Errorf("%q must not appear in %q or %q", unwanted, check.Detail, remediation)
+				}
+			}
+			if len(measured) != 2 {
+				t.Fatalf("%d storage commands, want login query and stat batch", len(measured))
+			}
+			for index := range measured {
+				if strings.Contains(strings.Join(measured[index].Args, " "), "mj-storage") {
+					t.Fatalf("POSIX probe ran on a Windows connection: %q", measured[index].Args)
+				}
+			}
+		})
 	}
 }
 

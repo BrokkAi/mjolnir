@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"log/slog"
 	"math"
 	"path/filepath"
@@ -897,6 +898,9 @@ type TargetStorageView struct {
 	Home                  *string          `json:"home"`
 	Filesystems           []FilesystemView `json:"filesystems"`
 	SampledAtEpochSeconds *uint64          `json:"sampled_at_epoch_seconds"`
+	// HeldPaths are normalized paths with a failed write but no known
+	// filesystem. Missing measurements alone never hold a path.
+	HeldPaths []string `json:"held_paths,omitempty"`
 	// UnattributedNoSpace is a write that failed for lack of space without
 	// naming where. Every filesystem on the host counts as full until the
 	// measurement it triggered says which one is.
@@ -946,25 +950,43 @@ func TargetStorageViewEvaluate(
 	}
 }
 
-// FilesystemFor is the filesystem path lands on: the one holding the longest
-// measured path that contains it.
-func (v *TargetStorageView) FilesystemFor(path string) *FilesystemView {
-	path = NormalizeTargetPath(path, v.Home)
+// MatchStoragePath selects the longest whole-component match among
+// measured aliases and normalized paths awaiting a measurement. A known
+// filesystem wins a tie. The caller normalizes path against the view's home.
+func (v *TargetStorageView) MatchStoragePath(path string, pending iter.Seq[string]) (*FilesystemView, string) {
 	var best *FilesystemView
+	var missed string
 	bestLength := -1
+	for base := range pending {
+		if len(base) > bestLength && pathWithin(path, base) {
+			missed, bestLength = base, len(base)
+		}
+	}
 	for i := range v.Filesystems {
 		filesystem := &v.Filesystems[i]
 		for _, base := range filesystem.Paths {
 			if v.Home != nil && IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, *v.Home) {
 				base = NormalizeTargetPath(base, v.Home)
 			}
-			// Rust's max_by_key keeps the last of equal maxima.
-			if pathWithin(path, base) && len(base) >= bestLength {
-				best, bestLength = filesystem, len(base)
+			if len(base) >= bestLength && pathWithin(path, base) {
+				best, bestLength, missed = filesystem, len(base), ""
 			}
 		}
 	}
-	return best
+	return best, missed
+}
+
+// WriteLanding reports whether the board can judge a write. A hold can
+// block the write even when the filesystem is still unknown.
+func (v *TargetStorageView) WriteLanding(path string) (*FilesystemView, bool) {
+	fs, held := v.MatchStoragePath(NormalizeTargetPath(path, v.Home), slices.Values(v.HeldPaths))
+	return fs, fs != nil || held != "" || v.UnattributedNoSpace != nil
+}
+
+// FilesystemFor is the measured filesystem path lands on, if known.
+func (v *TargetStorageView) FilesystemFor(path string) *FilesystemView {
+	fs, _ := v.WriteLanding(path)
+	return fs
 }
 
 // WorstFor is the worst filesystem among those paths land on.
@@ -1099,21 +1121,21 @@ func (v *TargetStorageView) ProblemFor(paths []string) (string, bool) {
 	if filesystem := v.FullFor(paths); filesystem != nil {
 		return "disk full: " + v.Explanation(filesystem), true
 	}
-	// A failure no measurement has placed yet holds every path.
-	explanation, ok := v.unattributedExplanation()
-	if !ok || !slices.ContainsFunc(paths, func(path string) bool { return path != "" }) {
-		return "", false
+	if v.UnattributedNoSpace != nil || len(v.HeldPaths) != 0 {
+		for _, path := range paths {
+			if path == "" {
+				continue
+			}
+			if fs, known := v.WriteLanding(path); known && fs == nil {
+				return "disk full: " + v.failedWriteExplanation(), true
+			}
+		}
 	}
-	return "disk full: " + explanation, true
+	return "", false
 }
 
-// unattributedExplanation is "host ran out of disk space: …" for a failure no
-// measurement has placed on a filesystem yet.
-func (v *TargetStorageView) unattributedExplanation() (string, bool) {
-	if v.UnattributedNoSpace == nil {
-		return "", false
-	}
-	return v.Host + " ran out of disk space: a write failed for lack of space", true
+func (v *TargetStorageView) failedWriteExplanation() string {
+	return v.Host + " ran out of disk space: a write failed for lack of space"
 }
 
 // RefuseWrite is the refusal for a write of bytes (zero when the size is
@@ -1135,7 +1157,7 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	var explanation string
 	var words l10n.Message
 	local := v.onDaemonHost()
-	filesystem := v.FilesystemFor(path)
+	filesystem, known := v.WriteLanding(path)
 	if filesystem != nil {
 		if filesystem.Condition != StorageConditionFull && filesystem.AvailableBytes >= needed {
 			return Refusal{}, false
@@ -1156,11 +1178,10 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 			words = l10n.Msg("A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.", v.Host, free, reserve)
 		}
 	} else {
-		unattributed, ok := v.unattributedExplanation()
-		if !ok {
+		if !known {
 			return Refusal{}, false
 		}
-		explanation = unattributed
+		explanation = v.failedWriteExplanation()
 		words = v.failedWriteWords()
 	}
 	size := ""

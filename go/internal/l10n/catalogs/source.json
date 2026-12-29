@@ -6348,6 +6348,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Check the configured drives and shares under that login.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18809,6 +18814,11 @@
     "Some child sessions could not suspend. %s": {
       "in": [
         "internal/daemon/daemon_close.go"
+      ]
+    },
+    "Some configured paths through %s were not measured": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Some models or efforts could not be loaded: %s": {

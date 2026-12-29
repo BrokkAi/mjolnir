@@ -726,7 +726,7 @@ func TestAPodmanHostDirectoryWorkspaceIsJudgedByThatDirectorysFilesystem(t *test
 }
 
 func TestPartialStorageCoverage(t *testing.T) {
-	const host = "partial"
+	const host = core.LocalStorageHost
 	const c = `C:\worker`
 	const d = `D:\projects`
 	const alias = `D:\other`
@@ -802,9 +802,60 @@ func TestPartialStorageCoverage(t *testing.T) {
 		if view.FilesystemFor(d) != nil {
 			t.Fatal("optional path gained a measurement")
 		}
-		ObserveNoSpaceAt(host, "", new(d), "late unplaced failure", 100)
-		check(t, true, true)
-		record(partial, 116)
-		check(t, false, false)
+	})
+	checkWork := func(t *testing.T, held bool) {
+		t.Helper()
+		target := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+		for _, paths := range [][]string{{c}, {d}, {c, d}} {
+			want := held && slices.Contains(paths, d)
+			session := core.SessionStoragePaths{Host: host, WorkerRoot: paths[0], Others: paths[1:]}
+			if _, problem, blocked := WorkerRestartProblem(&session); blocked != want {
+				t.Fatalf("restart for %v blocked = %v, want %v: %s", paths, blocked, want, problem)
+			}
+			err := EnsureRoomFor(target, paths, func() (uint64, error) { return 1, nil }, "stage worker")
+			if (err != nil) != want || (err != nil && !IsStorageFull(err)) {
+				t.Fatalf("write to %v: %v, want storage refusal = %v", paths, err, want)
+			}
+		}
+	}
+	t.Run("late mixed failure holds only the missing path", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		plan := []StorageKey{{Host: host}}
+		PublishStoragePlan(plan)
+		record(partial, 130)
+		checkWork(t, false)
+		ObserveNoSpaceOn(host, "", []string{c, d}, "raw write failure", 110)
+		checkWork(t, true)
+		PublishStoragePlan(plan)
+		record(partial, 131)
+		checkWork(t, true)
+		view, _ := View(host, "")
+		if len(view.Filesystems) != 1 || view.FilesystemFor(d) != nil || len(view.HeldPaths) != 1 ||
+			core.NormalizeTargetPath(view.HeldPaths[0], view.Home) != core.NormalizeTargetPath(d, view.Home) {
+			t.Fatalf("expected only a C: reading and the unresolved D: path: %+v", view)
+		}
+		record(full, 132)
+		checkWork(t, false)
+	})
+	t.Run("named failure before first reading", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		ObserveNoSpaceAt(host, "", new(d), "write failed", 110)
+		record(partial, 120)
+		checkWork(t, true)
+		record(full, 124)
+		checkWork(t, true)
+		record(full, 125)
+		checkWork(t, false)
+	})
+	t.Run("unresolved route retired while another is missing", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		record(partial, 130)
+		ObserveNoSpaceAt(host, "", new(d), "write failed", 110)
+		record(partial, 131)
+		checkWork(t, true)
+		removed := partial
+		removed.UnmeasuredPaths = []string{`E:\missing`}
+		record(removed, 132)
+		checkWork(t, false)
 	})
 }

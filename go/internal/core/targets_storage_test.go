@@ -535,3 +535,23 @@ func TestWindowsSSHStorageMatchesTheLongestTargetPath(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsSSHStorageHeldPathsUseTheSameLongestMatch(t *testing.T) {
+	home := `C:\user`
+	view := TargetStorageViewEvaluate("build", &home, []FilesystemSpace{
+		{Mount: "one", Paths: []string{home}, AvailableBytes: 20 << 30},
+		{Mount: "two", Paths: []string{`C:\user\work\online`}, AvailableBytes: 20 << 30},
+	}, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	view.HeldPaths = []string{"c:/user/work", "c:/user/work/online"}
+	for path, held := range map[string]bool{
+		`~\Work\project`:              true,
+		`c:/user/workbench`:           false,
+		`C:\USER\WORK\ONLINE\project`: false,
+	} {
+		_, problem := view.ProblemFor([]string{path})
+		_, refused := view.RefuseWrite(path, 0, "upload")
+		if problem != held || refused != held {
+			t.Errorf("%q: problem = %v, refusal = %v, want both %v", path, problem, refused, held)
+		}
+	}
+}
