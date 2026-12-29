@@ -2751,6 +2751,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "%s (the filesystem reserves %s more for root)": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "%s (timed out)": {
       "in": [
         "internal/tui/review_settings.go"
@@ -3242,6 +3247,16 @@
         "internal/checkpoint/archive_fetch.go"
       ]
     },
+    "%s has %s free on %s": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "%s has %s free on %s within its disk quota": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "%s has an incompatible value": {
       "in": [
         "internal/chat/chat_elicitation.go"
@@ -3650,6 +3665,11 @@
     "%s quits": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "%s ran out of disk space: a write failed for lack of space": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "%s refused execution mode %s for this session (%s), so the session continues in its own mode, %s (%s).": {
@@ -4145,6 +4165,16 @@
     "%s; %s; %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s; a write on %s failed for lack of space": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "%s; a write there failed for lack of space": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "%s; choose one with `%s`": {
@@ -18016,6 +18046,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Session %s needs configuration repair: %s. Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
@@ -25791,6 +25826,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "disk full: %s": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "disk low": {
       "in": [
         "internal/tui/palette.go"
@@ -26052,6 +26092,11 @@
       "in": [
         "internal/client/usage_format.go",
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "expects %s, but profile %s is %s": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "failed": {
@@ -27187,9 +27232,24 @@
         "internal/cli/import_dashboard.go"
       ]
     },
+    "missing bundle %s": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "missing profile %s": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "missing target observation": {
       "in": [
         "internal/core/recovery_gate.go"
+      ]
+    },
+    "missing target template %s": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "mj %s is a development build. Build it again to update it.": {

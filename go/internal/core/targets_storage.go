@@ -272,11 +272,17 @@ func (p *SessionStoragePaths) ViewIn(views []TargetStorageView) *TargetStorageVi
 // ProblemIn is the sentence for a full filesystem the worker or its harness
 // writes to, from the board views.
 func (p *SessionStoragePaths) ProblemIn(views []TargetStorageView) (string, bool) {
+	words, ok := p.ProblemWordsIn(views)
+	return words.English(), ok
+}
+
+// ProblemWordsIn gives ProblemIn's sentence in the reader's language.
+func (p *SessionStoragePaths) ProblemWordsIn(views []TargetStorageView) (l10n.Message, bool) {
 	view := p.ViewIn(views)
 	if view == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return view.ProblemFor(p.All())
+	return view.problemWordsFor(p.All())
 }
 
 // SessionStorage is the storage paths of session, whose checkout is the one
@@ -967,20 +973,27 @@ func (v *TargetStorageView) failedWriteDetail(filesystem *FilesystemView) *strin
 // write there, or on the host when no measurement placed it, failed for lack
 // of space, without the write's raw error.
 func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
-	text := fmt.Sprintf("%s has %s free on %s", v.Host, FormatBytes(filesystem.AvailableBytes), filesystem.Mount)
+	return v.explanationWords(filesystem).English()
+}
+
+func (v *TargetStorageView) explanationWords(filesystem *FilesystemView) l10n.Message {
+	free := FormatBytes(filesystem.AvailableBytes)
+	var text l10n.Message
 	if filesystem.QuotaLimited {
-		text += " within its disk quota"
+		text = l10n.Msg("%s has %s free on %s within its disk quota", v.Host, free, filesystem.Mount)
+	} else {
+		text = l10n.Msg("%s has %s free on %s", v.Host, free, filesystem.Mount)
 	}
 	if filesystem.ReservedBytes >= WriteReserveBytes {
-		text += fmt.Sprintf(" (the filesystem reserves %s more for root)", FormatBytes(filesystem.ReservedBytes))
+		text = l10n.Msg("%s (the filesystem reserves %s more for root)", text, FormatBytes(filesystem.ReservedBytes))
 	}
 	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes {
 		switch {
 		case filesystem.NoSpaceDetail != nil:
-			text += "; a write there failed for lack of space"
+			text = l10n.Msg("%s; a write there failed for lack of space", text)
 		case v.UnattributedNoSpace != nil:
 			// No measurement placed the failure, so it names the host, not this mount.
-			text += fmt.Sprintf("; a write on %s failed for lack of space", v.Host)
+			text = l10n.Msg("%s; a write on %s failed for lack of space", text, v.Host)
 		}
 	}
 	return text
@@ -1031,24 +1044,32 @@ func (v *TargetStorageView) ShortStatus() string {
 // ProblemFor is "disk full: precision-3260 has 0 B free on /home …" when one
 // of paths lands on a full filesystem.
 func (v *TargetStorageView) ProblemFor(paths []string) (string, bool) {
+	words, ok := v.problemWordsFor(paths)
+	return words.English(), ok
+}
+
+func (v *TargetStorageView) problemWordsFor(paths []string) (l10n.Message, bool) {
+	var explanation l10n.Message
 	if filesystem := v.FullFor(paths); filesystem != nil {
-		return "disk full: " + v.Explanation(filesystem), true
+		explanation = v.explanationWords(filesystem)
+	} else {
+		// A failure no measurement has placed yet holds every path.
+		var ok bool
+		explanation, ok = v.unattributedExplanation()
+		if !ok || !slices.ContainsFunc(paths, func(path string) bool { return path != "" }) {
+			return l10n.Message{}, false
+		}
 	}
-	// A failure no measurement has placed yet holds every path.
-	explanation, ok := v.unattributedExplanation()
-	if !ok || !slices.ContainsFunc(paths, func(path string) bool { return path != "" }) {
-		return "", false
-	}
-	return "disk full: " + explanation, true
+	return l10n.Msg("disk full: %s", explanation), true
 }
 
 // unattributedExplanation is "host ran out of disk space: …" for a failure no
 // measurement has placed on a filesystem yet.
-func (v *TargetStorageView) unattributedExplanation() (string, bool) {
+func (v *TargetStorageView) unattributedExplanation() (l10n.Message, bool) {
 	if v.UnattributedNoSpace == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return v.Host + " ran out of disk space: a write failed for lack of space", true
+	return l10n.Msg("%s ran out of disk space: a write failed for lack of space", v.Host), true
 }
 
 // RefuseWrite is the refusal for a write of bytes (zero when the size is
@@ -1095,7 +1116,7 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 		if !ok {
 			return Refusal{}, false
 		}
-		explanation = unattributed
+		explanation = unattributed.English()
 		words = v.failedWriteWords()
 	}
 	size := ""

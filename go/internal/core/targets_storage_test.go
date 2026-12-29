@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Hard-won: 540c9202: A full target filesystem stopped all workers and recovery repeatedly wrote to the same disk.
@@ -505,5 +507,42 @@ func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
 	attached := slices.DeleteFunc(paths.All(), func(path string) bool { return !strings.HasPrefix(path, "/srv/attached/") })
 	if !slices.Equal(attached, []string{"/srv/attached/applied"}) {
 		t.Errorf("the borrowed session writes to attached directories %v, want only its owner's applied /srv/attached/applied", attached)
+	}
+}
+
+func TestSessionStorageProblemWords(t *testing.T) {
+	failed := "scp: /private/file: No space left on device"
+	paths := SessionStoragePaths{Host: "box", WorkerRoot: "/work/session"}
+	room := FilesystemSpace{Mount: "/work", AvailableBytes: 2_000_000_000, Paths: []string{"/work"}}
+	for _, c := range []struct {
+		space       FilesystemSpace
+		mount, host *string
+		want        string
+	}{
+		{FilesystemSpace{Mount: "/work", Paths: room.Paths, QuotaLimited: true, ReservedBytes: 2_000_000_000}, nil, nil,
+			"disk full: box has 0 B free on /work within its disk quota (the filesystem reserves 2.00 GB more for root)"},
+		{room, &failed, nil, "disk full: box has 2.00 GB free on /work; a write there failed for lack of space"},
+		{room, nil, &failed, "disk full: box has 2.00 GB free on /work; a write on box failed for lack of space"},
+		{FilesystemSpace{Mount: "/srv", Paths: []string{"/srv"}}, nil, &failed,
+			"disk full: box ran out of disk space: a write failed for lack of space"},
+	} {
+		view := TargetStorageViewEvaluate(paths.Host, nil, []FilesystemSpace{c.space}, nil,
+			func(*FilesystemSpace) *string { return c.mount }, c.host)
+		words, ok := paths.ProblemWordsIn([]TargetStorageView{view})
+		if !ok || words.English() != c.want {
+			t.Errorf("got %q, %v, want %q", words.English(), ok, c.want)
+		}
+		for _, language := range l10n.Languages() {
+			if language == l10n.English {
+				continue
+			}
+			got := words.In(l10n.For(language))
+			for _, fragment := range []string{"disk full", " has ", "within its disk quota", "reserves", "failed for lack", "/private/file", "%!"} {
+				if strings.Contains(got, fragment) || !strings.Contains(got, paths.Host) {
+					t.Errorf("%s: %q", language, got)
+					break
+				}
+			}
+		}
 	}
 }
