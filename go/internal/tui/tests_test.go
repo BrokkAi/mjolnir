@@ -4552,3 +4552,21 @@ func TestPastedImagePathsStageInAStartingSessionWithoutAnAttachmentStore(t *test
 		t.Fatalf("notice %q", notice)
 	}
 }
+
+func TestConfigurationRepairIssueUsesDashboardLanguage(t *testing.T) {
+	previous := l10n.Current().Language()
+	t.Cleanup(func() { l10n.Configure(string(previous)) })
+	session := runningSession()
+	d := dashboardWithSession(session)
+	delete(d.config.Mut().Profiles, session.LastProfile)
+	for language, want := range map[string]string{
+		"es":    "necesita que repares su configuración: falta el perfil",
+		"fr":    "doit être réparée : profil manquant",
+		"pt-BR": "precisa de reparos: perfil ausente",
+	} {
+		l10n.Configure(language)
+		if issue, ok := d.configurationRepairIssue(&session); !ok || !strings.Contains(issue, want) {
+			t.Errorf("%s repair issue = %q, %v", language, issue, ok)
+		}
+	}
+}
