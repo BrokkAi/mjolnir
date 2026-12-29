@@ -4718,6 +4718,13 @@ func TestRetiredCancelRejectsNewRequestsAndKeepsOldReceipts(t *testing.T) {
 	if receipt.TerminalOrdinal == nil || receipt.Failure == nil {
 		t.Fatalf("outstanding legacy cancel was not interrupted: %#v", receipt)
 	}
+	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
+		obs, ok := observation.(core.RelayObservationCommandInterrupted)
+		return ok && obs.CommandID == "old-cancel" && obs.Reason != nil && *obs.Reason == core.OutcomeReasonWorkerRestarted &&
+			obs.Words != nil && strings.Contains(obs.Words.English(), "retired cancel")
+	}) {
+		t.Fatal("restart did not identify the retired cancel")
+	}
 	rtEqual(t, submitRelay(relay, "old-cancel", core.RelayCommandCancel{}), accepted)
 	rtNoClaims(t, relay)
 }
