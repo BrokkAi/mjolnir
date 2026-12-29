@@ -293,6 +293,26 @@ func tryRecovery(gate *core.RecoveryGate, id string, kind core.BackgroundWork) (
 	return attempt, nil
 }
 
+// eligibleRecoverySession returns nil when the admitted work no longer
+// owns this target. A Move or Destroy can finish between recovery passes.
+func eligibleRecoverySession(id string, target core.TargetLocator) (*core.SessionRecord, error) {
+	session, err := store.ReadDurableSessionRecord(id)
+	if err != nil {
+		return nil, fmt.Errorf("read durable session before worker recovery: %w", err)
+	}
+	if session == nil || !SessionTargetIsPollable(session) || !reflect.DeepEqual(session.Target, target) || MoveOwnsSession(id) {
+		return nil, nil
+	}
+	// A committed container upgrade owns the container and the worker it
+	// starts. One that has not committed has touched neither, so this
+	// worker's exit is recovery's, and the commit waits for this session.
+	replacing, err := store.ContainerReplacementCommitted(id)
+	if err != nil || replacing {
+		return nil, err
+	}
+	return session, nil
+}
+
 func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
 	return recoverWithPark(ctx, gate, plan, restartUnresponsive, true, sessionID, wrap, nil)
 }
@@ -339,6 +359,13 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: wait}, true, nil
 				}
 				defer attempt.Release()
+				session, err := eligibleRecoverySession(*sessionID, plan.SourceTarget)
+				if err != nil {
+					return WorkerRecoveryOutcome{}, false, err
+				}
+				if session == nil {
+					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, true, nil
+				}
 				stop := context.AfterFunc(ctx, func() { attempt.Cancellation().Store(true) })
 				defer stop()
 				executor = wrap(core.NewCancellableProcessExecutor(attempt.Cancellation()))
@@ -408,7 +435,7 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 				var blocked bool
 				outcome, blocked, err = prepare(executor, true, nil)
 				if blocked {
-					if outcome.Kind == WorkerRecoveryOutcomeKindAdmissionRefused {
+					if outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
 						stop()
 						return outcome, nil
 					}
@@ -516,22 +543,11 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	var observedRevision string
 	if sessionID != nil {
 		id := *sessionID
-		session, err := store.ReadDurableSessionRecord(id)
-		if err != nil {
-			return WorkerRecoveryOutcome{}, fmt.Errorf("read durable session before worker recovery: %w", err)
-		}
-		eligible := session != nil && SessionTargetIsPollable(session) && reflect.DeepEqual(session.Target, plan.SourceTarget)
-		if !eligible || MoveOwnsSession(id) {
-			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
-		}
-		// A committed container upgrade owns the container and the worker it
-		// starts. One that has not committed has touched neither, so this
-		// worker's exit is recovery's, and the commit waits for this session.
-		replacing, err := store.ContainerReplacementCommitted(id)
+		session, err := eligibleRecoverySession(id, plan.SourceTarget)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
-		if replacing {
+		if session == nil {
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 		}
 		state := session.State

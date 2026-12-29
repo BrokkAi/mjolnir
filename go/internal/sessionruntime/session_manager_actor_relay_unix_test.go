@@ -292,19 +292,54 @@ func TestRelayRecoveryPublishesNothingWhenTheRootCanServeAfterPreparation(t *tes
 	f.check(0, "hel")
 }
 
+func (f *controlStagingFixture) moveTarget() error {
+	session, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || session == nil {
+		return fmt.Errorf("session: %v", err)
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join(filepath.Dir(f.root), "moved", core.LeasedRelaySession))}
+	return store.SaveSession(session)
+}
+
+func TestRelayRecoveryDoesNotRecreateAMovedRootBeforePreparation(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	f := newControlStagingFixture(t, "alive")
+	wrap := f.wrap
+	moved := false
+	f.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		// The outer preparation executor is created after the first probe
+		// releases admission and before the preparation attempt starts.
+		if f.probes == 1 && !moved {
+			held, refusal := f.gate.TryEnterForeground(core.LeasedRelaySession, "move", core.LifecycleOriginPerson)
+			if refusal != nil {
+				t.Errorf("Move refused between recovery passes: %v", refusal)
+				return wrap(executor)
+			}
+			defer held.Release()
+			if err := f.moveTarget(); err != nil {
+				t.Error(err)
+			} else if err := os.RemoveAll(f.root); err != nil {
+				t.Error(err)
+			}
+			moved = true
+		}
+		return wrap(executor)
+	}
+	f.expect(false, WorkerRecoveryOutcomeKindSuppressed)
+	if !moved || f.transfers != 0 || f.publications != 0 {
+		t.Errorf("moved = %v, transfers = %d, publications = %d", moved, f.transfers, f.publications)
+	}
+	mustNotExist(t, f.root, "staging recreated the old worker root")
+}
+
 func TestRelayRecoveryPublishesNothingWhenTheTargetChangedAfterPreparation(t *testing.T) {
 	if !ownedRecoveryChild(t) {
 		return
 	}
 	f := newControlStagingFixture(t, "alive")
-	f.afterCold = func() error {
-		session, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
-		if err != nil || session == nil {
-			return fmt.Errorf("session: %v", err)
-		}
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join(filepath.Dir(f.root), "moved", core.LeasedRelaySession))}
-		return store.SaveSession(session)
-	}
+	f.afterCold = f.moveTarget
 	f.expect(false, WorkerRecoveryOutcomeKindSuppressed)
 	f.check(0, "hel")
 }
