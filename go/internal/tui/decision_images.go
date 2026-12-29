@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/image/draw"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -23,6 +24,7 @@ type DecisionImageRequest struct {
 	// Width and Height are the most pixels the card can draw: the zoomed
 	// preview in the current pane. Load keeps no more than that.
 	Width, Height int
+	decode        *async.Semaphore
 }
 
 type decisionImage struct {
@@ -52,6 +54,12 @@ type decisionImages struct {
 	// frame counts drawn frames, so a failed preview is fetched once more
 	// when its card becomes active again, never while it stays active.
 	frame uint64
+	// decode lets one image load at a time. A decoded raster can reach the
+	// decoded-pixel bound of client/image.go (maxDecodedBytes, 256 MiB)
+	// before it is reduced to the pane, so one at a time keeps the
+	// dashboard's peak at one such bound, as the daemon's copier does
+	// (daemon_decision_artifacts.go).
+	decode *async.Semaphore
 }
 
 // zoomHoldsView reports a card zoomed from the button still focused, whose
@@ -162,10 +170,13 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool, maxW, max
 			if s.entries == nil {
 				s.entries = make(map[decisionImageKey]*decisionImage)
 			}
+			if s.decode == nil {
+				s.decode = async.NewSemaphore(1)
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			req := DecisionImageRequest{
 				SessionID: card.SessionID, DecisionID: card.DecisionID, ArtifactID: a.ArtifactID, Context: ctx,
-				Width: max(1, maxW), Height: max(1, maxH),
+				Width: max(1, maxW), Height: max(1, maxH), decode: s.decode,
 			}
 			entry = &decisionImage{request: req, cancel: cancel, native: image.Pt(a.Width, a.Height), shown: s.frame}
 			s.entries[key] = entry
@@ -209,13 +220,26 @@ type DecisionImageClient interface {
 	DecisionArtifact(context.Context, string, string, string) ([]byte, string, error)
 }
 
+// Load fetches, decodes and reduces one image while holding the decode
+// permit, so neither its bytes nor its raster overlap another load's.
 func (r DecisionImageRequest) Load(api DecisionImageClient) (image.Image, error) {
+	if r.decode != nil {
+		permit, err := r.decode.Acquire(r.Context)
+		if err != nil {
+			return nil, err
+		}
+		defer permit.Release()
+	}
 	data, _, err := api.DecisionArtifact(r.Context, r.SessionID, r.DecisionID, r.ArtifactID)
 	if err != nil {
 		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
+		return nil, err
+	}
+	// A closed card or a larger pane replaced this request while it decoded.
+	if err := r.Context.Err(); err != nil {
 		return nil, err
 	}
 	// Keep only what the card can draw; the full raster is dropped here.

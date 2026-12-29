@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -20,6 +21,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1768,6 +1770,20 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	if rgba, ok := small.(*image.RGBA); !ok || len(rgba.Pix) != 80*20*4 {
 		t.Fatalf("kept %T, not an 80x20 raster", small)
 	}
+
+	// A load waiting for the decode permit ends with its request, without
+	// fetching.
+	decode := async.NewSemaphore(1)
+	held, err := decode.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (DecisionImageRequest{Context: waiting, Width: 80, Height: 120, decode: decode}).Load(decisionImageFetchRefused{t}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the request's cancellation", err)
+	}
+	held.Release()
 }
 
 // z from a focused action scrolls to the zoomed image and keeps it in view
@@ -1812,6 +1828,14 @@ func TestZoomFromAnActionShowsTheImage(t *testing.T) {
 	if out := render(); !strings.Contains(out, "Go to Session") {
 		t.Fatalf("unzooming did not return to the focused action:\n%s", out)
 	}
+}
+
+// decisionImageFetchRefused fails a test that fetches.
+type decisionImageFetchRefused struct{ t *testing.T }
+
+func (f decisionImageFetchRefused) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
+	f.t.Fatal("fetched while waiting for the decode permit")
+	return nil, "", nil
 }
 
 // decisionImageBytes answers every artifact request with the same image.
