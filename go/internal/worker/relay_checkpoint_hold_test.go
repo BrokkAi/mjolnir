@@ -646,6 +646,54 @@ func relayWithQueuedRecovery(t *testing.T, root string, legacy bool) (*DurableRe
 	return relay, interrupt
 }
 
+func TestLocalBatchPublicationGatesInterruptionSettlement(t *testing.T) {
+	for _, fault := range []string{"publication", "idle clock", "none"} {
+		t.Run(fault, func(t *testing.T) {
+			relay, cancel := relayWithQueuedRecovery(t, t.TempDir(), false)
+			id := "cancel-recovery"
+			batch := relay.newRelayEventBatch()
+			rtMust(relay.stageRelayEvent(&batch, &id, core.RelayObservationCommandQueued{CommandID: id, Command: cancel, CreatedAtMs: 1}))
+			rtNoErr(relay.stageRelayLocalFinish(&batch, id))
+			// A legacy snapshot without an idle bit forces a settlement write.
+			batch.after[len(batch.after)-1].ActivityWasIdle = nil
+			machine := core.NewDispatchMachine(relay.snapshot.Clone())
+			before := machine.Snapshot()
+			want := batch.current().LatestOrdinal
+			switch fault {
+			case "publication":
+				relay.injectCommitWriteFault()
+				want = relay.snapshot.LatestOrdinal
+			case "idle clock":
+				relay.injectCommitWriteFaultAfter(1)
+			}
+			settle, err := relay.commitCommandBatch(&machine, &batch)
+			if (err == nil) != (fault == "none") || (settle != nil) != (fault == "none") || relay.db.fault != nil {
+				t.Fatalf("settle returned %t, err %v, pending fault %v", settle != nil, err, relay.db.fault)
+			}
+			// Reporting the unchanged live image as a successful publication
+			// would replace the machine's owned snapshot at the same ordinal.
+			if fault == "publication" && machine.Snapshot() != before {
+				t.Fatal("rollback replaced the dispatch snapshot")
+			}
+			rtEqual(t, machine.Snapshot().LatestOrdinal, want)
+			rtEqual(t, relay.db.committedSnapshot().LatestOrdinal, want)
+			if fault != "publication" {
+				if machine.Snapshot().ActivityWasIdle != nil {
+					t.Fatal("dispatch saw a later settlement instead of the published batch")
+				}
+				for _, commandID := range []string{id, core.RestartContinuationID("original-turn")} {
+					if machine.Snapshot().HandledCommands[commandID].TerminalOrdinal == nil {
+						t.Fatalf("dispatch missed terminal receipt for %s", commandID)
+					}
+				}
+			}
+			if settle != nil {
+				rtNoErr(settle())
+			}
+		})
+	}
+}
+
 // A relay-local command is accepted and finished in one commit: whichever
 // commit fails, the live relay, its capture and a reopen of its journal hold
 // either the whole command or none of it.

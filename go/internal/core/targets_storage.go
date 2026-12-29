@@ -1246,9 +1246,12 @@ func (v *TargetStorageView) failedWriteWords() l10n.Message {
 // CapacityStorageViews keeps the last measurements of a fleet's planned
 // connections across timeouts. Other logins to the same host may see
 // different filesystems and quotas.
-func CapacityStorageViews(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage, views []TargetStorageView) []*TargetStorageView {
-	// A storage-only SSH host has no CPU or memory usage.
-	if usage == nil && (target.Kind != DeploymentCapacityKindHost || len(target.Probes) != 0 || len(target.StorageProbes) == 0) {
+func CapacityStorageViews(target *DeploymentCapacityTarget, state *TargetCapacityState, views []TargetStorageView) []*TargetStorageView {
+	// A host can answer with storage alone. Until this route has answered,
+	// keep hiding old readings across a change of connection.
+	hostAnswered := target.Kind == DeploymentCapacityKindHost && len(target.StorageProbes) != 0 &&
+		(len(target.Probes) == 0 || state.HasAnswered())
+	if state.Usage == nil && !hostAnswered {
 		return nil
 	}
 	if target.Kind == DeploymentCapacityKindHost {

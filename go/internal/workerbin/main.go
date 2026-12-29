@@ -231,6 +231,10 @@ type workerCommandPublicationRefs struct{ core.PublicationProbe }
 // (hidden).
 type workerCommandBuildID struct{}
 
+// workerCommandWindowsHostCapacity prints this Windows host's CPU and memory
+// use in the lines targets.ParseHostCapacity reads (hidden).
+type workerCommandWindowsHostCapacity struct{}
+
 // workerCommandDiscoverConfig discovers profile model choices without
 // submitting a prompt. It stops when its standard input closes.
 type workerCommandDiscoverConfig struct {
@@ -563,6 +567,7 @@ func (workerCommandStop) isWorkerCommand()                   {}
 func (workerCommandQuiesce) isWorkerCommand()                {}
 func (workerCommandIdentityAlive) isWorkerCommand()          {}
 func (workerCommandBuildID) isWorkerCommand()                {}
+func (workerCommandWindowsHostCapacity) isWorkerCommand()    {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
@@ -987,7 +992,7 @@ func workerMain(argv []string) int {
 			if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
 				return err
 			}
-			if parsed.workerRootLockFD == nil && runtime.GOOS != "windows" {
+			if parsed.workerRootLockFD == nil {
 				if err := worker.CleanFencedReloadCandidates(exitRoot); err != nil {
 					return fmt.Errorf("clean fenced reload candidates: %w", err)
 				}
@@ -1462,6 +1467,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writeStdout([]byte("dead\n"))
 	case workerCommandBuildID:
 		return writeStdout([]byte(core.WorkerBuildID() + "\n"))
+	case workerCommandWindowsHostCapacity:
+		return runWindowsHostCapacity()
 	case workerCommandGitCache:
 		return buildcache.RunGitCacheHelper(os.Stdin)
 	case workerCommandPublicationRefs:

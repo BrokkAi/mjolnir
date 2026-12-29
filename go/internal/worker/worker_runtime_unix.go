@@ -5790,7 +5790,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				return ctx.Err()
 			}
 			if err != nil {
-				slog.Error("relay request handling failed", "error", err, "session_id", sessionID, "operation", operation)
+				slog.Error("relay request handling failed", "error", err, "session_id", sessionID, "method", operation)
 				return err
 			}
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
@@ -6443,13 +6443,6 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 // restartHarnessInPlaceResponseWith is restartHarnessInPlaceResponse with the
 // preparation's reads supplied.
 func restartHarnessInPlaceResponseWith(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) core.RelayResponseEnvelope {
-	if runtime.GOOS == "windows" {
-		return core.RelayResponseEnvelope{
-			RequestID:       envelope.RequestID,
-			ProtocolVersion: envelope.ProtocolVersion,
-			Body:            compactionError(core.RelayErrorCodeInvalidState, "in-place harness reload is not yet supported on Windows (#1794)"),
-		}
-	}
 	// Retain the pre-staging handler contract while old reload callers
 	// migrate.
 	legacyReload := envelope.ProtocolVersion >= core.RelayInPlaceMoveProtocol &&

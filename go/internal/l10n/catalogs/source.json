@@ -22753,7 +22753,7 @@
     },
     "User cancelled queued restart recovery": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "User messages only": {
@@ -30708,6 +30708,7 @@
     },
     "target session %s does not exist or was destroyed": {
       "in": [
+        "internal/daemon/daemon_session_move.go",
         "internal/daemon/server_runtime_api.go",
         "internal/daemon/server_runtime_api_a1_execute.go",
         "internal/daemon/server_runtime_api_subagent_input.go"
@@ -31651,11 +31652,6 @@
     "there is no other workspace": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "there is no session %s; Move takes a session's full id, which `%s` shows": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "there is no such setting": {

@@ -228,10 +228,9 @@ type jobAccounting struct {
 }
 
 const (
-	jobObjectBasicAccountingInformation = 1
-	jobObjectQuery                      = 0x0004
-	jobObjectTerminate                  = 0x0008
-	processSynchronize                  = windows.SYNCHRONIZE
+	jobObjectQuery     = 0x0004
+	jobObjectTerminate = 0x0008
+	processSynchronize = windows.SYNCHRONIZE
 )
 
 var (
@@ -321,6 +320,25 @@ func (j *OwnedJob) captureProcessIDs(ids []uint32, processes map[uint32]windows.
 	return firstError
 }
 
+func (j *OwnedJob) accounting() (jobAccounting, error) {
+	var info jobAccounting
+	if err := windows.QueryInformationJobObject(windows.Handle(j.handle), windows.JobObjectBasicAccountingInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return jobAccounting{}, fmt.Errorf("query job: %w", err)
+	}
+	return info, nil
+}
+
+// CPUTime includes the worker and all its descendants, even those that
+// exited between samples. The kernel reports cumulative 100 ns intervals.
+func (j *OwnedJob) CPUTime() (time.Duration, error) {
+	info, err := j.accounting()
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(info.TotalUserTime+info.TotalKernelTime) * 100, nil
+}
+
 // Terminate terminates every process in the job without waiting for them to
 // exit, for an owner that waits on the process it started.
 func (j *OwnedJob) Terminate(exitCode uint32) error {
@@ -350,10 +368,9 @@ func (j *OwnedJob) TerminateAndWait(exitCode uint32, timeout time.Duration) erro
 		if err := j.captureProcesses(processes); err != nil && captureError == nil {
 			captureError = err
 		}
-		var info jobAccounting
-		if err := windows.QueryInformationJobObject(windows.Handle(j.handle), jobObjectBasicAccountingInformation,
-			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
-			teardownError = fmt.Errorf("query job: %w", err)
+		info, err := j.accounting()
+		if err != nil {
+			teardownError = err
 			break
 		}
 		if info.ActiveProcesses == 0 {
@@ -634,9 +651,9 @@ func enclosingJobBreakaway() (breakaway, stays bool, err error) {
 	return allowed, !allowed && !silent, nil
 }
 
-// windowsApplication resolves the image separately from argv[0]. As in
+// WindowsApplication resolves the image separately from argv[0]. As in
 // os/exec, a relative Path is relative to Dir and never searched on PATH.
-func windowsApplication(command *exec.Cmd) (string, error) {
+func WindowsApplication(command *exec.Cmd) (string, error) {
 	if command.Err != nil {
 		return "", command.Err
 	}
@@ -744,7 +761,7 @@ func duplicateStandardHandle(file *os.File, input bool) (windows.Handle, error) 
 // createWindowsProcess owns the temporary inheritable handles and the
 // initial thread handle. The caller owns the returned process handle.
 func createWindowsProcess(command *exec.Cmd, files [3]*os.File, sys syscall.SysProcAttr, job windows.Handle) (*windows.ProcessInformation, error) {
-	path, err := windowsApplication(command)
+	path, err := WindowsApplication(command)
 	if err != nil {
 		return nil, err
 	}
@@ -993,7 +1010,35 @@ func (j *OwnedJob) WorkerMembers(ids []uint32) ([]WorkerIdentity, error) {
 // TerminateWorkerMember pins the process, checks its birth and job membership,
 // and terminates the handle rather than a potentially reused process ID.
 func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
-	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
+	return j.withWorkerMember(identity, windows.PROCESS_TERMINATE, func(handle windows.Handle) error {
+		if err := windows.TerminateProcess(handle, 1); err != nil {
+			return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+		}
+		return nil
+	})
+}
+
+// WorkerMemberImage returns the executable only for a live member of this
+// job with the requested birth identity.
+func (j *OwnedJob) WorkerMemberImage(identity WorkerIdentity) (image string, found bool, err error) {
+	err = j.withWorkerMember(identity, 0, func(handle windows.Handle) error {
+		// The longest path Windows supports, in UTF-16 units.
+		buffer := make([]uint16, 32_768)
+		size := uint32(len(buffer))
+		if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
+			return fmt.Errorf("read the executable of process %d: %w", identity.Pid, err)
+		}
+		image = windows.UTF16ToString(buffer[:size])
+		found = true
+		return nil
+	})
+	return image, found, err
+}
+
+// Keep the same handle from the identity checks through the operation so
+// PID reuse cannot redirect it to another process.
+func (j *OwnedJob) withWorkerMember(identity WorkerIdentity, access uint32, use func(windows.Handle) error) error {
+	handle, err := windows.OpenProcess(access|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
 		return nil
 	}
@@ -1026,13 +1071,13 @@ func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
 	if wait != uint32(windows.WAIT_TIMEOUT) {
 		return fmt.Errorf("unexpected job process wait result %d", wait)
 	}
-	if err := windows.TerminateProcess(handle, 1); err != nil {
-		// The process may have exited between the wait and termination.
+	if err := use(handle); err != nil {
+		// The process may have exited after the wait.
 		wait, waitErr := windows.WaitForSingleObject(handle, 0)
 		if waitErr == nil && wait == windows.WAIT_OBJECT_0 {
 			return nil
 		}
-		return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+		return err
 	}
 	return nil
 }

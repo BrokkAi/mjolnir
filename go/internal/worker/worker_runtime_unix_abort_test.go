@@ -256,7 +256,6 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 // cancels the restart. Since Rust a96f4a824 the coordinator publishes the
 // launch when it applies the reload, so the request has no later await.
 func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	var storeID string
@@ -275,6 +274,7 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 		t.Fatalf("hold = %#v", hold.Body)
 	}
 	launch := launchConfig(root)
+	prepareReloadLaunch(t, root, &launch)
 	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	if endpointErr != nil {

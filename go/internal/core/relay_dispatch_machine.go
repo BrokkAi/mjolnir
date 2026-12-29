@@ -267,6 +267,7 @@ type DispatchMachine struct {
 type pendingCommit struct {
 	claims  []ClaimedRelayCommand
 	journal bool
+	settle  *DispatchEffectSettleInterruption
 }
 
 // NewDispatchMachine is DispatchMachine::new.
@@ -296,6 +297,7 @@ func (m DispatchMachine) Clone() DispatchMachine {
 	if m.pending != nil {
 		pending := *m.pending
 		pending.claims = DeepClone(pending.claims)
+		pending.settle = DeepClone(pending.settle)
 		clone.pending = &pending
 	}
 	return clone
@@ -348,6 +350,11 @@ type DispatchEventSteeringTransition struct{ Transition SteeringEvent }
 
 type DispatchEventFinalizeSteering struct{}
 
+// The worker checks controls before automatic steering and checkpoints
+// after queue promotion. Each check sees its own committed snapshot.
+type DispatchEventCheckControls struct{ CancellableTurn *StoredHarnessTurn }
+type DispatchEventCheckCheckpoints struct{}
+
 type DispatchEventSelectStarts struct {
 	Maximum              int
 	MaxCheckpointOrdinal *uint64
@@ -383,7 +390,11 @@ type DispatchEventReject struct {
 
 type DispatchEventRecoverCommand struct{ CommandID string }
 
-type DispatchEventPreparedInterrupt struct{ Event RelayEvent }
+type DispatchEventFinishLocal struct{ CommandID string }
+type DispatchEventCompleteLocal struct{ CommandID string }
+type DispatchEventPreparedCommandBatch struct{ Events []RelayEvent }
+
+type DispatchEventPreparedJournal struct{ Event RelayEvent }
 
 type DispatchEventCommitted struct{ Success bool }
 
@@ -402,6 +413,8 @@ func (DispatchEventAutomaticSteerCheckpoint) isDispatchEvent() {}
 func (DispatchEventAutomaticSteerClose) isDispatchEvent()      {}
 func (DispatchEventSteeringTransition) isDispatchEvent()       {}
 func (DispatchEventFinalizeSteering) isDispatchEvent()         {}
+func (DispatchEventCheckControls) isDispatchEvent()            {}
+func (DispatchEventCheckCheckpoints) isDispatchEvent()         {}
 func (DispatchEventSelectStarts) isDispatchEvent()             {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
 func (DispatchEventInterrupt) isDispatchEvent()                {}
@@ -409,7 +422,10 @@ func (DispatchEventValidateCompletion) isDispatchEvent()       {}
 func (DispatchEventComplete) isDispatchEvent()                 {}
 func (DispatchEventReject) isDispatchEvent()                   {}
 func (DispatchEventRecoverCommand) isDispatchEvent()           {}
-func (DispatchEventPreparedInterrupt) isDispatchEvent()        {}
+func (DispatchEventFinishLocal) isDispatchEvent()              {}
+func (DispatchEventCompleteLocal) isDispatchEvent()            {}
+func (DispatchEventPreparedCommandBatch) isDispatchEvent()     {}
+func (DispatchEventPreparedJournal) isDispatchEvent()          {}
 func (DispatchEventCommitted) isDispatchEvent()                {}
 func (DispatchEventJournalCommitted) isDispatchEvent()         {}
 
@@ -448,6 +464,8 @@ type DispatchClaimable struct {
 	CommandID string
 }
 
+type DispatchEffectRejections struct{ Rejections []DispatchEventReject }
+
 type DispatchEffectStartCommands struct{ CommandIDs []string }
 
 type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
@@ -482,6 +500,23 @@ type DispatchEffectRecoveryCommand struct {
 	Shell   RelayCommandOutcomeUserShell
 }
 
+type DispatchEffectLocalFinish struct {
+	Interrupt       *DispatchEventInterrupt
+	Notice          *RelayObservationNotice
+	Start           bool
+	ReleasesHistory bool
+	Err             error
+}
+
+type DispatchEffectPersistCommandBatch struct{}
+
+type DispatchEffectSettleInterruption struct {
+	CommandID string
+	Command   RelayCommandKind
+	Reason    OutcomeReason
+	Message   string
+}
+
 type DispatchEffectPersistJournal struct{ Event RelayEvent }
 
 type DispatchEffectPersist struct{ Snapshot *RelaySnapshot }
@@ -492,6 +527,7 @@ func (DispatchEffectReply) isDispatchEffect()                         {}
 func (DispatchEffectInterrupted) isDispatchEffect()                   {}
 func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
+func (DispatchEffectRejections) isDispatchEffect()                    {}
 func (DispatchEffectStartCommands) isDispatchEffect()                 {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
@@ -505,6 +541,9 @@ func (DispatchEffectFinalizeSteering) isDispatchEffect()              {}
 func (DispatchEffectRetryAllowed) isDispatchEffect()                  {}
 func (DispatchEffectRecoveryCommands) isDispatchEffect()              {}
 func (DispatchEffectRecoveryCommand) isDispatchEffect()               {}
+func (DispatchEffectLocalFinish) isDispatchEffect()                   {}
+func (DispatchEffectPersistCommandBatch) isDispatchEffect()           {}
+func (DispatchEffectSettleInterruption) isDispatchEffect()            {}
 func (DispatchEffectPersistJournal) isDispatchEffect()                {}
 func (DispatchEffectPersist) isDispatchEffect()                       {}
 func (DispatchEffectSendToHarness) isDispatchEffect()                 {}
@@ -554,6 +593,95 @@ func (snapshot *RelaySnapshot) NextQueuedCheckpoint() (string, uint64, bool) {
 		return "", 0, false
 	}
 	return ids[0], snapshot.HandledCommands[ids[0]].AcceptedOrdinal, true
+}
+
+// UncertainHeldPrompt is the queued prompt an Unconfirmed steer holds, or
+// "" when no steer is uncertain.
+func (s *RelaySnapshot) UncertainHeldPrompt() string {
+	if s.Steering == nil {
+		return ""
+	}
+	prompt, _ := s.Steering.UncertainHeldPrompt()
+	return prompt
+}
+
+// Admission, ACP claim and checkpoint-only dispatch must agree on what
+// can preserve an unresolved delivery.
+func (s *RelaySnapshot) CheckpointSteeringRefusal(checkpoint RelayCommandBeginCheckpoint) string {
+	if !checkpoint.PreservesUncertainSteering && s.UncertainHeldPrompt() != "" {
+		return PublicRefusalUncertainSteering
+	}
+	return ""
+}
+
+func (dispatch RelayDispatchRecord) GoalResumeInFlight() bool {
+	control, ok := dispatch.Command.(RelayCommandGoalControl)
+	return dispatch.State == RelayDispatchStateInFlight && ok && control.Action == GoalControlActionResume
+}
+
+// OwnsUnpromptedInterrupt checks the same turn at claim and at delivery.
+func (s *RelaySnapshot) OwnsUnpromptedInterrupt(target TurnInterruptTarget, turn *StoredHarnessTurn) bool {
+	if s.ActivePrompt != nil {
+		return false
+	}
+	switch target := target.(type) {
+	case TurnInterruptTargetAutonomous:
+		stop := s.CancellingHarnessTurn
+		return turn != nil && turn.FirstOrdinal == target.StartOrdinal &&
+			stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied
+	case TurnInterruptTargetGoalResume:
+		return turn == nil && s.Dispatches[target.CommandID].GoalResumeInFlight()
+	default:
+		return false
+	}
+}
+
+// Select the whole pass before the first rejection can promote other work.
+func (s *RelaySnapshot) preClaimRejections(refusal func(RelayDispatchRecord) string) []DispatchEffect {
+	var rejected DispatchEffectRejections
+	for _, id := range slices.Sorted(maps.Keys(s.Dispatches)) {
+		if message := refusal(s.Dispatches[id]); message != "" {
+			rejected.Rejections = append(rejected.Rejections, DispatchEventReject{
+				CommandID: id, Reason: OutcomeReasonAdmissionRejected, Message: message,
+			})
+		}
+	}
+	return []DispatchEffect{rejected}
+}
+
+func (s *RelaySnapshot) staleControl(command RelayCommand, turn *StoredHarnessTurn) string {
+	active := func(id string) bool { return s.ActivePrompt != nil && s.ActivePrompt.CommandID == id }
+	switch command := command.(type) {
+	case RelayCommandCancelTurnTarget:
+		var matches bool
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetActivePrompt:
+			matches = active(target.CommandID)
+		case TurnInterruptTargetQueuedRestart:
+			matches = active(target.CommandID)
+		case TurnInterruptTargetCapacityRetry:
+			matches = active(target.CommandID)
+		default:
+			matches = s.OwnsUnpromptedInterrupt(target, turn)
+		}
+		if !matches {
+			return InterruptTurnChanged
+		}
+	case RelayCommandCancelTurnFor:
+		if !active(command.ActivePromptID) {
+			return InterruptTurnChanged
+		}
+	case RelayCommandSteer:
+		if !active(command.ActivePromptID) {
+			return PublicRefusalTurnChangedBeforeDelivery
+		}
+	case RelayCommandApplyQueuedFor:
+		if !active(command.ActivePromptID) || len(s.QueuedPrompts) == 0 || s.QueuedPrompts[0].CommandID != command.QueuedCommandID {
+			return PublicRefusalTurnChangedBeforeDelivery
+		}
+	default:
+	}
+	return ""
 }
 
 func selectStarts(snapshot *RelaySnapshot, event DispatchEventSelectStarts) []string {
@@ -726,6 +854,99 @@ func debugAssert(ok bool, message string) {
 	}
 }
 
+func (s *RelaySnapshot) localDispatch(id string) (RelayDispatchRecord, error) {
+	dispatch, ok := s.Dispatches[id]
+	if !ok {
+		return dispatch, fmt.Errorf("unknown relay-local command %s", id)
+	}
+	if !s.IsRelayLocalCommand(dispatch.Command) {
+		return dispatch, fmt.Errorf("command %s is not relay-local", id)
+	}
+	return dispatch, nil
+}
+
+// localFinish chooses the observations before completion. A notice precedes
+// the start even on replay, where the transcript keys it on the command ID.
+func localFinish(s *RelaySnapshot, id string) []DispatchEffect {
+	if s.HandledCommands[id].TerminalOrdinal != nil {
+		return nil
+	}
+	dispatch, err := s.localDispatch(id)
+	if err != nil {
+		return []DispatchEffect{DispatchEffectLocalFinish{Err: err}}
+	}
+	command := dispatch.Command
+	if s.IsRelayLocalInterrupt(command) {
+		var finish DispatchEffectLocalFinish
+		if s.IsQueuedRecoveryCancel(command) {
+			target := *s.CancellingPromptID
+			if s.HandledCommands[target].TerminalOrdinal == nil {
+				words := l10n.Msg("User cancelled queued restart recovery")
+				finish.Interrupt = &DispatchEventInterrupt{CommandID: target, Reason: OutcomeReasonRequestedCancellation, Message: words.English(), Words: &words}
+			}
+		}
+		return []DispatchEffect{finish}
+	}
+	finish := DispatchEffectLocalFinish{Start: dispatch.State == RelayDispatchStateQueued, ReleasesHistory: ReleasesHistory(command)}
+	switch command := command.(type) {
+	case RelayCommandRecordNotice:
+		finish.Notice = &RelayObservationNotice{Message: command.Text, Words: command.Words}
+	case RelayCommandSetQuotaRecovery:
+		if command.Recovery != nil {
+			finish.Notice = &RelayObservationNotice{Message: command.Recovery.Notice}
+		}
+	default:
+	}
+	return []DispatchEffect{finish}
+}
+
+// localOutcome reads the staged view after any interruption, notice and start.
+func localOutcome(s *RelaySnapshot, id string, command RelayCommand) RelayCommandOutcome {
+	if s.IsRelayLocalInterrupt(command) {
+		return RelayCommandOutcomeCancelled{}
+	}
+	switch command := command.(type) {
+	case RelayCommandCompleteCheckpoint:
+		return RelayCommandOutcomeCheckpointCompleted{}
+	case RelayCommandReleaseCheckpoint:
+		return RelayCommandOutcomeCheckpointReleased{}
+	case RelayCommandAdvanceRecoveryFloor:
+		return RelayCommandOutcomeRecoveryFloorAdvanced{}
+	case RelayCommandRecordLocalHandback:
+		if ids := RecordLocalHandback(s, &command.Handback, false).Withdraw; len(ids) != 0 {
+			return RelayCommandOutcomeQueueChanged{RemovedCommandIds: ids}
+		}
+	case RelayCommandRemoveQueuedPrompt:
+		ids := []string{}
+		if queuedIndex(s, command.QueuedCommandID) >= 0 {
+			ids = append(ids, command.QueuedCommandID)
+		}
+		return RelayCommandOutcomeQueueChanged{RemovedCommandIds: ids}
+	case RelayCommandClearQueuedPrompts:
+		return RelayCommandOutcomeQueueChanged{RemovedCommandIds: s.ClearedQueuedPrompts(id)}
+	default:
+	}
+	return RelayCommandOutcomeNoticeRecorded{}
+}
+
+func commandCompletion(id string, command RelayCommand, outcome RelayCommandOutcome) []DispatchEffect {
+	var barrierCommandID *string
+	switch command := command.(type) {
+	case RelayCommandCompleteCheckpoint:
+		barrierCommandID = ptrTo(command.BarrierCommandID)
+	case RelayCommandReleaseCheckpoint:
+		barrierCommandID = ptrTo(command.BarrierCommandID)
+	default:
+	}
+	kind := RelayCommandKindOf(command)
+	return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{
+		BarrierCommandID: barrierCommandID,
+		Command:          &kind,
+		CommandID:        id,
+		Outcome:          outcome,
+	}}}
+}
+
 // DispatchStep applies one event to the machine and returns the effects the
 // caller must carry out.
 func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffect {
@@ -736,26 +957,21 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 	switch event := event.(type) {
 	case DispatchEventRetryDue:
 		return []DispatchEffect{DispatchEffectRetryAllowed{Allowed: mayRetryDispatchNow(machine.snapshot(), event.Facts, event.Kind)}}
+	case DispatchEventFinishLocal:
+		return localFinish(machine.snapshot(), event.CommandID)
+	case DispatchEventCompleteLocal:
+		snapshot := machine.snapshot()
+		dispatch, err := snapshot.localDispatch(event.CommandID)
+		if err != nil {
+			return []DispatchEffect{DispatchEffectOutcome{Err: err}}
+		}
+		return commandCompletion(event.CommandID, dispatch.Command, localOutcome(snapshot, event.CommandID, dispatch.Command))
 	case DispatchEventComplete:
 		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
 		if !ok {
 			panic(fmt.Sprintf("dispatch %s is not in the snapshot", event.CommandID))
 		}
-		var barrierCommandID *string
-		switch command := dispatch.Command.(type) {
-		case RelayCommandCompleteCheckpoint:
-			barrierCommandID = ptrTo(command.BarrierCommandID)
-		case RelayCommandReleaseCheckpoint:
-			barrierCommandID = ptrTo(command.BarrierCommandID)
-		default:
-		}
-		kind := RelayCommandKindOf(dispatch.Command)
-		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{
-			BarrierCommandID: barrierCommandID,
-			Command:          &kind,
-			CommandID:        event.CommandID,
-			Outcome:          event.Outcome,
-		}}}
+		return commandCompletion(event.CommandID, dispatch.Command, event.Outcome)
 	case DispatchEventReject:
 		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
 		if !ok {
@@ -850,16 +1066,35 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			}
 		}
 		return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
-	case DispatchEventPreparedInterrupt:
+	case DispatchEventPreparedCommandBatch:
+		// One acceptance or legacy finish can interrupt one queued restart.
+		// Only the committed interruption releases its follow-up work.
+		pending := &pendingCommit{journal: true}
+		for _, staged := range event.Events {
+			if interrupted, ok := staged.Observation.(RelayObservationCommandInterrupted); ok {
+				debugAssert(pending.settle == nil, "one command batch interrupted two targets")
+				pending.settle = &DispatchEffectSettleInterruption{
+					CommandID: interrupted.CommandID, Command: interrupted.Command,
+					Reason: *interrupted.Reason, Message: interrupted.Message,
+				}
+			}
+		}
+		machine.pending = pending
+		return []DispatchEffect{DispatchEffectPersistCommandBatch{}}
+	case DispatchEventPreparedJournal:
 		machine.pending = &pendingCommit{journal: true}
 		return []DispatchEffect{DispatchEffectPersistJournal{Event: event.Event}}
 	case DispatchEventJournalCommitted:
 		if machine.pending == nil || !machine.pending.journal {
 			panic("journal commit result without pending journal write")
 		}
+		settle := machine.pending.settle
 		machine.pending = nil
 		if event.Durable != nil {
 			machine.committed = DispatchSnapshotOwned(*event.Durable)
+			if settle != nil {
+				return []DispatchEffect{*settle}
+			}
 		}
 		return nil
 	case DispatchEventRecoverCommand:
@@ -884,6 +1119,25 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		default:
 		}
 		return []DispatchEffect{effect}
+	case DispatchEventCheckControls:
+		s := machine.snapshot()
+		return s.preClaimRejections(func(dispatch RelayDispatchRecord) string {
+			if dispatch.State != RelayDispatchStateQueued && dispatch.State != RelayDispatchStatePending {
+				return ""
+			}
+			return s.staleControl(dispatch.Command, event.CancellableTurn)
+		})
+	case DispatchEventCheckCheckpoints:
+		s := machine.snapshot()
+		if s.UncertainHeldPrompt() == "" {
+			return []DispatchEffect{DispatchEffectRejections{}}
+		}
+		return s.preClaimRejections(func(dispatch RelayDispatchRecord) string {
+			if checkpoint, ok := dispatch.Command.(RelayCommandBeginCheckpoint); ok && dispatch.State == RelayDispatchStateQueued {
+				return s.CheckpointSteeringRefusal(checkpoint)
+			}
+			return ""
+		})
 	case DispatchEventSelectStarts:
 		return []DispatchEffect{DispatchEffectStartCommands{CommandIDs: selectStarts(machine.snapshot(), event)}}
 	case DispatchEventSelectClaims:

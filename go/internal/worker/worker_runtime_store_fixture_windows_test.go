@@ -46,3 +46,33 @@ func prepareRuntimeStoreFixture(t *testing.T, root string, config *core.WorkerLa
 		t.Fatal(err)
 	}
 }
+
+// Reload prepares a real supervisor spec but stops before running the bridge.
+// Windows probes a published managed Node even for a custom bridge.
+func prepareReloadLaunch(t *testing.T, root string, launch *core.WorkerLaunchConfig) {
+	t.Helper()
+	prepareRuntimeStoreFixture(t, root, launch)
+	launch.BridgeCommand = expectedTestWorker(root)
+	env := launch.TargetEnvironment
+	env["LocalAppData"] = t.TempDir()
+	env["SystemRoot"] = os.Getenv("SystemRoot")
+	env["MJ_TEST_FAKE_NODE"] = "1"
+	cache, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// harnessinstall/assets/node/runtime.json has one Windows target.
+	node := filepath.Join(cache, "node-v"+core.NodeVersion+"-win-x64")
+	npm := filepath.Join(node, "node_modules", "npm", "bin")
+	if err := os.MkdirAll(npm, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(launch.BridgeCommand, filepath.Join(node, "node.exe")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(cache, ".install.lock"), filepath.Join(node, core.LeaseFile), filepath.Join(npm, "npm-cli.js"), filepath.Join(npm, "npx-cli.js")} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

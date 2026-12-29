@@ -9,3 +9,5 @@ import (
 )
 
 func prepareRuntimeStoreFixture(_ *testing.T, _ string, _ *core.WorkerLaunchConfig) {}
+
+func prepareReloadLaunch(_ *testing.T, _ string, _ *core.WorkerLaunchConfig) {}

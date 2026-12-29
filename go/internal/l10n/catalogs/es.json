@@ -6695,7 +6695,6 @@
     "the worker's peer.json names session %q": "el peer.json del worker nombra la sesión %q",
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": "el nombre de espacio de trabajo \"default\" está reservado: contiene las sesiones creadas antes de que Mjolnir tuviera espacios de trabajo; elige otro nombre",
     "there is no other workspace": "no hay ningún otro espacio de trabajo",
-    "there is no session %s; Move takes a session's full id, which `%s` shows": "no existe la sesión %s. Mover recibe el id completo de una sesión, que muestra `%s`",
     "there is no such setting": "no existe ese ajuste",
     "these settings would not save: %v": "estos ajustes no se podrían guardar: %v",
     "this Mjolnir can read config.toml": "este Mjolnir pueda leer config.toml",

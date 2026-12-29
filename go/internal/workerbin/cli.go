@@ -756,6 +756,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			}, func() workerCommand { return identityAlive }),
 		leaf("build-id", "Print this worker's compatibility identity. The controller asks an image's worker this before linking a session to it", true,
 			nil, func() workerCommand { return workerCommandBuildID{} }),
+		leaf("windows-host-capacity", "Print this Windows host's CPU and memory use", true,
+			nil, func() workerCommand { return workerCommandWindowsHostCapacity{} }),
 		leaf("git-cache", "Run one operation on this host's Git clone cache, read as JSON from standard input", true,
 			nil, func() workerCommand { return workerCommandGitCache{} }),
 		leaf("publication-refs", "Verify a repository origin and return publication refs", true,

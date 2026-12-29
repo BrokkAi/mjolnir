@@ -1056,69 +1056,81 @@ func (c *Controller) parkedTargetConfirmedEc2Terminated(sessionID string) (bool,
 // closing, or while an upgrade replaces it. A close waits for this wake, and an
 // upgrade does not commit while the wake's lifecycle is running.
 func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
-	session := c.State.Sessions.GetShared(sessionID)
-	terminated, err := c.parkedTargetConfirmedEc2Terminated(sessionID)
-	if err != nil {
-		return err
-	}
-	if terminated {
-		if c.State.Subagents.ContainsKey(sessionID) {
-			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final()
-		}
-		if session == nil || !session.HasRecoveryCopy() {
-			return core.RefusalPreconditionf("The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.").Final()
-		}
-		return core.RefusalPreconditionf("The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Final()
-	}
-	container, err := targets.ParkedContainerOf(backend, sessionID)
+	container, err := c.parkedTargetToStart(sessionID, backend, executor)
 	if err != nil || container == nil {
 		return err
-	}
-	state, err := container.State(executor)
-	if err != nil {
-		return fmt.Errorf("check the parked session's container: %w", err)
-	}
-	if state == targets.ContainerStateStopping {
-		return targets.ErrContainerStopping
-	}
-	if state == targets.ContainerStateRunning {
-		// A committed upgrade may have started the replacement already. One
-		// that is still waiting to commit waits for this wake.
-		return store.EnsureContainerParentAvailable(sessionID)
-	}
-	// An upgrade renames the container, so a missing one may be its work.
-	upgrading, err := store.ContainerUpgradeRecorded(sessionID)
-	if err != nil {
-		return err
-	}
-	if upgrading {
-		return core.BorrowRefusalContainerUpgrading{}
-	}
-	if state == targets.ContainerStateMissing {
-		if c.State.Subagents.ContainsKey(sessionID) {
-			return core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(errParkedContainerMissing)
-		}
-		return containerMissingRefusal(session != nil && session.HasRecoveryCopy())
-	}
-	if state == targets.ContainerStateRemovalInterrupted {
-		if c.State.Subagents.ContainsKey(sessionID) {
-			return core.RefusalPreconditionf("The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
-		}
-		return removalInterruptedRefusal(session != nil && session.HasRecoveryCopy())
-	}
-	if backend.BorrowedFrom != nil {
-		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
-		if err != nil {
-			return err
-		}
-		if !known || !owner.CanReceiveChildWork() {
-			return core.BorrowRefusalParentNotAcceptingWork{}
-		}
 	}
 	if err := container.Start(executor); err != nil {
 		return fmt.Errorf("start the parked session's container: %w", err)
 	}
 	return nil
+}
+
+// parkedTargetToStart decides whether a parked session's wake can use the
+// target it runs in, and returns the stopped container the wake has to start
+// (nil when there is none). It only reads: Move preparation asks it too, so a
+// dry run refuses what the wake after an accepted Move would refuse.
+func (c *Controller) parkedTargetToStart(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (*targets.ParkedContainer, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	terminated, err := c.parkedTargetConfirmedEc2Terminated(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if terminated {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return nil, core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final()
+		}
+		if session == nil || !session.HasRecoveryCopy() {
+			return nil, core.RefusalPreconditionf("The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.").Final()
+		}
+		return nil, core.RefusalPreconditionf("The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Final()
+	}
+	container, err := targets.ParkedContainerOf(backend, sessionID)
+	if err != nil || container == nil {
+		return nil, err
+	}
+	state, err := container.State(executor)
+	if err != nil {
+		return nil, fmt.Errorf("check the parked session's container: %w", err)
+	}
+	if state == targets.ContainerStateStopping {
+		return nil, targets.ErrContainerStopping
+	}
+	if state == targets.ContainerStateRunning {
+		// A committed upgrade may have started the replacement already. One
+		// that is still waiting to commit waits for this wake.
+		return nil, store.EnsureContainerParentAvailable(sessionID)
+	}
+	// An upgrade renames the container, so a missing one may be its work.
+	upgrading, err := store.ContainerUpgradeRecorded(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if upgrading {
+		return nil, core.BorrowRefusalContainerUpgrading{}
+	}
+	if state == targets.ContainerStateMissing {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return nil, core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(errParkedContainerMissing)
+		}
+		return nil, containerMissingRefusal(session != nil && session.HasRecoveryCopy())
+	}
+	if state == targets.ContainerStateRemovalInterrupted {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return nil, core.RefusalPreconditionf("The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
+		}
+		return nil, removalInterruptedRefusal(session != nil && session.HasRecoveryCopy())
+	}
+	if backend.BorrowedFrom != nil {
+		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
+		if err != nil {
+			return nil, err
+		}
+		if !known || !owner.CanReceiveChildWork() {
+			return nil, core.BorrowRefusalParentNotAcceptingWork{}
+		}
+	}
+	return container, nil
 }
 
 // recordParkedTargetMissing ends a top-level session whose wake found no

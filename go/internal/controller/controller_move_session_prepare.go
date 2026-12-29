@@ -468,6 +468,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			return none, err
 		}
 	}
+	// An accepted parked Move wakes the session in its own target. Refuse
+	// here what that wake would refuse, so a dry run says so and a refused
+	// Move leaves nothing behind.
+	if launches && inPlace && source.State == core.SessionStateParked {
+		backend, _, err := c.workerPlacement(ctx, source.ID)
+		if err != nil {
+			return none, err
+		}
+		if _, err := c.parkedTargetToStart(source.ID, &backend, executor); err != nil {
+			return none, err
+		}
+	}
 	// What moving a local checkout into a target really does, computed
 	// before anything is stopped so a person can confirm it.
 	var conversion *core.RawConversionPreview

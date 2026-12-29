@@ -504,10 +504,18 @@ func cancelLifecycle(ctx context.Context, state *serverState, r *http.Request) (
 // cancelMove: Path<String> and the raw body (an optional
 // client.CancelMoveRequest; an empty body names no operation).
 func cancelMove(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	sessionID := r.PathValue("id")
 	body, err := ExtractBytes(r)
 	if err != nil {
 		return nil, err
+	}
+	subagents, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	// `mj move --cancel` takes the ids `mj move` takes.
+	sessionID, err := subagents.ResolveMessageTarget(ctx, r.PathValue("id"))
+	if err != nil {
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	backend, err := dashboardBackend(state)
 	if err != nil {

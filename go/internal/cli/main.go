@@ -1667,6 +1667,10 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if err != nil {
 		return prepareFailed(err)
 	}
+	// The daemon resolved a unique prefix; name the session by its full id
+	// from here on, so a later prompt, cancel or report reaches it.
+	args.session = preparation.Selection.SessionID
+	selection.SessionID = args.session
 	if hint, ok := preparation.RecoveryHint(); ok {
 		if args.json {
 			outcome := moveErrorOutcome(&preparation, hint)

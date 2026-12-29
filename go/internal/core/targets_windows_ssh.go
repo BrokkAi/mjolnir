@@ -128,6 +128,16 @@ func rejectControlCharacters(what, value string) error {
 // It rejects an empty argument list, `"`, a line break or NUL, a trailing `\`
 // on the program, and a line longer than WindowsCmdMaxChars.
 func WindowsDirectCommandLine(args []string) (string, error) {
+	return windowsCommandLine(args, true)
+}
+
+// WindowsShellCommandLine leaves plain words bare. Unlike an executable,
+// a cmd.exe built-in such as echo sees the quotes themselves.
+func WindowsShellCommandLine(args []string) (string, error) {
+	return windowsCommandLine(args, false)
+}
+
+func windowsCommandLine(args []string, quoteAll bool) (string, error) {
 	if len(args) == 0 || args[0] == "" {
 		return "", errors.New("a Windows command needs a program")
 	}
@@ -146,7 +156,11 @@ func WindowsDirectCommandLine(args []string) (string, error) {
 		if index > 0 {
 			line.WriteByte(' ')
 		}
-		writeWindowsArgument(&line, arg)
+		if quoteAll || arg == "" || strings.ContainsAny(arg, " \t&|<>()^%!;,=") {
+			writeWindowsArgument(&line, arg)
+		} else {
+			line.WriteString(arg)
+		}
 	}
 	if count := utf8.RuneCountInString(line.String()); count > WindowsCmdMaxChars {
 		return "", fmt.Errorf("Windows command line is %d characters, over cmd.exe's limit of %d", count, WindowsCmdMaxChars)
