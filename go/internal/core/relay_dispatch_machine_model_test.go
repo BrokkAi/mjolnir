@@ -4453,3 +4453,139 @@ func TestJournalTurnMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// A budget error can reject the append or come from settlement after the
+// receipt is durable. Replay each cut on the same in-flight prompt.
+type dmInterruptionState struct {
+	cancelled    bool
+	first, retry string
+}
+
+func (s dmInterruptionState) Clone() dmInterruptionState { return s }
+func (s dmInterruptionState) Key() string                { return fmt.Sprint(s) }
+
+func (s dmInterruptionState) retryable() bool {
+	return !s.cancelled && (s.first == "budget" || s.first == "wrapped")
+}
+
+type dmInterruptionModel struct{ mutant string }
+
+func (dmInterruptionModel) Name() string { return "interrupt" }
+func (dmInterruptionModel) Moves(s dmInterruptionState) iter.Seq2[string, dmInterruptionState] {
+	return func(yield func(string, dmInterruptionState) bool) {
+		if s.first == "" {
+			for _, cancelled := range []bool{false, true} {
+				for _, result := range []string{"budget", "wrapped", "write", "settlement", "success"} {
+					if !yield(result, dmInterruptionState{cancelled: cancelled, first: result}) {
+						return
+					}
+				}
+			}
+		} else if s.retry == "" && s.retryable() {
+			for _, result := range []string{"budget", "write", "settlement", "success"} {
+				s.retry = result
+				if !yield("retry "+result, s) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmInterruptionModel) check(s dmInterruptionState) error {
+	if s.first == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("interrupt")
+	dmAdd(&v, "turn", dmPrompt(), 1)
+	if err := v.ApplyCommandStarted("turn", 0, 2); err != nil {
+		return err
+	}
+	setDispatchState(&v, "turn", RelayDispatchStateInFlight)
+	if s.cancelled {
+		v.CancellingPromptID = new("turn")
+	}
+	words := l10n.Msg("Worker restarted.")
+	event := DispatchEventInterrupt{CommandID: "turn", Reason: OutcomeReasonWorkerRestarted, Message: words.English(), Words: &words}
+	decision := dsStep(&v, event).(DispatchEffectInterrupted)
+	record := decision.Decision.(InterruptDecisionRecord).Observation.(RelayObservationCommandInterrupted)
+	if (record.ContinuationID == nil) != s.cancelled {
+		return fmt.Errorf("wrong restart decision for %v", s)
+	}
+	budget := EnsureByteBudget(2, 1, "state")
+	for attempt, result := range []string{s.first, s.retry} {
+		if result == "" {
+			break
+		}
+		var failure error
+		switch result {
+		case "success", "settlement":
+			if err := v.ApplyCommandInterrupted(record.CommandID, record.Command, record.Message, record.Reason, record.ContinuationID, 3, 0); err != nil {
+				return err
+			}
+			if result == "settlement" {
+				failure = budget
+				if m.mutant == "stale-dispatch" {
+					v.Dispatches["turn"] = RelayDispatchRecord{Command: dmPrompt(), State: RelayDispatchStateInFlight}
+				}
+			}
+		case "budget":
+			failure = budget
+		case "wrapped":
+			failure = fmt.Errorf("stage: %w", budget)
+			if m.mutant == "lose-cause" {
+				failure = fmt.Errorf("stage: %s", budget)
+			}
+		case "write":
+			failure = fmt.Errorf("%s", budget) // Same text, no typed cause.
+			if m.mutant == "mask-write" {
+				failure = budget
+			}
+		}
+		if m.mutant == "invent-continuation" && record.ContinuationID == nil {
+			record.ContinuationID = new("invented")
+		}
+		smaller := v.SmallerInterruption(record, failure)
+		want := attempt == 0 && s.retryable()
+		if (smaller != nil) != want {
+			return fmt.Errorf("retry after %v attempt %d = %t", s, attempt+1, smaller != nil)
+		}
+		if smaller == nil {
+			break
+		}
+		switch m.mutant {
+		case "retain-continuation":
+			smaller.ContinuationID = record.ContinuationID
+		case "drop-words":
+			smaller.Words = nil
+		}
+		record.ContinuationID = nil
+		if !reflect.DeepEqual(*smaller, record) {
+			return fmt.Errorf("retry changed receipt for %v: %+v", s, *smaller)
+		}
+		record = *smaller
+	}
+	return nil
+}
+
+func (m dmInterruptionModel) system() *modelcheck.System[dmInterruptionState] {
+	return modelcheck.New(dmInterruptionState{}).Actor(m).Invariant("smaller_receipt", m.check)
+}
+
+func TestInterruptionRetryAfterBudgetRejection(t *testing.T) {
+	t.Parallel()
+	sys := dmInterruptionModel{}.system().Acyclic("settles")
+	sys.Reachable("retry", func(s dmInterruptionState) bool { return s.first == "wrapped" && s.retry == "success" })
+	sys.Reachable("published", func(s dmInterruptionState) bool { return !s.cancelled && s.first == "settlement" })
+	dmCheck(t, sys, "retry", "published")
+}
+
+func TestInterruptionRetryMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"stale-dispatch", "invent-continuation", "mask-write", "lose-cause", "retain-continuation", "drop-words"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmInterruptionModel{mutant}.system(), "smaller_receipt")
+		})
+	}
+}

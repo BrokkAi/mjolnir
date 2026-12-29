@@ -6,6 +6,7 @@ package worker
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -21,6 +22,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -1946,20 +1948,53 @@ func TestRestartContinuationReportsOperationalQueueExhaustion(t *testing.T) {
 			break
 		}
 	}
-	if _, err := relay.RecordCommandInterrupted("original-turn", core.OutcomeReasonWorkerRestarted, "worker restarted"); err != nil {
-		t.Fatal(err)
+	before, digest := relay.LatestOrdinal(), relay.LatestDigest()
+	words := l10n.Msg("Worker restarted.")
+	event := core.DispatchEventInterrupt{CommandID: "original-turn", Reason: core.OutcomeReasonWorkerRestarted, Message: words.English(), Words: &words}
+	receipt, terminal, err := interruptionDecision(&relay.snapshot, event)
+	if err != nil || terminal != nil || receipt.ContinuationID == nil {
+		t.Fatalf("expected restart continuation, got %+v, terminal %v, error %v", receipt, terminal, err)
 	}
-	if journalTestHasRestartContinuation(relay) {
-		t.Fatal("a continuation was recorded despite the full operational state")
+
+	// The full receipt must fail in staging, leaving the first write fault
+	// armed for the smaller retry. A failed retry must not publish a warning.
+	relay.injectCommitWriteFault()
+	_, err = relay.appendRelayEvent(&event.CommandID, receipt)
+	var budget *core.RelayBudgetExceeded
+	if !errors.As(err, &budget) || budget.Budget != core.RelayStateByteBudget || relay.db.fault == nil {
+		t.Fatalf("expected operational budget failure before write, got %v, fault armed %v", err, relay.db.fault != nil)
 	}
-	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
-		warning, ok := observation.(core.RelayObservationWarning)
-		return ok && strings.Contains(warning.Message, "queue is full")
-	}) {
-		t.Fatal("queue exhaustion was not reported")
+	if _, err := relay.recordInterruption(event); err == nil || !strings.Contains(err.Error(), "injected write failure") || relay.db.fault != nil {
+		t.Fatalf("expected retry write failure, got %v, fault armed %v", err, relay.db.fault != nil)
 	}
+	if relay.LatestOrdinal() != before || len(journalTestEventsAfter(t, relay, before, digest)) != 0 {
+		t.Fatal("failed retry published journal events")
+	}
+
+	ordinal, err := relay.recordInterruption(event)
+	if err != nil || ordinal != before+1 {
+		t.Fatalf("interruption ordinal %d, want %d, error %v", ordinal, before+1, err)
+	}
+	receipt.ContinuationID = nil
+	check := func() {
+		t.Helper()
+		events := journalTestEventsAfter(t, relay, before, digest)
+		if len(events) != 2 || events[0].Ordinal != ordinal || !reflect.DeepEqual(events[0].Observation, receipt) {
+			t.Fatalf("want a single interruption %+v followed by a warning, got %+v", receipt, events)
+		}
+		warning, ok := events[1].Observation.(core.RelayObservationWarning)
+		if !ok || !strings.Contains(warning.Message, "queue is full") || journalTestHasRestartContinuation(relay) {
+			t.Fatalf("expected queue warning without continuation, got %+v", events[1])
+		}
+	}
+	check()
 	relay.Shutdown()
-	journalTestOpen(t, temp, session, "test").Shutdown()
+	relay = journalTestOpen(t, temp, session, "test")
+	check()
+	if repeated, err := relay.recordInterruption(event); err != nil || repeated != ordinal {
+		t.Fatalf("repeated interruption returned %d, want %d, error %v", repeated, ordinal, err)
+	}
+	check()
 }
 
 // Hard-won: d2f26b4c6: adding a note changed slash-command routing after restart.

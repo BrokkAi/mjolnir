@@ -1244,11 +1244,15 @@ func (SubmitResultFlush) isSubmitResult()         {}
 func (SubmitResultNeedsDigest) isSubmitResult()   {}
 func (SubmitResultNeedsActivity) isSubmitResult() {}
 
+func relayBudgetExceeded(err error) bool {
+	var budget *RelayBudgetExceeded
+	return errors.As(err, &budget)
+}
+
 // CommandAcceptanceRefusal maps a full queue only during acceptance.
 // Preparation and settlement failures still reach the caller as errors.
 func CommandAcceptanceRefusal(err error) *RelayProtocolError {
-	var budget *RelayBudgetExceeded
-	if !errors.As(err, &budget) {
+	if !relayBudgetExceeded(err) {
 		return nil
 	}
 	return new(NewRelayProtocolError(RelayErrorCodeInvalidState, "The session queue is full. Wait for queued prompts to run or remove queued input, then try again.", false, nil))
@@ -2195,6 +2199,17 @@ type InterruptDecisionRecord struct{ Observation RelayObservation }
 
 func (InterruptDecisionAlreadyTerminal) isInterruptDecision() {}
 func (InterruptDecisionRecord) isInterruptDecision()          {}
+
+// SmallerInterruption uses the snapshot after a failed append. If settlement
+// failed after publication, the original dispatch is already gone. Only a
+// rejected continuation can shrink by releasing the original prompt payload.
+func (s *RelaySnapshot) SmallerInterruption(recorded RelayObservationCommandInterrupted, err error) *RelayObservationCommandInterrupted {
+	if _, dispatched := s.Dispatches[recorded.CommandID]; !dispatched || recorded.ContinuationID == nil || !relayBudgetExceeded(err) {
+		return nil
+	}
+	recorded.ContinuationID = nil
+	return &recorded
+}
 
 // debugAssert is Rust's debug_assert!: a programming error, checked where
 // Rust's debug builds check it (tests).
