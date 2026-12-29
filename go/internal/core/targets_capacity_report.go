@@ -212,7 +212,7 @@ func (r HostCapacityRow) MarshalJSON() ([]byte, error) {
 // storage views (Rust: HostCapacityRow::new).
 func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityState, storage []TargetStorageView) HostCapacityRow {
 	usage := state.Usage
-	views := CapacityStorageViews(target, usage, storage)
+	views := CapacityStorageViews(target, state, storage)
 	filesystems := []HostFilesystemRow{}
 	for _, view := range views {
 		for _, filesystem := range view.Filesystems {

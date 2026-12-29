@@ -1,0 +1,112 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// A Windows host's CPU and memory come from the daemon's pinned helper
+// (`worker --hel-run windows-host-capacity`) run on the route the probe
+// already uses. The platform probe and the helper both go through the
+// injected runner and nothing is published to the host. A helper the host
+// lacks means no reading, not a failed probe. A status or framing that does
+// not prove the helper finished fails the sample. The free-space reading of
+// the same host is independent of every outcome.
+func TestWindowsHostCapacityRunsPinnedHelperOnTheProbeRouteAndKeepsDiskIndependent(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	pin := strings.Repeat("a", 64)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{SHA256: pin}},
+	}})
+	ssh := core.SshTarget{Destination: "dev@" + sshStorageHost, SSHArgs: []string{}, Os: core.SshHostOsWindows}
+	target := sshStorageTarget(false)
+	target.TargetIDs = []string{"build"}
+	target.Probes = []core.CommandSpec{targets.SSHHostCapacityCommand(&ssh)}
+	target.StorageProbes = []core.CommandSpec{targets.SSHHostStorageCommand(&ssh, []string{`C:\Users\dev\work`})}
+
+	const reading = "cpu.percent=37\nlogical.cores=8\nmemory.max=17179869184\nmemory.current=4294967296\n"
+	missing := core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}
+	for _, tc := range []struct {
+		name      string
+		arch      string
+		helper    core.CommandOutput
+		wantFound bool
+		wantError bool
+		// noPin: the startup pin has no helper for this host, so none runs.
+		noPin bool
+	}{
+		{name: "helper missing from a cold host", helper: missing},
+		{name: "complete reading", helper: core.CommandOutput{Stdout: []byte(reading), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, wantFound: true},
+		{name: "nonzero status with parseable output", helper: core.CommandOutput{Status: 3, Stdout: []byte(reading), Stderr: []byte("hel-run-start\n\nhel-run-exit: 3\n")}, wantError: true},
+		{name: "output without framing", helper: core.CommandOutput{Stdout: []byte(reading)}, wantError: true},
+		{name: "no startup pin for the host architecture", arch: "ARM64", wantError: true, noPin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var helperRuns atomic.Int32
+			run := func(_ context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+				line := command.Args[len(command.Args)-1]
+				// The capacity probe itself or the helper store's own platform probe.
+				isPlatform := line == "echo %PROCESSOR_ARCHITECTURE%"
+				switch {
+				case isPlatform:
+				case strings.Contains(line, "windows-host-capacity"):
+					if !strings.Contains(line, pin) {
+						t.Errorf("the helper is not the startup pin: %s", line)
+					}
+					helperRuns.Add(1)
+				case command.Purpose == target.StorageProbes[0].Purpose:
+					// Free space is two commands: the stat batch carries its
+					// operands on stdin, the login query does not.
+					input, sensitive := command.SensitiveStdin()
+					if !sensitive {
+						return core.CommandOutput{Stdout: windowsStorageLoginOutput()}, nil
+					}
+					var rows strings.Builder
+					for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
+						rows.WriteString(operand + "\t2ccca6e200000000\t4096\t100\t60\t50\x00")
+					}
+					return core.CommandOutput{Stdout: []byte(rows.String())}, nil
+				default:
+					// Anything else (a digest check, an upload) would publish to the host.
+					t.Errorf("unexpected command: %s %v", command.Program, command.Args)
+					return core.CommandOutput{}, nil
+				}
+				if command.SSHSession == nil || command.SSHSession.Target.Destination != ssh.Destination ||
+					command.SSHSession.Target.Os != core.SshHostOsWindows || command.SSHSession.Class != core.SshTrafficClassControl {
+					t.Errorf("%s left the probe's route: %+v", command.Purpose, command.SSHSession)
+				}
+				if isPlatform {
+					return core.CommandOutput{Stdout: []byte(cmp.Or(tc.arch, "AMD64") + "\r\n")}, nil
+				}
+				return tc.helper, nil
+			}
+			usage, found, err := newCapacityProbeState().sampleTargetWith(context.Background(), target, run)
+			wantRuns := int32(1)
+			if tc.noPin {
+				wantRuns = 0
+			}
+			if (err != nil) != tc.wantError || found != tc.wantFound || helperRuns.Load() != wantRuns {
+				t.Fatalf("found=%v err=%v helper runs=%d", found, err, helperRuns.Load())
+			}
+			if _, refused := workerstaging.WindowsWorkerPinRefusal(err); refused != tc.noPin {
+				t.Fatalf("pin refusal=%v, want %v: %v", refused, tc.noPin, err)
+			}
+			if tc.wantFound && (usage.CPUPercent == nil || *usage.CPUPercent != 37 || usage.LogicalCores != 8 ||
+				usage.MemoryTotalBytes != 17179869184 || usage.MemoryUsedBytes != 4294967296) {
+				t.Fatalf("usage %+v", usage)
+			}
+			if len(usage.Storage) != 1 || len(usage.Storage[0].Filesystems) == 0 {
+				t.Fatalf("the free-space reading depended on the helper: %+v", usage.Storage)
+			}
+		})
+	}
+}
