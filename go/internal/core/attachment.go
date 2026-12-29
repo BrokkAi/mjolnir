@@ -1015,23 +1015,30 @@ func (s *AttachmentStore) CopyArtifactsTo(destRoot string) (int, bool, error) {
 	if err := RejectSymlinks(filepath.Dir(s.root), filepath.Base(s.root), true); err != nil {
 		return 0, false, err
 	}
-	files, err := s.ArchiveArtifacts()
-	if err != nil || len(files) == 0 {
-		return 0, false, err
-	}
-	dst, err := ConfinedDirCreateRoot(destRoot)
-	if err != nil {
-		return 0, false, err
-	}
-	defer dst.Close() //nolint:errcheck // WriteAtomically syncs the directory.
-	for i, f := range files {
+	var dst *ConfinedDir
+	defer func() {
+		if dst != nil {
+			dst.Close() //nolint:errcheck // WriteAtomically syncs the directory.
+		}
+	}()
+	copied := 0
+	err = s.VisitArchiveArtifacts(func(f NativeArtifact) error {
+		if dst == nil {
+			var createErr error
+			dst, createErr = ConfinedDirCreateRoot(destRoot)
+			if createErr != nil {
+				return createErr
+			}
+		}
 		data, err := NativeArtifactDataBytesOf(f.Data)
 		if err != nil {
-			return i, false, err
+			return err
 		}
 		if err := dst.WriteAtomically(filepath.Base(f.RelativePath), data, PublishCreateNew); err != nil {
-			return i, false, err
+			return err
 		}
-	}
-	return len(files), false, nil
+		copied++
+		return nil
+	})
+	return copied, false, err
 }
