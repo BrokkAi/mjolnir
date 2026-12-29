@@ -97,6 +97,8 @@ const (
 	cpMutantLaunchIgnoresDrain
 	// #1819: a registered close alone settles pending mail.
 	cpMutantCloseDropsMail
+	// A permanent close reports a fenced attempt as a definite failure.
+	cpMutantCloseFailsAttempt
 	// A foreground lifecycle that does not queue behind the park writes the
 	// close while the park still holds a stale clone.
 	cpMutantCloseBypassesRegistry
@@ -370,6 +372,7 @@ const (
 	cpWoke                 uint32 = 1 << 15
 	cpBusyLeftRunning      uint32 = 1 << 16
 	cpMailDroppedOnClose   uint32 = 1 << 17
+	cpLostMailUncertainty  uint32 = 1 << 18
 )
 
 type cpState struct {
@@ -599,7 +602,7 @@ func cpMailDisposition(rec cpRec) RecipientDisposition {
 
 // A durable close settles attempted mail as uncertain. Unattempted mail
 // waits for a sweep refusal or the final Stopped prune.
-func (s *cpState) settleMail(policy UnattemptedDisposition) {
+func (c *cpChild) settleMail(s *cpState, policy UnattemptedDisposition) {
 	if s.mail == cpNoMail {
 		return
 	}
@@ -608,6 +611,15 @@ func (s *cpState) settleMail(policy UnattemptedDisposition) {
 		row.AttemptID = new("attempt")
 	}
 	decision := SettleForRecipient(&row, cpMailDisposition(s.rec), policy, "closed")
+	if s.mail == cpAttemptedMail {
+		if c.mutant == cpMutantCloseFailsAttempt {
+			decision = RowDecisionFailed{Reason: "closed"}
+		}
+		// Keep the verdict before collapsing settled rows out of the outbox.
+		if _, uncertain := decision.(RowDecisionUncertain); !uncertain {
+			s.ghost |= cpLostMailUncertainty
+		}
+	}
 	if _, unchanged := decision.(RowDecisionUnchanged); !unchanged {
 		s.mail = cpNoMail
 	}
@@ -625,7 +637,7 @@ func (c *cpChild) deliverMail(s *cpState) {
 	disposition := cpMailDisposition(s.rec)
 	ready := DeliveryStep(&d, DeliveryEventRecipientReady{State: s.rec.st(), Disposition: disposition, RefuseClosed: true})
 	if _, refused := ready[0].(DeliveryEffectRefuse); refused {
-		s.settleMail(UnattemptedDispositionFail)
+		c.settleMail(s, UnattemptedDispositionFail)
 		return
 	}
 	if _, proceed := ready[0].(DeliveryEffectProceed); !proceed || !cpCanSubmit(s) {
@@ -1730,7 +1742,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 	// ---- close --------------------------------------------------------
 	case cpCloseRecord:
 		n.rec = cpRecClosing
-		n.settleMail(UnattemptedDispositionKeep)
+		c.settleMail(&n, UnattemptedDispositionKeep)
 	case cpCloseQueue:
 		n.closeWait = s.closeRegistered
 		n.closeRegistered = cpOptNone
@@ -1752,7 +1764,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			return none, false
 		}
 		n.rec = cpRecClosing
-		n.settleMail(UnattemptedDispositionKeep)
+		c.settleMail(&n, UnattemptedDispositionKeep)
 		n.lc = cpClose(s.lc.destroy, cpCStepCommitted)
 	case cpCloseStop:
 		if s.lc.kind != cpLcClose {
@@ -1764,7 +1776,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.lc = cpClose(s.lc.destroy, cpCStepStopped)
 	case cpCloseSettle:
 		n.rec = cpRecStopped
-		n.settleMail(UnattemptedDispositionPrune)
+		c.settleMail(&n, UnattemptedDispositionPrune)
 		if c.mutant != cpMutantTeardownKeepsIntent {
 			n.intent = cpPhaseNone
 		}
@@ -2080,6 +2092,9 @@ func cpProperties(m *cpChild) []cpProperty {
 		cpAlways("registered_close_does_not_settle_mail", func(s cpState) bool {
 			return s.ghost&cpMailDroppedOnClose == 0
 		}),
+		cpAlways("closed_attempt_is_uncertain", func(s cpState) bool {
+			return s.ghost&cpLostMailUncertainty == 0
+		}),
 		// S7.
 		cpAlways("admission_not_held_across_waits", func(s cpState) bool {
 			waiting := s.lc.ustep == cpUStepAdmitted || s.lc.ustep == cpUStepDecided || s.lc.ustep == cpUStepStarted
@@ -2349,6 +2364,7 @@ var cpMutantProperties = []string{
 	"admission_not_held_across_waits",
 	"wake_launch_holds_admission",
 	"registered_close_does_not_settle_mail",
+	"closed_attempt_is_uncertain",
 }
 
 func cpMutantTest(t *testing.T, mutant cpMutant, scenario cpScenario, faults uint16, property string) {
@@ -2529,6 +2545,11 @@ func TestRegisteredCloseDropsPendingMailMutant(t *testing.T) {
 	for _, scenario := range []cpScenario{cpScenarioFinished, cpScenarioParked} {
 		cpMutantTest(t, cpMutantCloseDropsMail, scenario, cpMail|cpCloseFault, "registered_close_does_not_settle_mail")
 	}
+}
+
+func TestCloseFailsFencedMailAttemptMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantCloseFailsAttempt, cpScenarioFinished, cpMail|cpCloseFault, "closed_attempt_is_uncertain")
 }
 
 // 6a662bf71 and 1319afce6 show up as loops: a recurring action without a
