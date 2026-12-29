@@ -373,8 +373,7 @@ func (m gateModel) NextState(s gateState, action gateAction) (gateState, bool) {
 		if blocked || m.mutant == gateMutantJudgeStalls {
 			return gateState{}, false
 		}
-		// The reconciliation re-reads review and can also see a newer
-		// active turn. Its production decision treats either as settled.
+		// Reconciliation can see an open review or a newer active turn.
 		var review, finished bool
 		if s.reviewer {
 			review, finished = false, true
@@ -386,7 +385,7 @@ func (m gateModel) NextState(s gateState, action gateAction) (gateState, bool) {
 		}
 		var report ReportFact
 		if review {
-			report = ReportFactNotNews{}
+			report = ReportFactAwaiting{}
 		} else {
 			switch FinishDispositionOf(finished, finished, false) {
 			case FinishDispositionNotFinished:
@@ -399,6 +398,15 @@ func (m gateModel) NextState(s gateState, action gateAction) (gateState, bool) {
 		}
 		noWait := false
 		effect := SettleChildStep(&ChildFinishImage{ReportFact: report, ParentWait: &noWait})
+		if !obsolete && slices.Contains(effect, ChildEffectOf(ChildEffectKindRetryPark)) {
+			// Reuse the observation but ask for a fresh report. Collapse
+			// retries while the host would still give the same answer.
+			if s.reviewOpen || s.reviewUnknown {
+				return gateState{}, false
+			}
+			n.reconciledReview = hbOption[gateReview]{}
+			return n, true
+		}
 		n.judged = true
 		acted := !obsolete && slices.Contains(effect, ChildEffectOf(ChildEffectKindPark))
 		n.judgedDuringQueue = n.judgedDuringQueue || (!obsolete && s.queued)

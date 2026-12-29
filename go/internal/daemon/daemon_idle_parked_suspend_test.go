@@ -1904,6 +1904,6 @@ func TestIdleParkedSkipsRemovedHostBeforeAndAfterPreparation(t *testing.T) {
 	checkSkipped()
 }
 
-func (e reconcileTestExports) holdChildSettlement(ctx context.Context, id string) (childReview, func()) {
+func (e reconcileTestExports) HoldChildSettlement(ctx context.Context, id string) (childReview, func()) {
 	return e.ChildReview(ctx, id), func() {}
 }

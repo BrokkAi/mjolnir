@@ -271,7 +271,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			return daemonLifecycleResultPark{value: outcome}, nil
 		}
 		if failure == nil {
-			review, release := state.holdChildSettlement(ctx, sessionID)
+			review, release := state.HoldChildSettlement(ctx, sessionID)
 			defer release()
 			if review.holds() {
 				return daemonLifecycleResultPark{value: core.ParkOutcomeBusy}, nil

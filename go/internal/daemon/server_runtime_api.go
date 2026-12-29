@@ -174,7 +174,9 @@ type ExportRuntime interface {
 	// handback or ended turn is not final while it is.
 	// (Rust provides a default body.)
 	ChildReview(ctx context.Context, childSessionID string) childReview
-	holdChildSettlement(context.Context, string) (childReview, func())
+	// ChildReview, and when closed, a hold that keeps a review from opening
+	// until release; call release after the settling action has committed.
+	HoldChildSettlement(ctx context.Context, childSessionID string) (childReview, func())
 	// (Rust provides a default body.)
 	QueueStartup(ctx context.Context, sessionID string, groupID string, followup store.StartFollowup) error
 	// Hold one peer message until `session_id` finishes starting. The default
@@ -2591,6 +2593,8 @@ func (a *ApiBackend) reconcileChildReport(ctx context.Context, parentID string, 
 		return a.unreconciledChildReport(ctx, parentID, childID)
 	}
 	switch disposition := disposition.(type) {
+	case childDispositionAwaitingReview:
+		return childReportAwaiting{}, nil
 	case childDispositionNotNews:
 		return childReportNotNews{value: disposition.value}, nil
 	case childDispositionNotFinished:
@@ -2867,7 +2871,6 @@ func (a *ApiBackend) reconcileChildrenScope(ctx context.Context, parentID string
 // The decision for the named children. `memory` of the result holds each
 // child whose disposition read what the store cannot say has changed.
 func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, among []string) (reconciled, error) {
-	awaitingReview := childDispositionNotNews{value: "the child awaits its review's verdict"}
 	reconciledChildren := reconciled{children: map[string]childDisposition{}, memory: map[string]struct{}{}}
 	inputs, children, err := a.notificationChildren(ctx, parentID, among)
 	if err != nil {
@@ -2924,7 +2927,7 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			// A child whose review is open is still pending: it may end
 			// turns while it waits, and handback refuses until the verdict.
 			reconciledChildren.memory[id] = struct{}{}
-			disposition = awaitingReview
+			disposition = childDispositionAwaitingReview{}
 		default:
 			if child.relation.Orchestrator {
 				_, handedBack := child.progress.Report.(core.ReportStateDelivered)
@@ -3202,13 +3205,13 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		admitted := notifications[:0]
 		for _, finish := range notifications {
 			id := finish.Report.ChildSessionID
-			review, release := a.exports.holdChildSettlement(ctx, id)
+			review, release := a.exports.HoldChildSettlement(ctx, id)
 			defer release()
 			if review.holds() {
 				delete(localFinishes.Confirmed, id)
 				delete(localFinishes.PeerDeliveryPossible, id)
 				reconciledChildren.memory[id] = struct{}{}
-				reconciledChildren.children[id] = awaitingReview
+				reconciledChildren.children[id] = childDispositionAwaitingReview{}
 				continue
 			}
 			admitted = append(admitted, finish)
@@ -3901,6 +3904,9 @@ type childDisposition interface{ isChildDisposition() }
 // The child's finish is reported, now or earlier.
 type childDispositionReported struct{}
 
+// Review can end without a new child observation, so retry this finish.
+type childDispositionAwaitingReview struct{}
+
 // There is no report to make, and why.
 type childDispositionNotNews struct {
 	value string
@@ -3912,9 +3918,10 @@ type childDispositionNotNews struct {
 // ending it asks about, tells which.
 type childDispositionNotFinished struct{}
 
-func (childDispositionReported) isChildDisposition()    {}
-func (childDispositionNotNews) isChildDisposition()     {}
-func (childDispositionNotFinished) isChildDisposition() {}
+func (childDispositionAwaitingReview) isChildDisposition() {}
+func (childDispositionReported) isChildDisposition()       {}
+func (childDispositionNotNews) isChildDisposition()        {}
+func (childDispositionNotFinished) isChildDisposition()    {}
 
 // Whether the parent has been told of one child's finish.
 //

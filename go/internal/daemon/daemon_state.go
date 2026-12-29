@@ -387,7 +387,7 @@ func (r *RuntimeState) childReview(ctx context.Context, childID string) childRev
 	return childReviewResult(childID, open, err)
 }
 
-func (r *RuntimeState) holdChildSettlement(ctx context.Context, childID string) (childReview, func()) {
+func (r *RuntimeState) HoldChildSettlement(ctx context.Context, childID string) (childReview, func()) {
 	open, release, err := r.ReviewHost().HoldSettlement(ctx, childID)
 	return childReviewResult(childID, open, err), release
 }
