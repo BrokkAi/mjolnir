@@ -6559,6 +6559,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Checkout recovery completed; any current files and parent history were kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Checkout restored. Waiting to restart the parent: active prompt %s, queued prompts: %d, tools: %d, terminals: %d, shells: %d; accepted work and children are kept.": {
       "in": [
         "internal/controller/controller_worker_restart.go"

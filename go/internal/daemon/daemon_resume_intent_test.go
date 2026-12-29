@@ -53,6 +53,9 @@ func TestAcceptedRetainedResumeOfDisconnectedRunningSession(t *testing.T) {
 	exerciseResumeHandoff(t, "running")
 }
 
+func TestAcceptedRetainedResumeAfterCheckoutStagingRemoval(t *testing.T) {
+	exerciseResumeHandoff(t, "published-checkout")
+}
 func TestAcceptedRetainedResumeAfterPublication(t *testing.T) { exerciseResumeHandoff(t, "published") }
 func TestAcceptedRetainedResumeParentAfterPublication(t *testing.T) {
 	exerciseResumeHandoff(t, "published-parent")
@@ -134,6 +137,12 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 		resumeMust(t, err)
 		seed, err := json.Marshal(core.RestoredRelaySeed{EventFrontierDigest: core.RelayEventGenesisDigest, QueuedPrompts: []core.CanonicalQueuedPrompt{}})
 		resumeMust(t, err)
+		if at == "published-checkout" {
+			// The old daemon already removed the stage when it stopped before removing the receipt.
+			receipt = filepath.Join(root, "resume-checkout-recovery.json")
+			spec, err = json.Marshal(checkpoint.CheckoutRecoverySpec{Version: 1, Restore: checkpoint.CheckpointRestoreSpec{QueuePolicy: checkpoint.QueueRestorePolicyRestore}, CheckpointSha256: strings.Repeat("a", 64), DestinationCheckout: clone.checkout, StagingRoot: filepath.Join(filepath.Dir(clone.checkout), ".mj-resume-"+session.ID+"-gone")})
+			resumeMust(t, err)
+		}
 		resumeMust(t, os.WriteFile(receipt, spec, 0600))
 		resumeMust(t, os.WriteFile(filepath.Join(root, "resume-parent-current-seed.json"), seed, 0600))
 		resumeMust(t, store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
@@ -156,6 +165,14 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 		resumeMust(t, err)
 		if _, err := os.Stat(receipt); !os.IsNotExist(err) || restart != nil {
 			t.Fatalf("unsettled receipt %v restart %+v", err, restart)
+		}
+		if at == "published-checkout" {
+			rows, err := store.LoadSessionResumeIntents()
+			resumeMust(t, err)
+			if len(rows) != 0 || resumeDurableRecord(t, session.ID).State != core.SessionStateRunning {
+				t.Fatalf("checkout replay did not settle: %+v", rows)
+			}
+			return
 		}
 		events, err := worker.ReadRelayEvents(clone.relayRoot)
 		resumeMust(t, err)

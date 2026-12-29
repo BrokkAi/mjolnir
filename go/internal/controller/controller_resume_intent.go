@@ -221,7 +221,7 @@ func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID st
 		return fail(err)
 	}
 	if boot == "" {
-		return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, resume, executor, prep, holds)
+		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
 	}
 	if staged == nil {
 		if prep.Request != nil {

@@ -26,7 +26,8 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   - [x] (2026-12-29) Applied onto `origin/master` d76d760615 (still at revision 250). Startup recovery also excludes sessions owned by Resume recovery from Create recovery, and `TestSchemaResumeIntentMigration` compares against `schemaVersion` and `minimumCompatibleVersion` so later revisions do not break it.
   - [x] (2026-12-29) Committed as 200148b3e3. Review round 1 found four defects introduced by the slice: an owed checkout swap ran after recovery-source selection; an identical retry was refused by a restored Move queue hold; the checkout-swap admission wait ignored cancellation; the intent was retired before the work after Running publication finished. All four are being fixed (Decision Log).
   - [x] (2026-12-29) Round 2 fixes committed as 3e600ab07d. Review round 2 found that the swap boot was written before checkout publication but read as proof of it, and that a post_running child replay skipped finishResume.
-  - [ ] Round 3 fixes (checkout_published transition, finishResume on every post_running replay), review, full non-race suites, merge and push (remaining).
+  - [x] (2026-12-29) Round 3 fixes committed as 573546df5c. Review round 3 found that a handoff or crash between the target's checkout publication and the daemon's checkout_published write lost the publication fact, and that a dead parent skipped parent-data recovery. Check-in approved making the target's receipt and ready marker the owner of publication (Decision Log).
+  - [ ] Round 4 fixes, review, full non-race suites, merge and push (remaining).
 
 ## Surprises & Discoveries
 
@@ -81,6 +82,9 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   Date/Author: 2026-12-29 / Parent orchestrator (review round 2 of commit 3e600ab07d, after a blind oracle consult).
 - Replay of a post_running intent always runs finishResume; fanOut gates only the resumption of descendants.
   Date/Author: 2026-12-29 / Parent orchestrator (review round 2).
+
+- Target-owned checkout publication via the existing receipt and .mj-checkouts-restored ready marker: before source selection or repository preflight, a checkout-missing pass that finds a structurally valid resume-checkout-recovery.json with a matching .mj-checkouts-restored marker skips source selection, re-runs idempotent restore-checkpoint --missing-checkout, probes liveParentBoot after EndResumableWork (safe while still in repairing because no replacement has launched), records checkout_published, and enters continuePublishedCheckout. Dead parents route to recoverMissingParentData, and finishParentRecoveryNotice completes receipt/staging cleanup using the receipt key and ready marker even if the recovery source disappeared or changed after publication.
+  Date/Author: 2026-12-29 / Parent orchestrator (review round 3 check-in of commit 573546df5c).
 
 ## Outcomes & Retrospective
 

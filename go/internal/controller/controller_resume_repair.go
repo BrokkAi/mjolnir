@@ -37,7 +37,11 @@ import (
 // Receipt keys contain paths and punctuation and are not relay command IDs.
 // Hash the complete source identity so retries deduplicate the same notice.
 func recoveryNoticeID(prefix string, source restoreSourceId) string {
-	sum := sha256.Sum256([]byte(restoreSourceIdReceiptKey(source)))
+	return recoveryNoticeIDForKey(prefix, restoreSourceIdReceiptKey(source))
+}
+
+func recoveryNoticeIDForKey(prefix, key string) string {
+	sum := sha256.Sum256([]byte(key))
 	return prefix + "-" + core.LowerHex(sum[:])
 }
 
@@ -1079,8 +1083,8 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		}
 	}()
 	for {
-		recovery := workerstaging.WorkerRecoveryCommand(backend, root)
-		output, err := executor.Execute(&recovery)
+		probe := workerstaging.WorkerRecoveryCommand(backend, root)
+		output, err := executor.Execute(&probe)
 		if err != nil {
 			return false, err
 		}
@@ -1167,16 +1171,18 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		}
 		var checkoutSelection *restoreSelection
 		var checkoutSource restoreSource
+		var recovery checkpoint.CheckoutRecoverySpec
 		if kind == "checkout-partial" {
-			selection, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil)
-			if err != nil {
+			if err := readCheckoutRecovery(sessionID, backend, root+"/"+filename, executor, &recovery); err != nil {
 				return false, err
 			}
-			checkoutSource, err = selection.intoSource()
-			if err != nil {
-				return false, err
+			// The receipt owns publication. The original copy only supplies notice details.
+			if selection, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil); err == nil {
+				if source, err := selection.intoSource(); err == nil && checkoutSourceMatches(&recovery, source, recordCheckpoint) {
+					checkoutSource = source
+					checkoutSelection = &selection
+				}
 			}
-			checkoutSelection = &selection
 		}
 		var seed *core.RestoredRelaySeed
 		if kind == "partial" {
@@ -1224,10 +1230,9 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			default:
 				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			}
+		} else if checkoutSource == nil {
+			words = l10n.Msg("Checkout recovery completed; any current files and parent history were kept.")
 		} else {
-			if checkoutSource == nil {
-				return false, errors.New("recovery copy disappeared")
-			}
 			var createdAt string
 			switch source := checkoutSource.(type) {
 			case restoreSourceLegacyArchive:
@@ -1246,12 +1251,12 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		}
 		var noticeID string
 		switch {
-		case checkoutSource != nil:
-			sourceID := resumeRestoreSourceId(checkoutSource)
-			if sourceID == nil {
-				return false, errors.New("recovery copy disappeared")
+		case kind == "checkout-partial":
+			key := recovery.CheckpointSha256
+			if _, legacy := checkoutSource.(restoreSourceLegacyArchive); legacy {
+				key = restoreSourceIdReceiptKey(resumeRestoreSourceId(checkoutSource))
 			}
-			noticeID = recoveryNoticeID(prefix, sourceID)
+			noticeID = recoveryNoticeIDForKey(prefix, key)
 		case isMirror:
 			sourceID := resumeRestoreSourceId(parentSource)
 			if sourceID == nil {
@@ -1271,7 +1276,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			return false, err
 		}
 		if kind == "checkout-partial" {
-			if err := c.finishCheckoutRecoveryReceipt(sessionID, backend, root, filename, checkoutSource, recordCheckpoint, executor); err != nil {
+			if err := c.removeCheckoutRecoveryStaging(sessionID, backend, &recovery, checkoutSource, recordCheckpoint, executor); err != nil {
 				return false, err
 			}
 		}
@@ -1495,16 +1500,13 @@ func (g parentAttachmentGroup) reportMissing(ctx context.Context, sessionID stri
 	return err
 }
 
-// The completion of a checkout recovery: remove the staging it names. This
-// is the `kind == "checkout-partial"` half of one iteration of
-// `finish_parent_recovery_notice`.
-func (c *Controller) finishCheckoutRecoveryReceipt(sessionID string, backend *core.TargetsTargetLocator, root string, filename string, checkoutSource restoreSource, recordCheckpoint *core.CheckpointMetadata, executor core.CommandExecutor) error {
+func readCheckoutRecovery(sessionID string, backend *core.TargetsTargetLocator, remoteSpec string, executor core.CommandExecutor, recovery *checkpoint.CheckoutRecoverySpec) error {
 	command, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
 		backend,
 		sessionID,
-		[]string{"cat", root + "/" + filename},
-		"read completed checkout recovery",
+		[]string{"cat", remoteSpec},
+		"read checkout recovery receipt",
 	)
 	if err != nil {
 		return err
@@ -1513,22 +1515,20 @@ func (c *Controller) finishCheckoutRecoveryReceipt(sessionID string, backend *co
 	if err != nil {
 		return err
 	}
-	var recovery checkpoint.CheckoutRecoverySpec
-	if err := json.Unmarshal(stored.Stdout, &recovery); err != nil {
-		return err
-	}
-	return c.removeCheckoutRecoveryStaging(sessionID, backend, &recovery, checkoutSource, recordCheckpoint, executor)
+
+	return json.Unmarshal(stored.Stdout, recovery)
+}
+
+func checkoutSourceMatches(recovery *checkpoint.CheckoutRecoverySpec, source restoreSource, recordCheckpoint *core.CheckpointMetadata) bool {
+	id := resumeRestoreSourceId(source)
+	_, legacy := source.(restoreSourceLegacyArchive)
+	return id != nil && (recovery.CheckpointSha256 == restoreSourceIdReceiptKey(id) || (legacy && recordCheckpoint != nil && recovery.CheckpointSha256 == recordCheckpoint.Sha256))
 }
 
 // removeCheckoutRecoveryStaging checks that the staging a checkout recovery
 // names is the one this session's recovery made, removes it, and prunes the
 // worktree registration it left.
 func (c *Controller) removeCheckoutRecoveryStaging(sessionID string, backend *core.TargetsTargetLocator, recovery *checkpoint.CheckoutRecoverySpec, checkoutSource restoreSource, recordCheckpoint *core.CheckpointMetadata, executor core.CommandExecutor) error {
-	sourceID := resumeRestoreSourceId(checkoutSource)
-	if sourceID == nil {
-		return errors.New("recovery copy disappeared")
-	}
-	receiptKey := restoreSourceIdReceiptKey(sourceID)
 	stage := stripTildePrefix(recovery.StagingRoot)
 	destination := stripTildePrefix(recovery.DestinationCheckout)
 	checkoutState, err := c.State.Checkout(sessionID)
@@ -1539,31 +1539,45 @@ func (c *Controller) removeCheckoutRecoveryStaging(sessionID string, backend *co
 	if worktree := checkoutState.ManagedWorktree(); worktree != nil {
 		expectedRoot = worktree.WorktreeRoot
 	}
-	_, legacyArchive := checkoutSource.(restoreSourceLegacyArchive)
-	owned := recovery.Version == 1 &&
-		(recovery.CheckpointSha256 == receiptKey ||
-			(legacyArchive && recordCheckpoint != nil && recovery.CheckpointSha256 == recordCheckpoint.Sha256)) &&
+
+	owned := recovery.Version == 1 && recovery.CheckpointSha256 != "" && (checkoutSource == nil || checkoutSourceMatches(recovery, checkoutSource, recordCheckpoint)) &&
 		sameParent(stage, expectedRoot) &&
 		!pathHasParentDir(stage)
 	if owned {
 		name, hasName := core.HostPathFileName(stage)
 		owned = hasName && strings.HasPrefix(name, fmt.Sprintf(".mj-resume-%s-", sessionID))
 	}
+
+	removeStage := true
+	if owned && checkoutSource == nil {
+		removeStage, err = directoryAvailable(backend, stage, executor)
+		if err != nil {
+			return err
+		}
+		if removeStage {
+			owned, err = checkoutMarkerMatches(sessionID, backend, recovery, executor)
+			if err != nil {
+				return fmt.Errorf("checkout recovery staging ownership changed; keeping it for inspection: %w", err)
+			}
+		}
+	}
 	if !owned {
 		return errors.New("checkout recovery staging ownership changed; keeping it for inspection")
 	}
-	remove, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		backend,
-		sessionID,
-		[]string{"rm", "-rf", "--", stage},
-		"remove private checkout reconstruction staging",
-	)
-	if err != nil {
-		return err
-	}
-	if _, err := targets.ExecuteChecked(executor, remove); err != nil {
-		return err
+	if removeStage {
+		remove, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			backend,
+			sessionID,
+			[]string{"rm", "-rf", "--", stage},
+			"remove private checkout reconstruction staging",
+		)
+		if err != nil {
+			return err
+		}
+		if _, err := targets.ExecuteChecked(executor, remove); err != nil {
+			return err
+		}
 	}
 	// The effective checkout, which a borrowed one resolves to its owner's.
 	effective, err := c.State.Checkout(sessionID)
@@ -1656,6 +1670,140 @@ func lostCheckoutWithoutGitError(session *core.SessionRecord) error {
 // kept environment or was lost with its host.
 func checkoutUnrestorableRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
+}
+
+func checkoutMarkerMatches(sessionID string, backend *core.TargetsTargetLocator, recovery *checkpoint.CheckoutRecoverySpec, executor core.CommandExecutor) (bool, error) {
+	// A failed file test alone cannot distinguish absence from a lookup error.
+	const probe = `CDPATH= cd -P -- "$1" || exit 1
+found=$(LC_ALL=C find . -mindepth 1 -maxdepth 1 -name "$2" -print) || exit 1
+if [ -z "$found" ]; then printf absent
+elif [ -L "$found" ]; then printf invalid
+elif [ -f "$found" ]; then printf present; cat < "$found"
+elif [ -e "$found" ]; then printf invalid
+else exit 1; fi`
+	cmd, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID,
+		[]string{"sh", "-c", probe, "sh", stripTildePrefix(recovery.StagingRoot), checkpoint.CheckoutRecoveryReadyMarker},
+		"check staged checkout recovery identity")
+	if err != nil {
+		return false, err
+	}
+	output, err := targets.ExecuteChecked(executor, cmd)
+	if err != nil {
+		return false, err
+	}
+	switch string(output.Stdout) {
+	case "absent":
+		return false, nil
+	case "present" + recovery.CheckpointSha256:
+		return true, nil
+	default:
+		return false, errors.New("staged checkout recovery identity changed")
+	}
+}
+
+type readyCheckout struct {
+	backend          *core.TargetsTargetLocator
+	root, remoteSpec string
+}
+
+func (c *Controller) readyCheckoutRecovery(ctx context.Context, sessionID string, executor core.CommandExecutor) (*readyCheckout, error) {
+	backend, root, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	cmd := workerstaging.WorkerRecoveryCommand(&backend, root)
+	output, err := targets.ExecuteChecked(executor, cmd)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(output.Stdout)) != "checkout-partial" {
+		return nil, nil
+	}
+	remoteSpec := root + "/resume-checkout-recovery.json"
+	var recovery checkpoint.CheckoutRecoverySpec
+	if err := readCheckoutRecovery(sessionID, &backend, remoteSpec, executor, &recovery); err != nil {
+		return nil, err
+	}
+	if stagesAtReadyMarker(&recovery) {
+		return nil, nil
+	}
+	if err := c.checkCheckoutRecoveryStructure(sessionID, &backend, &recovery); err != nil {
+		return nil, err
+	}
+	if exists, err := directoryAvailable(&backend, stripTildePrefix(recovery.StagingRoot), executor); err != nil || !exists {
+		return nil, err
+	}
+	if ready, err := checkoutMarkerMatches(sessionID, &backend, &recovery, executor); err != nil || !ready {
+		return nil, err
+	}
+	return &readyCheckout{&backend, root, remoteSpec}, nil
+}
+
+func checkoutStageParent(destination string, worktree *core.ManagedWorktree) (string, bool) {
+	if worktree != nil {
+		destination = worktree.WorktreeRoot
+	}
+	return core.HostPathParent(destination)
+}
+
+func (c *Controller) checkCheckoutRecoveryStructure(sessionID string, backend *core.TargetsTargetLocator, recovery *checkpoint.CheckoutRecoverySpec) error {
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return err
+	}
+	switch checkout.Effective().(type) {
+	case core.CheckoutManagedWorktree:
+		if _, ok := checkout.ProjectDirectory(); !ok {
+			return errors.New("managed project directory is missing")
+		}
+	case core.CheckoutManagedWorkspace:
+	default:
+		return errors.New("pending checkout recovery identity changed; all files were kept")
+	}
+	destination, err := resumeCheckoutDirectory(c, sessionID, backend)
+	if err != nil {
+		return err
+	}
+	worktree := checkout.Effective().ManagedWorktree()
+	targetPath := func(path string) string { return restoreTargetPath(backend, path) }
+	allowedCheckouts, err := resumeCheckoutDirectories(c, sessionID, backend)
+	if err != nil {
+		return err
+	}
+	stageParent, ok := checkoutStageParent(destination, worktree)
+	if !ok {
+		return errors.New("checkout has no parent")
+	}
+	allowedDestination := core.HostPathEqual(recovery.DestinationCheckout, targetPath(destination))
+	if !allowedDestination && worktree != nil {
+		allowedDestination = core.HostPathEqual(recovery.DestinationCheckout, targetPath(worktree.WorktreeRoot))
+	}
+	for _, publication := range recovery.AdditionalCheckouts {
+		known := slices.ContainsFunc(allowedCheckouts, func(path string) bool {
+			return core.HostPathEqual(targetPath(path), publication.DestinationCheckout)
+		})
+		if !known ||
+			!core.PathStartsWith(publication.StagedCheckout, recovery.StagingRoot) ||
+			pathHasParentDir(publication.StagedCheckout) ||
+			pathHasParentDir(publication.DestinationCheckout) {
+			return errors.New("pending bundle recovery identity changed; all files were kept")
+		}
+	}
+	stagingParent, stagingHasParent := core.HostPathParent(recovery.StagingRoot)
+	stagingName, stagingHasName := core.HostPathFileName(recovery.StagingRoot)
+	if recovery.Version != 1 ||
+		recovery.CheckpointSha256 == "" ||
+		!allowedDestination ||
+		!stagingHasParent || !core.HostPathEqual(stagingParent, targetPath(stageParent)) ||
+		!stagingHasName || !strings.HasPrefix(stagingName, fmt.Sprintf(".mj-resume-%s-", sessionID)) ||
+		!core.PathStartsWith(recovery.StagedCheckout, recovery.StagingRoot) ||
+		!core.PathStartsWith(recovery.Restore.WorkspaceRoot, recovery.StagingRoot) ||
+		pathHasParentDir(recovery.StagingRoot) ||
+		pathHasParentDir(recovery.StagedCheckout) ||
+		pathHasParentDir(recovery.Restore.WorkspaceRoot) {
+		return errors.New("pending checkout recovery identity changed; all files were kept")
+	}
+	return nil
 }
 
 func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, selection *restoreSelection, prep LifecycleWorker, holds AccountHolds) (core.MaterializedSession, error) {
@@ -1762,24 +1910,12 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		// Restoring the checkout lets the next Resume succeed, as above.
 		return core.MaterializedSession{}, core.RefusalPreconditionf("The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout")
 	}
-	targetPath := func(path string) string {
-		if (backend.Kind == core.TargetsTargetLocatorSshBare || backend.Kind == core.TargetsTargetLocatorAwsEc2) && !core.IsAbsolute(path) {
-			return core.Join("~", path)
-		}
-		return path
-	}
+	targetPath := func(path string) string { return restoreTargetPath(&backend, path) }
 	livePath := func(path string) string {
 		if rest, ok := core.PathStripPrefix(path, "~"); ok {
 			return rest
 		}
 		return path
-	}
-	// The directory whose parent holds the private staging checkout.
-	stageBase := func() string {
-		if worktree != nil {
-			return worktree.WorktreeRoot
-		}
-		return destination
 	}
 	pendingCommand := workerstaging.WorkerRecoveryCommand(&backend, root)
 	pending, err := executor.Execute(&pendingCommand)
@@ -1789,61 +1925,16 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if pending.Status != 0 {
 		return core.MaterializedSession{}, errors.New("cannot inspect checkout recovery; everything was kept")
 	}
-	hasParentDir := func(path string) bool {
-		return slices.ContainsFunc(core.PathComponentTexts(path), func(component core.PathComponentText) bool {
-			return component.Text == ".."
-		})
-	}
-	allowedCheckouts, err := resumeCheckoutDirectories(c, sessionID, &backend)
-	if err != nil {
-		return core.MaterializedSession{}, err
-	}
-	stageParent, ok := core.HostPathParent(stageBase())
+	stageParent, ok := checkoutStageParent(destination, worktree)
 	if !ok {
 		return core.MaterializedSession{}, errors.New("checkout has no parent")
 	}
-	// Whether a recovery specification, saved or new, is this session's
-	// recovery of its current checkouts from the selected recovery copy.
+
 	checkIdentity := func(recovery *checkpoint.CheckoutRecoverySpec) error {
-		allowedDestination := core.HostPathEqual(recovery.DestinationCheckout, targetPath(destination))
-		if !allowedDestination && worktree != nil {
-			if core.HostPathEqual(recovery.DestinationCheckout, targetPath(worktree.WorktreeRoot)) {
-				allowedDestination = true
-			} else if project, ok := checkout.ProjectDirectory(); ok && core.HostPathEqual(recovery.DestinationCheckout, targetPath(project)) {
-				allowedDestination = true
-			}
-		}
-		for _, publication := range recovery.AdditionalCheckouts {
-			known := slices.ContainsFunc(allowedCheckouts, func(path string) bool {
-				return core.HostPathEqual(targetPath(path), publication.DestinationCheckout)
-			})
-			if !known ||
-				!core.PathStartsWith(publication.StagedCheckout, recovery.StagingRoot) ||
-				hasParentDir(publication.StagedCheckout) ||
-				hasParentDir(publication.DestinationCheckout) {
-				return errors.New("pending bundle recovery identity changed; all files were kept")
-			}
-		}
-		checkpointMatches := recovery.CheckpointSha256 == sourceID
-		if !checkpointMatches && record.Checkpoint != nil && recovery.CheckpointSha256 == record.Checkpoint.Sha256 {
-			_, legacy := source.(restoreSourceLegacyArchive)
-			checkpointMatches = legacy
-		}
-		stagingParent, stagingHasParent := core.HostPathParent(recovery.StagingRoot)
-		stagingName, stagingHasName := core.HostPathFileName(recovery.StagingRoot)
-		if recovery.Version != 1 ||
-			!checkpointMatches ||
-			!allowedDestination ||
-			!stagingHasParent || !core.HostPathEqual(stagingParent, targetPath(stageParent)) ||
-			!stagingHasName || !strings.HasPrefix(stagingName, fmt.Sprintf(".mj-resume-%s-", sessionID)) ||
-			!core.PathStartsWith(recovery.StagedCheckout, recovery.StagingRoot) ||
-			!core.PathStartsWith(recovery.Restore.WorkspaceRoot, recovery.StagingRoot) ||
-			hasParentDir(recovery.StagingRoot) ||
-			hasParentDir(recovery.StagedCheckout) ||
-			hasParentDir(recovery.Restore.WorkspaceRoot) {
+		if !checkoutSourceMatches(recovery, source, record.Checkpoint) {
 			return errors.New("pending checkout recovery identity changed; all files were kept")
 		}
-		return nil
+		return c.checkCheckoutRecoveryStructure(sessionID, &backend, recovery)
 	}
 	remoteSpec := root + "/resume-checkout-recovery.json"
 	var recovery checkpoint.CheckoutRecoverySpec
@@ -1852,22 +1943,8 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	var abandoned *checkpoint.CheckoutRecoverySpec
 	saved := strings.TrimSpace(core.LossyUTF8(pending.Stdout)) == "checkout-partial"
 	if saved {
-		command, err := core.CommandOnLocator(
-			core.SshTrafficClassControl,
-			&backend,
-			sessionID,
-			[]string{"cat", remoteSpec},
-			"read pending checkout recovery",
-		)
-		if err != nil {
+		if err := readCheckoutRecovery(sessionID, &backend, remoteSpec, executor, &recovery); err != nil {
 			return core.MaterializedSession{}, err
-		}
-		output, err := targets.ExecuteChecked(executor, command)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		if err := json.Unmarshal(output.Stdout, &recovery); err != nil {
-			return core.MaterializedSession{}, fmt.Errorf("read pending checkout recovery specification: %w", err)
 		}
 		if err := checkIdentity(&recovery); err != nil {
 			return core.MaterializedSession{}, err
@@ -2126,19 +2203,36 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			return core.MaterializedSession{}, err
 		}
 	}
-	boot, err := liveParentBoot(executor, &backend, sessionID, root)
+
+	return c.runCheckoutPublication(ctx, sessionID, resume, readyCheckout{&backend, root, remoteSpec}, staged, prep, executor, holds)
+}
+
+func (c *Controller) completeReadyCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, ready readyCheckout, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return core.MaterializedSession{}, err
+	}
+	backend, root := ready.backend, ready.root
+	if err := c.prepareSubagentReportDir(sessionID, backend, executor); err != nil {
+		return core.MaterializedSession{}, err
+	}
+	staged, err := prep.stage(ctx, c, sessionID, backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	var before *string
-	if boot != "" {
-		before = &boot
-	}
+
+	return c.runCheckoutPublication(ctx, sessionID, resume, ready, staged, prep, executor, holds)
+}
+
+func (c *Controller) runCheckoutPublication(ctx context.Context, sessionID string, resume resumeRepair, ready readyCheckout, staged *workerlaunch.StagedWorkerProfile, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+	backend, root, remoteSpec := ready.backend, ready.root, ready.remoteSpec
 	restore, err := core.CommandOnLocator(
 		core.SshTrafficClassBulk,
-		&backend,
+		backend,
 		sessionID,
-		core.InEnglishAt(&backend, []string{
+		core.InEnglishAt(backend, []string{
 			root + "/hel",
 			"worker",
 			"restore-checkpoint",
@@ -2156,6 +2250,20 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	if err := executor.EndResumableWork("resume recovered checkout"); err != nil {
 		return core.MaterializedSession{}, err
+	}
+
+	return c.publishAndContinueCheckoutRecovery(ctx, sessionID, resume, backend, root, staged, prep, executor, holds)
+}
+
+func (c *Controller) publishAndContinueCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, backend *core.TargetsTargetLocator, root string, staged *workerlaunch.StagedWorkerProfile, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+	// No replacement can launch during repairing. Any live boot still predates publication.
+	boot, err := liveParentBoot(executor, backend, sessionID, root)
+	if err != nil {
+		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
+	}
+	var before *string
+	if boot != "" {
+		before = &boot
 	}
 	if d := resume.durable; d != nil {
 		if err := store.PublishSessionResumeCheckout(sessionID, d.intent.OperationID, before); err != nil {

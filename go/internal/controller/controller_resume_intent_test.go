@@ -312,3 +312,7 @@ func TestReplayedResumeAfterInPlaceMoveAdoption(t *testing.T) {
 		t.Fatalf("after replay state=%v profile=%q", after.State, after.LastProfile)
 	}
 }
+
+func TestPublishedCheckoutRebuildsDeadParentWithoutJournal(t *testing.T) {
+	exerciseBundleCheckout(t, "published", "dead", false)
+}

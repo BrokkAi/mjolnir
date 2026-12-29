@@ -381,6 +381,18 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, nil, prep, executor, accountHolds)
 	}
+	if _, missing := condition.(resumeEnvironmentCheckoutMissing); missing {
+		ready, err := c.readyCheckoutRecovery(ctx, sessionID, executor)
+		if err != nil {
+			return none, err
+		}
+		if ready != nil {
+			if err := acceptRepair(); err != nil {
+				return none, err
+			}
+			return c.completeReadyCheckoutRecovery(ctx, sessionID, resume, *ready, prep, executor, accountHolds)
+		}
+	}
 	var pinnedGeneration *int64
 	if moveOperation != nil && moveOperation.SourceSnapshot == nil && moveOperation.Checkpoint == nil {
 		generation, err := store.LoadSuspendGeneration(sessionID)
