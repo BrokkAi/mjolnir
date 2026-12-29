@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -130,16 +131,20 @@ func TestReviewerAndPrimaryHomesReadTheSameReplacedMachinePolicy(t *testing.T) {
 	if err := core.AtomicWrite(policy, []byte("[target]\nmax_size = '100GiB'\n")); err != nil {
 		t.Fatal(err)
 	}
+	configHome := "XDG_CONFIG_HOME"
+	if runtime.GOOS == "windows" {
+		configHome = "AppData"
+	}
 	for _, home := range []string{"primary", "reviewer"} {
 		environment := map[string]string{
 			"MJ_MBX_CONFIG_DIR": shared,
-			"XDG_CONFIG_HOME":   filepath.Join(root, home),
+			configHome:          filepath.Join(root, home),
 		}
 		if err := linkBuildCacheConfiguration(context.Background(), environment); err != nil {
 			t.Fatal(err)
 		}
-		if environment["XDG_CONFIG_HOME"] != filepath.Join(root, home) {
-			t.Fatalf("XDG_CONFIG_HOME = %s", environment["XDG_CONFIG_HOME"])
+		if environment[configHome] != filepath.Join(root, home) {
+			t.Fatalf("%s = %s", configHome, environment[configHome])
 		}
 	}
 	if err := core.AtomicWrite(policy, []byte("[target]\nmax_size = '300GiB'\n")); err != nil {
@@ -174,6 +179,7 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 	environment := map[string]string{
 		"MJ_MBX_CONFIG_DIR": missing,
 		"XDG_CONFIG_HOME":   home,
+		"APPDATA":           home,
 	}
 	if err := linkBuildCacheConfiguration(context.Background(), environment); err != nil {
 		t.Fatal(err)

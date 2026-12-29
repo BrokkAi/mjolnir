@@ -6,20 +6,27 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Hard-won: #1589: rotating Git setup hid the stable cargo and mbx launchers.
 func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
-	skipOnWindows(t, windowsLacksToolCaches)
+	const windows = runtime.GOOS == "windows"
+	pathKey, cacheKey, binKey := "PATH", "MBX_SHIMS_DIR", "MJ_MBX_BIN"
+	if windows {
+		pathKey, cacheKey, binKey = "Path", "Mbx_Shims_Dir", "Mj_Mbx_Bin"
+	}
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0755); err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"cargo", "mbx", "gh"} {
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		if err := os.WriteFile(launcherPath(bin, tool), nil, 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -27,53 +34,33 @@ func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
 	if err := os.MkdirAll(miseShims, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(miseShims, "cargo"), []byte("#!/bin/sh\nexit 99\n"), 0755); err != nil {
+	if err := os.WriteFile(launcherPath(miseShims, "cargo"), nil, 0755); err != nil {
 		t.Fatal(err)
 	}
 	bare := map[string]string{}
 	if err := restoreMbxLauncher(root, nil, bare); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := bare["MJ_MBX_BIN"]; ok {
+	if _, ok := core.LookupEnvironment(bare, binKey); ok {
 		t.Fatal("injected bare launcher")
 	}
-	env := map[string]string{"PATH": "/opt/mise/shims:/usr/bin:/bin", "MBX_SHIMS_DIR": filepath.Join(root, "mbx-shims"), "MISE_DATA_DIR": filepath.Join(root, "mise")}
-	check := func(reset bool) {
-		t.Helper()
-		script := "command -v cargo; command -v mbx"
-		if reset {
-			script = "command -v cargo; command -v mbx"
-		}
-		cmd := exec.Command("/bin/bash", "-c", script)
-		for k, v := range env {
-			if reset && k == "PATH" {
-				v = "/opt/mise/shims:/usr/bin:/bin"
-			}
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-		want := bin + "/cargo\n" + bin + "/mbx\n"
-		if string(out) != want {
-			t.Fatalf("got %q want %q", out, want)
-		}
-	}
 	for _, present := range []bool{false, true} {
-		env := map[string]string{"MJ_MBX_BIN": bin}
+		env := map[string]string{binKey: bin}
 		if present {
-			env["PATH"] = ""
+			env[pathKey] = ""
 		}
 		if err := restoreMbxLauncher(root, nil, env); err != nil {
 			t.Fatal(err)
 		}
-		if env["PATH"] != bin {
-			t.Fatalf("restored empty PATH: %q", env["PATH"])
+		if path, _ := core.LookupEnvironment(env, "PATH"); path != bin {
+			t.Fatalf("restored empty PATH: %q", path)
+		}
+		if windows {
+			continue
 		}
 		delete(env, "PATH")
 		if present {
-			env["PATH"] = ""
+			env[pathKey] = ""
 		}
 		// sh may supply a default PATH when absent, so explicitly unset it in that case.
 		script := launcherPathShell() + `printf '%s' "$PATH"`
@@ -89,10 +76,10 @@ func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
 			t.Fatalf("shell empty PATH: %q %v", out, err)
 		}
 	}
-	relative := ".local/share/mjolnir/workers/sess/bin"
+	relative := filepath.FromSlash(".local/share/mjolnir/workers/sess/bin")
 	relativeHome := "relative-home"
 	for _, home := range []*string{&root, nil, &relativeHome} {
-		env := map[string]string{"MJ_MBX_BIN": relative}
+		env := map[string]string{binKey: relative}
 		if err := restoreMbxLauncher(root, home, env); err != nil {
 			t.Fatal(err)
 		}
@@ -100,8 +87,22 @@ func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
 		if home == &root {
 			expected = filepath.Join(root, relative)
 		}
-		if env["MJ_MBX_BIN"] != expected || env["PATH"] != expected {
+		launcher, _ := core.LookupEnvironment(env, binKey)
+		path, _ := core.LookupEnvironment(env, "PATH")
+		if launcher != expected || path != expected {
 			t.Fatalf("relative launcher: %#v", env)
+		}
+	}
+	resetPath := miseShims
+	if !windows {
+		resetPath += ":/usr/bin:/bin"
+	}
+	env := map[string]string{pathKey: resetPath, cacheKey: filepath.Join(root, "mbx-shims"), "MISE_DATA_DIR": filepath.Join(root, "mise")}
+	check := func(tool, want string) {
+		t.Helper()
+		path, _ := core.LookupEnvironment(env, "PATH")
+		if got, ok := core.LookPathIn(tool, path); !ok || got != want && !(windows && strings.EqualFold(got, want)) {
+			t.Fatalf("%s resolved to %q, want %q in PATH %q", tool, got, want, path)
 		}
 	}
 	for _, generation := range []string{"harness-git-first", "harness-git-reload"} {
@@ -109,39 +110,71 @@ func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
 		if err := os.MkdirAll(gitBin, 0755); err != nil {
 			t.Fatal(err)
 		}
-		gitGh := filepath.Join(gitBin, "gh")
-		if err := os.WriteFile(gitGh, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		gitGh := launcherPath(gitBin, "gh")
+		if err := os.WriteFile(gitGh, nil, 0755); err != nil {
 			t.Fatal(err)
 		}
 		env["MJ_GITHUB_CLI_BIN"] = gitBin
-		if err := restoreMbxLauncher(root, nil, env); err != nil {
-			t.Fatal(err)
-		}
-		check(false)
-		if err := projectToolsApplyEnvironment(env, []string{root}, nil); err != nil {
-			t.Fatal(err)
-		}
-		check(false)
-		if err := shellEnvironmentConfigure(filepath.Join(root, "bash-env"), env); err != nil {
-			t.Fatal(err)
-		}
-		check(true)
-		cmd := exec.Command("/bin/bash", "-c", `. "$MJ_SESSION_BASH_ENV"; . "$MJ_SESSION_BASH_ENV"; command -v gh; command -v cargo; printf '%s' "$PATH"`)
-		for k, v := range env {
-			if k == "PATH" {
-				v = "/opt/mise/shims:" + bin + ":/usr/bin:/bin:" + bin
+		restoreAndCheck := func() {
+			t.Helper()
+			if err := restoreMbxLauncher(root, nil, env); err != nil {
+				t.Fatal(err)
 			}
-			cmd.Env = append(cmd.Env, k+"="+v)
+			check("cargo", launcherPath(bin, "cargo"))
+			check("mbx", launcherPath(bin, "mbx"))
+			if err := projectToolsApplyEnvironment(env, []string{root}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := prependGithubCLIPath(gitBin, env, core.ThisMachineOS()); err != nil {
+				t.Fatal(err)
+			}
+			check("gh", gitGh)
+			check("cargo", launcherPath(bin, "cargo"))
+			check("mbx", launcherPath(bin, "mbx"))
 		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%v: %s", err, out)
+		restoreAndCheck()
+		var path string
+		if windows {
+			// Native launches rebuild PATH directly after a reset.
+			core.SetEnvironmentForTarget(env, pathKey, strings.Join([]string{miseShims, bin, bin}, string(os.PathListSeparator)), core.ThisMachineOS())
+			restoreAndCheck()
+			path, _ = core.LookupEnvironment(env, "PATH")
+		} else {
+			if err := shellEnvironmentConfigure(filepath.Join(root, "bash-env"), env); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("/bin/bash", "-c", "command -v cargo; command -v mbx")
+			for k, v := range env {
+				if k == "PATH" {
+					v = resetPath
+				}
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != bin+"/cargo\n"+bin+"/mbx\n" {
+				t.Fatalf("shell reset: %q %v", out, err)
+			}
+			cmd = exec.Command("/bin/bash", "-c", `. "$MJ_SESSION_BASH_ENV"; . "$MJ_SESSION_BASH_ENV"; command -v gh; command -v cargo; printf '%s' "$PATH"`)
+			for k, v := range env {
+				if k == "PATH" {
+					v = miseShims + ":" + bin + ":/usr/bin:/bin:" + bin
+				}
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			out, err = cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			parts := strings.SplitN(string(out), "\n", 3)
+			if len(parts) != 3 || parts[0] != gitGh || parts[1] != filepath.Join(bin, "cargo") {
+				t.Fatalf("resolved: %q", out)
+			}
+			path = parts[2]
 		}
-		parts := strings.SplitN(string(out), "\n", 3)
-		if len(parts) != 3 || parts[0] != gitGh || parts[1] != filepath.Join(bin, "cargo") {
-			t.Fatalf("resolved: %q", out)
+		entries := filepath.SplitList(path)
+		if windows && (len(entries) != 3 || entries[2] != miseShims) {
+			t.Fatalf("lost inherited PATH after reset: %s", path)
 		}
-		entries := filepath.SplitList(parts[2])
 		count := 0
 		for _, entry := range entries {
 			if entry == bin {
@@ -149,8 +182,11 @@ func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
 			}
 		}
 		if len(entries) < 2 || entries[0] != gitBin || entries[1] != bin || count != 1 {
-			t.Fatalf("PATH: %s", parts[2])
+			t.Fatalf("PATH: %s", path)
 		}
+	}
+	if windows {
+		return
 	}
 	cmd := exec.Command("/bin/sh", "-c", bazelPathScript()+"printf '%s' \"$PATH\"")
 	cmd.Env = []string{"PATH=" + bin + ":/usr/bin", "MJ_MBX_BIN=" + bin}

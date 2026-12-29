@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -244,5 +245,84 @@ func TestMbxPathRejectsIncompleteVolumeJunctionTrace(t *testing.T) {
 	}
 	if resolveMbxPathWithLookups(link, true).ok {
 		t.Fatalf("accepted %q through volume junction to %q", link, target)
+	}
+}
+
+func TestWindowsToolCacheUsesTheAccountEnvironment(t *testing.T) {
+	root := core.ShortTempDir(t)
+	checkout := filepath.Join(root, "checkout")
+	home := filepath.Join(root, "profile")
+	local := filepath.Join(root, "redirected local")
+	roaming := filepath.Join(root, "redirected roaming")
+	tools := filepath.Join(root, "tools")
+	for _, dir := range []string{checkout, home, local, roaming, tools} {
+		toolCacheMust(t, os.MkdirAll(dir, 0o755))
+	}
+	for _, file := range []string{"go.mod", "nx.json", "turbo.json", "Makefile"} {
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, file), nil, 0o644))
+	}
+	cache := filepath.Join(root, "explicit Go cache")
+	env := launcherEnvironment{
+		"UserProfile": home, "LocalAppData": local, "AppData": roaming,
+		"Path": tools, "PathExt": ".EXE", "GoCache": cache, "GoFlags": "-trimpath=false",
+		"Mj_Tool_Cache_Dir":     filepath.Join(home, ".cache", "mjolnir", "build"),
+		"Mj_Tool_Cache_Project": "example", "Mj_Tool_Cache_Home": "private",
+		"Mj_Nx_Home_Dir": filepath.Join(home, ".nx"),
+	}
+	for _, name := range []string{"go", "mbx", "make"} {
+		installTestBuildTool(t, env, tools, name, "")
+	}
+	if notices := restoreToolCacheRoots(env); len(notices) != 0 {
+		t.Fatal(notices)
+	}
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	for name, want := range map[string]string{
+		"LOCALAPPDATA": local, "APPDATA": roaming, "GOCACHE": cache, "GOFLAGS": "-trimpath=false",
+		"MJ_TOOL_CACHE_HOME": filepath.Join(home, "private"),
+		"PATH":               env["MJ_BUILD_TOOL_BIN"] + ";" + tools,
+	} {
+		count := 0
+		for key, got := range env {
+			if strings.EqualFold(name, key) {
+				count++
+				if got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s appears %d times", name, count)
+		}
+	}
+	if !strings.HasPrefix(env["TURBO_CACHE_DIR"], filepath.Join(env["Mj_Tool_Cache_Dir"], "projects")+"\\") {
+		t.Fatalf("TURBO_CACHE_DIR = %q", env["TURBO_CACHE_DIR"])
+	}
+	args := []string{"target & %literal%", "two words"}
+	output, err := toolCacheTestRun(checkout, env, "make", args...)
+	toolCacheMust(t, err)
+	if want := []string{"<exec>", "<" + launcherPath(tools, "make") + ">", "<target & %literal%>", "<two words>"}; !slices.Equal(toolCacheLines(output), want) {
+		t.Fatalf("mbx exec arguments %q, want %q", output, want)
+	}
+	env["Mj_Mbx_Exec_Active"] = "1"
+	output, err = toolCacheTestRun(checkout, env, "make", args...)
+	toolCacheMust(t, err)
+	if output != "<target & %literal%>\n<two words>\n" {
+		t.Fatalf("nested make went through mbx again: %q", output)
+	}
+}
+
+func TestWindowsToolCacheKeepsExistingMbxConfiguration(t *testing.T) {
+	root := core.ShortTempDir(t)
+	user, shared := filepath.Join(root, "mbx"), filepath.Join(root, "shared")
+	for _, path := range []string{user, shared} {
+		toolCacheMust(t, os.MkdirAll(path, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(path, "config.toml"), []byte(path), 0o644))
+	}
+	env := map[string]string{"AppData": root, "Mj_Mbx_Config_Dir": shared}
+	toolCacheMust(t, linkBuildCacheConfiguration(context.Background(), env))
+	data, err := os.ReadFile(filepath.Join(user, "config.toml"))
+	toolCacheMust(t, err)
+	if string(data) != user {
+		t.Fatal("account configuration overwritten")
 	}
 }

@@ -49,11 +49,6 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return nil, nil
 	default:
 	}
-	if template.HostOS().IsWindows() {
-		// A Windows host has no shared tool cache, and probing it for one
-		// would run POSIX commands there.
-		return nil, nil
-	}
 	// Use the same mapping as configuration serialization, including implicit
 	// local machines and raw SSH runtimes whose template has no cache fields.
 	machines := maps.Clone(config.Machines)
@@ -79,29 +74,34 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		container = true
 	}
 	// A container shares these directories through a bind mount, which needs
-	// the host's own kernel. A bare session on a Mac runs on the Mac itself.
-	// Other hosts keep native defaults.
+	// the host's own kernel. Macs and Windows hosts only share bare caches.
 	platform, home, homeErr, err := host.PlatformAndHome(executor)
 	if err != nil {
 		return nil, err
 	}
 	switch {
 	case platform == HostPlatformLinux:
-	case platform == HostPlatformDarwin && !container:
+	case !container && (platform == HostPlatformDarwin || platform == HostPlatformWindows):
 	default:
 		return nil, nil
 	}
 	if homeErr != nil {
 		return nil, homeErr
 	}
+	hostOS := template.HostOS()
 	var directory string
 	if settings != nil && settings.ToolsDirectory != nil {
-		directory = *settings.ToolsDirectory
+		directory = core.TextForSSH(hostOS, *settings.ToolsDirectory)
 	} else {
-		directory = core.Join(home, ".cache/mjolnir/build")
+		directory = core.JoinForSSH(hostOS, home, ".cache/mjolnir/build")
 	}
-	nxHome := core.Join(home, ".nx")
-	nxDestination := nxHome
+	nxHome := core.JoinForSSH(hostOS, home, ".nx")
+	placement := &core.ToolCachePlacement{Host: host.Key(), Directory: directory, NxHome: nxHome}
+	if platform == HostPlatformWindows {
+		// The bare worker creates the directories natively. Neither POSIX
+		// mkdir nor the shell filesystem probe runs on this host.
+		return placement, nil
+	}
 	if container {
 		containerHome := "/home/hel"
 		if template := template.Container(); template != nil {
@@ -109,9 +109,9 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 				containerHome = value
 			}
 		}
-		nxDestination = core.Join(containerHome, ".nx")
+		placement.NxHome = core.JoinForSSH(core.SshHostOsPosix, containerHome, ".nx")
 	}
-	caches := [][2]string{{directory, directory}, {nxHome, nxDestination}}
+	caches := [][2]string{{directory, directory}, {nxHome, placement.NxHome}}
 	// Both are checked before the host is touched.
 	if container {
 		for _, pair := range caches {
@@ -155,9 +155,5 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 			})
 		}
 	}
-	return &core.ToolCachePlacement{
-		Host:      host.Key(),
-		Directory: directory,
-		NxHome:    nxDestination,
-	}, nil
+	return placement, nil
 }

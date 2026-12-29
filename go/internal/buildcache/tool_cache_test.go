@@ -5,6 +5,7 @@ package buildcache
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -326,5 +327,65 @@ func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBefore
 	}
 	if got := host.purposes(); !slices.Equal(got, []string{"detect build cache host platform and home"}) {
 		t.Fatalf("nothing was created on the host: %q", got)
+	}
+}
+
+// A Windows SSH machine supplies the login home even on a POSIX controller.
+// Only the worker can create the shared directories with native operations.
+func TestWindowsBareToolCachePlacement(t *testing.T) {
+	const home = `C:\Users\Jörg Smith`
+	const source = `version = %d
+[machines.win]
+kind = "ssh"
+host = "win-cache-%s"
+os = "windows"
+[machines.win.build_cache]
+%s
+[targets.builder]
+kind = "bare"
+machine = "win"
+`
+	for _, tc := range []struct {
+		name, settings, want string
+	}{
+		{"default", "", home + `\.cache\mjolnir\build`},
+		{"configured", `tools_directory = "D:/build cache"`, `D:\build cache`},
+		{"disabled", "enabled = false", ""},
+		{"relative", `tools_directory = "D:cache"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := fmt.Sprintf(source, core.ConfigVersion, tc.name, tc.settings)
+			config, err := core.ConfigLoadFromBytes("config.toml", []byte(data), true, nil)
+			if tc.name == "relative" {
+				if err == nil || !strings.Contains(err.Error(), "tools_directory") {
+					t.Fatalf("drive-relative cache validation: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			executor := newHomeHost(t, home, core.SshHostOsWindows)
+			var mounts []core.AdditionalMount
+			got := ToolCachePrepare(&config, "builder", &mounts, executor)
+			if len(mounts) != 0 {
+				t.Fatalf("unexpected mounts: %v", mounts)
+			}
+			if tc.want == "" {
+				if got != nil || len(executor.seen) != 0 {
+					t.Fatalf("disabled cache: %+v, commands %v", got, executor.seen)
+				}
+				return
+			}
+			want := core.ToolCachePlacement{Host: "ssh:win-cache-" + tc.name, Directory: tc.want, NxHome: home + `\.nx`}
+			if got == nil || *got != want {
+				t.Fatalf("placement = %+v, want %+v", got, want)
+			}
+			for _, command := range executor.seen {
+				if command.Purpose != homePurpose {
+					t.Fatalf("unexpected command: %v", command)
+				}
+			}
+		})
 	}
 }

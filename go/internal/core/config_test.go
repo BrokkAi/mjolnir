@@ -2702,7 +2702,7 @@ func TestLegacyBuildBudgetsAreIgnoredWithoutChangingHostPlacement(t *testing.T) 
 		if err := cache.UnmarshalJSON(data); err != nil {
 			t.Fatal(err)
 		}
-		if err := cache.validate("builder"); err != nil {
+		if err := cache.validate("builder", SshHostOsPosix); err != nil {
 			t.Fatal(err)
 		}
 		if cache.Enabled == nil || *cache.Enabled || cache.Directory == nil || *cache.Directory != "/cache" || cache.MaxTotalSize != nil {

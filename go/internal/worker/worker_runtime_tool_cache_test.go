@@ -131,10 +131,37 @@ func toolCacheMust(t *testing.T, err error) {
 	}
 }
 
+// The native fixture starts as both launcher and real program. Only the
+// executable in the original tool directory stands in for the real tool.
+func init() {
+	if tools := os.Getenv("MJ_TEST_BUILD_TOOLS"); tools == "" || !launcherSamePath(filepath.Dir(os.Args[0]), tools) {
+		return
+	}
+	if strings.EqualFold(filepath.Base(os.Args[0]), "go.exe") {
+		fmt.Println("off")
+	} else if slices.Contains(os.Args, "--show-path") {
+		fmt.Print(os.Getenv("PATH"))
+	} else {
+		for _, arg := range os.Args[1:] {
+			fmt.Printf("<%s>\n", arg)
+		}
+	}
+	os.Exit(0)
+}
+
+func installTestBuildTool(t *testing.T, env map[string]string, tools, name, script string) {
+	t.Helper()
+	if sessionLaunchersArePrograms {
+		env["MJ_TEST_BUILD_TOOLS"] = tools
+		toolCacheMust(t, installLaunchers(tools, name))
+	} else {
+		toolCacheMust(t, writeLauncher(filepath.Join(tools, name), script))
+	}
+}
+
 // Hard-won: 1300d5692: a fork inherited the atomic launcher's writer and caused ETXTBSY.
 func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testing.T) {
-	skipOnWindows(t, windowsLacksToolCaches)
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	checkout := filepath.Join(root, "checkout ' $name")
 	tools := filepath.Join(root, "original tools")
 	toolCacheMust(t, os.MkdirAll(checkout, 0o777))
@@ -144,8 +171,8 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	// per-argument limit, including shell quoting, without changing the
 	// fixture's output.
 	body := fmt.Sprintf("# %s\nprintf '<%%s>\\n' \"$@\"\n", strings.Repeat("quoted ' $literal ", 16*1024))
-	toolCacheMust(t, writeLauncher(filepath.Join(tools, "bazel"), body))
 	env := toolCacheTestEnvironment(root, checkout)
+	installTestBuildTool(t, env, tools, "bazel", body)
 	env["PATH"] = tools
 	toolCacheMust(t, toolCachePrepare(checkout, env))
 	// Re-preparation must not resolve its own launcher and recurse forever.
@@ -165,31 +192,33 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	if version != "<--version>\n" {
 		t.Fatalf("condition failed: %q", version)
 	}
-	// Tool setup reuses the Git hook, which restores both tool paths and
-	// keeps sourcing the user hook exactly once after re-preparation.
-	userHook := filepath.Join(root, "user bash env")
-	toolCacheMust(t, os.WriteFile(userHook, []byte("if [ -n \"${USER_HOOK_SEEN:-}\" ]; then exit 99; fi\nexport USER_HOOK_SEEN=yes\n"), 0o666))
-	env["BASH_ENV"] = userHook
-	gitHook := filepath.Join(root, "github-shell-env")
-	toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
-	toolCacheMust(t, toolCachePrepare(checkout, env))
-	toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
-	toolCacheMust(t, toolCachePrepare(checkout, env))
-	if env["MJ_SESSION_BASH_ENV"] != gitHook {
-		t.Fatalf("MJ_SESSION_BASH_ENV = %q, want %q", env["MJ_SESSION_BASH_ENV"], gitHook)
-	}
-	env["PATH"] = "/usr/bin:/bin"
-	output, err = toolCacheTestRun(checkout, env, "bash", "-c", "printf '%s\\n' \"$USER_HOOK_SEEN\"; bazel --version")
-	toolCacheMust(t, err)
-	if output != "yes\n<--version>\n" {
-		t.Fatal(output)
+	if !sessionLaunchersArePrograms {
+		// Tool setup reuses the Git hook, which restores both tool paths and
+		// keeps sourcing the user hook exactly once after re-preparation.
+		userHook := filepath.Join(root, "user bash env")
+		toolCacheMust(t, os.WriteFile(userHook, []byte("if [ -n \"${USER_HOOK_SEEN:-}\" ]; then exit 99; fi\nexport USER_HOOK_SEEN=yes\n"), 0o666))
+		env["BASH_ENV"] = userHook
+		gitHook := filepath.Join(root, "github-shell-env")
+		toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if env["MJ_SESSION_BASH_ENV"] != gitHook {
+			t.Fatalf("MJ_SESSION_BASH_ENV = %q, want %q", env["MJ_SESSION_BASH_ENV"], gitHook)
+		}
+		env["PATH"] = "/usr/bin:/bin"
+		output, err = toolCacheTestRun(checkout, env, "bash", "-c", "printf '%s\\n' \"$USER_HOOK_SEEN\"; bazel --version")
+		toolCacheMust(t, err)
+		if output != "yes\n<--version>\n" {
+			t.Fatal(output)
+		}
 	}
 	// Reviewers can prepare another checkout from the primary environment.
 	// Its launcher must resolve the actual tool, not wrap the first checkout.
 	other := filepath.Join(root, "review checkout")
 	toolCacheMust(t, os.MkdirAll(other, 0o777))
 	toolCacheMust(t, os.WriteFile(filepath.Join(other, "MODULE.bazel"), nil, 0o666))
-	env["PATH"] = fmt.Sprintf("%s:%s", env["MJ_BUILD_TOOL_BIN"], tools)
+	env["PATH"] = strings.Join([]string{env["MJ_BUILD_TOOL_BIN"], tools}, string(os.PathListSeparator))
 	toolCacheMust(t, toolCachePrepare(other, env))
 	output, err = toolCacheTestRun(other, env, "bazel", "build", "//:target")
 	toolCacheMust(t, err)
@@ -433,26 +462,31 @@ func toolCacheFixture(root, modules string) error {
 
 // Hard-won: #1589: the stable mbx launcher directory leaked into Bazel action keys.
 func TestBazelPathRemovesMbxLaunchers(t *testing.T) {
-	skipOnWindows(t, windowsLacksToolCaches)
-	command := exec.Command("/bin/sh", "-c", bazelPathScript()+`printf '%s' "$PATH"`)
-	command.Env = []string{"PATH=/stable/bin:/usr/bin", "MJ_MBX_BIN=/stable/bin"}
-	output, err := command.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(output) != "/usr/bin" {
-		t.Fatalf("PATH %q", output)
+	root := core.ShortTempDir(t)
+	checkout, tools := filepath.Join(root, "checkout"), filepath.Join(root, "tools")
+	toolCacheMust(t, os.MkdirAll(checkout, 0o755))
+	toolCacheMust(t, os.MkdirAll(tools, 0o755))
+	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "MODULE.bazel"), nil, 0o644))
+	env := toolCacheTestEnvironment(root, checkout)
+	installTestBuildTool(t, env, tools, "bazel", "printf '%s' \"$PATH\"\n")
+	env["MJ_MBX_BIN"] = filepath.Join(root, "stable")
+	env["MJ_GITHUB_CLI_BIN"] = filepath.Join(root, "git")
+	env["PATH"] = strings.Join([]string{env["MJ_MBX_BIN"], tools, env["MJ_GITHUB_CLI_BIN"]}, string(os.PathListSeparator))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	output, err := toolCacheTestRun(checkout, env, "bazel", "--show-path")
+	toolCacheMust(t, err)
+	if output != tools {
+		t.Fatalf("PATH %q, want %q", output, tools)
 	}
 }
 
 func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
-	skipOnWindows(t, windowsLacksToolCaches)
 	newEnv := func(root, checkout string) map[string]string {
 		t.Helper()
 		tools := filepath.Join(root, "tools")
 		toolCacheMust(t, os.MkdirAll(tools, 0o777))
-		toolCacheMust(t, writeLauncher(filepath.Join(tools, "go"), "printf 'off\\n'\n"))
 		env := toolCacheTestEnvironment(root, checkout)
+		installTestBuildTool(t, env, tools, "go", "printf 'off\\n'\n")
 		toolCacheMust(t, os.MkdirAll(env["HOME"], 0o777))
 		env["PATH"] = tools
 		return env
@@ -460,7 +494,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 
 	for _, manifest := range []string{"go.mod", "go.work"} {
 		t.Run("immediate_"+manifest, func(t *testing.T) {
-			root := t.TempDir()
+			root := core.ShortTempDir(t)
 			checkout := filepath.Join(root, "checkout")
 			toolCacheMust(t, os.MkdirAll(filepath.Join(checkout, "go"), 0o777))
 			toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go", manifest), nil, 0o666))
@@ -477,7 +511,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 	}
 
 	t.Run("preserves_explicit_go_settings", func(t *testing.T) {
-		root := t.TempDir()
+		root := core.ShortTempDir(t)
 		checkout := filepath.Join(root, "checkout")
 		toolCacheMust(t, os.MkdirAll(filepath.Join(checkout, "go"), 0o777))
 		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go", "go.mod"), nil, 0o666))
@@ -491,7 +525,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 	})
 
 	t.Run("skips_hidden_nested_and_symlinked_dirs", func(t *testing.T) {
-		root := t.TempDir()
+		root := core.ShortTempDir(t)
 		checkout := filepath.Join(root, "checkout")
 		outside := filepath.Join(root, "outside")
 		for _, dir := range []string{
@@ -502,7 +536,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			toolCacheMust(t, os.MkdirAll(dir, 0o777))
 			toolCacheMust(t, os.WriteFile(filepath.Join(dir, "go.mod"), nil, 0o666))
 		}
-		toolCacheMust(t, os.Symlink(outside, filepath.Join(checkout, "linked")))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, filepath.Join(checkout, "linked")))
 		env := newEnv(root, checkout)
 		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if _, set := env["GOCACHE"]; set {
@@ -514,7 +548,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 	})
 
 	t.Run("root_gradle_ignores_child_opt_out", func(t *testing.T) {
-		root := t.TempDir()
+		root := core.ShortTempDir(t)
 		checkout := filepath.Join(root, "checkout")
 		sub := filepath.Join(checkout, "android")
 		toolCacheMust(t, os.MkdirAll(sub, 0o777))
@@ -522,7 +556,21 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "settings.gradle.kts"), nil, 0o666))
 		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "gradle.properties"), []byte("org.gradle.caching=false\n"), 0o666))
 		env := newEnv(root, checkout)
+		source := filepath.Join(env["HOME"], ".gradle")
+		toolCacheMust(t, os.MkdirAll(filepath.Join(source, "init.d"), 0o755))
+		for _, file := range []string{"init.gradle", "init.d/user.gradle"} {
+			toolCacheMust(t, os.WriteFile(filepath.Join(source, file), []byte("// original"), 0o644))
+		}
 		toolCacheMust(t, toolCachePrepare(checkout, env))
+		toolCacheMust(t, core.AtomicWrite(filepath.Join(source, "init.gradle"), []byte("// replaced")))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		for file, want := range map[string]string{"init.gradle": "// replaced", "init.d/user.gradle": "// original"} {
+			got, err := os.ReadFile(filepath.Join(env["GRADLE_USER_HOME"], file))
+			toolCacheMust(t, err)
+			if string(got) != want {
+				t.Fatalf("%s = %q, want %q", file, got, want)
+			}
+		}
 		props, err := os.ReadFile(filepath.Join(env["GRADLE_USER_HOME"], "gradle.properties"))
 		toolCacheMust(t, err)
 		if !strings.Contains(string(props), "org.gradle.caching=true") {
@@ -531,7 +579,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 	})
 
 	t.Run("search_only_root_still_checks_root_manifest", func(t *testing.T) {
-		root := t.TempDir()
+		root := core.ShortTempDir(t)
 		checkout := filepath.Join(root, "checkout")
 		toolCacheMust(t, os.MkdirAll(checkout, 0o755))
 		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go.mod"), nil, 0o644))
@@ -540,7 +588,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			_ = os.Chmod(checkout, 0o755)
 		})
 		if _, err := os.ReadDir(checkout); !errors.Is(err, fs.ErrPermission) {
-			t.Skipf("environment permits reading mode-0111 directory: %v", err)
+			t.Logf("environment permits reading mode-0111 directory: %v", err)
 		}
 		env := newEnv(root, checkout)
 		toolCacheMust(t, toolCachePrepare(checkout, env))
@@ -551,7 +599,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 	})
 
 	t.Run("nested_nx_mismatched_mount_warns_without_failing", func(t *testing.T) {
-		root := t.TempDir()
+		root := core.ShortTempDir(t)
 		checkout := filepath.Join(root, "checkout")
 		sub := filepath.Join(checkout, "web")
 		toolCacheMust(t, os.MkdirAll(sub, 0o777))
@@ -1087,22 +1135,26 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 }
 
 // A relaunch after a shared cache directory was removed creates it again; one
-// that cannot be created (here a symlink to a volume that is not mounted)
+// that cannot be created (here a link to a volume that is not mounted)
 // leaves the launch entirely, so a strict ACP adapter is not offered a missing
 // directory, and the person is told. So does a writable path of the target that
 // the machine does not have; one relative to the login's home is resolved.
 func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *testing.T) {
-	skipOnWindows(t, windowsLacksToolCaches)
-	root := t.TempDir()
+	root := filepath.Join(core.ShortTempDir(t), "worker")
 	removed := filepath.Join(root, "removed cache")
 	unmounted := filepath.Join(root, "home", ".nx")
 	if err := os.MkdirAll(filepath.Dir(unmounted), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(root, "unmounted volume", "nx"), unmounted); err != nil {
-		t.Fatal(err)
-	}
+	volume := filepath.Join(root, "unmounted volume")
+	toolCacheMust(t, os.Mkdir(volume, 0o700))
+	toolCacheMust(t, core.InstallDirectoryLink(volume, unmounted))
+	toolCacheMust(t, os.Remove(volume))
+	t.Cleanup(func() { toolCacheMust(t, os.Remove(unmounted)) })
 	launch := launchConfig(root)
+	prepareRuntimeStoreFixture(t, root, &launch)
+	// The fixture supplies the bridge. Cache recovery needs no Node download.
+	launch.HarnessRuntime = core.HarnessRuntimePolicyImage
 	launch.Cwd = root
 	launch.Harness = core.HarnessKindClaude
 	launch.Environment = map[string]string{
@@ -1114,6 +1166,11 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 		"MJ_NX_HOME_DIR":        unmounted,
 	}
 	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	if runtime.GOOS == "windows" {
+		launch.BridgeCommand = filepath.Join(root, "hel.exe")
+		launch.TargetEnvironment["PATH"] = os.Getenv("PATH")
+		launch.TargetEnvironment["USERPROFILE"] = launch.Environment["HOME"]
+	}
 	writable, absent := filepath.Join(root, "data", "models"), filepath.Join(root, "data", "absent")
 	if err := os.MkdirAll(writable, 0o700); err != nil {
 		t.Fatal(err)

@@ -513,15 +513,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	historySocket := core.JoinForSSH(historyOS, sessionWorkerRoot, "control.sock")
 	projectMemory.HistorySocket = &historySocket
 	if cache := target.ToolCache; cache != nil {
-		workerRoot, err := core.WorkerRoot(backend, sessionID)
-		if err != nil {
-			return fail(err)
-		}
-		private := core.Join(workerRoot, "tool-cache")
+		private := core.JoinForSSH(backend.HostOS(), sessionWorkerRoot, "tool-cache")
 		for _, setting := range [][2]string{
 			{"MJ_TOOL_CACHE_DIR", cache.Directory},
 			{"MJ_TOOL_CACHE_PROJECT", projectMemory.ProjectKey},
-			{"MJ_TOOL_CACHE_HOME", core.Text(private)},
+			{"MJ_TOOL_CACHE_HOME", private},
 			{"MJ_NX_HOME_DIR", cache.NxHome},
 		} {
 			core.SetEnvironmentForTarget(targetEnvironment, setting[0], setting[1], backend.HostOS())

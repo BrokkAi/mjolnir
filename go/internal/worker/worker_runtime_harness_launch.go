@@ -213,7 +213,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		applyEnvOverrides(environment, map[string]string{name: path})
 		applyEnvOverrides(spec.Environment, map[string]string{name: path})
 	}
-	if linkCache && supportsToolCache() {
+	if linkCache {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
 			return nil, err
 		}
@@ -237,24 +237,22 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			}
 		}
 	}
-	if supportsToolCache() {
-		before := maps.Clone(environment)
-		launch.notices = restoreToolCacheRoots(environment)
-		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
-			launch.Release()
-			return nil, err
+	before := maps.Clone(environment)
+	launch.notices = restoreToolCacheRoots(environment)
+	if err := toolCachePrepare(spec.Cwd, environment); err != nil {
+		launch.Release()
+		return nil, err
+	}
+	for name, value := range environment {
+		if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
+			applyEnvOverrides(spec.Environment, map[string]string{name: value})
 		}
-		for name, value := range environment {
-			if previous, ok := before[name]; !ok || previous != value {
-				applyEnvOverrides(spec.Environment, map[string]string{name: value})
-			}
-		}
-		// A cache directory that could not be restored leaves the harness's
-		// environment too.
-		for name := range before {
-			if _, ok := environment[name]; !ok {
-				removeEnvKey(spec.Environment, name)
-			}
+	}
+	// A cache directory that could not be restored leaves the harness's
+	// environment too.
+	for name := range before {
+		if _, ok := core.LookupEnvironment(environment, name); !ok {
+			removeEnvKey(spec.Environment, name)
 		}
 	}
 	if launch.managedNode != nil {
@@ -625,7 +623,13 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	}
 	source := filepath.Join(sourceDirectory, "config.toml")
 	root, _ := core.LookupEnvironment(environment, "XDG_CONFIG_HOME")
-	if root == "" {
+	if runtime.GOOS == "windows" {
+		root, _ = core.LookupEnvironment(environment, "APPDATA")
+		if !filepath.IsAbs(root) {
+			slog.Warn("no absolute APPDATA for shared mbx configuration; mbx uses its own defaults")
+			return nil
+		}
+	} else if root == "" {
 		home, ok := core.LookupEnvironment(environment, "HOME")
 		if !ok {
 			return errors.New("mbx configuration needs HOME")
@@ -653,23 +657,20 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 		slog.Warn("shared machine mbx configuration is not a file; mbx uses its own defaults", "configuration", source)
 		return nil
 	}
+	if runtime.GOOS == "windows" {
+		// A directory junction follows atomic replacements of config.toml
+		// without the privilege needed for a file symlink. Never replace a
+		// Windows account's existing mbx directory.
+		if err := linkConfigurationDirectory(sourceDirectory, directory); err != nil {
+			slog.Warn("shared mbx configuration is unavailable; retaining the account configuration", "configuration", directory, "error", err)
+		}
+		return nil
+	}
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return fmt.Errorf("create mbx configuration lookup directory: %w", err)
 	}
-	if target, err := os.Readlink(destination); err == nil && target == source {
-		return nil
-	}
-	staging, err := os.MkdirTemp(directory, ".tmp")
-	if err != nil {
-		return fmt.Errorf("stage mbx configuration link: %w", err)
-	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
-	link := filepath.Join(staging, "config.toml")
-	if err := os.Symlink(source, link); err != nil {
+	if err := linkConfiguration(source, destination); err != nil {
 		return fmt.Errorf("link shared mbx configuration: %w", err)
-	}
-	if err := os.Rename(link, destination); err != nil {
-		return fmt.Errorf("publish mbx configuration link: %w", err)
 	}
 	return nil
 }
