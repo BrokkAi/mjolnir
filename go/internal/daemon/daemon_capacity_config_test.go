@@ -227,7 +227,7 @@ func TestPublishedCapacityFollowsTheConfigurationPublishedWithIt(t *testing.T) {
 		map[string]uint64{"ssh:old": 64, "ssh:new": 8, "aws:fleet": 5})
 	unmoved := map[string]string{
 		"fleet":   "aws:fleet[fleet] row=5 web=missing move=- list=missing",
-		"windows": "none web=- move=- list=-",
+		"windows": "ssh:win[windows] web=- move=- list=-",
 	}
 	fixture.expect("before the move", map[string]string{
 		"mover":   "ssh:old[mover sibling] row=64 web=64 move=64 list=64",

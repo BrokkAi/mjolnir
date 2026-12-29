@@ -1,8 +1,8 @@
 // Port of mj-core/src/state/child_park_machine.rs.
 //
 // Decisions for who owns a sub-agent's worker between the end of its turn and
-// its park, its wake, or its stop as a failed start. Callers perform the
-// effects. Each function reads the facts it is given and nothing else: no
+// its park or its wake, and what a seeded child's own outcome says about its
+// start. Callers perform the effects. Each function reads the facts it is given and nothing else: no
 // I/O, no clock. See `.agents/plans/model-checked-subagent-lifecycle.md`.
 
 package core
@@ -235,8 +235,7 @@ func UnparkAdmissionOf(input *UnparkAdmissionInput) UnparkAdmission {
 type ParkOutcome int
 
 const (
-	// ParkOutcomeParked: the worker was stopped and the record says Parked
-	// (or Error for a failed start).
+	// ParkOutcomeParked: the worker was stopped and the record says Parked.
 	ParkOutcomeParked ParkOutcome = iota
 	// ParkOutcomeBusy: the child had work in flight or queued, such as a
 	// prompt its parent sent after the turn ended, so it was left running.
@@ -275,27 +274,22 @@ type ParkDecisionTakeBarrier struct{}
 // child.
 type ParkDecisionStop struct{}
 
-// ParkDecisionStopFailedWorker: a failed start whose record already says
-// Error: make sure the worker is stopped; the record is already written.
-type ParkDecisionStopFailedWorker struct{}
-
 // ParkDecisionBusy: leave the child running.
 type ParkDecisionBusy struct{ Reason BusyReason }
 
 // ParkDecisionNotRunning: nothing to park.
 type ParkDecisionNotRunning struct{}
 
-func (ParkDecisionTakeBarrier) isParkDecision()      {}
-func (ParkDecisionStop) isParkDecision()             {}
-func (ParkDecisionStopFailedWorker) isParkDecision() {}
-func (ParkDecisionBusy) isParkDecision()             {}
-func (ParkDecisionNotRunning) isParkDecision()       {}
+func (ParkDecisionTakeBarrier) isParkDecision() {}
+func (ParkDecisionStop) isParkDecision()        {}
+func (ParkDecisionBusy) isParkDecision()        {}
+func (ParkDecisionNotRunning) isParkDecision()  {}
 
 // ParkDecisionOutcome is `ParkDecision::outcome`; false for TakeBarrier
 // (Rust's None).
 func ParkDecisionOutcome(decision ParkDecision) (ParkOutcome, bool) {
 	switch decision.(type) {
-	case ParkDecisionStop, ParkDecisionStopFailedWorker:
+	case ParkDecisionStop:
 		return ParkOutcomeParked, true
 	case ParkDecisionBusy:
 		return ParkOutcomeBusy, true
@@ -309,11 +303,10 @@ func ParkDecisionOutcome(decision ParkDecision) (ParkOutcome, bool) {
 
 // ParkPrecheck is what the daemon knows before it loads a controller. Nil
 // means go on.
-func ParkPrecheck(closeRequested, failure, undeliveredMail bool) ParkDecision {
+func ParkPrecheck(closeRequested, undeliveredMail bool) ParkDecision {
 	if closeRequested {
 		return ParkDecisionNotRunning{}
-	} else if !failure && undeliveredMail {
-		// A failed start has no task to lose.
+	} else if undeliveredMail {
 		return ParkDecisionBusy{Reason: BusyReasonUndeliveredMail}
 	}
 	return nil
@@ -348,8 +341,6 @@ func (BarrierOutcomeReached) isBarrierOutcome() {}
 
 // ParkInput is what ParkDecisionOf reads.
 type ParkInput struct {
-	// Failure: a failed-start stop rather than a housekeeping park.
-	Failure bool
 	// Record is the record as the controller loaded it; nil if the session is
 	// gone.
 	Record  *SessionState
@@ -361,10 +352,7 @@ func ParkDecisionOf(input *ParkInput) ParkDecision {
 	if input.Record == nil {
 		return ParkDecisionNotRunning{}
 	}
-	switch {
-	case *input.Record == SessionStateError && input.Failure:
-		return ParkDecisionStopFailedWorker{}
-	case *input.Record == SessionStateRunning:
+	if *input.Record == SessionStateRunning {
 		switch barrier := input.Barrier.(type) {
 		case BarrierOutcomeNotYet:
 			return ParkDecisionTakeBarrier{}
@@ -382,20 +370,8 @@ func ParkDecisionOf(input *ParkInput) ParkDecision {
 }
 
 // ---------------------------------------------------------------------------
-// Startup rejection.
+// A seeded child's start.
 // ---------------------------------------------------------------------------
-
-// StartupWorkerStopped: a record that no longer needs a worker stop for a
-// rejected start. A readiness failure can record Error while the worker still
-// holds its target, so Error with a target does not count. record is nil when
-// the session is gone.
-func StartupWorkerStopped(record *RecordWithTarget) bool {
-	if record == nil {
-		return true
-	}
-	state := record.State
-	return StartupWorkerIsTerminal(&state) && (state != SessionStateError || !record.HasTarget)
-}
 
 // StartupWorkerIsTerminal: nil is a session that is gone.
 func StartupWorkerIsTerminal(state *SessionState) bool {
@@ -410,59 +386,44 @@ func StartupWorkerIsTerminal(state *SessionState) bool {
 	}
 }
 
-// StartupRejectionInput is what StartupRejectionOf reads.
-type StartupRejectionInput struct {
-	// Record is the durable record and whether it still names a target; nil
-	// if gone.
-	Record *RecordWithTarget
-}
-
-// StartupRejection is what a rejected start does about the worker.
-type StartupRejection int
+// SeededStartup is what a seeded child's own outcome says about one of its
+// startup steps. The worker owns the decision: it holds the step from its
+// seeding, and a required setting it fails makes it exit with a typed
+// startup failure before it releases the brief (#1431). The daemon never
+// stops the worker over a start; it reads the outcome.
+type SeededStartup int
 
 const (
-	// StartupRejectionAlreadyStopped: the worker is already stopped: publish
-	// the failure.
-	StartupRejectionAlreadyStopped StartupRejection = iota
-	// StartupRejectionStopWithCause: stop the worker with the failure as its
-	// cause.
-	StartupRejectionStopWithCause
+	// SeededStartupPending: no receipt, and the record is not terminal yet.
+	SeededStartupPending SeededStartup = iota
+	// SeededStartupTaken: the worker's receipt says it took the step. A
+	// receipt wins over any record, so a child that took its brief is never
+	// published as a failed start.
+	SeededStartupTaken
+	// SeededStartupFailed: the record says Error, which the worker's typed
+	// startup failure records once it has exited (and older daemons'
+	// failed-start stop recorded only after the worker was stopped).
+	SeededStartupFailed
+	// SeededStartupEnded: the child ended for another reason, such as a
+	// person closing or destroying it. Its close reports that; it is not a
+	// failed start.
+	SeededStartupEnded
 )
 
-// StartupRejectionOf is `startup_rejection`.
-func StartupRejectionOf(input *StartupRejectionInput) StartupRejection {
-	if StartupWorkerStopped(input.Record) {
-		return StartupRejectionAlreadyStopped
+// SeededStartupOf reads the step's receipt and the record, in that order of
+// precedence. record is nil when the session is gone. The caller reads the
+// record before the receipt, so a receipt projected before the record went
+// terminal is seen.
+func SeededStartupOf(receipt bool, record *SessionState) SeededStartup {
+	switch {
+	case receipt:
+		return SeededStartupTaken
+	case !StartupWorkerIsTerminal(record):
+		return SeededStartupPending
+	case record != nil && *record == SessionStateError:
+		return SeededStartupFailed
 	}
-	return StartupRejectionStopWithCause
-}
-
-// StartupSettlement is what a rejected start's park outcome settles to.
-type StartupSettlement int
-
-const (
-	// StartupSettlementPublishFailure: the worker stopped: fail the group and
-	// tell the parent.
-	StartupSettlementPublishFailure StartupSettlement = iota
-	// StartupSettlementLeaveRunning: the worker kept its work: the drain goes
-	// on to observe the brief.
-	StartupSettlementLeaveRunning
-	// StartupSettlementConfirmStopped: nothing was running; publish only when
-	// the record proves the worker stopped.
-	StartupSettlementConfirmStopped
-)
-
-// StartupSettlementOf is `startup_settlement`.
-func StartupSettlementOf(outcome ParkOutcome) StartupSettlement {
-	switch outcome {
-	case ParkOutcomeParked:
-		return StartupSettlementPublishFailure
-	case ParkOutcomeBusy:
-		return StartupSettlementLeaveRunning
-	case ParkOutcomeNotRunning:
-		return StartupSettlementConfirmStopped
-	}
-	panic("unclassified park outcome")
+	return SeededStartupEnded
 }
 
 // ---------------------------------------------------------------------------

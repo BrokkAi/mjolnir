@@ -29,7 +29,7 @@ func (f HarnessStartupFailure) CauseText() string {
 }
 
 // HarnessFailureHandler is installed by the daemon on the session manager and
-// reports whether it recorded the failure.
+// reports whether it handled the failure, including a queued startup notice.
 type HarnessFailureHandler func(ctx context.Context, sessionID string, failure HarnessStartupFailure) (bool, error)
 
 // harnessStartupWait is the watch's state: a sealed interface over
@@ -85,7 +85,7 @@ func (w *HarnessStartupWatch) LostContact() {
 	w.waiting = nil
 }
 
-// Applied is called only after the guarded write was accepted inside the
+// Applied is called only after the guarded report was handled inside the
 // actor loop.
 func (w *HarnessStartupWatch) Applied() {
 	w.waiting = harnessStartupWaitApplied{}

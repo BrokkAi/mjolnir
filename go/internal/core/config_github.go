@@ -66,6 +66,11 @@ func (g GithubConfig) IsDefault() bool {
 
 func (g GithubConfig) Validate() error {
 	if g.SessionTokenPath != nil {
+		// The token is read on this machine, so `~` follows its separators,
+		// which ValidateAbsoluteInput alone would widen to a Windows target's.
+		if _, err := NeedsHome(*g.SessionTokenPath); err != nil {
+			return l10n.NewError("[github] session_token_path: %s", err)
+		}
 		if err := ValidateAbsoluteInput(*g.SessionTokenPath); err != nil {
 			return l10n.NewError("[github] session_token_path: %s", err)
 		}

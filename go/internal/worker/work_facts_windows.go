@@ -56,7 +56,7 @@ func readTable(string) (ProcessTable, error) {
 	rows := make([]ProcRow, 0, len(members))
 	described := make(map[uint32]Described, len(members))
 	for _, member := range members {
-		image, running, err := windowsProcessImage(member.Pid)
+		image, running, err := job.WorkerMemberImage(member)
 		if err != nil {
 			return ProcessTable{}, err
 		}
@@ -107,27 +107,4 @@ func windowsProcessParents() (map[uint32]uint32, error) {
 		return nil, fmt.Errorf("read process parent snapshot: %w", err)
 	}
 	return parents, nil
-}
-
-// windowsProcessImage is the executable of pid; running is false when the
-// process exited after the job was listed.
-func windowsProcessImage(pid uint32) (image string, running bool, err error) {
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
-	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("open process %d to read its executable: %w", pid, err)
-	}
-	defer windows.CloseHandle(handle) //nolint:errcheck // a handle that was only read
-	// The longest path Windows supports, in UTF-16 units.
-	buffer := make([]uint16, 32_768)
-	size := uint32(len(buffer))
-	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
-		if wait, waitErr := windows.WaitForSingleObject(handle, 0); waitErr == nil && wait == windows.WAIT_OBJECT_0 {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("read the executable of process %d: %w", pid, err)
-	}
-	return windows.UTF16ToString(buffer[:size]), true, nil
 }

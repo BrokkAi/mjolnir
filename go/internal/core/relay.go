@@ -422,7 +422,9 @@ const (
 	// RelayMergeAutostashProtocol: a live sync keeps edits Git set aside for
 	// `git merge --squash --autostash` (#2695).
 	RelayMergeAutostashProtocol uint32 = 133
-	RelayProtocolVersion               = RelayMergeAutostashProtocol
+	// RelayWorkerLogReportsProtocol adds probes, pages and acknowledgements for worker errors.
+	RelayWorkerLogReportsProtocol uint32 = 134
+	RelayProtocolVersion                 = RelayWorkerLogReportsProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -563,6 +565,16 @@ const WorkerExitFile = "worker-exit.json"
 type WorkerHarnessStartupFailure struct {
 	Message string                           `json:"message"`
 	Kind    *WorkerHarnessStartupFailureKind `json:"kind,omitempty"`
+	// Absent on older workers and when only a diagnostic was recorded.
+	NoSpace *bool `json:"no_space,omitempty"`
+}
+
+// IsNoSpace uses the worker's verdict before consulting a legacy message.
+func (f WorkerHarnessStartupFailure) IsNoSpace() bool {
+	if f.NoSpace != nil {
+		return *f.NoSpace
+	}
+	return ReportsNoSpace(f.Message)
 }
 
 type WorkerHarnessStartupFailureKind string

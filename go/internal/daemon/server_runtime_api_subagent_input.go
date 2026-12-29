@@ -706,12 +706,12 @@ func (a *ApiBackend) sessionMessageStartupReceipt(ctx context.Context, target st
 		return server.SessionMessageResponse{}, false, sessionMessageIdentityConflict()
 	}
 	switch existing.Phase {
-	case "failed", "rejecting":
+	case "failed":
 		if existing.Error != nil {
 			return server.SessionMessageResponse{}, false, errors.New(*existing.Error)
 		}
 		return server.SessionMessageResponse{}, false, errors.New("the message was not delivered")
-	case "pending", "delivering", "accepted", "cancelling":
+	case "pending", "rejecting", "delivering", "accepted", "cancelling":
 		return queuedSessionMessageResponse(target), true, nil
 	case "done", "dismissed":
 		return server.SessionMessageResponse{}, false, errors.New("the message was already settled but its delivery receipt is missing")

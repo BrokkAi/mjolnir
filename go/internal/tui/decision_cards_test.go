@@ -3,8 +3,14 @@
 package tui
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,6 +21,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -484,6 +491,10 @@ func TestGoldenDecisionCards(t *testing.T) {
 	failed := decisionFixtureCard("dec_3", "f1")
 	failed.CreatedAtMs = now.Add(-5*time.Minute - 30*time.Second).UnixMilli()
 	failed.Headline = "Retry the flaky build?"
+	failed.Evidence = append(failed.Evidence,
+		core.DecisionEvidenceImage{Title: "Dashboard", ArtifactID: "img0", Path: "out/dashboard.png"},
+		core.DecisionEvidenceImagePair{Title: "Latency", Left: core.DecisionImageRef{ArtifactID: "img1", Path: "out/before.png", Label: "Before"}, Right: core.DecisionImageRef{ArtifactID: "img2", Path: "out/after.png"}})
+	failed.Artifacts = []core.DecisionArtifact{{ArtifactID: "img0", Status: core.DecisionArtifactStatusPending}, {ArtifactID: "img1", Status: core.DecisionArtifactStatusReady}, {ArtifactID: "img2", Status: core.DecisionArtifactStatusFailed, Error: "file missing"}}
 	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
 	dashboard.ShowPriority()
@@ -503,7 +514,74 @@ func TestGoldenDecisionCards(t *testing.T) {
 	renderAppendDashboardGolden(&output, "second card", 120, 60, dashboard)
 
 	dashboard.HandleKey(altKey('s'))
-	renderAppendDashboardGolden(&output, "failed session's card at a narrow width", 80, 60, dashboard)
+	renderAppendDashboardGolden(&output, "failed session's card at a narrow width", 80, 85, dashboard)
+
+	failed.Artifacts = slices.Clone(failed.Artifacts)
+	failed.Artifacts[0].Status = core.DecisionArtifactStatusReady
+	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
+	var updated strings.Builder
+	renderAppendDashboardGolden(&updated, "image copied", 80, 85, dashboard)
+	if strings.Contains(updated.String(), "Copying image…") || strings.Count(updated.String(), "Loading image…") != 2 {
+		t.Fatalf("stale image status:\n%s", updated.String())
+	}
+
+	failed.Artifacts = slices.Clone(failed.Artifacts)
+	failed.Artifacts[2].Status = core.DecisionArtifactStatusReady
+	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
+	renderAppendDashboardGolden(&output, "loading images", 120, 80, dashboard)
+	requests := dashboard.TakeDecisionImageRequests()
+	if len(requests) != 3 {
+		t.Fatalf("got %d image requests", len(requests))
+	}
+	for _, req := range requests {
+		img, err := req.Load(previewFixture{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dashboard.ApplyDecisionImage(req, img, err)
+	}
+	renderAppendDashboardGolden(&output, "ready images", 120, 80, dashboard)
+	typeDecisionText(dashboard, "zv")
+	if draft := dashboard.decisionReplyMut(failed.DecisionID, failed.SessionID).editor.SingleLinePromptText(); draft != "zv" {
+		t.Fatal(draft)
+	}
+	dashboard.HandleKey(key(tea.KeyTab))
+	dashboard.HandleKey(key('z'))
+	if dashboard.notifications.decisions.images.zoom != failed.DecisionID {
+		t.Fatal("zoom did not toggle")
+	}
+	renderAppendDashboardGolden(&output, "zoom images", 120, 80, dashboard)
+	dashboard.HandleKey(key('z'))
+	for _, enabled := range []bool{true, false} {
+		if _, ok := dashboard.HandleKey(key('v')).(DashboardActionLoadWebAccess); !ok {
+			t.Fatal("expected viewer request")
+		}
+		if enabled {
+			ready := client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/", ViewerCode: "123-456"}
+			if link := dashboard.ApplyWebAccess(ready); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
+				t.Fatal(link)
+			}
+			// The sign-in code stays on screen while the browser opens.
+			renderAppendDashboardGolden(&output, "image opened with viewer code", 120, 48, dashboard)
+			if link := dashboard.ApplyWebAccess(ready); link != "" {
+				t.Fatalf("a refreshed viewer dialog opened the image again: %s", link)
+			}
+			dashboard.HandleKey(key(tea.KeyEscape))
+		} else {
+			if link := dashboard.ApplyWebAccess(client.WebViewerAccessUnavailable{Message: "Viewer disabled"}); link != "" {
+				t.Fatal(link)
+			}
+			renderAppendDashboardGolden(&output, "viewer disabled", 120, 48, dashboard)
+			// Recovering the viewer from that dialog still opens the image.
+			if link := dashboard.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/"}); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
+				t.Fatal(link)
+			}
+			dashboard.HandleKey(key(tea.KeyEscape))
+		}
+	}
+	if len(dashboard.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("refetched ready image")
+	}
 
 	dashboard.HandleKey(altKey('s'))
 	renderAppendDashboardGolden(&output, "every decision card skipped", 120, 44, dashboard)
@@ -1369,7 +1447,10 @@ func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
 			Note:    "Note" + payload,
 		},
 		core.DecisionEvidenceMarkdown{Title: "Md" + payload, Text: "```\nfenced" + payload + "\n```\n"},
+		core.DecisionEvidenceImage{Title: "Img" + payload, Path: "a.png", Label: "Label" + payload},
+		core.DecisionEvidenceImagePair{Title: "Pair" + payload, Left: core.DecisionImageRef{Path: "l.png", Label: "Left" + payload}, Right: core.DecisionImageRef{Path: "r.png", Label: "Right" + payload}},
 	}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "dec_esc-a1", Status: core.DecisionArtifactStatusFailed, Error: "Err" + payload}}
 	card.ContextQA = []core.DecisionQA{{ID: "qa\u202e", Question: "Q" + payload, Answer: "A `" + payload + "`", Citation: "C" + payload}}
 	raw := core.DecisionCard{}
 	data, err := json.Marshal(card)
@@ -1499,4 +1580,275 @@ func TestPriorityStatusKeepsMarkdownBoundaries(t *testing.T) {
 			}
 		}
 	}
+}
+
+type previewFixture struct{}
+
+func (previewFixture) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 2))
+	for x := range 8 {
+		img.SetRGBA(x, 0, color.RGBA{255, 0, 0, 255})
+		img.SetRGBA(x, 1, color.RGBA{0, 0, 255, 255})
+	}
+	var out bytes.Buffer
+	err := png.Encode(&out, img)
+	return out.Bytes(), "image/png", err
+}
+
+func TestDecisionImageRequestLifetime(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceImage{ArtifactID: "a", Path: "test.png"}}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "a", Status: core.DecisionArtifactStatusReady}}
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabNotifications)
+	d.focus = FocusNotifications
+	render := func() string {
+		var out strings.Builder
+		renderAppendDashboardGolden(&out, "decision", 120, 60, d)
+		return out.String()
+	}
+	request := func() DecisionImageRequest {
+		setDecisionCardsForTest(d, []core.DecisionCard{card})
+		if !strings.Contains(render(), "Loading image…") {
+			t.Fatal("render must return before fetch")
+		}
+		requests := d.TakeDecisionImageRequests()
+		if len(requests) != 1 {
+			t.Fatalf("got %d requests", len(requests))
+		}
+		return requests[0]
+	}
+	old := request()
+	setDecisionCardsForTest(d, nil)
+	if old.Context.Err() == nil {
+		t.Fatal("stale request still active")
+	}
+	fresh := request()
+	d.ApplyDecisionImage(old, nil, fmt.Errorf("stale"))
+	if !strings.Contains(render(), "Loading image…") {
+		t.Fatal("stale completion replaced new request")
+	}
+	d.ApplyDecisionImage(fresh, nil, fmt.Errorf("unavailable"))
+	if !strings.Contains(render(), "Image preview failed: unavailable") || len(d.TakeDecisionImageRequests()) > 0 {
+		t.Fatal("missing error or repeated failed request")
+	}
+
+	// Artifact IDs are unique only within a card.
+	other := decisionFixtureCard("dec_2", "d2")
+	other.Evidence, other.Artifacts = card.Evidence, card.Artifacts
+	images := &d.notifications.decisions.images
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other})
+	first, second := images.prepare(&card, true, 80, 120), images.prepare(&other, true, 80, 120)
+	if len(first) != 1 || len(second) != 1 || first[0] == second[0] {
+		t.Fatal("cards share one image entry")
+	}
+	if requests := d.TakeDecisionImageRequests(); len(requests) != 1 || requests[0].DecisionID != "dec_2" {
+		t.Fatalf("want one request for the second card, got %+v", requests)
+	}
+	d.ApplyDecisionImage(fresh, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil)
+	if got := images.prepare(&other, true, 80, 120); got[0].pixels != nil || got[0].err != nil {
+		t.Fatal("one card's result reached the other card")
+	}
+	third := decisionFixtureCard("dec_3", "d3")
+	third.Evidence, third.Artifacts = card.Evidence, card.Artifacts
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other, third})
+	images.prepare(&third, true, 80, 120)
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other})
+	if len(d.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("a closed card's queued request survived")
+	}
+
+	// A failed preview is fetched once more when its card becomes active
+	// again, never while it stays active.
+	retry := decisionFixtureCard("dec_4", "d4")
+	retry.Evidence, retry.Artifacts = card.Evidence, card.Artifacts
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other, retry})
+	frame := func(active bool) []DecisionImageRequest {
+		images.prepare(&retry, active, 80, 120)
+		return d.TakeDecisionImageRequests()
+	}
+	failed := frame(true)
+	if len(failed) != 1 {
+		t.Fatalf("got %d requests", len(failed))
+	}
+	d.ApplyDecisionImage(failed[0], nil, fmt.Errorf("daemon restarting"))
+	for i, step := range []struct {
+		active bool
+		want   int
+	}{{true, 0}, {true, 0}, {false, 0}, {true, 1}, {true, 0}} {
+		if got := len(frame(step.active)); got != step.want {
+			t.Fatalf("frame %d: got %d requests, want %d", i, got, step.want)
+		}
+	}
+
+	// z on a failed preview fetches it again instead of zooming. Once the
+	// image has loaded, z zooms.
+	setDecisionCardsForTest(d, []core.DecisionCard{card})
+	render()
+	d.TakeDecisionImageRequests()
+	shown := images.entries[decisionImageKey{"dec_1", "a"}]
+	d.ApplyDecisionImage(shown.request, nil, fmt.Errorf("connection lost"))
+	render()
+	if len(d.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("retried while the card stayed active")
+	}
+	// The keys act from the card's action buttons.
+	d.focus, d.notifications.decisions.button = FocusPriorityButton, SurfaceControlDecision{DecisionID: card.DecisionID}
+	d.HandleKey(key('z'))
+	if images.zoom != "" {
+		t.Fatal("z zoomed a failed preview")
+	}
+	render()
+	again := d.TakeDecisionImageRequests()
+	if len(again) != 1 || again[0].DecisionID != "dec_1" {
+		t.Fatalf("want one new request for the failed preview, got %+v", again)
+	}
+	d.ApplyDecisionImage(again[0], image.NewRGBA(image.Rect(0, 0, 2, 2)), nil)
+	d.HandleKey(key('z'))
+	if images.zoom != "dec_1" {
+		t.Fatal("z did not zoom a loaded preview")
+	}
+	render()
+	if len(d.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("zoom fetched the image again")
+	}
+
+	// A preview keeps only the pixels the pane can draw, and is fetched once
+	// more, larger, when its pane can draw more of the image.
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 400, 100))); err != nil {
+		t.Fatal(err)
+	}
+	api := decisionImageBytes(encoded.Bytes())
+	wide := decisionFixtureCard("dec_5", "d5")
+	wide.Evidence = card.Evidence
+	wide.Artifacts = []core.DecisionArtifact{{ArtifactID: "a", Status: core.DecisionArtifactStatusReady, Width: 400, Height: 100}}
+	setDecisionCardsForTest(d, []core.DecisionCard{card, wide})
+	loaded := func() image.Rectangle { return images.entries[decisionImageKey{"dec_5", "a"}].pixels.Bounds() }
+	for i, step := range []struct {
+		active           bool
+		width, height    int
+		requests         int
+		loadedW, loadedH int
+	}{
+		{true, 80, 120, 1, 80, 20},
+		// The same pane, also after leaving and coming back: width limits
+		// the image, so the unused height is not a reason to fetch.
+		{true, 80, 120, 0, 80, 20},
+		{false, 80, 120, 0, 80, 20},
+		{true, 80, 120, 0, 80, 20},
+		// Shrinking keeps what was fetched.
+		{true, 40, 60, 0, 80, 20},
+		// Growing while the card stays active fetches once at the new size.
+		{true, 160, 120, 1, 160, 40},
+		{true, 160, 120, 0, 160, 40},
+		// Growing along the axis that does not limit the image.
+		{true, 160, 240, 0, 160, 40},
+		{false, 160, 240, 0, 160, 40},
+		{true, 160, 240, 0, 160, 40},
+		// Up to the image's own size, and no further.
+		{true, 800, 800, 1, 400, 100},
+		{true, 1600, 1600, 0, 400, 100},
+		{false, 1600, 1600, 0, 400, 100},
+		{true, 1600, 1600, 0, 400, 100},
+	} {
+		images.prepare(&wide, step.active, step.width, step.height)
+		requests := d.TakeDecisionImageRequests()
+		for _, req := range requests {
+			pixels, err := req.Load(api)
+			d.ApplyDecisionImage(req, pixels, err)
+		}
+		if len(requests) != step.requests || loaded().Size() != image.Pt(step.loadedW, step.loadedH) {
+			t.Fatalf("step %d: %d requests, %v kept; want %d requests, %dx%d", i, len(requests), loaded().Size(), step.requests, step.loadedW, step.loadedH)
+		}
+	}
+	small, err := DecisionImageRequest{Context: context.Background(), Width: 80, Height: 120}.Load(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rgba, ok := small.(*image.RGBA); !ok || len(rgba.Pix) != 80*20*4 {
+		t.Fatalf("kept %T, not an 80x20 raster", small)
+	}
+
+	// A load waiting for the decode permit ends with its request, without
+	// decoding.
+	decode := async.NewSemaphore(1)
+	held, err := decode.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (DecisionImageRequest{Context: waiting, Width: 80, Height: 120, decode: decode}).Load(decisionImageBytes("not an image")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the request's cancellation", err)
+	}
+	held.Release()
+}
+
+// z from a focused action scrolls to the zoomed image and keeps it in view
+// on later frames, instead of revealing the action below it.
+func TestZoomFromAnActionShowsTheImage(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Summary = strings.Repeat("A line of context.\n\n", 20)
+	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceImage{ArtifactID: "a", Path: "chart.png"}}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "a", Status: core.DecisionArtifactStatusReady, Width: 40, Height: 20}}
+	setDecisionCardsForTest(d, []core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabNotifications)
+	d.focus = FocusNotifications
+	render := func() string {
+		var out strings.Builder
+		renderAppendDashboardGolden(&out, "zoom", 120, 30, d)
+		return out.String()
+	}
+	render()
+	pixels := image.NewRGBA(image.Rect(0, 0, 40, 20))
+	for _, req := range d.TakeDecisionImageRequests() {
+		d.ApplyDecisionImage(req, pixels, nil)
+	}
+	typeDecisionText(d, "x")
+	d.HandleKey(key(tea.KeyTab))
+	if d.focus != FocusPriorityButton {
+		t.Fatalf("Tab focused %v, not an action", d.focus)
+	}
+	if out := render(); !strings.Contains(out, "Go to Session") {
+		t.Fatalf("the focused action is not in view:\n%s", out)
+	}
+	d.HandleKey(key('z'))
+	zoomed := render()
+	if strings.Contains(zoomed, "Go to Session") || strings.Count(zoomed, "▀▀▀▀") < 10 {
+		t.Fatalf("z left the zoomed image out of view:\n%s", zoomed)
+	}
+	if again := render(); again != zoomed {
+		t.Fatalf("a later frame moved the view off the image:\n%s", again)
+	}
+	d.HandleKey(key('z'))
+	if out := render(); !strings.Contains(out, "Go to Session") {
+		t.Fatalf("unzooming did not return to the focused action:\n%s", out)
+	}
+
+	// Enter or Esc while zoomed acts on nothing out of view: it ends the zoom
+	// and shows the focused action, and the next Enter activates it.
+	for _, exit := range []rune{tea.KeyEnter, tea.KeyEscape} {
+		d.HandleKey(key('z'))
+		render()
+		if action := d.HandleKey(key(exit)); action != (DashboardActionNone{}) {
+			t.Fatalf("%v while zoomed acted: %#v", exit, action)
+		}
+		if out := render(); d.notifications.decisions.images.zoom != "" || d.focus != FocusPriorityButton || !strings.Contains(out, "Go to Session") {
+			t.Fatalf("%v did not end the zoom on the focused action:\n%s", exit, out)
+		}
+	}
+	if action := d.HandleKey(key(tea.KeyEnter)); action == (DashboardActionNone{}) {
+		t.Fatal("Enter on the shown action did nothing")
+	}
+}
+
+// decisionImageBytes answers every artifact request with the same image.
+type decisionImageBytes []byte
+
+func (b decisionImageBytes) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
+	return b, "image/png", nil
 }

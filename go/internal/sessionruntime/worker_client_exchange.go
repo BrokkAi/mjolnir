@@ -306,7 +306,15 @@ func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core
 	// which ends the wait. RequestQuiesce can drain an admitted mutation
 	// while its cut stays valid; CallUntil or transport EOF ends that wait.
 	var timeout *time.Duration
-	switch request.(type) {
+	switch request := request.(type) {
+	case core.RelayRequestWorkerLogReports:
+		// A page moves up to a frame at the link's speed, like a sync range
+		// read; the reporting task's cancellation ends its wait. An
+		// acknowledgement is small and keeps the request deadline.
+		if len(request.Acknowledge) > 0 {
+			own := c.requestTimeout
+			timeout = &own
+		}
 	case core.RelayRequestRestartHarnessInPlace,
 		core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestPrepareSync,
 		core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync,

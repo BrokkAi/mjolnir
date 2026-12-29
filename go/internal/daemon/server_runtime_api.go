@@ -2210,6 +2210,21 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 	if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
 		return nil, nil, nil, err
 	}
+	// The store can see a quota stop before the worker settles it.
+	// Hold only that turn's deliveries under the same decision as its finish.
+	for i := range summaries {
+		child := &summaries[i]
+		if _, waiting := child.V2.state.(childStateWaitingForWorker); !waiting {
+			continue
+		}
+		rows := deliveries[child.V0]
+		for j := range rows {
+			delivery := &rows[j]
+			if delivery.QuotaFailureOrdinal != nil && equalOptions(delivery.QuotaFailureOrdinal, child.V2.LastCompletedOrdinal) {
+				delivery.Status, delivery.Reason = core.ProjectedMailboxStatusSent, nil
+			}
+		}
+	}
 	return summaries, starts, deliveries, nil
 }
 
@@ -4908,6 +4923,9 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 	if mode.Offset != nil {
 		arguments = append(arguments, "--offset", strconv.FormatUint(*mode.Offset, 10))
 	}
+	if mode.MaxBytes != 0 {
+		arguments = append(arguments, "--max-bytes", strconv.FormatUint(mode.MaxBytes, 10))
+	}
 	if mode.Limit != nil {
 		arguments = append(arguments, "--limit", strconv.FormatUint(*mode.Limit, 10))
 	}
@@ -6757,11 +6775,11 @@ func (a *ApiBackend) RecordUserPrompt(ctx context.Context, sessionID string, com
 // Rust: `SubagentBackend::resolve_message_target`.
 func (a *ApiBackend) ResolveMessageTarget(ctx context.Context, requestedID string) (string, error) {
 	return apiBlocking(ctx, "resolve the user's message target", func() (string, error) {
-		loaded, err := controller.ControllerLoad()
+		state, err := store.LoadState()
 		if err != nil {
 			return "", err
 		}
-		return resolveSessionTarget(&loaded.State, targetResolutionScopeHuman{}, requestedID)
+		return resolveSessionTarget(&state, targetResolutionScopeHuman{}, requestedID)
 	})
 }
 

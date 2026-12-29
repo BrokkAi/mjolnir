@@ -61,3 +61,16 @@ func testUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	}
 	return conns[0], conns[1]
 }
+
+// testLinkWorkerImage hard-links this test's own executable at path.
+func testLinkWorkerImage(t *testing.T, path string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(executable, path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+}

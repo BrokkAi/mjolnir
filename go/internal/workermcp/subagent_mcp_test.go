@@ -1164,6 +1164,12 @@ func TestDecisionToolRoles(t *testing.T) {
 
 func TestReviewCheckinDecisionToolSchema(t *testing.T) {
 	tool := proposeDecisionTool()
+	for _, schema := range []jsonvalue.Object{tool, appendDecisionContextTool()} {
+		data, err := json.Marshal(schema)
+		if err != nil || !strings.Contains(string(data), "Image ready") || !strings.Contains(string(data), "Image could not be copied") {
+			t.Fatalf("missing image copy guidance: %s %v", data, err)
+		}
+	}
 	for _, name := range []string{"headline", "summary", "recommendation", "options", "evidence", "context_qa", "review_checkin", "review_root"} {
 		if subagentText(tool, "inputSchema", "properties", name, "description") == "" {
 			t.Errorf("%s lacks description", name)

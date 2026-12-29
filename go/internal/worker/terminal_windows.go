@@ -1,26 +1,107 @@
-// Port of the `cfg(not(unix))` parts of mj-worker/src/terminal.rs.
-
 //go:build windows
 
 package worker
 
 import (
-	"context"
 	"errors"
-	"io"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"golang.org/x/sys/windows"
 )
 
-func spawnTerminalShell(context.Context, string, *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
-	return nil, nil, nil, errors.New("client terminals need Unix process groups")
+func terminalCommand(spawn *TerminalSpawn, environment map[string]string) (*exec.Cmd, error) {
+	if spawn.Command == "" {
+		return nil, errors.New("empty client terminal command")
+	}
+	// With no separate arguments the command is shell text, as on Unix.
+	if len(spawn.Args) == 0 {
+		return terminalScriptCommand(spawn.Command, environment)
+	}
+
+	program := spawn.Command
+	var direct *exec.Cmd
+	if windowsTerminalBare(program) {
+		// Only the lookup sees an absolute PATH. The child gets the original.
+		cwd, err := filepath.Abs(spawn.Cwd)
+		if err != nil {
+			return nil, err
+		}
+		path, hasPath := core.LookupEnvironment(environment, "PATH")
+		path, err = resolveRelativePathEntries(path, cwd)
+		if err != nil {
+			return nil, err
+		}
+		if resolved, found := harnessinstall.FindExecutableOnPath(program, path, hasPath); found {
+			program = resolved
+		} else if strings.EqualFold(program, "cmd") || strings.EqualFold(program, "cmd.exe") {
+			direct, err = terminalSystemCmd(spawn.Args, environment)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return terminalShellWords(program, spawn.Args, environment)
+		}
+	}
+	if direct == nil {
+		direct = childCommand(program, spawn.Args, environment)
+	}
+	direct.Args[0] = spawn.Command
+	direct.Dir = spawn.Cwd
+	path, err := core.WindowsApplication(direct)
+	if err != nil {
+		return nil, err
+	}
+	direct.Path = path
+	if windowsTerminalBatch(direct.Path) {
+		return terminalShellWords(direct.Path, spawn.Args, environment)
+	}
+	if strings.EqualFold(filepath.Base(direct.Path), "cmd.exe") {
+		line, err := explicitCmdLine(syscall.EscapeArg(direct.Path), spawn.Args)
+		if err != nil {
+			return nil, err
+		}
+		if line != "" {
+			direct.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
+		}
+	}
+	return direct, nil
 }
 
-// setOwnProcessGroup does nothing: process groups are a Unix facility.
-func setOwnProcessGroup(*exec.Cmd) {}
+func terminalShellWords(program string, args []string, environment map[string]string) (*exec.Cmd, error) {
+	line, err := core.WindowsShellCommandLine(slices.Concat([]string{program}, args))
+	if err != nil {
+		return nil, err
+	}
+	return terminalScriptCommand(line, environment)
+}
 
-func killTerminalProcessGroup(int) {}
+func terminalScriptCommand(script string, environment map[string]string) (*exec.Cmd, error) {
+	command, err := terminalSystemCmd(nil, environment)
+	if err != nil {
+		return nil, err
+	}
+	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /v:off /s /c "` + script + `"`}
+	return command, nil
+}
+
+func terminalSystemCmd(args []string, environment map[string]string) (*exec.Cmd, error) {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, fmt.Errorf("locate client terminal shell: %w", err)
+	}
+	return childCommand(filepath.Join(system, "cmd.exe"), args, environment), nil
+}
+
+func finishTerminalTree(tree userShellTree) { tree.Close() }
 
 // terminalExitFromStatus reports the exit code only; there are no signals.
 // Rust reads the code as an i32, so a code past i32's range (a Windows

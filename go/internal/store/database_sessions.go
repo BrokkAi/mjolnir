@@ -788,6 +788,52 @@ func ListSubagentsAmong(parentSessionID string, childSessionIDs []string) ([]cor
 	return decodeSubagentRecords(stored)
 }
 
+// BoundSubagents is every subagent bound to the member's environment, in
+// child id order, including the member itself when it borrows the
+// environment. OwnerID is that environment's owner. A child or parent
+// whose harness this build no longer supports is flagged Retired or
+// ParentRetired. A missing or rebound parent cannot hide a bound child.
+func BoundSubagents(member string) ([]core.BoundSubagent, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return valuesQueryMap(connection, `SELECT c.child_session_id, c.parent_session_id, s.state, s.harness_kind,
+                json_extract(c.record_json, '$.kind'), s.title, s.acp_session_title, s.session_title_override,
+                e.owner_session_id, ps.harness_kind
+         FROM environment_bindings b
+         JOIN environments e ON e.environment_id = b.environment_id
+         JOIN environment_bindings p ON p.environment_id = b.environment_id
+         JOIN subagent_sessions c ON c.child_session_id = p.session_id
+         JOIN sessions s ON s.session_id = p.session_id
+         LEFT JOIN sessions ps ON ps.session_id = c.parent_session_id
+         WHERE b.session_id = ?1
+         ORDER BY c.child_session_id`, []any{member}, func(rows *sql.Rows) (core.BoundSubagent, error) {
+		var bound core.BoundSubagent
+		var state, harnessKind, title string
+		var kind, acpTitle, titleOverride, parentHarness *string
+		if err := rows.Scan(&bound.ID, &bound.ParentID, &state, &harnessKind, &kind, &title, &acpTitle, &titleOverride, &bound.OwnerID, &parentHarness); err != nil {
+			return core.BoundSubagent{}, err
+		}
+		bound.State = storedSessionState(state)
+		if _, err := core.ParseHarnessKind(harnessKind); err != nil {
+			bound.Retired = true
+		}
+		if parentHarness != nil {
+			if _, err := core.ParseHarnessKind(*parentHarness); err != nil {
+				bound.ParentRetired = true
+			}
+		}
+		if kind != nil {
+			bound.Kind = core.SubagentKind(*kind)
+		}
+		record := core.SessionRecord{ID: bound.ID, Title: title, ACPSessionTitle: acpTitle, SessionTitleOverride: titleOverride}
+		bound.Title = record.MessageName()
+		return bound, nil
+	})
+}
+
 // RecordStoppedSubagents records, on the parent's session, the sub-agents its
 // suspend is about to stop. A child already listed keeps its place and takes
 // the newer details, so a suspend that runs again after a restart lists each
@@ -2149,12 +2195,20 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 	return current, nil
 }
 
-// FailUnreadySession applies either a live preparation failure or a dead
-// worker's startup failure only to the lifecycle state and revision that the
-// caller observed. It returns nil when the record moved on, or when an
-// unfinished create, the session's own committed container upgrade or the Move
-// of a parked session owns it.
-func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
+// FailUnreadySession handles a live readiness report. It returns the
+// unchanged record when a seeded child must keep observing its worker.
+func FailUnreadySession(sessionID, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
+	return failUnreadySession(sessionID, cause, observedState, observedUpdatedAt, false)
+}
+
+// FailDeadWorkerStartup records a startup failure after recovery proved
+// the worker dead and fenced its launch.
+func FailDeadWorkerStartup(sessionID, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
+	return failUnreadySession(sessionID, cause, observedState, observedUpdatedAt, true)
+}
+
+// A lifecycle owner or a changed revision rejects either observation (nil).
+func failUnreadySession(sessionID, cause string, observedState core.SessionState, observedUpdatedAt string, dead bool) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -2185,6 +2239,23 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		// returns the session to its source.
 		if allowed, err := allowWorkerFailureWith(tx, sessionID, cause); err != nil || !allowed {
 			return nil, err
+		}
+		// A legacy worker can still run its queued brief after a readiness
+		// timeout. Leave the session pollable until its own outcome is known.
+		if !dead {
+			child, err := loadSubagentWith(tx, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			if child != nil {
+				var unfinished bool
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM startup_steps WHERE session_id=?1 AND group_id=?2 AND phase NOT IN ('done','failed','dismissed'))", sessionID, child.StartupGroupID()).Scan(&unfinished); err != nil {
+					return nil, err
+				}
+				if unfinished {
+					return record, nil
+				}
+			}
 		}
 		record.State = core.SessionStateError
 		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
