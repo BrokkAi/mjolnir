@@ -39,9 +39,9 @@ class FakeWindow implements HangRecoveryPorts {
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function setup(visible = true) {
+function setup(askable = true) {
   const fake = new FakeWindow();
-  return { fake, hang: new HangRecovery(fake, { visible }) };
+  return { fake, hang: new HangRecovery(fake, { askable }) };
 }
 
 test('a continuing hang asks again after Wait, and Reload ends the renderer as a requested exit', async () => {
@@ -97,22 +97,22 @@ test('a crash while asked closes the question and is an unexpected exit', async 
   assert.equal(fake.terminated, 0);
 });
 
-test('a hidden window is not asked until it is shown, and hiding closes the question and the timer', async () => {
+test('a hidden or quitting window is not asked until it may be again, and hiding closes the question and the timer', async () => {
   const { fake, hang } = setup(false);
   hang.unresponsive();
   assert.deepEqual([hang.state, fake.questions.length], ['hung', 0]);
-  hang.setVisible(true);
+  hang.setAskable(true);
   assert.equal(fake.open, 1);
-  hang.setVisible(false);
+  hang.setAskable(false);
   assert.deepEqual([hang.state, fake.open], ['hung', 0]);
   hang.reloadRequested();
   assert.deepEqual([fake.questions.length, fake.reloaded], [1, 0]);
-  hang.setVisible(true);
+  hang.setAskable(true);
   await fake.answer(false);
-  hang.setVisible(false);
+  hang.setAskable(false);
   assert.deepEqual([hang.state, fake.timers.size], ['hung', 0]);
   hang.responsive();
-  hang.setVisible(true);
+  hang.setAskable(true);
   assert.deepEqual([hang.state, fake.questions.length], ['responsive', 2]);
 });
 
@@ -124,7 +124,7 @@ test('stopping for quit or close closes the question and ignores everything afte
   fake.questions[0].answer(true);
   await settle();
   hang.unresponsive();
-  hang.setVisible(true);
+  hang.setAskable(true);
   hang.reloadRequested();
   assert.equal(hang.exited(), null);
   assert.deepEqual([hang.state, fake.questions.length, fake.terminated, fake.reloaded, fake.timers.size], ['stopped', 1, 0, 0, 0]);

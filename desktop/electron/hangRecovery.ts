@@ -29,7 +29,7 @@ export interface HangRecoveryPorts {
 
 type Phase =
   | { name: 'responsive' }
-  /** Not answering, and the window is hidden, so nobody is asked. */
+  /** Not answering, but nobody may be asked now: the window is hidden or the app is quitting. */
   | { name: 'hung' }
   | { name: 'asking'; abort: AbortController }
   | { name: 'waiting'; timer: unknown }
@@ -42,13 +42,13 @@ export type HangPhase = Phase['name'];
 
 export class HangRecovery {
   private phase: Phase = { name: 'responsive' };
-  private visible: boolean;
+  private askable: boolean;
   private readonly ports: HangRecoveryPorts;
   private readonly askAgainAfterMs: number;
 
-  constructor(ports: HangRecoveryPorts, opts: { visible: boolean; askAgainAfterMs?: number }) {
+  constructor(ports: HangRecoveryPorts, opts: { askable: boolean; askAgainAfterMs?: number }) {
     this.ports = ports;
-    this.visible = opts.visible;
+    this.askable = opts.askable;
     this.askAgainAfterMs = opts.askAgainAfterMs ?? ASK_AGAIN_AFTER_MS;
   }
 
@@ -65,12 +65,16 @@ export class HangRecovery {
     if (name === 'hung' || name === 'asking' || name === 'waiting') this.enter({ name: 'responsive' });
   }
 
-  /** The window was shown, hidden, minimized or restored. */
-  setVisible(visible: boolean): void {
-    this.visible = visible;
+  /**
+   * Whether a question may be shown now: the window is visible and the app is
+   * not quitting. Changes when the window is shown, hidden, minimized or
+   * restored, and when a quit starts or the page cancels it.
+   */
+  setAskable(askable: boolean): void {
+    this.askable = askable;
     const name = this.phase.name;
-    if (!visible && (name === 'asking' || name === 'waiting')) this.enter({ name: 'hung' });
-    else if (visible && name === 'hung') this.ask();
+    if (!askable && (name === 'asking' || name === 'waiting')) this.enter({ name: 'hung' });
+    else if (askable && name === 'hung') this.ask();
   }
 
   /** The person chose Reload from the menu. */
@@ -79,7 +83,7 @@ export class HangRecovery {
       case 'responsive': this.ports.reload(); return;
       // Reloading a renderer that does not answer waits on it; ask now, with
       // the warning about unsaved changes, and end it if the answer is Reload.
-      case 'hung': case 'waiting': if (this.visible) this.ask(); return;
+      case 'hung': case 'waiting': if (this.askable) this.ask(); return;
       case 'asking': case 'replacing': case 'stopped': return;
     }
   }
@@ -100,7 +104,7 @@ export class HangRecovery {
   }
 
   private notAnswering(): void {
-    if (this.visible) this.ask();
+    if (this.askable) this.ask();
     else this.enter({ name: 'hung' });
   }
 

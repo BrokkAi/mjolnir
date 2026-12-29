@@ -44,8 +44,15 @@ let skipUpdatePrompt = false;
 let quitPromptOpen = false;
 function beginQuit(): void {
   quitting = true;
-  windowHang?.stop();
+  updateHangAskable();
   invalidateDocument();
+}
+/** Whether a hang question may be shown over the window now. */
+function hangAskable(win: BrowserWindow): boolean {
+  return !quitting && win.isVisible() && !win.isMinimized();
+}
+function updateHangAskable(): void {
+  if (windowHang && window && !window.isDestroyed()) windowHang.setAskable(hangAskable(window));
 }
 // An update can fail before quitting. On success the native updater closes
 // windows before app's before-quit event, so allow those closes here too.
@@ -569,11 +576,17 @@ function createWindow(): void {
   rendererReady = false;
   let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
   let crashPromptOpen = false;
+  // A page can cancel this reload, so the document stays active until the
+  // navigation starts (did-start-navigation invalidates it then).
+  const loadAgain = () => {
+    if (created.webContents.getURL()) created.webContents.reload();
+    else void created.loadURL(APP_URL);
+  };
+  // After the renderer exited: nothing is left to cancel the load.
   const reloadRenderer = () => {
     if (quitting || created.isDestroyed() || window !== created) return;
     invalidateDocument();
-    if (created.webContents.getURL()) created.webContents.reload();
-    else void created.loadURL(APP_URL);
+    loadAgain();
   };
   const hang = new HangRecovery({
     ask: signal => dialog.showMessageBox(created, {
@@ -585,19 +598,26 @@ function createWindow(): void {
     }).then(({ response }) => response === 1),
     // The exit reaches render-process-gone, which loads the same address in a new renderer.
     terminate: () => created.webContents.forcefullyCrashRenderer(),
-    reload: reloadRenderer,
+    reload: loadAgain,
     setTimer: (run, ms) => setTimeout(run, ms),
     clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
     reportError: error => console.warn('Could not ask about the unresponsive window:', error),
-  }, { visible: created.isVisible() && !created.isMinimized() });
+  }, { askable: hangAskable(created) });
   windowHang = hang;
-  const visibilityChanged = () => { if (!created.isDestroyed()) hang.setVisible(created.isVisible() && !created.isMinimized()); };
-  created.on('show', visibilityChanged);
-  created.on('hide', visibilityChanged);
-  created.on('minimize', visibilityChanged);
-  created.on('restore', visibilityChanged);
-  created.on('unresponsive', () => hang.unresponsive());
-  created.on('responsive', () => hang.responsive());
+  created.on('show', updateHangAskable);
+  created.on('hide', updateHangAskable);
+  created.on('minimize', updateHangAskable);
+  created.on('restore', updateHangAskable);
+  // The renderer's own hang reports. BrowserWindow's unresponsive event also
+  // fires five seconds after any close the page cancels, which is no hang.
+  created.webContents.on('unresponsive', () => hang.unresponsive());
+  created.webContents.on('responsive', () => hang.responsive());
+  // A page with unsaved changes cancels a quit, and the app goes on running.
+  created.webContents.on('will-prevent-unload', () => {
+    if (!quitting) return;
+    quitting = false;
+    updateHangAskable();
+  });
   const recordBounds = () => {
     if (!created.isDestroyed() && !created.isMinimized() && !created.isMaximized() && !created.isFullScreen()) {
       windowState.update({ bounds: created.getNormalBounds() });
