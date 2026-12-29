@@ -8,6 +8,7 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -1084,5 +1086,74 @@ func TestLiveSyncScheduledWakesRestoreFromSeed(t *testing.T) {
 	snapshot := rtMust(restoredRelaySnapshot(root, session))
 	if !reflect.DeepEqual(snapshot.ScheduledWakes, wakes) {
 		t.Fatalf("restored wakes = %+v, want %+v", snapshot.ScheduledWakes, wakes)
+	}
+}
+
+func TestLiveSyncMailboxLeaseRestorePolicies(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	queuePrompt(t, relay, "restore-active", "running")
+	submitRelay(relay, "restore-queued", prompt("task"))
+	rtMust(relay.ClaimPendingCommands(false))
+	first, second := mailboxFixtureEvent("restore-leased", false), mailboxFixtureEvent("restore-pending", false)
+	submitRelay(relay, "restore-first", core.RelayCommandDeliverMailboxEvent{Event: first})
+	// Replay a journaled lease. Current hook drains leave leased mail in the pending queue.
+	rtMust(relay.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{Lease: core.MailboxHookLease{
+		LeaseID: "restore-lease", Events: []core.MailboxEvent{first}, HookEvent: "PostToolBatch", ExpiresAtMs: math.MaxInt64,
+	}}))
+	submitRelay(relay, "restore-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+	claimed := []acpschema.ContentBlock{relayTextBlock("claimed")}
+	steered := []acpschema.ContentBlock{relayTextBlock("steered")}
+	pending := []acpschema.ContentBlock{relayTextBlock("pending")}
+	next := relay.snapshot
+	next.MailboxPromptContexts = map[string]string{"restore-queued": "context"}
+	next.QuotaPromptContexts = map[string][]acpschema.ContentBlock{"restore-queued": claimed}
+	next.SteeredPromptContexts = map[string][]acpschema.ContentBlock{"restore-queued": steered}
+	next.QuotaInterruptedInput = pending
+	rtNoErr(relay.commitSnapshot(next))
+
+	if relay.snapshot.MailboxHookLease == nil {
+		t.Fatal("lease ended before capture")
+	}
+	fields := rtMust(relay.liveSyncFields())
+	canonical := core.CanonicalSessionSnapshot{
+		EventFrontier: fields.Ordinal, EventFrontierDigest: relay.snapshot.LatestDigest,
+		Mailbox: &fields.Mailbox.Mailbox, QueuedPrompts: *fields.QueuedPrompts,
+	}
+	fifo := []core.MailboxEvent{first, second}
+	rtEqual(t, canonical.Mailbox.PendingEvents, fifo)
+	for _, tc := range []struct {
+		policy               checkpoint.QueueRestorePolicy
+		keepQueue, deferMail bool
+	}{
+		{checkpoint.QueueRestorePolicyRestore, true, false},
+		{checkpoint.QueueRestorePolicyDiscard, false, false},
+		{checkpoint.QueueRestorePolicyDefer, true, true},
+		{checkpoint.QueueRestorePolicyDiscardDeferringMail, false, true},
+	} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			seed := rtMust(checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, false, tc.policy))
+			root := t.TempDir()
+			rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(root), rtMust(core.SerdeJSON(seed)), 0o600))
+			got := rtMust(restoredRelaySnapshot(root, session))
+			if got.MailboxHookLease != nil {
+				t.Fatal("restored the source worker's lease")
+			}
+			if tc.deferMail {
+				rtEqual(t, len(got.PendingMailboxEvents), 0)
+			} else {
+				rtEqual(t, got.PendingMailboxEvents, fifo)
+			}
+			if tc.keepQueue {
+				rtEqual(t, got.MailboxPromptContexts, next.MailboxPromptContexts)
+				rtEqual(t, got.QuotaPromptContexts, next.QuotaPromptContexts)
+				rtEqual(t, got.SteeredPromptContexts, next.SteeredPromptContexts)
+				rtEqual(t, got.QuotaInterruptedInput, pending)
+			} else {
+				rtEqual(t, len(got.MailboxPromptContexts), 0)
+				rtEqual(t, len(got.QuotaPromptContexts), 0)
+				rtEqual(t, len(got.SteeredPromptContexts), 0)
+				rtEqual(t, got.QuotaInterruptedInput, slices.Concat(claimed, steered, pending))
+			}
+		})
 	}
 }
