@@ -14629,6 +14629,11 @@
         "internal/chat/chat_composer.go"
       ]
     },
+    "Path below ~ must not name a drive or alternate stream.": {
+      "in": [
+        "internal/core/path_input.go"
+      ]
+    },
     "Path completion failed: %s": {
       "in": [
         "internal/tui/wizards_dashboard_paths.go"
@@ -21240,6 +21245,11 @@
       "in": [
         "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The sub-agent’s harness has not started. Its startup work remains queued. %s": {
+      "in": [
+        "internal/daemon/daemon_snapshot.go"
       ]
     },
     "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again.": {
@@ -31495,6 +31505,11 @@
     "the stored value for %s cannot be used; run `%s` to see why": {
       "in": [
         "internal/core/config_secrets.go"
+      ]
+    },
+    "the sub-agent’s worker has not been confirmed dead": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "the suspension did not finish": {

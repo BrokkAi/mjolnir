@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strings"
 	"sync"
 	"time"
 
@@ -118,21 +117,6 @@ func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.Ses
 	return outcome, err
 }
 
-// Stop a sub-agent whose first prompt can never run and record it as
-// failed with `cause`, so every surface shows the failure instead of an
-// idle session holding a worker (I1-2). It is stopped exactly as a park
-// stops a child, behind the same idle reservation, and keeps its record,
-// relation and target; its close settles without a checkpoint (see
-// [`super::has_nothing_to_checkpoint`]).
-//
-// A child that took work meanwhile is left running and
-// [`ParkOutcome::Busy`] is returned. [`ParkOutcome::Parked`] means the
-// worker was stopped and the record now says `Error`.
-func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, cause string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (ParkOutcome, error) {
-	outcome, _, err := c.stopIdleWorker(ctx, admission, sessionID, executor, manager, parkRequest{failure: &cause})
-	return outcome, err
-}
-
 // IdleParkMode determines what must be reserved before recording a park.
 type IdleParkMode uint8
 
@@ -210,17 +194,15 @@ func (c *Controller) IdleParkRefusal(session *core.SessionRecord) (string, error
 // parkRequest is why an idle worker is stopped. The zero value parks a
 // sub-agent.
 type parkRequest struct {
-	// failure records the sub-agent as `Error` with this cause instead.
-	failure                     *string
 	quotaOrdinal, judgedOrdinal *uint64
 	// idle parks a top-level session.
 	idle *IdlePark
 }
 
-// The stop behind every park and a failed start. refused is why a Busy
+// The stop behind every park. refused is why a Busy
 // session was left running.
 func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, request parkRequest) (outcome ParkOutcome, refused string, err error) {
-	failure, quotaOrdinal, judgedOrdinal := request.failure, request.quotaOrdinal, request.judgedOrdinal
+	quotaOrdinal, judgedOrdinal := request.quotaOrdinal, request.judgedOrdinal
 	outcome, err = store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (ParkOutcome, error) {
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
@@ -242,39 +224,10 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			recordState = &state
 		}
 		input := core.ParkInput{
-			Failure: failure != nil,
 			Record:  recordState,
 			Barrier: core.BarrierOutcomeNotYet{},
 		}
 		switch decision := core.ParkDecisionOf(&input).(type) {
-		case core.ParkDecisionStopFailedWorker:
-			if session == nil {
-				return ParkOutcomeNotRunning, errors.New("a failed-start stop has its record")
-			}
-			if session.Target != nil {
-				terminated, err := SessionConfirmedTerminatedEc2(session)
-				if err != nil {
-					return ParkOutcomeNotRunning, err
-				}
-				if terminated {
-					slog.Debug("skipping failed sub-agent worker stop on confirmed-terminated EC2 host", "session_id", sessionID)
-					return ParkOutcomeParked, nil
-				}
-				backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
-				if err != nil {
-					return ParkOutcomeNotRunning, err
-				}
-				liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
-				if err != nil {
-					return ParkOutcomeNotRunning, err
-				}
-				if !core.ChildParkLivenessFromProbe(int32(liveness.Status), core.LossyUTF8(liveness.Stdout)).IsDead() {
-					if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
-						return ParkOutcomeNotRunning, fmt.Errorf("stop the failed sub-agent's worker: %w", err)
-					}
-				}
-			}
-			return ParkOutcomeParked, nil
 		case core.ParkDecisionTakeBarrier:
 		case core.ParkDecisionStop, core.ParkDecisionBusy, core.ParkDecisionNotRunning:
 			outcome, ok := core.ParkDecisionOutcome(decision)
@@ -291,20 +244,8 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return ParkOutcomeNotRunning, err
 		}
 		if terminated {
-			if failure == nil {
-				slog.Debug("skipping idle worker park on confirmed-terminated EC2 host", "session_id", sessionID)
-				return ParkOutcomeNotRunning, nil
-			}
-			slog.Debug("recording failed sub-agent start without contacting confirmed-terminated EC2 host", "session_id", sessionID)
-			record := *session
-			record.State = core.SessionStateError
-			cause := *failure
-			record.LastError = &cause
-			record.UpdatedAt = now()
-			if err := store.SaveLifecycleSession(&record); err != nil {
-				return ParkOutcomeNotRunning, fmt.Errorf("record the stopped session: %w", err)
-			}
-			return ParkOutcomeParked, nil
+			slog.Debug("skipping idle worker park on confirmed-terminated EC2 host", "session_id", sessionID)
+			return ParkOutcomeNotRunning, nil
 		}
 		var terms *core.IdleParkTerms
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
@@ -478,18 +419,13 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 }
 
 func (c *Controller) recordPark(ctx context.Context, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor, request parkRequest, nativeID *string) (ParkOutcome, error) {
-	sessionID, failure := session.ID, request.failure
+	sessionID := session.ID
 	if err := c.harvestParkedLogin(ctx, sessionID, session, backend, executor); err != nil {
 		return ParkOutcomeNotRunning, err
 	}
 	record := *session
 	record.State = core.SessionStateParked
 	record.LastError = nil
-	if failure != nil {
-		record.State = core.SessionStateError
-		cause := *failure
-		record.LastError = &cause
-	}
 	record.UpdatedAt = now()
 	// Park is a lifecycle handoff, so the row takes the identity the
 	// worker's journal owned at it. A `/clear` starts a conversation
@@ -507,13 +443,10 @@ func (c *Controller) recordPark(ctx context.Context, session *core.SessionRecord
 		record.NativeSessionID = &nativeSessionID
 	}
 	var saveErr error
-	switch {
-	case request.idle != nil:
+	if request.idle != nil {
 		saveErr = store.SaveParkedTopLevelSession(&record)
-	case failure == nil:
+	} else {
 		saveErr = store.SaveParkedSubagentSession(&record, record.UpdatedAt)
-	default:
-		saveErr = store.SaveLifecycleSession(&record)
 	}
 	if err := saveErr; err != nil {
 		return ParkOutcomeNotRunning, fmt.Errorf("record the stopped session: %w", err)
@@ -523,7 +456,7 @@ func (c *Controller) recordPark(ctx context.Context, session *core.SessionRecord
 
 // The probe proved the worker dead: it ran, and said so.
 func workerProvedDead(liveness core.CommandOutput) bool {
-	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead"
+	return core.ChildParkLivenessFromProbe(int32(liveness.Status), core.LossyUTF8(liveness.Stdout)).IsDead()
 }
 
 // Wait, up to [`PARK_RELEASE_TIMEOUT`], until the session manager no longer

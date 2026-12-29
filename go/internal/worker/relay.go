@@ -1965,13 +1965,8 @@ func (r *DurableRelay) inPlaceMoveHoldActive() bool {
 	return r.snapshot.InPlaceMoveHold != nil
 }
 
-// turnInProgress is the relay-owned turn boundary shared by command
-// promotion, checkpoint admission, and background-work accounting. Activity
-// classification also presents an in-progress /clear as a turn, but that
-// command must be allowed to promote itself when the session is otherwise
-// idle.
 func (r *DurableRelay) turnInProgress() bool {
-	return r.snapshot.ActivePrompt != nil || r.snapshot.HarnessTurn != nil
+	return r.snapshot.TurnInProgress()
 }
 
 // ActivityFacts is every fact that bears on whether this session is working.

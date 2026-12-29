@@ -2055,7 +2055,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 }
 
 // Return whether the session's target worker is confirmed dead.
-func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) WorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
 	backend, workerRoot, err := c.workerPlacement(context.Background(), sessionID)
 	if err != nil {
 		return false, err
@@ -2064,7 +2064,7 @@ func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.
 	if err != nil {
 		return false, err
 	}
-	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead", nil
+	return workerProvedDead(liveness), nil
 }
 
 func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
@@ -3533,7 +3533,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Only a record that still looks exactly as the daemon observed it is
 // failed: a lifecycle operation that started after the observation owns
 // the session, and its own outcome must not be overwritten by this one.
-// Returns whether anything changed.
+// Returns whether the report was handled. A seeded child can stay live.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
 		cause = launchFailureText(&c.Config, record, cause, "resume the session in its existing environment")

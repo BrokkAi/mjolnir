@@ -179,12 +179,37 @@ func writeWindowsArgument(line *strings.Builder, arg string) {
 // powershellEncoded is script as PowerShell's `-EncodedCommand` takes it:
 // base64 of its UTF-16LE text.
 func powershellEncoded(script string) string {
-	units := utf16.Encode([]rune(script))
-	utf16le := make([]byte, 0, len(units)*2)
+	return base64.StdEncoding.EncodeToString(utf16LE(script))
+}
+
+// utf16LE is text as UTF-16LE, the encoding `cmd /u` writes.
+func utf16LE(text string) []byte {
+	units := utf16.Encode([]rune(text))
+	data := make([]byte, 0, len(units)*2)
 	for _, unit := range units {
-		utf16le = append(utf16le, byte(unit), byte(unit>>8))
+		data = binary.LittleEndian.AppendUint16(data, unit)
 	}
-	return base64.StdEncoding.EncodeToString(utf16le)
+	return data
+}
+
+// DecodeUTF16LE reads what `cmd /u` writes. It fails on an odd number of
+// bytes; an unpaired surrogate becomes U+FFFD.
+func DecodeUTF16LE(data []byte) (string, bool) {
+	units, ok := utf16LEUnits(data)
+	return string(utf16.Decode(units)), ok
+}
+
+// utf16LEUnits is data's UTF-16LE code units, or false for an odd number of
+// bytes.
+func utf16LEUnits(data []byte) ([]uint16, bool) {
+	if len(data)%2 != 0 {
+		return nil, false
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[i*2:])
+	}
+	return units, true
 }
 
 // WindowsTerminalShell is the words that start an interactive PowerShell in

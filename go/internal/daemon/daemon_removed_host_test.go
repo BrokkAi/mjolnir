@@ -154,10 +154,21 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 		startupTestWaitUntil(t, 60*time.Second, "the stop of "+id+" to be retried", func() bool {
 			return startupLogLines(logs, "DEBUG", "command_id="+commands[id]+" ") >= 2*int(startupStepAttempts)
 		})
-		for _, level := range []string{"WARN", "ERROR"} {
-			if got := startupLogLines(logs, level, "command_id="+commands[id]+" "); got != 1 {
-				t.Errorf("%d %s lines for the stop of %s, want 1", got, level, id)
+		// The worker's death cannot be confirmed on an offline host, so the
+		// last report says acceptance is unknown rather than blocked.
+		for level, want := range map[string]int{"WARN": 2, "ERROR": 0} {
+			if got := startupLogLines(logs, level, "command_id="+commands[id]+" "); got != want {
+				t.Errorf("%d %s lines for the stop of %s, want %d", got, level, id, want)
 			}
+		}
+		unknown := 0
+		for line := range strings.Lines(logs.String()) {
+			if strings.Contains(line, "level=WARN ") && strings.Contains(line, "command_id="+commands[id]+" ") && strings.Contains(line, "worker acceptance is still unknown") {
+				unknown++
+			}
+		}
+		if unknown != 1 {
+			t.Errorf("%d WARN lines saying acceptance of %s is unknown, want 1", unknown, id)
 		}
 	}
 	for _, id := range []string{"starting-child", "launch-session"} {

@@ -988,7 +988,7 @@ func (r *DurableRelay) admitInPlaceHarnessRestart(operationID, expectedStoreID s
 	if refusal := r.quiescedRejection(); refusal != nil {
 		return 0, refusal
 	}
-	if r.turnInProgress() || r.effectfulCommandInProgress() {
+	if r.turnInProgress() || r.snapshot.EffectfulCommandInProgress() {
 		return 0, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
 			"cannot restart harness in place while a turn or effectful command is in progress", true)
 	}
@@ -1591,7 +1591,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	batch := r.newRelayEventBatch()
 	acceptedOrdinal, err := r.stageRelayEvent(&batch, &commandID, observation)
 	var settle func() error
-	if err == nil && (core.RelayCommandIsRelayLocal(command) || isRelayLocalInterrupt(batch.current(), commandID)) {
+	if err == nil && batch.current().IsRelayLocalCommand(command) {
 		settle, err = r.stageRelayLocalFinish(&batch, commandID)
 	}
 	if err == nil {
@@ -1660,54 +1660,6 @@ func (r *DurableRelay) recoveryFloorRejection(through *core.RelayCursor) (string
 	return "", false, nil
 }
 
-// isQueuedRecoveryCancel: the durable target survives until the control
-// completes, including a restart after the queued prompt was already
-// terminalized.
-func isQueuedRecoveryCancel(snapshot *core.RelaySnapshot, commandID string) bool {
-	if snapshot.ActivePrompt != nil || snapshot.CancellingPromptID == nil ||
-		!core.IsRestartContinuation(*snapshot.CancellingPromptID) {
-		return false
-	}
-	dispatch, ok := snapshot.Dispatches[commandID]
-	if !ok {
-		return false
-	}
-	switch command := dispatch.Command.(type) {
-	case core.RelayCommandCancelTurn:
-		return true
-	case core.RelayCommandCancelTurnTarget:
-		target, queuedRestart := command.Target.(core.TurnInterruptTargetQueuedRestart)
-		return queuedRestart && *snapshot.CancellingPromptID == target.CommandID
-	default:
-	}
-	return false
-}
-
-func isRelayLocalInterrupt(snapshot *core.RelaySnapshot, commandID string) bool {
-	if isQueuedRecoveryCancel(snapshot, commandID) {
-		return true
-	}
-	dispatch, ok := snapshot.Dispatches[commandID]
-	if !ok {
-		return false
-	}
-	exact, ok := dispatch.Command.(core.RelayCommandCancelTurnTarget)
-	if !ok {
-		return false
-	}
-	switch target := exact.Target.(type) {
-	case core.TurnInterruptTargetCapacityRetry:
-		// An armed retry has no accepted prompt receipt. If it promoted
-		// before cancellation, its dispatch is owned by ACP.
-		_, accepted := snapshot.HandledCommands[target.CommandID]
-		return !accepted
-	case core.TurnInterruptTargetQuotaRecovery:
-		return true
-	default:
-	}
-	return false
-}
-
 // finishRelayLocalCommand finishes an accepted relay-local command whose
 // finish is not in the journal: a worker that predates committing both
 // together could stop between them. Reopening the relay calls it before any
@@ -1736,13 +1688,14 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 // relay-local command, from its dispatch record in the batch. The returned
 // settle, when set, runs once the batch is durable.
 func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID string) (func() error, error) {
-	if handled, ok := batch.current().HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
+	before := batch.current()
+	if handled, ok := before.HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
 		return nil, nil
 	}
 	var settle func() error
-	if isQueuedRecoveryCancel(batch.current(), commandID) {
-		target := *batch.current().CancellingPromptID
-		if batch.current().HandledCommands[target].TerminalOrdinal == nil {
+	if before.IsQueuedRecoveryCancel(before.Dispatches[commandID].Command) {
+		target := *before.CancellingPromptID
+		if before.HandledCommands[target].TerminalOrdinal == nil {
 			var err error
 			settle, err = r.stageInterruption(batch, target, core.OutcomeReasonRequestedCancellation,
 				l10n.Msg("User cancelled queued restart recovery"))
@@ -1751,7 +1704,11 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 			}
 		}
 	}
-	if isRelayLocalInterrupt(batch.current(), commandID) {
+	dispatch, ok := batch.current().Dispatches[commandID]
+	if !ok {
+		return nil, fmt.Errorf("unknown relay-local command %s", commandID)
+	}
+	if batch.current().IsRelayLocalInterrupt(dispatch.Command) {
 		kind := core.RelayCommandKindCancelTurn
 		_, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandCompleted{
 			CommandID: commandID,
@@ -1759,10 +1716,6 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 			Outcome:   core.RelayCommandOutcomeCancelled{},
 		})
 		return settle, err
-	}
-	dispatch, ok := batch.current().Dispatches[commandID]
-	if !ok {
-		return nil, fmt.Errorf("unknown relay-local command %s", commandID)
 	}
 	if !core.RelayCommandIsRelayLocal(dispatch.Command) {
 		return nil, fmt.Errorf("command %s is not relay-local", commandID)
@@ -1994,37 +1947,17 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 			}
 		}
 	}
-	if r.snapshot.CheckpointBarrier == nil {
-		if barrierID, barrierOrdinal, ok := r.nextQueuedCheckpoint(); ok {
-			earlierControls := r.queuedControlsBefore(barrierOrdinal)
-			if len(earlierControls) > 0 {
-				if len(earlierControls) > maximum {
-					earlierControls = earlierControls[:maximum]
-				}
-				if err := r.startQueuedControls(earlierControls); err != nil {
-					return nil, err
-				}
-				// Checkpoint admission and command promotion use the same
-				// relay-owned turn-boundary predicate.
-			} else if maxCheckpointOrdinal != nil && barrierOrdinal <= *maxCheckpointOrdinal &&
-				!r.effectfulCommandInProgress() &&
-				!(r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling()) &&
-				!r.turnInProgress() {
-				if _, err := r.appendRelayEvent(&barrierID, core.RelayObservationCommandStarted{
-					CommandID:   barrierID,
-					StartedAtMs: core.EpochMillis(),
-				}); err != nil {
-					return nil, err
-				}
-			}
-		} else {
-			controls := r.queuedControlsBefore(math.MaxUint64)
-			if len(controls) > maximum {
-				controls = controls[:maximum]
-			}
-			if err := r.startQueuedControls(controls); err != nil {
-				return nil, err
-			}
+	startMachine := core.DispatchMachineBorrowed(&r.snapshot)
+	starts := dispatchLastEffect(core.DispatchStep(&startMachine, core.DispatchEventSelectStarts{
+		Maximum:              maximum,
+		MaxCheckpointOrdinal: maxCheckpointOrdinal,
+	})).(core.DispatchEffectStartCommands)
+	for _, id := range starts.CommandIDs {
+		if _, err := r.appendRelayEvent(&id, core.RelayObservationCommandStarted{
+			CommandID:   id,
+			StartedAtMs: core.EpochMillis(),
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -2294,7 +2227,7 @@ func (r *DurableRelay) automaticSteerActivePrompt() bool {
 	if _, ok := cheap.(core.DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
 		return false
 	}
-	_, _, queuedCheckpoint := r.nextQueuedCheckpoint()
+	_, _, queuedCheckpoint := r.snapshot.NextQueuedCheckpoint()
 	checkpoint := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventAutomaticSteerCheckpoint{Pending: queuedCheckpoint}))
 	if _, ok := checkpoint.(core.DispatchEffectAutomaticSteerNeedsClose); !ok {
 		return false
@@ -2412,7 +2345,7 @@ func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]cor
 		return nil, nil
 	}
 	barrierOrdinal := uint64(math.MaxUint64)
-	if _, ordinal, ok := r.nextQueuedCheckpoint(); ok {
+	if _, ordinal, ok := r.snapshot.NextQueuedCheckpoint(); ok {
 		barrierOrdinal = ordinal
 	}
 	cancelledShells := map[string]struct{}{}
@@ -2487,115 +2420,6 @@ func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]cor
 		}
 	}
 	return claimed, nil
-}
-
-func (r *DurableRelay) startQueuedControls(commandIDs []string) error {
-	for _, commandID := range commandIDs {
-		id := commandID
-		if _, err := r.appendRelayEvent(&id, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
-	var activePromptOrdinal *uint64
-	if active := r.snapshot.ActivePrompt; active != nil {
-		if handled, ok := r.snapshot.HandledCommands[active.CommandID]; ok {
-			ordinal := handled.AcceptedOrdinal
-			activePromptOrdinal = &ordinal
-		}
-	}
-	type control struct {
-		accepted  uint64
-		commandID string
-	}
-	var controls []control
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		if dispatch.State != core.RelayDispatchStateQueued ||
-			!core.RelayCommandIsEffectfulACP(dispatch.Command) ||
-			core.RelayCommandIsQueueEntry(dispatch.Command) {
-			continue
-		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
-		if !ok {
-			continue
-		}
-		accepted := handled.AcceptedOrdinal
-		// Preserve controls accepted before the active prompt (they must
-		// reach ACP first), but keep later controls queued until that prompt
-		// finishes, apart from controls that operate on the running turn.
-		if activePromptOrdinal != nil && accepted > *activePromptOrdinal {
-			switch dispatch.Command.(type) {
-			case core.RelayCommandSteer, core.RelayCommandCancelTurnFor,
-				core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurn,
-				core.RelayCommandGoalControl:
-			default:
-				continue
-			}
-		}
-		runningTurn := r.turnInProgress()
-		// Context clearing must also wait for the running turn.
-		if _, clear := dispatch.Command.(core.RelayCommandClearContext); runningTurn && clear {
-			continue
-		}
-		cancelTurn := false
-		switch dispatch.Command.(type) {
-		case core.RelayCommandCancelTurn, core.RelayCommandCancelTurnTarget:
-			cancelTurn = true
-		default:
-		}
-		_, goalControl := dispatch.Command.(core.RelayCommandGoalControl)
-		if accepted < beforeOrdinal || (runningTurn && cancelTurn) || goalControl {
-			controls = append(controls, control{accepted: accepted, commandID: commandID})
-		}
-	}
-	slices.SortStableFunc(controls, func(a, b control) int { return cmp.Compare(a.accepted, b.accepted) })
-	ids := make([]string, 0, len(controls))
-	for _, control := range controls {
-		ids = append(ids, control.commandID)
-	}
-	return ids
-}
-
-func (r *DurableRelay) effectfulCommandInProgress() bool {
-	for _, dispatch := range r.snapshot.Dispatches {
-		if (core.RelayCommandIsEffectfulACP(dispatch.Command) || core.RelayCommandIsEffectfulUserShell(dispatch.Command)) &&
-			(dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight) {
-			return true
-		}
-	}
-	return false
-}
-
-// nextQueuedCheckpoint is the earliest accepted queued checkpoint barrier
-// and its accepted ordinal.
-func (r *DurableRelay) nextQueuedCheckpoint() (string, uint64, bool) {
-	var (
-		best     string
-		ordinal  uint64
-		hasFound bool
-	)
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		if _, checkpoint := dispatch.Command.(core.RelayCommandBeginCheckpoint); !checkpoint ||
-			dispatch.State != core.RelayDispatchStateQueued {
-			continue
-		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
-		if !ok {
-			continue
-		}
-		if !hasFound || handled.AcceptedOrdinal < ordinal {
-			best, ordinal, hasFound = commandID, handled.AcceptedOrdinal, true
-		}
-	}
-	return best, ordinal, hasFound
 }
 
 func (r *DurableRelay) turnHandedBack(completed string) bool {
@@ -3196,7 +3020,7 @@ func (r *DurableRelay) UndeliveredCancellationOrClosePending() bool {
 		return true
 	}
 	for _, dispatch := range r.snapshot.Dispatches {
-		if isCancellationCommand(dispatch.Command) &&
+		if core.RelayCommandIsCancellation(dispatch.Command) &&
 			(dispatch.State == core.RelayDispatchStateQueued || dispatch.State == core.RelayDispatchStatePending) {
 			return true
 		}
@@ -3204,38 +3028,8 @@ func (r *DurableRelay) UndeliveredCancellationOrClosePending() bool {
 	return false
 }
 
-// Old journal entries still hold the queue until their recorded outcome.
-func isCancellationCommand(command core.RelayCommand) bool {
-	switch command.(type) {
-	case core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor,
-		core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor:
-		return true
-	default:
-	}
-	return false
-}
-
 func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		switch dispatch.State {
-		case core.RelayDispatchStateCompleted, core.RelayDispatchStateRejected, core.RelayDispatchStateInterrupted:
-			continue
-		default:
-		}
-		if closeCommand, ok := dispatch.Command.(core.RelayCommandClose); ok {
-			return closeCommand.BarrierCommandID, true
-		}
-	}
-	return "", false
-}
-
-// recoveryCommandID is the command ID of the restart recovery entry, if any.
-func recoveryCommandID(recovery *core.QueuedRelayPrompt) *string {
-	if recovery == nil {
-		return nil
-	}
-	return &recovery.CommandID
+	return r.snapshot.PendingCloseBarrierID()
 }
 
 // promoteNextQueuedCommand starts the head of the durable command queue once
@@ -3243,56 +3037,22 @@ func recoveryCommandID(recovery *core.QueuedRelayPrompt) *string {
 // previously queued input. It returns the ordinal of the promotion it
 // journaled, if any.
 func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
+	parked := r.pendingParkedMove != nil
+	event := core.DispatchEventPromoteQueued{
+		ParkedMove:     parked,
+		LiveBaseline:   !parked && r.liveBaselinePending(),
+		CheckpointOnly: r.checkpointOnly,
+		AcpReady:       r.isAcpReady(),
+	}
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	hold, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventQueuedDispatchHold{})).(core.DispatchEffectQueuedDispatchHeld)
+	promotion, ok := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectQueuePromotion)
 	if !ok {
-		panic("queue hold decision must return a result")
-	}
-	if r.pendingParkedMove != nil || r.liveBaselinePending() || hold.Held {
-		return 0, false, nil
-	}
-	var recovery *core.QueuedRelayPrompt
-	if index := slices.IndexFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
-		return core.IsRestartContinuation(queued.CommandID)
-	}); index >= 0 {
-		queued := r.snapshot.QueuedPrompts[index]
-		recovery = &queued
-	}
-	machine = core.DispatchMachineBorrowed(&r.snapshot)
-	steeringAllows, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventSteeringQueueAllowed{CommandID: recoveryCommandID(recovery)})).(core.DispatchEffectSteeringQueueAllowed)
-	steeringAllowsQueue := ok && steeringAllows.Allowed
-	// Keep turn-starting entries and configuration queue entries in this
-	// durable FIFO during a live turn. Claude's adapter queues mid-cycle
-	// prompts internally and cancel may discard them; ACP rejects
-	// configuration changes while its prompt loop is running.
-	if r.checkpointOnly ||
-		(recovery != nil && !r.isAcpReady()) ||
-		r.turnInProgress() ||
-		// A cancel can outlive its prompt result. Drain it before a
-		// replacement turn starts, so it cannot reach the newer turn.
-		r.turnCancellationPending() ||
-		// Uncertain steering still holds its input, but must not block
-		// recovery of the interrupted turn. We never redeliver that input.
-		!steeringAllowsQueue ||
-		r.configurationDispatchInProgress() ||
-		r.snapshot.CheckpointBarrier != nil ||
-		r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed ||
-		(recovery == nil && r.pendingCheckpointBarrier()) ||
-		r.closeRequested() {
 		return 0, false, nil
 	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return 0, false, err
 	}
-	// Interruption atomically transfers the payload to the recovery queue
-	// entry, preserving priority across process restarts.
-	queued := recovery
-	if queued == nil && len(r.snapshot.QueuedPrompts) > 0 {
-		head := r.snapshot.QueuedPrompts[0]
-		queued = &head
-	}
-	if queued == nil {
+	if promotion.CommandID == nil {
 		if r.mailboxWakeIsAllowed() {
 			var parentOnly *bool
 			if r.isCodex() {
@@ -3308,8 +3068,9 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		}
 		return 0, false, nil
 	}
+	commandID := *promotion.CommandID
 	queuedOrdinal := uint64(math.MaxUint64)
-	if handled, ok := r.snapshot.HandledCommands[queued.CommandID]; ok {
+	if handled, ok := r.snapshot.HandledCommands[commandID]; ok {
 		queuedOrdinal = handled.AcceptedOrdinal
 	}
 	for commandID := range r.snapshot.ActiveUserShells {
@@ -3317,7 +3078,6 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 			return 0, false, nil
 		}
 	}
-	commandID := queued.CommandID
 	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
 		CommandID:   commandID,
 		StartedAtMs: core.EpochMillis(),
@@ -3340,18 +3100,7 @@ func (r *DurableRelay) mailboxWakeIsAllowed() bool {
 }
 
 func (r *DurableRelay) turnCancellationPending() bool {
-	if r.snapshot.CancellingPromptID != nil {
-		return true
-	}
-	for _, dispatch := range r.snapshot.Dispatches {
-		if isCancellationCommand(dispatch.Command) &&
-			(dispatch.State == core.RelayDispatchStateQueued ||
-				dispatch.State == core.RelayDispatchStatePending ||
-				dispatch.State == core.RelayDispatchStateInFlight) {
-			return true
-		}
-	}
-	return false
+	return r.snapshot.TurnCancellationPending()
 }
 
 func (r *DurableRelay) isCodex() bool {
@@ -3738,43 +3487,16 @@ func (r *DurableRelay) unfinishedDispatch() bool {
 	return false
 }
 
-// configurationDispatchInProgress: a promoted configuration change leaves
-// execution idle while it reaches ACP, so the queue needs its own guard to
-// stay sequential. Completion, rejection, and interruption all promote the
-// next entry.
 func (r *DurableRelay) configurationDispatchInProgress() bool {
-	for _, dispatch := range r.snapshot.Dispatches {
-		if dispatch.State != core.RelayDispatchStatePending && dispatch.State != core.RelayDispatchStateInFlight {
-			continue
-		}
-		if core.RelayCommandIsConfiguration(dispatch.Command) {
-			return true
-		}
-	}
-	return false
+	return r.snapshot.ConfigurationDispatchInProgress()
 }
 
 func (r *DurableRelay) pendingCheckpointBarrier() bool {
 	return r.pendingCheckpointBarrierOtherThan(nil)
 }
 
-// pendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
-// commandID is queued, pending or in flight.
 func (r *DurableRelay) pendingCheckpointBarrierOtherThan(commandID *string) bool {
-	for id, dispatch := range r.snapshot.Dispatches {
-		if commandID != nil && *commandID == id {
-			continue
-		}
-		if _, checkpoint := dispatch.Command.(core.RelayCommandBeginCheckpoint); !checkpoint {
-			continue
-		}
-		switch dispatch.State {
-		case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
-			return true
-		default:
-		}
-	}
-	return false
+	return r.snapshot.PendingCheckpointBarrierOtherThan(commandID)
 }
 
 func mailboxPromptEligible(command core.RelayCommand) bool {

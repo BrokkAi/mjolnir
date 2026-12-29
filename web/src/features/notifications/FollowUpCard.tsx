@@ -8,7 +8,7 @@ import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { LazyMessage } from './NotificationItem';
 import { followUpLabel, priorityDestination, priorityMessageSelector, priorityTargetSessionId, relativeTime } from './notificationsLogic';
 import { newCommandId } from '../conversation/Composer';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 function followUpDismissItemId(item: PriorityItem, targetSessionId: string): string | undefined {
   if (item.kind !== 'follow_up' || targetSessionId !== item.session_id) return undefined;
@@ -16,13 +16,14 @@ function followUpDismissItemId(item: PriorityItem, targetSessionId: string): str
   return undefined;
 }
 
-export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, activity = false }: {
+export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, reply, activity = false }: {
   item: PriorityItem;
   row: SessionRow;
   now: number;
   onSkip?: () => void;
   active?: boolean;
   workspaceName?: string;
+  reply?: { selected: boolean; select: () => void };
   activity?: boolean;
 }) {
   const targetSessionId = priorityTargetSessionId(item);
@@ -41,7 +42,9 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   const replyPending = Boolean(draft?.pending);
   const sessionName = row.title || row.id;
   const { label } = followUpLabel(item);
-  const showEditor = item.actions.quick_reply === true || (activity && keepEditor);
+  const canReply = item.actions.quick_reply === true || (activity && keepEditor);
+  const showEditor = canReply && (!reply || reply.selected);
+  const focusReply = useRef(false);
   const reportError = (error: unknown) => useUiStore.getState().pushToast('error',
     tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
 
@@ -108,15 +111,21 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
     {item.kind === 'native' ? <>
       <h2 className="mt-3 font-semibold">{t('Waiting for your input')}</h2>
       {item.form?.message && <MarkdownContent compact text={item.form.message} />}
-    </> : item.message ? <LazyMessage key={item.message.revision} sessionId={item.session_id} selector={priorityMessageSelector(item.message)} summary={!showEditor} expanded={expandedMessage} /> :
+    </> : item.message ? <LazyMessage key={item.message.revision} sessionId={item.session_id} selector={priorityMessageSelector(item.message)} summary={!canReply} expanded={expandedMessage} /> :
       <h2 className="mt-3 font-semibold">{item.headline || t('Agent has finished its work')}</h2>}
     {activity && !showEditor && item.message && <button type="button" aria-expanded={expandedMessage} className="mt-1 text-xs font-semibold text-accent" onClick={() => setExpandedMessage(value => !value)}>
       {expandedMessage ? t('Hide') : tc('show message', 'Read')}
     </button>}
-    {showEditor && <form className="mt-3 flex gap-2" onFocus={() => setKeepEditor(true)} onBlur={event => {
+    {showEditor && <form className="mt-3 flex gap-2" onFocus={() => { setKeepEditor(true); reply?.select(); }} onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setKeepEditor(false);
     }} onSubmit={event => { event.preventDefault(); void send(); }}>
       <input
+        ref={input => {
+          if (input && focusReply.current) {
+            focusReply.current = false;
+            input.focus();
+          }
+        }}
         aria-label={t('Quick Reply')}
         placeholder={t('Quick Reply')}
         className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg"
@@ -127,6 +136,10 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
     </form>}
     {showEditor && error && <p role="alert">{error}</p>}
     <div className="mt-3 flex flex-wrap gap-2">
+      {canReply && reply && !reply.selected && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => {
+        focusReply.current = true;
+        reply.select();
+      }}>{t('Quick Reply')}</button>}
       {item.actions.suspend && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: item.session_id })}>{t('Suspend')}</button>}
       {item.actions.dismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pendingPriority || replyPending} onClick={() => void dismiss()}>{t('Dismiss')}</button>}
       {item.actions.ignore_follow_ups && <button type="button" className={CARD_BUTTON_CLASS} disabled={ignoring || pendingPriority || replyPending} onClick={() => void ignore()}>{t('Ignore')}</button>}
