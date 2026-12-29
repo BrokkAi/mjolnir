@@ -194,3 +194,25 @@ func TestVapidFirstRequestsPublishOneKeyAndRetireTheirStaging(t *testing.T) {
 		t.Fatalf("expected only the published key in its directory, got %v, %v", entries, err)
 	}
 }
+
+func TestVapidLoadPreservesMalformedKey(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	if _, err := VapidLoad(); err != nil {
+		t.Fatal(err)
+	}
+	path := core.CurrentDataLayout().WebPushVAPID()
+	const malformed = "invalid PKCS#8"
+	if err := os.WriteFile(path, []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := VapidLoad(); err == nil || key != nil {
+		t.Fatal("expected malformed key to fail loading")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != malformed {
+		t.Fatal("load replaced the malformed VAPID key")
+	}
+}

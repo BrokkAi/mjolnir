@@ -544,11 +544,8 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 	if err := writer.Close(); err != nil {
 		return "", fmt.Errorf("finish purged archive ZIP: %w", err)
 	}
-	if err := temporary.Sync(); err != nil {
-		return "", fmt.Errorf("fsync purged archive: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("close purged archive: %w", err)
+	if err := finishTemporaryArchive(temporary); err != nil {
+		return "", err
 	}
 	keep = true
 	return temporary.Name(), nil

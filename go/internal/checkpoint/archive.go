@@ -502,19 +502,32 @@ func installArchive(ctx context.Context, path string, manifest *core.ArchiveMani
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := temporary.Sync(); err != nil {
-		return fmt.Errorf("fsync temporary archive in %s: %w", parent, err)
-	}
-	// Close before the rename: Windows cannot replace a file through a
-	// handle that is still open.
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary archive in %s: %w", parent, err)
+	if err := finishTemporaryArchive(temporary); err != nil {
+		return err
 	}
 	if err := os.Rename(temporary.Name(), path); err != nil {
 		return fmt.Errorf("atomically replace %s: %w", path, err)
 	}
 	installed = true
 	return core.SyncDirectory(parent)
+}
+
+func finishTemporaryArchive(file *os.File) error {
+	// Verification reopens the archive. A Unix umask can remove owner
+	// read access even when the writer requested 0600 at creation.
+	if runtime.GOOS != "windows" {
+		if err := file.Chmod(0o600); err != nil {
+			return fmt.Errorf("set temporary archive permissions: %w", err)
+		}
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("fsync temporary archive: %w", err)
+	}
+	// Close before publication so Windows can rename the file.
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close temporary archive: %w", err)
+	}
+	return nil
 }
 
 func CheckpointForClose(path string, input *ArchiveInput) CloseVerification {

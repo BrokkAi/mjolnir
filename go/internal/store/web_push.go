@@ -248,9 +248,6 @@ type Vapid struct {
 // it on first use (Rust's Vapid::load).
 func VapidLoad() (*Vapid, error) {
 	path := core.CurrentDataLayout().WebPushVAPID()
-	if err := core.RestrictExistingPrivateFile(path); err != nil {
-		return nil, err
-	}
 	directory := filepath.Dir(path)
 	if err := core.CreateCredentialDirectory(directory); err != nil {
 		return nil, err
@@ -273,7 +270,7 @@ func VapidLoad() (*Vapid, error) {
 	if err := core.SyncDirectory(directory); err != nil {
 		return nil, err
 	}
-	document, err := os.ReadFile(path)
+	document, err := core.ReadOwnerOnlyFile(path)
 	if err != nil {
 		return nil, err
 	}
