@@ -1111,3 +1111,206 @@ func TestFIFOPromotionMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// Probe each dispatch state with a mixed batch. Restart can race promotion
+// of the queued continuation or acceptance of the capacity retry target.
+type dmRestartState struct {
+	state            RelayDispatchState
+	target           string
+	active, accepted bool
+}
+
+func (s dmRestartState) Clone() dmRestartState { return s }
+func (s dmRestartState) Key() string           { return dmLines([]any{s.state, s.target, s.active, s.accepted}) }
+
+type dmRestartModel struct{ mutant string }
+
+func (dmRestartModel) Name() string { return "restart" }
+func (dmRestartModel) Moves(s dmRestartState) iter.Seq2[string, dmRestartState] {
+	return func(yield func(string, dmRestartState) bool) {
+		if s.target == "" {
+			for _, target := range []string{"ordinary", "restart"} {
+				if !yield("cancel "+target, dmRestartState{s.state, target, s.active, s.accepted}) {
+					return
+				}
+			}
+		}
+		if !s.active && !yield("promote continuation", dmRestartState{s.state, s.target, true, s.accepted}) {
+			return
+		}
+		if !s.accepted && !yield("accept capacity retry", dmRestartState{s.state, s.target, s.active, true}) {
+			return
+		}
+		switch s.state {
+		case RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted:
+			return
+		case RelayDispatchStateQueued:
+			yield("start", dmRestartState{RelayDispatchStatePending, s.target, s.active, s.accepted})
+		case RelayDispatchStatePending:
+			yield("claim", dmRestartState{RelayDispatchStateInFlight, s.target, s.active, s.accepted})
+		case RelayDispatchStateInFlight:
+			for _, end := range []RelayDispatchState{RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted} {
+				if !yield(string(end), dmRestartState{end, s.target, s.active, s.accepted}) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmRestartModel) check(s dmRestartState) error {
+	snapshot := NewRelaySnapshot("restart")
+	restart := RestartContinuationID("original")
+	switch s.target {
+	case "restart":
+		snapshot.CancellingPromptID = &restart
+	case "ordinary":
+		snapshot.CancellingPromptID = ptrTo("ordinary")
+	}
+	if (s.target == "" && m.mutant == "absent-target") || (s.target == "ordinary" && m.mutant == "ordinary-target") {
+		snapshot.CancellingPromptID = &restart
+	}
+	if s.active && m.mutant != "active" {
+		snapshot.ActivePrompt = &ActiveRelayPrompt{CommandID: restart}
+	}
+	if s.accepted && m.mutant != "accepted" {
+		snapshot.HandledCommands["retry"] = HandledRelayCommand{AcceptedOrdinal: 1}
+	}
+	// Hide one command's special treatment, leaving its receipt intact.
+	add := func(id string, cmd RelayCommand, ordinal uint64) {
+		if m.mutant == id {
+			cmd = dmPrompt()
+		}
+		snapshot.Dispatches[id] = RelayDispatchRecord{Command: cmd, State: s.state}
+		snapshot.HandledCommands[id] = HandledRelayCommand{AcceptedOrdinal: ordinal}
+	}
+	add("local", RelayCommandClearQueuedPrompts{}, 2)
+	add("cancel-turn", RelayCommandCancelTurn{}, 3)
+	add("exact", RelayCommandCancelTurnTarget{Target: TurnInterruptTargetQueuedRestart{CommandID: restart}}, 4)
+	add("capacity", RelayCommandCancelTurnTarget{Target: TurnInterruptTargetCapacityRetry{CommandID: "retry"}}, 5)
+	add("quota", RelayCommandCancelTurnTarget{Target: TurnInterruptTargetQuotaRecovery{}}, 6)
+	stale := RestartContinuationID("previous")
+	if m.mutant == "stale" {
+		stale = restart
+	}
+	add("stale-target", RelayCommandCancelTurnTarget{Target: TurnInterruptTargetQueuedRestart{CommandID: stale}}, 7)
+	add("checkpoint", RelayCommandBeginCheckpoint{}, 7)
+	add("park", RelayCommandParkQuestion{}, 8)
+	add("retired", RelayCommandCancel{}, 9)
+	add("shell", RelayCommandRunUserShell{Command: "printf once"}, 10)
+	add("close", dmClose(), 10)
+	add("prompt", dmPrompt(), 11)
+	add("missing", dmPrompt(), 12)
+	if m.mutant != "missing-receipt" {
+		delete(snapshot.HandledCommands, "missing")
+	}
+	if m.mutant == "order" {
+		snapshot.HandledCommands["park"] = HandledRelayCommand{AcceptedOrdinal: 12}
+	}
+	if m.mutant == "terminal" && s.state == RelayDispatchStateCompleted {
+		snapshot.Dispatches["prompt"] = RelayDispatchRecord{Command: dmPrompt(), State: RelayDispatchStateInFlight}
+	}
+
+	var local, barriers, interrupted []string
+	switch s.state {
+	case RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted:
+		// Settled commands stay out of every batch.
+	case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
+		local = append(local, "local")
+		if s.target == "restart" && !s.active {
+			local = append(local, "cancel-turn", "exact")
+		}
+		if !s.accepted {
+			local = append(local, "capacity")
+		}
+		local = append(local, "quota")
+		barriers = []string{"checkpoint"}
+		interrupted = []string{"park", "retired"}
+		if s.state == RelayDispatchStateInFlight {
+			interrupted = []string{"stale-target", "park", "retired", "close", "shell", "prompt"}
+			if s.accepted {
+				interrupted = append([]string{"capacity"}, interrupted...)
+			}
+			if s.target != "restart" || s.active {
+				interrupted = append([]string{"cancel-turn", "exact"}, interrupted...)
+			}
+		}
+	}
+	// Abstract journal settlement between phases. Worker tests reopen
+	// the real journal to exercise the writes and their side effects.
+	finish := func(ids []string) {
+		for _, id := range ids {
+			dispatch := snapshot.Dispatches[id]
+			dispatch.State = RelayDispatchStateCompleted
+			snapshot.Dispatches[id] = dispatch
+		}
+	}
+	if got := snapshot.RecoverRelayLocalIDs(); !slices.Equal(got, local) {
+		return fmt.Errorf("local IDs %v, want %v", got, local)
+	}
+	finish(local)
+	if got := snapshot.OwnerlessCheckpointIDs(); !slices.Equal(got, barriers) {
+		return fmt.Errorf("ownerless IDs %v, want %v", got, barriers)
+	}
+	finish(barriers)
+	machine, effects := DispatchRecover(DispatchSnapshotBorrowed(&snapshot))
+	ids := dsLast(effects).(DispatchEffectRecoveryCommands).CommandIDs
+	if !slices.Equal(ids, interrupted) {
+		return fmt.Errorf("remaining IDs %v, want %v", ids, interrupted)
+	}
+	// Change the live command after selection to isolate per-ID decisions.
+	if m.mutant == "retired-wording" {
+		snapshot.Dispatches["retired"] = RelayDispatchRecord{Command: dmPrompt(), State: s.state}
+	}
+	if m.mutant == "retry-prompt" {
+		snapshot.Dispatches["prompt"] = RelayDispatchRecord{Command: dmClose(), State: s.state}
+	}
+	for _, id := range ids {
+		effect := dsLast(DispatchStep(&machine, DispatchEventRecoverCommand{CommandID: id})).(DispatchEffectRecoveryCommand)
+		want := RecoveryCommandOther
+		switch id {
+		case "retired":
+			want = RecoveryCommandRetiredCancel
+		case "close":
+			want = RecoveryCommandRetryClose
+		case "shell":
+			want = RecoveryCommandInterruptedShell
+			result := effect.Shell.Result
+			if result.Command != "printf once" || result.Status != UserShellStatusInterrupted || result.Error == nil || *result.Error == "" {
+				return fmt.Errorf("interrupted shell result %+v", result)
+			}
+		}
+		if effect.Command != want {
+			return fmt.Errorf("%s disposition %v, want %v", id, effect.Command, want)
+		}
+	}
+	return nil
+}
+
+func (m dmRestartModel) system() *modelcheck.System[dmRestartState] {
+	return modelcheck.New(dmRestartState{state: RelayDispatchStateQueued}).Actor(m).Invariant("restart_disposition", m.check)
+}
+
+func TestRestartDispositionsFollowDurableState(t *testing.T) {
+	t.Parallel()
+	sys := dmRestartModel{}.system().Acyclic("settles")
+	sys.Reachable("claimed_after_both_promotions", func(s dmRestartState) bool {
+		return s.state == RelayDispatchStateInFlight && s.target == "restart" && s.active && s.accepted
+	})
+	dmCheck(t, sys, "claimed_after_both_promotions")
+}
+
+func TestRestartDispositionMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{
+		"local", "cancel-turn", "exact", "capacity", "quota", "active", "accepted", "stale",
+		"absent-target", "ordinary-target",
+		"checkpoint", "park", "retired", "retired-wording", "close", "shell", "retry-prompt",
+		"missing-receipt", "order", "terminal",
+	} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmRestartModel{mutant: mutant}.system(), "restart_disposition")
+		})
+	}
+}

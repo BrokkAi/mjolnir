@@ -1591,7 +1591,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	batch := r.newRelayEventBatch()
 	acceptedOrdinal, err := r.stageRelayEvent(&batch, &commandID, observation)
 	var settle func() error
-	if err == nil && (core.RelayCommandIsRelayLocal(command) || isRelayLocalInterrupt(batch.current(), commandID)) {
+	if err == nil && batch.current().IsRelayLocalCommand(command) {
 		settle, err = r.stageRelayLocalFinish(&batch, commandID)
 	}
 	if err == nil {
@@ -1660,54 +1660,6 @@ func (r *DurableRelay) recoveryFloorRejection(through *core.RelayCursor) (string
 	return "", false, nil
 }
 
-// isQueuedRecoveryCancel: the durable target survives until the control
-// completes, including a restart after the queued prompt was already
-// terminalized.
-func isQueuedRecoveryCancel(snapshot *core.RelaySnapshot, commandID string) bool {
-	if snapshot.ActivePrompt != nil || snapshot.CancellingPromptID == nil ||
-		!core.IsRestartContinuation(*snapshot.CancellingPromptID) {
-		return false
-	}
-	dispatch, ok := snapshot.Dispatches[commandID]
-	if !ok {
-		return false
-	}
-	switch command := dispatch.Command.(type) {
-	case core.RelayCommandCancelTurn:
-		return true
-	case core.RelayCommandCancelTurnTarget:
-		target, queuedRestart := command.Target.(core.TurnInterruptTargetQueuedRestart)
-		return queuedRestart && *snapshot.CancellingPromptID == target.CommandID
-	default:
-	}
-	return false
-}
-
-func isRelayLocalInterrupt(snapshot *core.RelaySnapshot, commandID string) bool {
-	if isQueuedRecoveryCancel(snapshot, commandID) {
-		return true
-	}
-	dispatch, ok := snapshot.Dispatches[commandID]
-	if !ok {
-		return false
-	}
-	exact, ok := dispatch.Command.(core.RelayCommandCancelTurnTarget)
-	if !ok {
-		return false
-	}
-	switch target := exact.Target.(type) {
-	case core.TurnInterruptTargetCapacityRetry:
-		// An armed retry has no accepted prompt receipt. If it promoted
-		// before cancellation, its dispatch is owned by ACP.
-		_, accepted := snapshot.HandledCommands[target.CommandID]
-		return !accepted
-	case core.TurnInterruptTargetQuotaRecovery:
-		return true
-	default:
-	}
-	return false
-}
-
 // finishRelayLocalCommand finishes an accepted relay-local command whose
 // finish is not in the journal: a worker that predates committing both
 // together could stop between them. Reopening the relay calls it before any
@@ -1736,13 +1688,14 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 // relay-local command, from its dispatch record in the batch. The returned
 // settle, when set, runs once the batch is durable.
 func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID string) (func() error, error) {
-	if handled, ok := batch.current().HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
+	before := batch.current()
+	if handled, ok := before.HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
 		return nil, nil
 	}
 	var settle func() error
-	if isQueuedRecoveryCancel(batch.current(), commandID) {
-		target := *batch.current().CancellingPromptID
-		if batch.current().HandledCommands[target].TerminalOrdinal == nil {
+	if before.IsQueuedRecoveryCancel(before.Dispatches[commandID].Command) {
+		target := *before.CancellingPromptID
+		if before.HandledCommands[target].TerminalOrdinal == nil {
 			var err error
 			settle, err = r.stageInterruption(batch, target, core.OutcomeReasonRequestedCancellation,
 				l10n.Msg("User cancelled queued restart recovery"))
@@ -1751,7 +1704,11 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 			}
 		}
 	}
-	if isRelayLocalInterrupt(batch.current(), commandID) {
+	dispatch, ok := batch.current().Dispatches[commandID]
+	if !ok {
+		return nil, fmt.Errorf("unknown relay-local command %s", commandID)
+	}
+	if batch.current().IsRelayLocalInterrupt(dispatch.Command) {
 		kind := core.RelayCommandKindCancelTurn
 		_, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandCompleted{
 			CommandID: commandID,
@@ -1759,10 +1716,6 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 			Outcome:   core.RelayCommandOutcomeCancelled{},
 		})
 		return settle, err
-	}
-	dispatch, ok := batch.current().Dispatches[commandID]
-	if !ok {
-		return nil, fmt.Errorf("unknown relay-local command %s", commandID)
 	}
 	if !core.RelayCommandIsRelayLocal(dispatch.Command) {
 		return nil, fmt.Errorf("command %s is not relay-local", commandID)

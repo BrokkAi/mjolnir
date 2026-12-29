@@ -866,58 +866,16 @@ func prunableCommandIDs(snapshot *core.RelaySnapshot, through uint64) []string {
 	return prunable
 }
 
-// acceptedCommandIDs lists the dispatches that match keep, by the ordinal at
-// which each was accepted (then command id), skipping any without a ledger
-// entry.
-func (r *DurableRelay) acceptedCommandIDs(keep func(commandID string, dispatch core.RelayDispatchRecord) bool) []string {
-	type accepted struct {
-		ordinal   uint64
-		commandID string
-	}
-	var commands []accepted
-	for commandID, dispatch := range r.snapshot.Dispatches {
-		if !keep(commandID, dispatch) {
-			continue
-		}
-		if handled, found := r.snapshot.HandledCommands[commandID]; found {
-			commands = append(commands, accepted{ordinal: handled.AcceptedOrdinal, commandID: commandID})
-		}
-	}
-	slices.SortFunc(commands, func(a, b accepted) int {
-		return cmp.Or(cmp.Compare(a.ordinal, b.ordinal), cmp.Compare(a.commandID, b.commandID))
-	})
-	ids := make([]string, len(commands))
-	for index, command := range commands {
-		ids[index] = command.commandID
-	}
-	return ids
-}
-
-func relayDispatchSettled(state core.RelayDispatchState) bool {
-	return state == core.RelayDispatchStateCompleted ||
-		state == core.RelayDispatchStateRejected ||
-		state == core.RelayDispatchStateInterrupted
-}
-
 func (r *DurableRelay) recoverNonterminalCommands() error {
-	relayLocal := r.acceptedCommandIDs(func(commandID string, dispatch core.RelayDispatchRecord) bool {
-		return (core.RelayCommandIsRelayLocal(dispatch.Command) || isRelayLocalInterrupt(&r.snapshot, commandID)) &&
-			!relayDispatchSettled(dispatch.State)
-	})
-	for _, commandID := range relayLocal {
+	// Freeze each batch only after the preceding writes. A relay-local
+	// completion can retire a checkpoint before we look for ownerless ones.
+	for _, commandID := range r.snapshot.RecoverRelayLocalIDs() {
 		if err := r.finishRelayLocalCommand(commandID); err != nil {
 			return err
 		}
 	}
 
-	// Checkpoint barriers are controller-owned coordination commands. A
-	// restarted relay has no owner that can complete them, regardless of
-	// whether they were merely accepted, started, or already ready.
-	ownerlessBarriers := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
-		_, barrier := dispatch.Command.(core.RelayCommandBeginCheckpoint)
-		return barrier && !relayDispatchSettled(dispatch.State)
-	})
-	for _, commandID := range ownerlessBarriers {
+	for _, commandID := range r.snapshot.OwnerlessCheckpointIDs() {
 		// The transcript does not show this; the log and the journal do.
 		slog.Info("relay restarted without the controller that owned the checkpoint barrier", "command_id", commandID)
 		if _, err := r.RecordCommandInterrupted(
@@ -929,54 +887,39 @@ func (r *DurableRelay) recoverNonterminalCommands() error {
 		}
 	}
 
-	// Retired Cancel has no turn identity. Even a pending one from an old
-	// worker must never reach the next harness session.
-	interrupted := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
-		_, retired := dispatch.Command.(core.RelayCommandCancel)
-		// Nor is a park question sent late: the session is no longer in the
-		// state it was asked in. The agent is asked again after another wait.
-		_, question := dispatch.Command.(core.RelayCommandParkQuestion)
-		return dispatch.State == core.RelayDispatchStateInFlight || ((retired || question) && !relayDispatchSettled(dispatch.State))
-	})
+	machine, effects := core.DispatchRecover(core.DispatchSnapshotBorrowed(&r.snapshot))
+	interrupted := dispatchLastEffect(effects).(core.DispatchEffectRecoveryCommands)
 	restoredClose := false
-	for _, commandID := range interrupted {
-		dispatch := r.snapshot.Dispatches[commandID]
-		if _, retired := dispatch.Command.(core.RelayCommandCancel); retired {
+	for _, commandID := range interrupted.CommandIDs {
+		step := core.DispatchStep(&machine, core.DispatchEventRecoverCommand{CommandID: commandID})
+		effect := dispatchLastEffect(step).(core.DispatchEffectRecoveryCommand)
+		switch effect.Command {
+		case core.RecoveryCommandRetiredCancel:
 			if _, err := r.recordWordedInterruption(commandID, core.OutcomeReasonWorkerRestarted, l10n.Msg("worker restarted with a retired cancel command")); err != nil {
 				return err
 			}
-			continue
-		}
-		if _, closing := dispatch.Command.(core.RelayCommandClose); closing {
+		case core.RecoveryCommandRetryClose:
+			dispatch := r.snapshot.Dispatches[commandID]
 			// Closing an already-closed session is idempotent. Preserve the
 			// durable close intent across a relay process restart.
 			dispatch.State = core.RelayDispatchStatePending
 			r.snapshot.Dispatches[commandID] = dispatch
 			restoredClose = true
-			continue
-		}
-		if shell, running := dispatch.Command.(core.RelayCommandRunUserShell); running {
-			message := "worker restarted while the shell command was running; it was not replayed"
-			if _, err := r.RecordCommandCompleted(commandID, core.RelayCommandOutcomeUserShell{
-				Result: core.UserShellResult{
-					Command: shell.Command,
-					Status:  core.UserShellStatusInterrupted,
-					Error:   &message,
-				},
-			}); err != nil {
+		case core.RecoveryCommandInterruptedShell:
+			if _, err := r.RecordCommandCompleted(commandID, effect.Shell); err != nil {
 				return err
 			}
-			continue
-		}
-		// Applying this interruption records that an in-flight prompt may
-		// have reached ACP before the runtime's use notification was persisted
-		// (see the CommandInterrupted arm of ApplyRelayEvent).
-		if _, err := r.recordWordedInterruption(
-			commandID,
-			core.OutcomeReasonWorkerRestarted,
-			l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed"),
-		); err != nil {
-			return err
+		case core.RecoveryCommandOther:
+			// Applying this interruption records that an in-flight prompt may
+			// have reached ACP before the runtime's use notification was persisted
+			// (see the CommandInterrupted arm of ApplyRelayEvent).
+			if _, err := r.recordWordedInterruption(
+				commandID,
+				core.OutcomeReasonWorkerRestarted,
+				l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed"),
+			); err != nil {
+				return err
+			}
 		}
 	}
 	if restoredClose {
