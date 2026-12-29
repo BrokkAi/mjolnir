@@ -143,7 +143,7 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // says. When that size is unknown, the lease is sized like any other resume,
 // as the repair of a failed session is, rather than refusing a sizeless
 // lease and leaving the kept checkout with no way back.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest, reopenedKept bool) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -167,7 +167,7 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		if launch.allocation == nil {
 			launch.allocation = session.ResourceAllocation
 		}
-		if session.State == core.SessionStateStopped && session.Target != nil {
+		if (session.State == core.SessionStateStopped || reopenedKept) && session.Target != nil {
 			if counted := core.CountedContainerAllocation(session); counted != nil {
 				launch.allocation = counted
 				launch.defaultForBundle = nil
@@ -865,7 +865,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			capacity, err := state.reserveResumeContainerCapacity(ctx, &request)
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &request, replay != nil && replay.ReopenedKept)
 			if err != nil {
 				return nil, err
 			}

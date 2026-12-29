@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -83,7 +84,7 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 			e.boot = "new"
 			return core.CommandOutput{}, nil
 		}
-		if e.swapped || e.publishes == 0 || e.boot != "old" || !slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel) {
+		if e.swapped || e.publishes == 0 || (e.boot != "old" && e.boot != unidentifiedParentBoot) || !slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel) {
 			return core.CommandOutput{}, errors.New("unexpected swap")
 		}
 		e.swapped = true
@@ -105,7 +106,11 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 			}
 			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 		case "probe worker state":
-			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"startup":{"launch_id":%q,"step":"ready","steps":[]},"exit":null,"pids":[1]}`, e.boot))}, nil
+			launchID := e.boot
+			if launchID == unidentifiedParentBoot {
+				launchID = ""
+			}
+			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"startup":{"launch_id":%q,"step":"ready","steps":[]},"exit":null,"pids":[1]}`, launchID))}, nil
 		}
 	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
@@ -122,6 +127,14 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 // recovered, not mistaken for the marker (#2795).
 func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMarker(t *testing.T) {
 	exerciseBundleCheckout(t, "", "", false)
+}
+
+func TestReadyCheckoutRefusesHeldAccountBeforeAcceptance(t *testing.T) {
+	exerciseBundleCheckout(t, "held", "old", false)
+}
+
+func TestCheckoutRecoveryReplacesLiveLegacyWorker(t *testing.T) {
+	exerciseBundleCheckout(t, "published", unidentifiedParentBoot, false)
 }
 
 func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
@@ -152,6 +165,10 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 		return
 	}
 	installIsolatedWriter(t)
+	held := at == "held"
+	if held {
+		at = "ready"
+	}
 	// The primary checkout and the other checkouts are staged by separate
 	// code, so each case puts the marker's name on one of them. A legacy case
 	// starts from a recovery that a daemon from before #2795 planned and left
@@ -403,18 +420,26 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 					// below, which takes its placement from the record, is not.
 					requireNoError(t, store.DeleteSessionResumeIntent(sessionID, stored.OperationID))
 					fresh := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: "fresh-operation", Origin: store.SessionResumeOriginOrdinary}}
+					profile, want := "another-profile", "Resume repairs the existing environment"
+					var holds AccountHolds
+					if held {
+						profile, want = session.LastProfile, "held"
+						holds = func(id string) (l10n.Message, bool) {
+							return l10n.Msg("held"), id == session.LastProfile
+						}
+					}
 					accepted := false
 					err := store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
-						_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, "another-profile", "ssh-bare", fresh, nil, nil, executor, func() { accepted = true }, nil, LifecycleWorker{}, nil)
+						_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, profile, "ssh-bare", fresh, nil, nil, executor, func() { accepted = true }, nil, LifecycleWorker{}, holds)
 						return err
 					})
-					if err == nil || !strings.Contains(err.Error(), "Resume repairs the existing environment") {
-						t.Fatalf("a fresh Resume with another profile ended with %v", err)
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("fresh Resume: got %v, want %q", err, want)
 					}
 					row, loadErr := store.LoadSessionResumeIntent(sessionID)
 					requireNoError(t, loadErr)
-					if accepted || row != nil {
-						t.Fatalf("the refused Resume was accepted (%v) or left an intent: %+v", accepted, row)
+					if accepted || row != nil || executor.publishes != 1 {
+						t.Fatalf("refused Resume: accepted=%v intent=%+v restore commands=%d, want 1", accepted, row, executor.publishes)
 					}
 					requireNoError(t, store.AcceptSessionResumeIntent(*stored, nil))
 				}
@@ -436,7 +461,7 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				if !found || state != core.SessionStateRunning || executor.publishes != wantPublishes {
 					t.Fatalf("state=%v restore commands=%d want %d", state, executor.publishes, wantPublishes)
 				}
-				if row == nil || row.Phase != store.SessionResumePhasePostRunning || executor.swapped != (boot == "old" && !replacement) || executor.rebuilt != (boot == "dead" && !replacement) {
+				if row == nil || row.Phase != store.SessionResumePhasePostRunning || executor.swapped != (boot != "dead" && !replacement) || executor.rebuilt != (boot == "dead" && !replacement) {
 					t.Fatalf("row=%+v swapped=%v", row, executor.swapped)
 				}
 				// The daemon owns retirement once the controller returns Running.

@@ -191,7 +191,7 @@ func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLo
 	if err != nil {
 		return "", err
 	}
-	if probe.Startup != nil {
+	if probe.Startup != nil && strings.TrimSpace(probe.Startup.LaunchID) != "" {
 		return probe.Startup.LaunchID, nil
 	}
 	if status == "starting" {

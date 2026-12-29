@@ -2390,7 +2390,7 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
-	})
+	}, false)
 	resumeMust(t, err)
 	capacity.Drop()
 	if !reflect.DeepEqual(capacity.allocation, container(20, 40)) {
@@ -2403,7 +2403,7 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 		ProfileID:          session.LastProfile,
 		TargetTemplateID:   "podman",
 		ResourceAllocation: container(3, 9),
-	})
+	}, false)
 	resumeMust(t, err)
 	capacity.Drop()
 	if !reflect.DeepEqual(capacity.allocation, container(3, 9)) {
@@ -2485,7 +2485,7 @@ func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *t
 				ProfileID:          session.LastProfile,
 				TargetTemplateID:   "podman",
 				ResourceAllocation: tc.request,
-			})
+			}, false)
 			resumeMust(t, err)
 			capacity.Drop()
 			if !reflect.DeepEqual(capacity.allocation, tc.want) {
@@ -2500,7 +2500,8 @@ func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *t
 // (the start failed, or the daemon handed off) replaces its own charge, so a
 // hard-limit pool that holds the container once admits it again; a larger
 // request, which Resume in place cannot give the same container, still faces
-// the pool without the old charge and is refused.
+// the pool without the old charge on a fresh request. A replay keeps the
+// allocation that was admitted before reopening.
 func TestReserveResumeContainerCapacityDoesNotChargeAReopenedContainerTwice(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -2543,13 +2544,14 @@ func TestReserveResumeContainerCapacityDoesNotChargeAReopenedContainerTwice(t *t
 	// The host keeps a reserve back, so 16 GiB of RAM leaves 12.8 GiB: room
 	// for the 10 GiB container once, not twice.
 	for _, tc := range []struct {
-		name    string
-		request core.SessionResourceAllocation
-		refused bool
+		name                  string
+		request               core.SessionResourceAllocation
+		refused, reopenedKept bool
 	}{
-		{"the container's own size", nil, false},
-		{"the same size requested", container(2, 10), false},
-		{"a larger restore", container(2, 14), true},
+		{"the container's own size", nil, false, false},
+		{"the same size requested", container(2, 10), false, false},
+		{"a larger restore", container(2, 14), true, false},
+		{"ReopenedKept replay", container(2, 14), false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
@@ -2558,7 +2560,7 @@ func TestReserveResumeContainerCapacityDoesNotChargeAReopenedContainerTwice(t *t
 				ProfileID:          session.LastProfile,
 				TargetTemplateID:   "strict",
 				ResourceAllocation: tc.request,
-			})
+			}, tc.reopenedKept)
 			if tc.refused {
 				if refusal, ok := core.RefusalOf(err); !ok || refusal.Message() == "" {
 					t.Fatalf("a request the pool cannot hold was admitted: %v", err)
@@ -2567,6 +2569,9 @@ func TestReserveResumeContainerCapacityDoesNotChargeAReopenedContainerTwice(t *t
 			}
 			resumeMust(t, err)
 			capacity.Drop()
+			if tc.reopenedKept && !reflect.DeepEqual(capacity.allocation, session.ResourceAllocation) {
+				t.Fatalf("replay reserved %#v, want kept allocation %#v", capacity.allocation, session.ResourceAllocation)
+			}
 		})
 	}
 }
@@ -2634,7 +2639,7 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
-	})
+	}, false)
 	resumeMust(t, err)
 	defer capacity.Drop()
 	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 40 << 30})
@@ -2705,7 +2710,7 @@ func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
-	})
+	}, false)
 	if err == nil {
 		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", capacity.allocation)
 	}

@@ -400,6 +400,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
 					return none, err
 				}
+				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
+					return none, err
+				}
 			}
 			if err := acceptRepair(); err != nil {
 				return none, err
