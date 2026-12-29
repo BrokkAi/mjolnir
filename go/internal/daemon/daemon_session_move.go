@@ -269,14 +269,8 @@ func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.Mo
 }
 
 func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery) (core.MovePreparation, error) {
-	// Once teardown begins, only Destroy can continue; say so before the Move
-	// looks at the source's host.
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, refuseAfterTeardown(selection.SessionID)
-	}); err != nil {
-		return core.MovePreparation{}, err
-	}
 	type sourceFacts struct {
+		sessionID       string
 		harness         core.HarnessKind
 		active          bool
 		hasRequestQueue bool
@@ -285,15 +279,16 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	}
 	facts, err := withOwner2(r, func(owner *runtimeStateOwner) (sourceFacts, error) {
 		controllerArg := owner.controller()
-		source := controllerArg.State.Sessions.GetShared(selection.SessionID)
-		if source == nil {
-			// Say the id is unknown, not that a Move is in a bad state; a
-			// prefix is the usual cause (#1899).
-			return sourceFacts{}, core.RefusalUnusablef(
-				"there is no session %s; Move takes a session's full id, which `%s` shows", selection.SessionID, core.MjCommand("sessions --all"))
+		// Move takes a full id or a unique prefix, as `mj message` does, and
+		// refuses an unknown or ambiguous one in the same words.
+		sessionID, err := resolveSessionTarget(&controllerArg.State, targetResolutionScopeHuman{}, selection.SessionID)
+		if err != nil {
+			return sourceFacts{}, err
 		}
+		source := controllerArg.State.Sessions.GetShared(sessionID)
 		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
 		return sourceFacts{
+			sessionID:       sessionID,
 			harness:         source.HarnessKind,
 			active:          active,
 			sourceTarget:    source.TargetTemplateID,
@@ -303,6 +298,14 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		}, nil
 	})
 	if err != nil {
+		return core.MovePreparation{}, err
+	}
+	selection.SessionID = facts.sessionID
+	// Once teardown begins, only Destroy can continue; say so before the Move
+	// looks at the source's host.
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, refuseAfterTeardown(selection.SessionID)
+	}); err != nil {
 		return core.MovePreparation{}, err
 	}
 	var loss *controller.ConfirmedTargetLoss

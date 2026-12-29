@@ -417,17 +417,6 @@ func skipLocalBareOnWindows(t *testing.T) {
 	}
 }
 
-// A container template and placement run Linux on every host. A local bare
-// session is a Windows session on a Windows host, which refuses move, suspend
-// and resume, so a test about one of those uses these.
-func posixContainerTarget() core.TargetTemplate {
-	return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
-		Image:            core.DefaultSessionImage,
-		PullPolicy:       core.ImagePullPolicyAuto,
-		WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
-	}}
-}
-
 func posixContainerPlacement(sessionID string) core.TargetLocator {
 	return core.TargetLocatorLocalPodman{ContainerID: "mj-" + sessionID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 }

@@ -31617,11 +31617,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "there is no session %s; Move takes a session's full id, which `%s` shows": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "there is no such setting": {
       "in": [
         "internal/client/settings_edit.go"

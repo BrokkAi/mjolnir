@@ -1622,7 +1622,7 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	if result.Failed {
 		if refusal := result.Err; refusal != nil {
-			return nil, apiErrorFromRefusal(http.StatusConflict, *refusal)
+			return nil, apiErrorFromCallerRefusal(*refusal)
 		}
 		return nil, newApiErrorf(http.StatusConflict, "move preparation was rejected; refresh and try again")
 	}

@@ -412,7 +412,7 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = http.PrepareMoveSession(ctx, selection)
-	requireHTTPStatus(t, err, 409)
+	requireHTTPStatus(t, err, 400)
 	if err := http.CloseWorkspace(ctx, workspace.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -645,5 +645,47 @@ func TestBundleHTTPMutationsImmediatelyUpdateOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(created.BundleID, false)
+	}
+}
+
+func TestMoveSessionPrefixHTTP(t *testing.T) {
+	if !isolatedTestStore(t, serverRuntimeTestsModule) {
+		return
+	}
+	ctx := t.Context()
+	workspace, err := store.CreateWorkspace("Move HTTP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, key := range []string{id, "01234567aaaaaaaaaaaaaaaaaaaaaaaa"} {
+		session := runtimeTestSession(key, workspace.ID, core.SessionStateStopped)
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api := startTestHTTPAPI(t, testRuntimeStateLoadingTheStore(t))
+	defer api.Stop(t)
+	http := api.HTTP
+	for _, tc := range []struct{ prefix, want string }{
+		{id[:9], "move requires a target"},
+		{id[:8], "is ambiguous"},
+		{"ffffffff", "does not exist"},
+	} {
+		_, err := http.PrepareMoveSession(ctx, core.MoveSelection{SessionID: tc.prefix})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("prepare %s: %v, want %s", tc.prefix, err, tc.want)
+		}
+		if tc.prefix != id[:9] {
+			t.Run(tc.prefix, func(t *testing.T) { requireHTTPStatus(t, err, 400) })
+		}
+	}
+	if err := http.CancelMove(ctx, id[:9], nil); err == nil || !strings.Contains(err.Error(), "awaiting recovery for session "+id) {
+		t.Errorf("cancel prefix: %v", err)
+	}
+	err = http.CancelMove(ctx, "ffffffff", nil)
+	requireHTTPStatus(t, err, 400)
+	if !strings.Contains(err.Error(), "does not exist") {
+		t.Fatal(err)
 	}
 }
