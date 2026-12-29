@@ -7050,6 +7050,54 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible. Triggers track even older writers' inserts. Only look up
+	// historical events for currently pending requests during upgrade.
+	if version < pendingFormRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS pending_form_raises (
+ session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL,
+ seq INTEGER NOT NULL,
+ recorded_at_ms INTEGER NOT NULL,
+ PRIMARY KEY(session_id, request_id)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS pending_form_event AFTER INSERT ON api_events
+WHEN json_extract(NEW.body,'$.type') IN ('input_required','input_resolved')
+BEGIN
+ DELETE FROM pending_form_raises
+ WHERE session_id=NEW.session_id AND request_id=json_extract(NEW.body,'$.data.elicitation_id')
+ AND json_extract(NEW.body,'$.type')='input_resolved' AND json_type(NEW.body,'$.data.elicitation_id')='text';
+ INSERT INTO pending_form_raises
+ SELECT NEW.session_id,json_extract(NEW.body,'$.data.request.id'),NEW.seq,NEW.recorded_at_ms
+ WHERE json_extract(NEW.body,'$.type')='input_required' AND json_type(NEW.body,'$.data.request.id')='text'
+ ON CONFLICT DO NOTHING;
+END;
+INSERT OR IGNORE INTO pending_form_raises
+SELECT s.session_id,json_extract(q.value,'$.id'),e.seq,e.recorded_at_ms
+FROM materialized_sessions s INDEXED BY materialized_sessions_pending_elicitations
+CROSS JOIN json_each(s.pending_elicitations_json) q
+CROSS JOIN api_events e
+WHERE s.pending_elicitations_json != '[]' AND e.seq=(
+ SELECT seq FROM api_events WHERE session_id=s.session_id
+ AND json_extract(body,'$.type')='input_required'
+ AND json_extract(body,'$.data.request.id')=json_extract(q.value,'$.id')
+ AND seq>COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=s.session_id
+ AND json_extract(body,'$.type')='input_resolved'
+ AND json_extract(body,'$.data.elicitation_id')=json_extract(q.value,'$.id')),0)
+ ORDER BY seq LIMIT 1);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

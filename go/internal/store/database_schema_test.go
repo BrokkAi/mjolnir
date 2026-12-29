@@ -2865,6 +2865,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < pendingFormRevision {
+		schemaTestExec(t, connection, "DROP TRIGGER IF EXISTS pending_form_event; DROP TABLE IF EXISTS pending_form_raises")
+	}
 	if version < decisionArtifactsRevision {
 		schemaTestExec(t, connection, "DROP TRIGGER IF EXISTS decision_artifacts_card_closed")
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS decision_artifacts")
