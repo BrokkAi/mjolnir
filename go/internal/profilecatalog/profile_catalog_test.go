@@ -1852,3 +1852,99 @@ env_key = "invalid_grant"
 		})
 	}
 }
+
+func TestDisabledRejectionRecoversAfterHomeEdit(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["a"]
+		profile.Enabled = false
+		config.Profiles["a"] = profile
+		writeHomeModel(t, root, "a", "original")
+		writeCodexAuthJSON(t, homes["a"], "unchanged")
+		calls := newCalls()
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return readHomeChoices(homes, id)
+			}
+		})
+		catalog.Sync(&config)
+		for range 2 {
+			if _, err := catalog.UnrestrictedCapabilities(ctx, "a"); err == nil {
+				t.Fatal("expected cached rejection until the home changes")
+			}
+		}
+		writeHomeModel(t, root, "a", "corrected")
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 1, "disabled profile needs an explicit read")
+		choices, err := catalog.UnrestrictedCapabilities(ctx, "a")
+		if err != nil || !modelIs(choices.Model, "corrected") {
+			t.Fatalf("named read did not recover after the edit: %v", err)
+		}
+		expectCalls(t, calls, 2, "one retry after the edit")
+	})
+}
+
+func TestNamedReadsShareCredentialCheck(t *testing.T) {
+	for _, wakeWatcher := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watcher=%t", wakeWatcher), func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, ctx context.Context) {
+				config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+				calls := newCalls()
+				catalog := withProbe(ctx, func(id string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						if calls.Add(1) == 1 {
+							return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+						}
+						return TestChoices(id), nil
+					}
+				})
+				hold, release, reads := holdCredentialRead(catalog, "a")
+				defer release.send(true)
+				catalog.Sync(&config)
+				synctest.Wait()
+				writeCodexAuthJSON(t, homes["a"], "renewed")
+				hold.Store(true)
+				read := func(ctx context.Context) <-chan error {
+					done := make(chan error, 1)
+					go func() {
+						_, err := catalog.UnrestrictedCapabilities(ctx, "a")
+						done <- err
+					}()
+					synctest.Wait()
+					return done
+				}
+				first, cancel := context.WithCancel(ctx)
+				defer cancel()
+				abandoned := read(first)
+				remaining := read(ctx)
+				if wakeWatcher {
+					catalog.CredentialsChanged()
+					synctest.Wait()
+				}
+				expectCalls(t, reads, 1, "one shared read while the credential store is blocked")
+				cancel()
+				synctest.Wait()
+				select {
+				case err := <-abandoned:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("cancelled reader got %v", err)
+					}
+				default:
+					t.Fatal("cancelled reader waited for the credential store")
+				}
+				hold.Store(false)
+				release.send(true)
+				if err := <-remaining; err != nil {
+					t.Fatalf("other reader failed: %v", err)
+				}
+				synctest.Wait()
+				expectCalls(t, calls, 2, "one recovery probe")
+			})
+		})
+	}
+}

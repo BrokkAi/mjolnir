@@ -410,12 +410,21 @@ type definition struct {
 	cancel       context.CancelFunc
 	// Only Sync starts a credential watcher, on first live adoption.
 	watching bool
-	// A named read of an unwatched owner can request one check.
-	requested *credentialCheck
+	checking *credentialCheck
 }
 
+// A check belongs to the definition. Requests arriving during a read
+// share one follow-up pass, so a change after the snapshot isn't lost.
 type credentialCheck struct {
-	again bool
+	done     chan struct{}
+	next     *credentialCheck
+	explicit bool
+	requests int  // a cancelled synchronous waiter withdraws its request
+	parked   bool // published by closing done
+}
+
+func (pass *credentialCheck) wanted() bool {
+	return pass.requests > 0 || (pass.next != nil && pass.next.requests > 0)
 }
 
 // homeEditRetry is when the watch may launch the next re-probe for an
@@ -1100,9 +1109,7 @@ func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config, adopt bool
 		if def := in.definitions[identity]; adopt && !def.watching {
 			def.watching = true
 			in.definitions[identity] = def
-			if def.requested == nil {
-				go c.watchDefinitionCredentials(def.cancellation, identity)
-			}
+			go c.watchDefinitionCredentials(def.cancellation, identity)
 		}
 	}
 	return started
@@ -1203,10 +1210,24 @@ func (c *ProfileCatalog) CredentialsChanged() {
 func (c *ProfileCatalog) watchDefinitionCredentials(ctx context.Context, identity string) {
 	for ctx.Err() == nil {
 		changed := c.credentialWake.Changed()
-		parked := c.checkCredentials(ctx, identity, true)
+		in, unlock := c.lock()
+		if ctx.Err() != nil {
+			unlock()
+			return
+		}
+		pass, start := c.requestCredentialCheck(in, identity, false)
+		unlock()
+		if start != nil {
+			go start()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-pass.done:
+		}
 		var timer *time.Timer
 		var tick <-chan time.Time
-		if parked {
+		if pass.parked {
 			// Native login tools and other daemons may not notify us.
 			timer = time.NewTimer(core.SyncInterval)
 			tick = timer.C
@@ -1222,47 +1243,52 @@ func (c *ProfileCatalog) watchDefinitionCredentials(ctx context.Context, identit
 	}
 }
 
-// checkRequestedCredentials serves explicit reads only. Requests arriving
-// during a slow read share one follow-up pass. If Sync adopts a draft
-// meanwhile, this goroutine becomes its live watcher.
-func (c *ProfileCatalog) checkRequestedCredentials(ctx context.Context, identity string) {
-	for {
-		c.checkCredentials(ctx, identity, false)
-		in, unlock := c.lock()
-		if ctx.Err() != nil {
+// requestCredentialCheck joins the definition's single reader under the
+// catalog lock. Launch start after unlocking. The caller may stop waiting
+// independently of the other readers.
+func (c *ProfileCatalog) requestCredentialCheck(in *inner, identity string, explicit bool) (*credentialCheck, func()) {
+	def := in.definitions[identity]
+	if current := def.checking; current != nil {
+		if current.next == nil {
+			current.next = &credentialCheck{done: make(chan struct{})}
+		}
+		next := current.next
+		next.explicit = next.explicit || explicit
+		next.requests++
+		return next, nil
+	}
+	pass := &credentialCheck{done: make(chan struct{}), explicit: explicit, requests: 1}
+	def.checking = pass
+	in.definitions[identity] = def
+	ctx := def.cancellation
+	return pass, func() {
+		for cur := pass; cur != nil; cur = cur.next {
+			cur.parked = c.checkCredentials(ctx, identity, cur)
+			in, unlock := c.lock()
+			close(cur.done)
+			if ctx.Err() != nil {
+				unlock()
+				return
+			}
+			owner := in.definitions[identity]
+			owner.checking = cur.next
+			in.definitions[identity] = owner
 			unlock()
-			return
 		}
-		def := in.definitions[identity]
-		if !def.watching && def.requested.again {
-			def.requested.again = false
-			unlock()
-			continue
-		}
-		def.requested = nil
-		in.definitions[identity] = def
-		unlock()
-		if def.watching {
-			c.watchDefinitionCredentials(ctx, identity)
-		}
-		return
 	}
 }
 
 // checkCredentials snapshots one owner's rejected entries. Only a named
 // request can check a disabled or draft profile. A retired definition's
 // context ends its wait, even when a file or database read cannot stop.
-func (c *ProfileCatalog) checkCredentials(ctx context.Context, identity string, automatic bool) (parked bool) {
+func (c *ProfileCatalog) checkCredentials(ctx context.Context, identity string, pass *credentialCheck) (parked bool) {
 	in, unlock := c.lock()
-	def, ok := in.definitions[identity]
-	if ctx.Err() != nil || !ok || def.cancellation.Err() != nil {
+	def := in.definitions[identity]
+	if ctx.Err() != nil || !pass.wanted() || (!pass.explicit && !def.watching) {
 		unlock()
 		return false
 	}
-	if automatic && (def.config != in.live || !in.probesAutomatically(&def)) {
-		unlock()
-		return false
-	}
+	checkHome := false
 	var failures map[cacheKey]*failureEpisode
 	for key, failure := range in.failures {
 		if key.identity != identity || !failure.needsCredentialCheck(def) {
@@ -1274,12 +1300,15 @@ func (c *ProfileCatalog) checkCredentials(ctx context.Context, identity string, 
 				failures = map[cacheKey]*failureEpisode{}
 			}
 			failures[key] = failure
+			if !def.watching && failure.homeDigest != nil {
+				checkHome = true
+			}
 		}
 	}
 	unlock()
 	if len(failures) != 0 {
 		_, err := core.SpawnBlockingIn(ctx, func() struct{} {
-			c.reprobeChangedLogin(ctx, identity, def, failures)
+			c.reprobeChangedLogin(identity, def, failures, checkHome)
 			return struct{}{}
 		}).Join(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -1289,26 +1318,30 @@ func (c *ProfileCatalog) checkCredentials(ctx context.Context, identity string, 
 	return parked
 }
 
-func (c *ProfileCatalog) reprobeChangedLogin(ctx context.Context, identity string, def definition, observed map[cacheKey]*failureEpisode) {
+func (c *ProfileCatalog) reprobeChangedLogin(identity string, def definition, observed map[cacheKey]*failureEpisode, checkHome bool) {
 	profile := def.config.Profiles[def.id]
-	login, err := c.readCredentials(ctx, def.id, &profile)
+	login, err := c.readCredentials(def.cancellation, def.id, &profile)
 	if err != nil {
 		slog.Debug("could not check rejected profile credentials", "profile_id", def.id)
-		return
+	}
+	// Only an explicit read checks homes without a live watcher.
+	var digest *[32]byte
+	if checkHome {
+		digest = definitionHomeDigest(&def)
 	}
 	var started []startedAttempt
 	var refreshes []*refreshOwner
 	in, unlock := c.lock()
 	// A newer adoption can change the resolved key without changing
 	// identity. Its own notification checks the new configuration.
-	if ctx.Err() != nil || def.cancellation.Err() != nil || in.definitions[identity].config != def.config {
+	if def.cancellation.Err() != nil || in.definitions[identity].config != def.config || !def.checking.wanted() {
 		unlock()
 		return
 	}
 	for key, failure := range observed {
-		// A parked login was observable. Switching to external credentials
-		// is itself a change, even when both fingerprints are empty.
-		if login == failure.login || in.failures[key] != failure {
+		loginChanged := err == nil && login != failure.login
+		homeChanged := digest != nil && failure.homeDigest != nil && *digest != *failure.homeDigest
+		if (!loginChanged && !homeChanged) || in.failures[key] != failure {
 			continue
 		}
 		switch in.entries[key].kind {
@@ -1530,12 +1563,7 @@ func (c *ProfileCatalog) watchHomes() {
 		if !in.probesAutomatically(&def) {
 			continue
 		}
-		profile := def.config.Profiles[def.id]
-		home, err := core.ExpandLocal(profile.Home)
-		if err != nil {
-			home = profile.Home
-		}
-		key := homeKey{path: home, kind: profile.Kind}
+		key := definitionHomeAndKind(&def)
 		if identitiesByHome[key] == nil {
 			identitiesByHome[key] = map[string]bool{}
 		}
@@ -1952,15 +1980,8 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 		value := *model
 		selected = &value
 	}
-	home, hasHome := definitionHomeAndKind(def)
 	capture := func() probeInputs {
-		var inputs probeInputs
-		if hasHome {
-			if files, ok := hashHomeInputs(home.path, home.kind); ok {
-				digest := homeDigest(home.kind, files)
-				inputs.homeDigest = &digest
-			}
-		}
+		inputs := probeInputs{homeDigest: definitionHomeDigest(def)}
 		profile := config.Profiles[id]
 		login, err := c.readCredentials(cancellation, id, &profile)
 		if err != nil {
@@ -2291,24 +2312,21 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			started = attempt
 		}
 		parked := in.waitingForLogin(readKey)
-		startCheck := false
-		if current.kind == entryReady && (parked || key.hasModel && in.waitingForLogin(defaultKey)) {
-			// Serve the choices immediately, even when the owner has no
-			// persistent watcher to reconcile its failed refresh.
-			switch {
-			case def.watching:
-				c.CredentialsChanged()
-			case def.requested != nil:
-				def.requested.again = true
-			default:
-				def.requested = &credentialCheck{}
-				in.definitions[identity] = def
-				startCheck = true
+		cached := waitedKey == nil || *waitedKey != readKey
+		checkReady := current.kind == entryReady && (parked || key.hasModel && in.waitingForLogin(defaultKey))
+		waitForLogin := current.kind == entryFailed && cached && parked && !checkedLogin
+		var pass *credentialCheck
+		var start func()
+		if checkReady || waitForLogin {
+			if err := ctx.Err(); err != nil {
+				unlock()
+				return core.ProfileConfig{}, err
 			}
+			pass, start = c.requestCredentialCheck(in, identity, true)
 		}
 		unlock()
-		if startCheck {
-			go c.checkRequestedCredentials(cancellation, identity)
+		if start != nil {
+			go start()
 		}
 		if started != nil {
 			c.spawn(key, started)
@@ -2318,18 +2336,26 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 		case entryReady:
 			return cloneChoices(current.choices), nil
 		case entryFailed:
-			cached := waitedKey == nil || *waitedKey != readKey
-			if cached && parked && !checkedLogin {
-				// Only a cached rejection blocking delivery warrants a
-				// synchronous check. Rejoin the owner after checking once.
-				checkedLogin = true
-				c.checkCredentials(ctx, identity, false)
+			if !waitForLogin {
+				return core.ProfileConfig{}, current.failedEntryError(cached)
+			}
+			checkedLogin = true
+			select {
+			case <-pass.done:
 				if err := ctx.Err(); err != nil {
 					return core.ProfileConfig{}, err
 				}
-				continue
+			case <-ctx.Done():
+				_, unlock := c.lock()
+				pass.requests--
+				unlock()
+				return core.ProfileConfig{}, ctx.Err()
+			case <-c.cancellation.Done():
+				return core.ProfileConfig{}, errors.New("profile discovery cancelled by daemon shutdown")
+			case <-cancellation.Done():
+				// Rejoin a replacement definition, or report shutdown.
 			}
-			return core.ProfileConfig{}, current.failedEntryError(cached)
+			continue
 		case entryPending:
 			waited := readKey
 			waitedKey = &waited
@@ -2824,19 +2850,25 @@ func upgradeDefinitionsEqual(a, b []upgradeDefinition) bool {
 	})
 }
 
-// definitionHomeAndKind is the expanded home directory a definition's probe
-// stages from, and the harness whose configuration files live there, when the
-// profile is still enabled in the definition's configuration.
-func definitionHomeAndKind(def *definition) (homeKey, bool) {
-	profile, ok := def.config.EnabledProfile(def.id)
-	if !ok {
-		return homeKey{}, false
-	}
+// Every probe records the home it staged, including disabled profiles
+// whose only chance to notice an edit is an explicit request.
+func definitionHomeAndKind(def *definition) homeKey {
+	profile := def.config.Profiles[def.id]
 	home, err := core.ExpandLocal(profile.Home)
 	if err != nil {
 		home = profile.Home
 	}
-	return homeKey{path: home, kind: profile.Kind}, true
+	return homeKey{path: home, kind: profile.Kind}
+}
+
+func definitionHomeDigest(def *definition) *[32]byte {
+	home := definitionHomeAndKind(def)
+	files, ok := hashHomeInputs(home.path, home.kind)
+	if !ok {
+		return nil
+	}
+	digest := homeDigest(home.kind, files)
+	return &digest
 }
 
 // hashHomeInputs is the catalog-input state of home, read in full.
@@ -2847,8 +2879,8 @@ func definitionHomeAndKind(def *definition) (homeKey, bool) {
 // The inputs are the files HarnessKind.CatalogInputPaths names for kind: the
 // harness's own configuration and the files that change what its discovery
 // reports. Watch the same source the probe stages, including inherited
-// personal instructions. Read paths never touch these; the home watch and the
-// probes read them, from background tasks.
+// personal instructions. The home watch, probes and explicit checks of
+// unwatched profiles read them from background tasks.
 func hashHomeInputs(home string, kind core.HarnessKind) ([]watchedInput, bool) {
 	names := kind.CatalogInputPaths()
 	inputs := make([]watchedInput, 0, len(names))
