@@ -5469,7 +5469,7 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 
 // teardownPathDependency is the canonical path absolute names, and whether
 // that target is itself removed, when absolute depends on a teardown root.
-func teardownPathDependency(absolute string, roots []string) (string, bool, bool, error) {
+func (c originCandidate) teardownPathDependency(absolute string, roots []string) (string, bool, bool, error) {
 	cursor := absolute
 	var missing []string
 	var canonical string
@@ -5515,7 +5515,8 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 		}
 	}
 	if !snapshotValidUTF8(canonical) {
-		return "", false, false, errors.New("origin dependency must be UTF-8; rename it")
+		cause := fmt.Errorf("origin dependency must be UTF-8: %q", canonical)
+		return "", false, false, core.RefusalPreconditionf("A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.", c.sourceLabel()).Wrap(cause)
 	}
 	return canonical, targetIsRemoved, true, nil
 }
@@ -5572,6 +5573,8 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	found.repository = repository
 	return found, nil
 }
+
+var errInvalidAlternateRoute = errors.New("invalid alternate route")
 
 // inspectLocalOriginProviders is localOriginObjectProviders for the
 // repository Git's transport opens: marker, whose Git directory is private.
@@ -5658,7 +5661,7 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 		for _, path := range snapshotNonEmptyFields(entries, '\n') {
 			unquoted, err := unquoteGitPath(path)
 			if err != nil {
-				return localOriginProviders{}, fmt.Errorf("invalid alternate route in %s: %w", alternates, err)
+				return localOriginProviders{}, fmt.Errorf("%w in %s: %w", errInvalidAlternateRoute, alternates, err)
 			}
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
@@ -5670,6 +5673,14 @@ type originCandidate struct {
 	key          CheckoutKey
 	moduleURLKey *string
 	route        string
+}
+
+// Name the checkout's setting, never the URL or the submodule name.
+func (c originCandidate) sourceLabel() string {
+	if c.moduleURLKey != nil {
+		return formatScopedPath(c.key, ".gitmodules")
+	}
+	return formatScopedPath(c.key, "origin")
 }
 
 // snapshotTreeEntry is an inventory or a nested worktree's, with its path
@@ -5765,7 +5776,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if err != nil {
 			return err
 		}
-		canonical, targetIsRemoved, depends, err := teardownPathDependency(absolute, roots)
+		canonical, targetIsRemoved, depends, err := candidate.teardownPathDependency(absolute, roots)
 		if err != nil {
 			return err
 		}
@@ -5782,6 +5793,9 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		found, cached := providerCache[candidate.route]
 		if !cached {
 			found, err = localOriginObjectProviders(runner, checkout, candidate.route)
+			if errors.Is(err, errInvalidAlternateRoute) {
+				return core.RefusalPreconditionf("A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.", candidate.sourceLabel()).Wrap(err)
+			}
 			if err != nil {
 				return err
 			}
@@ -5813,7 +5827,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		// only borrows objects from it can repack instead.
 		moved := false
 		for _, location := range found.locations {
-			canonical, targetIsRemoved, depends, err := teardownPathDependency(location, roots)
+			canonical, targetIsRemoved, depends, err := candidate.teardownPathDependency(location, roots)
 			if err != nil {
 				return err
 			}
@@ -5832,7 +5846,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			continue
 		}
 		for _, provider := range found.providers {
-			_, _, depends, err := teardownPathDependency(provider, roots)
+			_, _, depends, err := candidate.teardownPathDependency(provider, roots)
 			if err != nil {
 				return err
 			}
