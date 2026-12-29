@@ -333,7 +333,7 @@ func TestPrivateIndexKeepsEditWhenIndexReplacedDuringCopy(t *testing.T) {
 func TestSuspendPreflightScopesNonUTF8CheckoutPaths(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ kind, lane, path, action string }{
-		{"worktree", "", "lane-\xff", "Move the worktree"},
+		{"worktree", "", "lane-\xff", "Move or recreate the worktree"},
 		{"submodule", "", "lib-\xff", "stage the change"},
 		{"nested submodule", "lane", "lib-\xff", "stage the change"},
 	} {

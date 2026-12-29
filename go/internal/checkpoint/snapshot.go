@@ -6060,7 +6060,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		return WorkspaceInventory{}, err
 	}
 	for _, tree := range nested {
-		if err := checkSnapshotPath(key, tree.relative, "The linked worktree path %s is not valid UTF-8. Move the worktree to a UTF-8 path in Git and try again."); err != nil {
+		if err := checkSnapshotPath(key, tree.relative, "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again."); err != nil {
 			return WorkspaceInventory{}, err
 		}
 	}
