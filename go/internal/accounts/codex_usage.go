@@ -531,11 +531,11 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 		}
 		failure := codexAsQueryError(err)
 		diagnostics := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		refused := codexGrantRefused(diagnostics, startedHere)
+		evidence := codexGrantRefused(diagnostics)
 		return codexRequestOutcome{
 			failure:              failure,
-			refused:              refused,
-			suspectCachedRefusal: !startedHere && !refused && codexGrantRefused(diagnostics, true),
+			refused:              startedHere && evidence,
+			suspectCachedRefusal: !startedHere && evidence,
 		}
 	case <-timer.C:
 	case <-ctx.Done():
@@ -624,17 +624,17 @@ func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client 
 // `status=400 Bad Request` / `status=401 Unauthorized` line without a
 // `Encountered unknown response while refreshing token` warning. Gateway
 // 401s, non-OAuth 400s, and 5xx responses all log that warning under
-// `codex_login::auth::manager=warn`. On a cached process a status line
-// can still be in the pipe from a previous request, so only a
-// grant-specific sentence is conclusive there; status-only lines trigger
-// one fresh confirmation.
-func codexGrantRefused(diagnostics []string, startedHere bool) bool {
+// `codex_login::auth::manager=warn`. The caller requires a fresh process
+// (`startedHere`) before making any refusal sticky, because a cached
+// app-server's stderr tail spans earlier requests.
+func codexGrantRefused(diagnostics []string) bool {
 	const manager = "codex_login::auth::manager: "
 	const failed = manager + "Failed to refresh token"
 	const unknown = manager + "Encountered unknown response while refreshing token"
 	const reason = ": Your access token could not be refreshed because your refresh token "
+	const generic = ": Your access token could not be refreshed"
 	const signIn = ". Please log out and sign in again."
-	var statusRefusal, ambiguous bool
+	var reasonRefusal, statusRefusal, ambiguous bool
 	for _, line := range diagnostics {
 		if strings.Contains(line, unknown) {
 			ambiguous = true
@@ -650,12 +650,15 @@ func codexGrantRefused(diagnostics []string, startedHere bool) bool {
 		case reason + "has expired" + signIn,
 			reason + "was revoked" + signIn,
 			reason + "was already used" + signIn:
-			return true
+			reasonRefusal = true
+		case generic + signIn:
+			// Emitted alongside a status line on some implicit failures;
+			// neutral on its own and must not veto a clean status line.
 		default:
 			ambiguous = true
 		}
 	}
-	return startedHere && statusRefusal && !ambiguous
+	return reasonRefusal || (statusRefusal && !ambiguous)
 }
 
 // spawnAppServer starts `codex app-server` from launcher, with the

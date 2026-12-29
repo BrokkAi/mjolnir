@@ -97,7 +97,7 @@ func (s *refreshSlot) clear() {
 }
 
 // refuse records only an exchange the provider definitively rejected.
-// The caller holds the native lock and supplies a sanitized error.
+// The caller holds the profile's credential guard and supplies a sanitized error.
 func (s *refreshSlot) refuse(spent *uint64, err error) {
 	if spent == nil {
 		return

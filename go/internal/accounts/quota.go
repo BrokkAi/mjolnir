@@ -1133,6 +1133,19 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		if refusedErr != nil {
 			return CodexUsageReport{}, refusedErr, false
 		}
+		// Record a refusal only if the stored grant stayed unchanged across
+		// the stopped child's RPC; a native Codex login can swap auth.json
+		// under auth.json.lock mid-call, and recording across a change could
+		// poison a newly saved valid login.
+		recordRefusal := func(refuseErr error) {
+			if facts.RefreshFingerprint == nil {
+				return
+			}
+			after, readErr := readCodexGrant(credentialPath)
+			if readErr == nil && quotaEqualOptional(after.RefreshFingerprint, facts.RefreshFingerprint) {
+				slot.refuse(facts.RefreshFingerprint, refuseErr)
+			}
+		}
 		if codexLoginNeedsRefresh(&facts, time.Now().UnixMilli()) && (attempted == nil || !quotaEqualOptional(attempted.RefreshFingerprint, facts.RefreshFingerprint)) {
 			attempted = &facts
 			failure := refreshLoginWithCacheRoot(ctx, logger, codexClient, cwd, maps.Clone(environment), launcher, &prepared)
@@ -1151,7 +1164,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 				)
 				err := errors.New(failure.Reason)
 				if failure.refused {
-					slot.refuse(facts.RefreshFingerprint, err)
+					recordRefusal(err)
 					return CodexUsageReport{}, err, false
 				}
 				if *codexClient == nil {
@@ -1172,7 +1185,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		case CodexUsageStatusUnavailable:
 			err := errors.New(status.Reason)
 			if status.refused {
-				slot.refuse(facts.RefreshFingerprint, err)
+				recordRefusal(err)
 			} else if cached != nil && *codexClient == nil && status.suspectCachedRefusal {
 				return CodexUsageReport{}, err, true
 			}
