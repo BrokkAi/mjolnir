@@ -2087,3 +2087,149 @@ func TestCommandBatchSettlesOnlyAfterPublication(t *testing.T) {
 		t.Fatalf("published batch got %+v, want %+v", got, want)
 	}
 }
+
+// Goal state is sampled after the receipt. A successor can take ownership
+// later, between turn settlement and selection of the local report.
+type dmFollowState struct {
+	stop            string
+	goal, successor bool
+}
+
+func (s dmFollowState) Clone() dmFollowState { return s }
+func (s dmFollowState) Key() string          { return dmLines([]any{s.stop, s.goal, s.successor}) }
+
+type dmFollowModel struct{ mutant string }
+
+func (dmFollowModel) Name() string { return "follow-up" }
+func (dmFollowModel) Moves(s dmFollowState) iter.Seq2[string, dmFollowState] {
+	return func(yield func(string, dmFollowState) bool) {
+		if s.stop == "" {
+			for _, stop := range []string{"end_turn", "cancelled", AwaitingInputStopReason, InferredFinishedStopReason} {
+				for _, goal := range []bool{false, true} {
+					if !yield(fmt.Sprintf("publish %s with goal running=%t", stop, goal), dmFollowState{stop: stop, goal: goal}) {
+						return
+					}
+				}
+			}
+		} else if !s.goal && !s.successor {
+			s.successor = true
+			yield("start successor", s)
+		}
+	}
+}
+
+func (m dmFollowModel) check(s dmFollowState) error {
+	if s.stop == "" {
+		return nil
+	}
+	view := NewRelaySnapshot("follow")
+	dmAdd(&view, "turn", dmPrompt(), 1)
+	if err := view.ApplyCommandStarted("turn", 0, 2); err != nil {
+		return err
+	}
+	setDispatchState(&view, "turn", RelayDispatchStateInFlight)
+	outcome := RelayCommandOutcomePrompt{StopReason: s.stop, WorkFacts: &WorkFacts{ObservedAtMs: 17}}
+	valid := dsStep(&view, DispatchEventValidateCompletion{CommandID: "turn", Outcome: outcome}).(DispatchEffectCompletionValidation)
+	if m.mutant == "borrow-facts" {
+		valid.Prompt = &outcome
+	}
+	prompt := valid.Prompt
+	if valid.Err != nil || valid.Notice != nil || prompt == nil || prompt.StopReason != s.stop ||
+		prompt.WorkFacts == outcome.WorkFacts || !ValueEqual(prompt.WorkFacts, outcome.WorkFacts) {
+		return fmt.Errorf("missing or borrowed turn facts for %s", s.stop)
+	}
+	receipt := dsStep(&view, DispatchEventComplete{CommandID: "turn", Outcome: outcome}).(DispatchEffectOutcome)
+	if receipt.Err != nil {
+		return receipt.Err
+	}
+	done := receipt.Observation.(RelayObservationCommandCompleted)
+	if err := view.ApplyCommandCompleted(done.CommandID, done.Command, done.BarrierCommandID, done.Outcome, 3, 0); err != nil {
+		return err
+	}
+	if s.goal {
+		view.Goal.Execution = &GoalExecution{Status: "running"}
+	}
+	turn := view.CompletedTurn(prompt)
+	switch m.mutant {
+	case "stale-goal":
+		turn.PersistActivity = true
+	case "miss-handoff":
+		turn.InferIdle = false
+	case "always-infer":
+		turn.InferIdle = true
+	}
+	handoff := s.stop == "awaiting_input" || s.stop == "inferred_finished"
+	if turn.PersistActivity == s.goal || turn.InferIdle != handoff {
+		return fmt.Errorf("wrong settlement %+v after %+v", turn, s)
+	}
+	view.Execution = RelayExecutionStateIdle
+	if s.successor && m.mutant != "early-report" {
+		dmAdd(&view, "next", dmPrompt(), 4)
+		if err := view.ApplyCommandStarted("next", 0, 5); err != nil {
+			return err
+		}
+	}
+	got, _ := view.LocalTurnFinish(LocalFinishContext{CommandID: "turn", StopReason: prompt.StopReason})
+	var want LocalFinish = LocalFinishReport{Source: FinishSourceLastMessage}
+	switch {
+	case s.goal || s.successor:
+		want = LocalFinishDeferToDaemon{Reason: LocalDeferReasonBusy}
+	case s.stop == "cancelled" || s.stop == AwaitingInputStopReason:
+		want = LocalFinishDeferToDaemon{Reason: LocalDeferReasonUnfinished}
+	}
+	if got != want {
+		return fmt.Errorf("after %+v got %#v, want %#v", s, got, want)
+	}
+	return nil
+}
+
+func (m dmFollowModel) system() *modelcheck.System[dmFollowState] {
+	return modelcheck.New(dmFollowState{}).Actor(m).Invariant("turn_follow_up", m.check)
+}
+
+func TestCompletedTurnFollowsPublishedState(t *testing.T) {
+	t.Parallel()
+	sys := dmFollowModel{}.system().Acyclic("settles")
+	sys.Reachable("successor", func(s dmFollowState) bool { return s.successor && s.stop == "end_turn" })
+	sys.Reachable("goal_handoff", func(s dmFollowState) bool { return s.goal && s.stop == InferredFinishedStopReason })
+	dmCheck(t, sys, "successor", "goal_handoff")
+}
+
+func TestTurnFollowUpMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"borrow-facts", "stale-goal", "miss-handoff", "always-infer", "early-report"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmFollowModel{mutant}.system(), "turn_follow_up")
+		})
+	}
+}
+
+func TestOnlyConfirmedSettingsProduceNotices(t *testing.T) {
+	t.Parallel()
+	s := NewRelaySnapshot("settings")
+	dmAdd(&s, "setting", RelayCommandSetConfig{Key: "removed"}, 1)
+	validate := func(outcome RelayCommandOutcome) DispatchEffectCompletionValidation {
+		return dsStep(&s, DispatchEventValidateCompletion{CommandID: "setting", Outcome: outcome}).(DispatchEffectCompletionValidation)
+	}
+	if v := validate(RelayCommandOutcomeConfigured{}); v.Err == nil || v.Notice != nil {
+		t.Fatalf("unstarted setting: %+v", v)
+	}
+	setDispatchState(&s, "setting", RelayDispatchStateInFlight)
+	if v := validate(RelayCommandOutcomeSessionModeSet{}); v.Err != nil || v.Notice != nil {
+		t.Fatalf("unconfirmed setting: %+v", v)
+	}
+	if v := validate(RelayCommandOutcomeConfigured{}); v.Err != nil || v.Notice == nil || v.Notice.Message != "The harness accepted the removed change but no longer offers this setting" {
+		t.Fatalf("withdrawn setting: %+v", v)
+	}
+}
+
+func TestFailedTurnReleasesPromptWorkOnly(t *testing.T) {
+	t.Parallel()
+	if turn := FailedTurnSettlement(RelayCommandKindPrompt); turn == nil || !turn.PersistActivity || turn.InferIdle {
+		t.Fatalf("failed prompt settlement: %+v", turn)
+	}
+	if turn := FailedTurnSettlement(RelayCommandKindSetConfig); turn != nil {
+		t.Fatalf("failed setting released a prompt: %+v", turn)
+	}
+}

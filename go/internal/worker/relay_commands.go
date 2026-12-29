@@ -2415,58 +2415,16 @@ func (r *DurableRelay) SubmitDueCapacityRetry(dueDeadlineMs int64) (bool, error)
 
 func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.RelayCommandOutcome) (uint64, error) {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	validation, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventValidateCompletion{CommandID: commandID})).(core.DispatchEffectCompletionValidation)
+	validation, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventValidateCompletion{CommandID: commandID, Outcome: outcome})).(core.DispatchEffectCompletionValidation)
 	if !ok {
 		panic("completion must be validated")
 	}
 	if validation.Err != nil {
 		return 0, validation.Err
 	}
-	dispatch := r.snapshot.Dispatches[commandID]
-	prompt, finishesTurn := outcome.(core.RelayCommandOutcomePrompt)
-	// Reportability is decided with the completion's own facts, after the
-	// promotion below. Keep them before the outcome moves into the journal.
-	var finishFacts *core.WorkFacts
-	if finishesTurn {
-		finishFacts = core.DeepClone(prompt.WorkFacts)
-	}
-	classifierHandoff := finishesTurn &&
-		(prompt.StopReason == core.AwaitingInputStopReason || prompt.StopReason == core.InferredFinishedStopReason)
-	// Report confirmed changes in the conversation on every surface. The
-	// command identity makes retries of this append project only once.
-	var notice *l10n.Message
-	switch command := dispatch.Command.(type) {
-	case core.RelayCommandSetConfig:
-		if _, configured := outcome.(core.RelayCommandOutcomeConfigured); configured {
-			// The reply's catalogue is folded by now. The request's spelling
-			// can differ from the value the session uses, or name a selector
-			// the reply no longer offers.
-			message := l10n.Msg("The harness accepted the %s change but no longer offers this setting", command.Key)
-			if value, offered := r.snapshot.ConfigInUse(command.Key); offered {
-				message = l10n.Msg("%s set to %s", command.Key, value)
-			}
-			notice = &message
-		}
-	case core.RelayCommandRestoreExecutionMode:
-		if _, configured := outcome.(core.RelayCommandOutcomeConfigured); configured {
-			message := l10n.Msg("Execution policy restored")
-			notice = &message
-		}
-	case core.RelayCommandSetSessionMode:
-		if _, set := outcome.(core.RelayCommandOutcomeSessionModeSet); set {
-			message := l10n.Msg("Session mode: %s", command.ModeID)
-			notice = &message
-		}
-	case core.RelayCommandGoalControl:
-		if _, controlled := outcome.(core.RelayCommandOutcomeGoalControlled); controlled {
-			message := l10n.Msg("Goal: %s", command.Action.AsStr())
-			notice = &message
-		}
-	default:
-	}
-	if notice != nil {
-		// The line carries its words, so each reader sees it in their language.
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: notice.English(), Words: notice}); err != nil {
+	if validation.Notice != nil {
+		// Retries project this line once by command identity.
+		if _, err := r.appendRelayEvent(&commandID, *validation.Notice); err != nil {
 			return 0, err
 		}
 	}
@@ -2482,26 +2440,12 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	if err != nil {
 		return 0, err
 	}
-	if finishesTurn && core.IsParkQuestion(commandID) {
-		r.logParkQuestionEnd(commandID, prompt.StopReason)
-	}
-	if finishesTurn && !r.snapshot.Goal.Running() {
-		if err := r.persistActivityTransition(); err != nil {
-			return 0, err
+	prompt := validation.Prompt
+	if prompt != nil {
+		if core.IsParkQuestion(commandID) {
+			r.logParkQuestionEnd(commandID, prompt.StopReason)
 		}
-	}
-	if classifierHandoff {
-		// The running classifier ended the tracked turn. Keep independently
-		// tracked children and their controls while making the session ready.
-		if _, err := r.applyRepliedDecision(r.turnContext.Generation(), core.DecisionInferIdle, core.EpochMillis()); err != nil {
-			return 0, err
-		}
-	}
-	if finishesTurn {
-		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
-			return 0, err
-		}
-		if err := r.promoteHeldHarnessTurn(); err != nil {
+		if err := r.settleTurn(commandID, r.snapshot.CompletedTurn(prompt)); err != nil {
 			return 0, err
 		}
 	}
@@ -2514,8 +2458,8 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	// Strictly after promotion: a turn promoted into the queue means this one
 	// is not reportable, because the daemon judges the newer one.
 	r.pendingLocalFinish = nil
-	if finishesTurn {
-		r.pendingLocalFinish = r.promptLocalFinish(commandID, prompt.StopReason, core.DeepClone(prompt.Diagnostic), finishFacts, ordinal)
+	if prompt != nil {
+		r.pendingLocalFinish = r.promptLocalFinish(commandID, prompt.StopReason, core.DeepClone(prompt.Diagnostic), prompt.WorkFacts, ordinal)
 	}
 	return ordinal, nil
 }
@@ -2667,7 +2611,7 @@ func (r *DurableRelay) settleInterruption(commandID string, command core.RelayCo
 	if err := r.settleFailedCommand(commandID, command); err != nil {
 		return err
 	}
-	if reason != core.OutcomeReasonWorkerRestarted || r.isAcpReady() {
+	if core.PromoteAfterInterruption(reason, r.isAcpReady()) {
 		if _, _, err := r.promoteNextQueuedCommand(); err != nil {
 			return err
 		}
@@ -2675,17 +2619,29 @@ func (r *DurableRelay) settleInterruption(commandID string, command core.RelayCo
 	return nil
 }
 
-// A durable rejection and interruption release the same held work. The
-// caller decides whether to promote after settlement (restart needs ACP).
-func (r *DurableRelay) settleFailedCommand(commandID string, command core.RelayCommandKind) error {
-	if command == core.RelayCommandKindPrompt {
+func (r *DurableRelay) settleTurn(commandID string, turn core.TurnSettlement) error {
+	if turn.PersistActivity {
 		if err := r.persistActivityTransition(); err != nil {
 			return err
 		}
-		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
+	}
+	if turn.InferIdle {
+		// Keep independently tracked children and their controls.
+		if _, err := r.applyRepliedDecision(r.turnContext.Generation(), core.DecisionInferIdle, core.EpochMillis()); err != nil {
 			return err
 		}
-		if err := r.promoteHeldHarnessTurn(); err != nil {
+	}
+	if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
+		return err
+	}
+	return r.promoteHeldHarnessTurn()
+}
+
+// A durable rejection and interruption release the same held work. The
+// caller decides whether to promote after settlement (restart needs ACP).
+func (r *DurableRelay) settleFailedCommand(commandID string, command core.RelayCommandKind) error {
+	if turn := core.FailedTurnSettlement(command); turn != nil {
+		if err := r.settleTurn(commandID, *turn); err != nil {
 			return err
 		}
 	}

@@ -2834,3 +2834,109 @@ func TestTerminalPublicationPrecedesSettlementFailure(t *testing.T) {
 		})
 	}
 }
+
+// journalTestCommandNotices returns the notices recorded for commandID and
+// the ordinal of its terminal event (0 before it ends).
+func journalTestCommandNotices(relay *DurableRelay, commandID string) (notices []core.RelayEvent, terminal uint64) {
+	for _, event := range retainedEvents(relay) {
+		if event.CommandID == nil || *event.CommandID != commandID {
+			continue
+		}
+		switch event.Observation.(type) {
+		case core.RelayObservationNotice:
+			notices = append(notices, event)
+		case core.RelayObservationCommandCompleted:
+			terminal = event.Ordinal
+		default:
+		}
+	}
+	return notices, terminal
+}
+
+func TestCompletionNoticePrecedesItsTerminalEventAndSurvivesAFirstAppendFailure(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		command core.RelayCommand
+		outcome core.RelayCommandOutcome
+		want    string
+		prepare func(*testing.T, *DurableRelay)
+	}{
+		{"SetConfig", setConfig("model", "new-model"), core.RelayCommandOutcomeConfigured{}, "model set to new-model",
+			func(t *testing.T, relay *DurableRelay) {
+				runtimeRelayRecordAcceptedModel(t, relay, runtimeRelayModelOption("new-model", [2]string{"new-model", "New"}), "new-model")
+			}},
+		{"SessionMode", core.RelayCommandSetSessionMode{ModeID: "plan"}, core.RelayCommandOutcomeSessionModeSet{}, "Session mode: plan", nil},
+		{"RestoreExecutionMode", core.RelayCommandRestoreExecutionMode{}, core.RelayCommandOutcomeConfigured{}, "Execution policy restored", nil},
+		{"GoalControl", core.RelayCommandGoalControl{Action: core.GoalControlActionPause}, core.RelayCommandOutcomeGoalControlled{}, "Goal: pause", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			temp := t.TempDir()
+			relay := journalTestOpen(t, temp, session, "test")
+			submitRelay(relay, "setting-command", row.command)
+			journalTestClaim(t, relay)
+			if row.prepare != nil {
+				row.prepare(t, relay)
+			}
+			before := relay.LatestOrdinal()
+			relay.injectCommitWriteFault()
+			if _, err := relay.RecordCommandCompleted("setting-command", row.outcome); err == nil {
+				t.Fatal("the injected first append did not fail the completion")
+			}
+			if notices, terminal := journalTestCommandNotices(relay, "setting-command"); len(notices) != 0 || terminal != 0 ||
+				relay.LatestOrdinal() != before || relay.snapshot.HandledCommands["setting-command"].TerminalOrdinal != nil {
+				t.Fatalf("a failed first append left %d notices, terminal %d, latest %d (was %d)", len(notices), terminal, relay.LatestOrdinal(), before)
+			}
+			journalTestComplete(t, relay, "setting-command", row.outcome)
+			for _, reopened := range []bool{false, true} {
+				if reopened {
+					relay.Shutdown()
+					relay = journalTestOpen(t, temp, session, "test")
+				}
+				notices, terminal := journalTestCommandNotices(relay, "setting-command")
+				if len(notices) != 1 || terminal == 0 || notices[0].Ordinal >= terminal {
+					t.Fatalf("reopened=%v: %d notices, terminal %d", reopened, len(notices), terminal)
+				}
+				notice := notices[0].Observation.(core.RelayObservationNotice)
+				if notice.Message != row.want || notice.Words == nil || notice.Words.English() != row.want {
+					t.Fatalf("reopened=%v: notice %q words %v, want %q", reopened, notice.Message, notice.Words, row.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRestartInterruptionPromotesQueuedWorkOnlyWhenTheBridgeIsReady(t *testing.T) {
+	// Interrupt a setting, not a prompt. A prompt's restart continuation
+	// would independently block promotion until the bridge is ready.
+	for _, row := range []struct {
+		name           string
+		reason         core.OutcomeReason
+		ready, promote bool
+	}{
+		{"restart and ready", core.OutcomeReasonWorkerRestarted, true, true},
+		{"restart and not ready", core.OutcomeReasonWorkerRestarted, false, false},
+		{"other reason and not ready", core.OutcomeReasonRequestedCancellation, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relay := journalTestOpen(t, t.TempDir(), session, "test")
+			relay.setAcpReady(true)
+			submitRelay(relay, "setting-command", setConfig("model", "new-model"))
+			journalTestClaim(t, relay)
+			submitRelay(relay, "later-turn-1", prompt("next"))
+			rtEqual(t, queuedCommandIDs(relay), []string{"later-turn-1"})
+			if !row.ready {
+				relay.ClearAcpReadiness()
+			}
+			if _, err := relay.RecordCommandInterrupted("setting-command", row.reason, "interrupted"); err != nil {
+				t.Fatal(err)
+			}
+			if row.promote {
+				if active := relay.snapshot.ActivePrompt; active == nil || active.CommandID != "later-turn-1" {
+					t.Fatalf("expected queued prompt to start, got %+v", active)
+				}
+			} else {
+				rtEqual(t, queuedCommandIDs(relay), []string{"later-turn-1"})
+			}
+		})
+	}
+}

@@ -375,7 +375,10 @@ type DispatchEventInterrupt struct {
 	Words *l10n.Message
 }
 
-type DispatchEventValidateCompletion struct{ CommandID string }
+type DispatchEventValidateCompletion struct {
+	CommandID string
+	Outcome   RelayCommandOutcome
+}
 
 type DispatchEventComplete struct {
 	CommandID string
@@ -448,9 +451,13 @@ type DispatchEffectInterrupted struct {
 	Err      error
 }
 
-// DispatchEffectCompletionValidation is CompletionValidation(Result<()>): Err
-// nil means valid.
-type DispatchEffectCompletionValidation struct{ Err error }
+// Capture the completing prompt's facts before a notice or receipt can
+// change the snapshot. Only confirmed settings produce a notice.
+type DispatchEffectCompletionValidation struct {
+	Notice *RelayObservationNotice
+	Prompt *RelayCommandOutcomePrompt
+	Err    error
+}
 
 // DispatchEffectOutcome is Outcome(anyhow::Result<RelayObservation>).
 type DispatchEffectOutcome struct {
@@ -929,6 +936,66 @@ func localOutcome(s *RelaySnapshot, id string, command RelayCommand) RelayComman
 	return RelayCommandOutcomeNoticeRecorded{}
 }
 
+// For settings, read the folded reply catalogue. The request may spell
+// the value differently or name a selector the reply no longer offers.
+func (s *RelaySnapshot) completionNotice(command RelayCommand, outcome RelayCommandOutcome) *RelayObservationNotice {
+	notice := func(words l10n.Message) *RelayObservationNotice {
+		return &RelayObservationNotice{Message: words.English(), Words: &words}
+	}
+	switch command := command.(type) {
+	case RelayCommandSetConfig:
+		if _, ok := outcome.(RelayCommandOutcomeConfigured); ok {
+			if value, offered := s.ConfigInUse(command.Key); offered {
+				return notice(l10n.Msg("%s set to %s", command.Key, value))
+			}
+			return notice(l10n.Msg("The harness accepted the %s change but no longer offers this setting", command.Key))
+		}
+	case RelayCommandRestoreExecutionMode:
+		if _, ok := outcome.(RelayCommandOutcomeConfigured); ok {
+			return notice(l10n.Msg("Execution policy restored"))
+		}
+	case RelayCommandSetSessionMode:
+		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); ok {
+			return notice(l10n.Msg("Session mode: %s", command.ModeID))
+		}
+	case RelayCommandGoalControl:
+		if _, ok := outcome.(RelayCommandOutcomeGoalControlled); ok {
+			return notice(l10n.Msg("Goal: %s", command.Action.AsStr()))
+		}
+	default:
+	}
+	return nil
+}
+
+// A TurnSettlement releases the boundary steer and held harness turn
+// after any activity transition and classifier handoff.
+type TurnSettlement struct {
+	PersistActivity bool
+	InferIdle       bool
+}
+
+// CompletedTurn reads the goal after the completion has been published.
+func (s *RelaySnapshot) CompletedTurn(prompt *RelayCommandOutcomePrompt) TurnSettlement {
+	return TurnSettlement{
+		PersistActivity: !s.Goal.Running(),
+		InferIdle:       prompt.StopReason == AwaitingInputStopReason || prompt.StopReason == InferredFinishedStopReason,
+	}
+}
+
+// FailedTurnSettlement covers both rejected and interrupted prompts. Their activity
+// transition is unconditional, including while a goal is running.
+func FailedTurnSettlement(command RelayCommandKind) *TurnSettlement {
+	if command != RelayCommandKindPrompt {
+		return nil
+	}
+	return &TurnSettlement{PersistActivity: true}
+}
+
+// PromoteAfterInterruption uses readiness after all held work has settled.
+func PromoteAfterInterruption(reason OutcomeReason, acpReady bool) bool {
+	return reason != OutcomeReasonWorkerRestarted || acpReady
+}
+
 func commandCompletion(id string, command RelayCommand, outcome RelayCommandOutcome) []DispatchEffect {
 	var barrierCommandID *string
 	switch command := command.(type) {
@@ -1065,7 +1132,15 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 				err = errors.New("checkpoint barriers complete through record_checkpoint_ready")
 			}
 		}
-		return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
+		if err != nil {
+			return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
+		}
+		validation := DispatchEffectCompletionValidation{Notice: machine.snapshot().completionNotice(dispatch.Command, event.Outcome)}
+		if prompt, ok := event.Outcome.(RelayCommandOutcomePrompt); ok {
+			prompt.WorkFacts = DeepClone(prompt.WorkFacts)
+			validation.Prompt = &prompt
+		}
+		return []DispatchEffect{validation}
 	case DispatchEventPreparedCommandBatch:
 		// One acceptance or legacy finish can interrupt one queued restart.
 		// Only the committed interruption releases its follow-up work.
