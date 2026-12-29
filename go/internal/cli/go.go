@@ -256,7 +256,7 @@ func projectDirectory(path *string, command string) (string, error) {
 			host = *placement.Host
 		}
 		if path == nil {
-			return "", l10n.Errorf("SSH daemon launches require an explicit remote path; use `mj %s --path /path/on/%s`", command, host)
+			return "", l10n.Errorf("SSH daemon launches require an explicit remote path; use `%s`", core.MjCommand(fmt.Sprintf("%s --path /path/on/%s", command, host)))
 		}
 		return *path, nil
 	}

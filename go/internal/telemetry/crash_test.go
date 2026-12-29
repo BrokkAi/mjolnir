@@ -222,7 +222,7 @@ func crashSample(t *testing.T, mode, traceback string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data[:min(len(data), crashSampleSize)] // What the daemon reads.
+	return data[:min(len(data), CrashSampleSize)] // What the daemon reads.
 }
 
 func TestCrashRepanic(t *testing.T) {
@@ -356,16 +356,16 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 				}
 				// Even another fully verifiable stack adds no callers.
 				fatal := "fatal error: concurrent map writes\n\n" + first + "\n"
-				for _, rest := range []string{"", "\n" + first + "\n", "\ngoroutine 2 [sleep]:\n" + strings.Repeat("x", crashSampleSize)} {
+				for _, rest := range []string{"", "\n" + first + "\n", "\ngoroutine 2 [sleep]:\n" + strings.Repeat("x", CrashSampleSize)} {
 					dump := sampleFor(t, h, fatal+rest)
-					if verified := frames(dump[:min(len(dump), crashSampleSize)]); !slices.Equal(verified, got) {
+					if verified := frames(dump[:min(len(dump), CrashSampleSize)]); !slices.Equal(verified, got) {
 						t.Errorf("fatal error frames %+v, want %+v", verified, got)
 					}
 				}
 				// The same first stack ending at the sample limit does not
 				// establish a boundary, even with a complete last line.
 				dump := sampleFor(t, h, fatal)
-				padded := bytes.Replace(dump, []byte("writes"), []byte("writes"+strings.Repeat("x", crashSampleSize-len(dump))), 1)
+				padded := bytes.Replace(dump, []byte("writes"), []byte("writes"+strings.Repeat("x", CrashSampleSize-len(dump))), 1)
 				if verified := frames(padded); verified != nil {
 					t.Errorf("capped first goroutine: %+v", verified)
 				}

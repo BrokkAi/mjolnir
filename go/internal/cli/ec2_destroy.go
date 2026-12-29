@@ -344,7 +344,7 @@ func ec2FindRecord(root, host string) (*ec2Record, error) {
 			if record.Target == host && core.HostPathEqual(*machine.SSH.IdentityFile, filepath.Join(directory, "id_ed25519")) {
 				for _, other := range matches {
 					if other != record && other.State != ec2RecordStateCleanedUp {
-						fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Another operation remains; clean it up with mj ec2 destroy %s --region %s.", other.Operation, other.Region)))
+						fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Another operation remains; clean it up with %s.", core.MjCommand(fmt.Sprintf("ec2 destroy %s --region %s", other.Operation, other.Region)))))
 					}
 				}
 				return record, nil
@@ -617,7 +617,7 @@ func ec2Tune(args ec2CommandTune) error {
 	}
 	machine, ok := config.Machines[core.MachineID(args.host)].(core.MachineSsh)
 	if !ok {
-		return l10n.Errorf("no ssh machine named %s; check the name with `mj ec2 list`", core.RustDebugString(args.host))
+		return l10n.Errorf("no ssh machine named %s; check the name with `%s`", core.RustDebugString(args.host), core.MjCommand("ec2 list"))
 	}
 	ssh := machine.SSH
 	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Applying mj's kernel limits to %s (%s).", args.host, ssh.Host)))

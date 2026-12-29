@@ -586,7 +586,6 @@ func TestMoveKeepScanAccountsForEverythingOmittedFromTar(t *testing.T) {
 }
 
 func TestMoveKeepBlockerSkipPathUsesSourceName(t *testing.T) {
-	t.Parallel()
 	keep := filepath.Join(t.TempDir(), ".mj", "keep", "session", "repo", ".mj", "keep", "session")
 	parent := filepath.Join(keep, "parent")
 	snapMustDo(os.MkdirAll(parent, 0o755))
@@ -597,9 +596,15 @@ func TestMoveKeepBlockerSkipPathUsesSourceName(t *testing.T) {
 	link := filepath.Join(parent, name)
 	snapMustDo(core.InstallDirectoryLink(t.TempDir(), link))
 	// A Windows source can join a slash-delimited root with native separators.
-	blockers := moveKeepBlockers(snapMust(core.NewMoveKeep(filepath.ToSlash(keep), nil)))
-	if len(blockers) != 1 || len(blockers[0].Paths) != 1 || filepath.ToSlash(blockers[0].Paths[0]) != filepath.ToSlash(link) ||
-		len(blockers[0].SkipPaths) != 1 || blockers[0].SkipPaths[0] != "parent/"+name {
-		t.Fatalf("expected %q with skip path %q, got %+v", link, "parent/"+name, blockers)
+	for instance, command := range map[string]string{"": "mj", "-work": "mj --instance=-work"} {
+		t.Setenv(core.InstanceEnv, instance)
+		blockers := moveKeepBlockers(snapMust(core.NewMoveKeep(filepath.ToSlash(keep), nil)))
+		if len(blockers) != 1 || len(blockers[0].Paths) != 1 || filepath.ToSlash(blockers[0].Paths[0]) != filepath.ToSlash(link) ||
+			len(blockers[0].SkipPaths) != 1 || blockers[0].SkipPaths[0] != "parent/"+name {
+			t.Fatalf("expected %q with skip path %q, got %+v", link, "parent/"+name, blockers)
+		}
+		if !strings.Contains(blockers[0].Remedy, "`"+command+" move --skip <path>`") {
+			t.Errorf("instance %q: %s", instance, blockers[0].Remedy)
+		}
 	}
 }

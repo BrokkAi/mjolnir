@@ -5,6 +5,8 @@
 package controller
 
 import (
+	"fmt"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -28,8 +30,7 @@ func InterruptedLifecycleCause(session *core.SessionRecord) (string, bool) {
 	// recovered through `mj recover scan`, which can see it again once the
 	// record is no longer in flight.
 	case core.SessionStateProvisioning:
-		return "the daemon stopped while this session was provisioning; anything it created " +
-			"is offered by `mj recover scan`", true
+		return fmt.Sprintf("the daemon stopped while this session was provisioning; anything it created is offered by `%s`", core.MjCommand("recover scan")), true
 	// An interrupted close or teardown that still holds its target is
 	// resumed rather than failed, so only the target-less residue reaches
 	// here: there is nothing left to tear down, and no relay through which

@@ -103,11 +103,11 @@ func (args *removedCommandArgs) bind(cmd *cobra.Command, run func() error) {
 func replacementNotice(parsed command) (string, bool) {
 	switch parsed.(type) {
 	case commandCheckpoint:
-		return l10n.T("`mj checkpoint` was removed; `mj suspend` saves the session"), true
+		return l10n.F("`mj checkpoint` was removed; `%s` saves the session", core.MjCommand("suspend")), true
 	case commandClose:
-		return l10n.T("`mj close` was replaced by `mj suspend` and `mj destroy`"), true
+		return l10n.F("`mj close` was replaced by `%s` and `%s`", core.MjCommand("suspend"), core.MjCommand("destroy")), true
 	case commandCancelTurn:
-		return l10n.T("`mj cancel-turn` was replaced by `mj interrupt-turn`"), true
+		return l10n.F("`mj cancel-turn` was replaced by `%s`", core.MjCommand("interrupt-turn")), true
 	default:
 	}
 	return "", false
@@ -677,18 +677,12 @@ func runBuildInfo() error {
 }
 
 // runMain is the part of Rust's main that runs once the command line is
-// parsed: a removed command's notice (exit 2, clap's usage status), the
-// daemon-wait-exit helper before anything else starts, the open file limit,
+// parsed: the daemon-wait-exit helper before anything else starts, the open file limit,
 // the worker build identity, the instance environment, the daemon's working
 // directory, logging and panic logging, then run; a daemon-run refused
 // because another daemon owns the store exits with core's store-owned exit
 // code. Main in root.go parses and calls it.
 func runMain(parsed cli, hooks DaemonHooks) error {
-	if notice, ok := replacementNotice(parsed.command); ok {
-		// Exit 2, the status clap uses for a usage error, which this is.
-		fmt.Fprintf(os.Stderr, "%s %s\n", l10n.T("error:"), notice)
-		return &exitStatus{code: 2}
-	}
 	if waitExit, ok := parsed.command.(commandDaemonWaitExit); ok {
 		return waitExitRun(waitExit.args)
 	}
@@ -717,6 +711,11 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	if parsed.instance != nil {
 		configureLanguage()
 	}
+	// A removed command's replacement must name the instance selected above.
+	if notice, ok := replacementNotice(parsed.command); ok {
+		fmt.Fprintf(os.Stderr, "%s %s\n", l10n.T("error:"), notice)
+		return &exitStatus{code: 2}
+	}
 	// A trace reads existing diagnostics without creating or pruning logs.
 	if _, ok := parsed.command.(commandTrace); ok {
 		return runLoggingPanics(parsed, nil, hooks)
@@ -744,9 +743,13 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	var log *client.ControllerLog
 	if migrate, ok := parsed.command.(commandMigrate); !ok || !migrate.args.dryRun {
 		var err error
-		log, err = client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
+		kind := processKindOf(parsed.command)
+		log, err = client.StartControllerLog(commandName(parsed.command), kind)
 		if err != nil {
 			return err
+		}
+		if kind == client.ProcessKindCli || kind == client.ProcessKindTui {
+			client.StartCrashCapture(kind)
 		}
 	}
 	var logFile *string
@@ -768,6 +771,8 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	} else {
 		slog.Info("Mjolnir stopped")
 	}
+	// Only a normal return reaches here; a panic keeps its crash file.
+	client.FinishCrashCapture()
 	if log != nil {
 		// A forced exit waits for this flush too. The flush is bounded, the
 		// terminal has been restored by now, and the lines being flushed are
@@ -1348,7 +1353,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return moveSession(ctx, parsed.args)
 	case commandMoveSources:
 		if parsed.cleanup != nil && !parsed.yes {
-			return l10n.Errorf("Inspect with mj move-sources --session %s, then pass --cleanup OPERATION --yes to delete that source and its excluded files", parsed.session)
+			return l10n.Errorf("Inspect with %s, then pass --cleanup OPERATION --yes to delete that source and its excluded files", core.MjCommand("move-sources --session "+parsed.session))
 		}
 		daemon, err := ConnectOrStart(ctx)
 		if err != nil {
@@ -1972,7 +1977,7 @@ func valueOr(value *string, fallback string) string {
 func withDaemonHandoffMoveHint(err error) error {
 	var lost client.DaemonTransportLost
 	if errors.As(err, &lost) {
-		return l10n.Errorf("the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w", err)
+		return l10n.Errorf("the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `%s` again with the same options only if it stays disconnected: %w", core.MjCommand("move"), err)
 	}
 	return err
 }
@@ -2628,7 +2633,7 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 
 func printNoninteractiveWelcome() {
 	fmt.Println(l10n.T("Welcome to Mjolnir"))
-	fmt.Println(l10n.T("Run `mj doctor` for non-interactive validation."))
+	fmt.Println(l10n.F("Run `%s` for non-interactive validation.", core.MjCommand("doctor")))
 }
 
 // dashboardStartup is what the dashboard needs before it can draw.
@@ -2742,7 +2747,7 @@ func resolveStoreWorkspace(ctx context.Context, requested *string) (string, erro
 	case 1:
 		return workspaces[0].ID, nil
 	case 0:
-		return "", l10n.Errorf("no workspace exists; run `mj` to create one")
+		return "", l10n.Errorf("no workspace exists; run `%s` to create one", core.MjCommand(""))
 	}
 	return "", l10n.Errorf("several workspaces exist; pass `--workspace NAME`")
 }
@@ -2895,7 +2900,7 @@ func workspaceListTail(workspaces *[]workspaceSessions) string {
 				l10n.Count(workspace.sessions, "%d session", "%d sessions", workspace.sessions))
 		}
 	}
-	tail.WriteString("\n" + l10n.T("Create one with `mj workspaces create NAME`."))
+	tail.WriteString("\n" + l10n.F("Create one with `%s`.", core.MjCommand("workspaces create NAME")))
 	return tail.String()
 }
 
@@ -3224,7 +3229,7 @@ func loginInner(ctx context.Context, args loginArgs) error {
 		return err
 	}
 	if status != 0 {
-		os.Exit(status)
+		return &exitStatus{code: status}
 	}
 	return nil
 }

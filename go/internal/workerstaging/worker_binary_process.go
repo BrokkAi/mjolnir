@@ -140,9 +140,10 @@ func (ControlWorker) CheckLocalWindowsOwner(root string) error {
 	return nil
 }
 
-// StopLocalWindowsOwner stops the identified job before local destruction.
+// StopLocalWindowsOwner kills the identified job before local destruction,
+// as `worker stop --kill` does.
 func (ControlWorker) StopLocalWindowsOwner(root string) error {
-	return worker.WorkerStopStop(root, worker.TermGrace)
+	return worker.WorkerStopStop(root, 0)
 }
 
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {

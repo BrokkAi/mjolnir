@@ -13,6 +13,54 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// pathIdentity names the file a path leads to: the volume's GUID name and the
+// volume serial and full 128-bit file ID. os.SameFile compares only a 64-bit
+// index, which can collide on ReFS, and a copy of a volume mounted beside it
+// keeps both its serial and its file IDs, but not its GUID name.
+type pathIdentity struct {
+	volume string
+	file   core.WindowsFileID
+}
+
+// volumeNameGUID is GetFinalPathNameByHandle's VOLUME_NAME_GUID flag, which
+// x/sys/windows does not declare.
+const volumeNameGUID = 0x1
+
+func pathIdentityOf(path string) (pathIdentity, bool) {
+	file, err := core.OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	if err != nil {
+		return pathIdentity{}, false
+	}
+	handle := windows.Handle(file.Fd())
+	id, idErr := core.WindowsFileIDOf(handle)
+	final, finalErr := windowsFinalPath(handle, volumeNameGUID)
+	closeErr := file.Close()
+	if idErr != nil || finalErr != nil || closeErr != nil {
+		return pathIdentity{}, false
+	}
+	// A volume without a GUID name (a network share, a shadow copy) has no
+	// identity, so its paths compare by spelling only.
+	volume, ok := windowsVolumeGUIDPrefix(final)
+	return pathIdentity{volume: volume, file: id}, ok
+}
+
+// windowsFinalPath is GetFinalPathNameByHandle's path for handle, growing the
+// buffer to the size the call asks for so a long path is never cut short.
+func windowsFinalPath(handle windows.Handle, flags uint32) (string, error) {
+	buffer := make([]uint16, windows.MAX_PATH)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(handle, &buffer[0], uint32(len(buffer)), flags)
+		if err != nil {
+			return "", err
+		}
+		// A buffer that is too small gets the size needed, NUL included.
+		if int(n) < len(buffer) {
+			return windows.UTF16ToString(buffer[:n]), nil
+		}
+		buffer = make([]uint16, n)
+	}
+}
+
 // File.Stat captures the identity now. With os.Stat, SameFile can reopen
 // the original path later and report a failed long-path lookup as unequal.
 // Existing writable roots must follow aliases to their destination.
