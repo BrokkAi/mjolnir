@@ -589,10 +589,10 @@ def unused_timer_wait():
             database = self.data / "mj.sqlite3"
             if database.exists():
                 with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                    try:
-                        owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")]
-                    except sqlite3.OperationalError:
-                        owned = []
+                    has_sessions = connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+                    ).fetchone() is not None
+                    owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")] if has_sessions else []
                 for session in owned:
                     assert session.replace("-", "").isalnum()
                     for kind in ["container", "volume"]:
