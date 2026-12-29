@@ -20,7 +20,8 @@ type RejectedRuntime struct {
 	// container runtime: a summary of what the machine runs still gives it.
 	Blocks bool `json:"blocks,omitempty"`
 	// WorkspaceBlocked marks a usable host runtime excluded by the draft
-	// directory. Detect reports it, but the machine page describes the host.
+	// directory. Detect reports it. The machine page omits it only when
+	// another runtime already runs.
 	WorkspaceBlocked bool `json:"-"`
 }
 

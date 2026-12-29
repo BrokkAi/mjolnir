@@ -250,10 +250,10 @@ func (s SettingsText) rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntim
 	var lines, labels []string
 	for _, runtime := range rejected {
 		switch {
-		case runtime.WorkspaceBlocked:
-			continue
 		case !runsSomething || runtime.Blocks:
 			lines = append(lines, s.rejectedRuntimeLine(runtime))
+		case runtime.WorkspaceBlocked:
+			continue
 		case !runtime.Unsupported:
 			labels = append(labels, runtime.Label)
 		}

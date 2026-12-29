@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -349,6 +350,54 @@ func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("a Linux host ran a container command: %v", err)
+	}
+}
+
+func TestAddMachineRuntimesReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	cfg := core.DefaultConfig()
+	machine := sshMachine("builder.example.test")
+	cfg.Machines["builder"] = machine
+	name, target, _ := machineRuntime("builder", machine, RuntimeKindPodman)
+	cfg.Targets[name] = target
+	data, err := cfg.MarshalTOML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine = cfg.Machines["builder"]
+	check := func() {
+		t.Helper()
+		probes := []MachineProbe{{
+			MachineID: "builder", Machine: machine, HostOS: core.SshHostOsWindows,
+			Outcome: MachineProbeOutcomeAnswered{Value: []RuntimeProbe{{Kind: RuntimeKindBare, Status: CheckStatusReady}}},
+		}}
+		added, recorded, err := AddMachineRuntimes(path, probes, func() bool { return false })
+		if err != nil || len(added) != 0 || len(recorded) != 0 || !strings.Contains(probes[0].found()[0].Detail, name) {
+			t.Fatalf("added %v, recorded %v, err %v, probes %+v", added, recorded, err, probes)
+		}
+		if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+			t.Fatalf("expected no lock file, stat returned %v", err)
+		}
+	}
+	check()
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		check()
 	}
 }
 

@@ -573,6 +573,14 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 				merge.Rejected[0].Kind != "podman" || merge.Rejected[1].Kind != "bare" || !strings.Contains(merge.Rejected[1].Detail, "workspace_prefix") {
 				t.Fatalf("invalid directory: merge=%+v err=%v", merge, err)
 			}
+			blocked := wiretypes.MachineFindingAnswered{Rejected: merge.Rejected[1:]}
+			answer := DescribeMachineAnswer("builder", blocked, nil, false)
+			if !strings.Contains(answer.Headline, "No usable runtime is configured") || !strings.Contains(strings.Join(answer.Details, " "), saved.Machines["builder"].(core.MachineSsh).WorkspacePrefixError("builder").Error()) {
+				t.Fatalf("missing workspace diagnostic: %+v", answer)
+			}
+			if answer := DescribeMachineAnswer("builder", blocked, MachineRuntimeIDs(draft, "builder"), false); len(answer.Details) != 0 {
+				t.Fatalf("unexpected workspace diagnostic alongside Docker: %+v", answer)
+			}
 			repaired := edit("~/repaired")
 			merge, err = MergeDetection(&draft, repaired, detection, nil)
 			if err != nil || !merge.FoundAny || !slices.Equal(merge.Added, []string{"builder"}) || len(merge.Rejected) != 1 || merge.Rejected[0].Kind != "podman" {

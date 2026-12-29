@@ -630,60 +630,81 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 	if cancelled() {
 		return nil, nil, l10n.Errorf("machine runtime detection cancelled")
 	}
+	existing, err := core.ConfigLoadFrom(configPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A check with nothing to save needs only read access. Recompute any
+	// changes under the lock, including refusals specific to that snapshot.
+	preview := slices.Clone(probes)
+	added, recordedWindows = applyMachineProbes(&existing, preview)
+	if len(added) == 0 && len(recordedWindows) == 0 {
+		copy(probes, preview)
+		return added, nil, nil
+	}
 	unchanged := errors.New("no machine changes")
+	var committed []MachineProbe
 	_, _, err = core.ConfigUpdateToCancellable(configPath, cancelled, func(latest *core.Config) (struct{}, error) {
-		added, recordedWindows = map[core.MachineID]map[string]core.TargetTemplate{}, nil
-		for i, probe := range probes {
-			id := probe.MachineID
-			promoted := false
-			if asked, ok := probe.Machine.(core.MachineSsh); ok && asked.SSH.Os.IsPosix() && probe.HostOS.IsWindows() {
-				if !reflect.DeepEqual(latest.Machines[id], asked) {
-					continue
-				}
-				updated, ok, err := latest.WithDetectedWindows(id, asked.SSH)
-				if err != nil {
-					detail := l10n.Current().Reason(err)
-					// The same refusal explains both the missing Bare runtime
-					// and any configured container runtime on this machine.
-					var rejected []RuntimeProbe
-					for _, runtime := range probe.found() {
-						rejected = append(rejected, RuntimeProbe{Kind: runtime.Kind, Status: CheckStatusFixable, Detail: detail})
-					}
-					probes[i].Outcome = MachineProbeOutcomeAnswered{Value: rejected}
-					continue
-				}
-				*latest = updated
-				promoted = ok
-			}
-			if promoted {
-				recordedWindows = append(recordedWindows, id)
-			}
-			configured, _ := probe.WithMachineSettings()
-			runtimes := latest.MachineRuntimeAdditions(id, probe.EffectiveMachine(), func(yield func(string, core.TargetTemplate) bool) {
-				for _, runtime := range configured.Runtimes() {
-					if !yield(runtime.ID, runtime.Target) {
-						return
-					}
-				}
-			})
-			if len(runtimes) > 0 {
-				if latest.Targets == nil {
-					latest.Targets = map[string]core.TargetTemplate{}
-				}
-				maps.Copy(latest.Targets, runtimes)
-				added[id] = runtimes
-			}
-		}
+		committed = slices.Clone(probes)
+		added, recordedWindows = applyMachineProbes(latest, committed)
 		if len(added) == 0 && len(recordedWindows) == 0 {
 			return struct{}{}, unchanged
 		}
-		slices.Sort(recordedWindows)
+
 		return struct{}{}, nil
 	})
 	if err != nil && !errors.Is(err, unchanged) {
 		return nil, nil, err
 	}
+	copy(probes, committed)
 	return added, recordedWindows, nil
+}
+
+func applyMachineProbes(latest *core.Config, probes []MachineProbe) (added map[core.MachineID]map[string]core.TargetTemplate, recordedWindows []core.MachineID) {
+	added = map[core.MachineID]map[string]core.TargetTemplate{}
+	for i, probe := range probes {
+		id := probe.MachineID
+		promoted := false
+		if asked, ok := probe.Machine.(core.MachineSsh); ok && asked.SSH.Os.IsPosix() && probe.HostOS.IsWindows() {
+			if !reflect.DeepEqual(latest.Machines[id], asked) {
+				continue
+			}
+			updated, ok, err := latest.WithDetectedWindows(id, asked.SSH)
+			if err != nil {
+				detail := l10n.Current().Reason(err)
+				// The same refusal explains both the missing Bare runtime
+				// and any configured container runtime on this machine.
+				var rejected []RuntimeProbe
+				for _, runtime := range probe.found() {
+					rejected = append(rejected, RuntimeProbe{Kind: runtime.Kind, Status: CheckStatusFixable, Detail: detail})
+				}
+				probes[i].Outcome = MachineProbeOutcomeAnswered{Value: rejected}
+				continue
+			}
+			*latest = updated
+			promoted = ok
+		}
+		if promoted {
+			recordedWindows = append(recordedWindows, id)
+		}
+		configured, _ := probe.WithMachineSettings()
+		runtimes := latest.MachineRuntimeAdditions(id, probe.EffectiveMachine(), func(yield func(string, core.TargetTemplate) bool) {
+			for _, runtime := range configured.Runtimes() {
+				if !yield(runtime.ID, runtime.Target) {
+					return
+				}
+			}
+		})
+		if len(runtimes) > 0 {
+			if latest.Targets == nil {
+				latest.Targets = map[string]core.TargetTemplate{}
+			}
+			maps.Copy(latest.Targets, runtimes)
+			added[id] = runtimes
+		}
+	}
+	slices.Sort(recordedWindows)
+	return added, recordedWindows
 }
 
 // cloneSSHConnection copies an SSH connection so a runtime derived from a
