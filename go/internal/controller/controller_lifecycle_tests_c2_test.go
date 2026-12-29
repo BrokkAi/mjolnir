@@ -696,18 +696,17 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		CheckpointRetryWithoutCheckpoint,
 	)
 	err = lifecycleCError(t, err, "the Move suspend resolved a missing checkout")
-	errorText := lifecycleCLossyChain(err)
-	lookupError := fmt.Sprintf("resolve checkout %s", clone)
-	if !strings.Contains(errorText, lookupError) {
-		t.Fatal(errorText)
+	var missing *missingMoveSource
+	if !errors.As(err, &missing) {
+		t.Fatalf("expected missing Move source, got %v", err)
 	}
+	lookupError := fmt.Sprintf("resolve checkout %s", clone)
 	saved, err := store.LoadMoveOperation(name)
 	requireNoError(t, err)
 	if saved.Error == nil || !strings.Contains(*saved.Error, lookupError) {
 		t.Fatalf("missing Move veto: %+v", saved)
 	}
-	// This fixture has no installed worker to restart. Its Closing state must
-	// survive so the durable restart can be retried, instead of claiming Running.
+	// Only finishMoveResult can leave Closing together with the failed Move.
 	stored, err := store.LoadSessionRecord(name)
 	requireNoError(t, err)
 	if stored == nil {

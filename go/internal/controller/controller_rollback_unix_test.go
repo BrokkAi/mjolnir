@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -371,6 +372,64 @@ func TestRefusedMoveStopWaitKeepsLostAdmission(t *testing.T) {
 			}
 			if tc.kind != "parked-attached" && (saved.Error == nil || !strings.Contains(*saved.Error, "keep directory refused")) {
 				t.Fatal("missing preflight rollback reason")
+			}
+		})
+	}
+}
+
+func TestRecoverMovePinnedMissingCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	defer shutdownLatchSessionManager(ctx, t, manager)
+	for _, kind := range []string{"deleted", "live", "snapshot", "cancel"} {
+		t.Run(kind, func(t *testing.T) {
+			c, root, op, path, advice := missingMoveSourceFixture(t, kind)
+			id := op.Selection.SessionID
+			op.Error = ctlStr("first refusal")
+			switch kind {
+			case "live":
+				core.InstallScriptOnlyFake(root, "hel", teRestartScript("echo alive", "exit 1", "exit 1"))
+				requireNoError(t, os.WriteFile(filepath.Join(root, "launch.json"), teLaunchJSON(t, id), 0600))
+			case "snapshot":
+				op.SourceSnapshot = &core.MoveSourceSnapshot{ArchivePath: filepath.Join(root, "source.tar"), Sha256: strings.Repeat("c", 64)}
+			case "cancel":
+				op.CancellationRequested = true
+			}
+			_, err := store.PublishTestGeneration(id, 1, 0, "first", "{}", false)
+			requireNoError(t, err)
+			requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+			requireNoError(t, store.SaveMoveOperation(&op))
+			exec := &noticeRecorder{}
+			out, saved, session, _ := recoverMissingMoveSource(t, &c, manager, op, exec, exec)
+			generation, err := store.LoadSuspendGeneration(id)
+			requireNoError(t, err)
+			if kind == "live" || kind == "snapshot" {
+				if generation == nil || (kind == "live" && saved.Phase != core.MovePhaseCapturing) || session.State != core.SessionStateClosing || !reflect.DeepEqual(saved.SourceSnapshot, op.SourceSnapshot) {
+					t.Fatalf("lost protected source: %s %v %v", out.Outcome, saved.Phase, session.State)
+				}
+				return
+			}
+			if kind == "cancel" {
+				if saved.Phase != core.MovePhaseCancelled || session.State != core.SessionStateError || saved.Refusal == nil || !saved.Refusal.IsRecovery {
+					t.Fatalf("cancel left Move %v, session %v, refusal %v", saved.Phase, session.State, saved.Refusal)
+				}
+			} else {
+				requireMissingMoveSourceSettled(t, 1, &saved, session, path, advice)
+			}
+			if generation != nil {
+				t.Fatal("suspend generation still pinned")
+			}
+			for _, name := range []string{core.WorkerSuspendAccepted, core.WorkerSuspendRequest} {
+				lifecycleCRequireAbsent(t, filepath.Join(root, name), name)
+			}
+			_, err = c.PrepareMoveSessionControlled(ctx, profilecatalog.NewProfileCatalog(ctx), op.Selection, exec, nil, nil)
+			if err != nil && strings.Contains(alternateErrorText(err), "still being reconciled") {
+				t.Fatal(err)
 			}
 		})
 	}

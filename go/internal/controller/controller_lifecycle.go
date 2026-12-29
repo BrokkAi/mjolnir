@@ -2754,7 +2754,28 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		return err
 	}
 	moving := move != nil && move.IsActive()
-	if !moving && (!attempt.alreadyQuiescent() || !attempt.attached) {
+	probeCheckout := !attempt.alreadyQuiescent() || !attempt.attached
+	if moving && probeCheckout && move.Error != nil && move.RecoverySession == nil && move.Checkpoint == nil && move.SourceSnapshot == nil {
+		var missing *missingDirectory
+		err := suspendResumableWork(executor, "decide Move rollback", func() error {
+			var err error
+			missing, err = c.missingMoveSourceDirectory(sessionID, attempt, cleanup)
+			return err
+		})
+		if executor.ShutdownInterrupted() || !executor.HoldsUpgradeAdmission() {
+			return errorArg
+		}
+		if err != nil {
+			return fmt.Errorf("decide Move rollback: %w: %w", err, errorArg)
+		}
+		if missing != nil {
+			if err := c.stopQuiescentWorker(ctx, sessionID, executor, cleanup); err != nil {
+				return fmt.Errorf("stop retained worker: %w: %w", err, errorArg)
+			}
+			return &missingMoveSource{refusal: c.missingCheckoutRefusal(sessionID, missing, attempt.attached, errorArg), attempt: attempt}
+		}
+	}
+	if !moving && probeCheckout {
 		var refusal error
 		err := suspendResumableWork(executor, "decide suspend rollback", func() error {
 			missing := c.missingCheckout(sessionID, cleanup)
@@ -2844,6 +2865,18 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 	return clearRecords(errorArg)
 }
 
+func (c *Controller) missingMoveSourceDirectory(sessionID string, attempt *originDeltaSuspend, cleanup core.CommandExecutor) (*missingDirectory, error) {
+	missing := c.missingCheckout(sessionID, cleanup)
+	if missing == nil {
+		return nil, nil
+	}
+	mode, present, err := attempt.liveWorkerMode(cleanup)
+	if err != nil || (present && mode == core.WorkerRunModeHarness) {
+		return nil, err
+	}
+	return missing, nil
+}
+
 // Restart a retained cross-target Move source in place after tearing down
 // a failed or interrupted destination (before `DestinationOwns`).
 //
@@ -2896,16 +2929,9 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		if err != nil {
 			return err
 		}
-		if generation == nil && (!attempt.alreadyQuiescent() || !attempt.attached) {
-			if gone := c.missingCheckout(sessionID, cleanup); gone != nil {
-				mode, present, err := attempt.liveWorkerMode(cleanup)
-				if err != nil {
-					return err
-				}
-				if !present || mode != core.WorkerRunModeHarness {
-					missing = gone
-				}
-			}
+		if (generation == nil || operation.Error != nil) && (!attempt.alreadyQuiescent() || !attempt.attached) {
+			missing, err = c.missingMoveSourceDirectory(sessionID, attempt, cleanup)
+			return err
 		}
 		return nil
 	}()

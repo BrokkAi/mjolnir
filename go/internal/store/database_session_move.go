@@ -415,6 +415,13 @@ func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, 
 			return false, err
 		}
 		failedClosingSource = changed != 0
+		// A missing source failed before the Move sealed a copy. Release
+		// its rollback pin in the same transaction that ends Closing.
+		if failedClosingSource && !operation.InPlace && operation.RecoverySession == nil && !operation.CheckpointRetained() {
+			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", operation.Selection.SessionID); err != nil {
+				return false, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
