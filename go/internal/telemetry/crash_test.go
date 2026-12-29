@@ -45,6 +45,9 @@ func TestCrashHelper(t *testing.T) {
 	case "nil":
 		go crashOuter(crashNil)
 		select {}
+	case "repanic", "twice", "boom":
+		go crashWithRecovery()
+		select {}
 	case "overflow":
 		// A throw that fires under the race detector too, where a deadlock
 		// is not reported.
@@ -83,10 +86,34 @@ func tiny() { crashPanic() }
 //go:noinline
 func crashPanic() { panic(crashPanicValue) }
 
+// Keep the instruction before the fault on a different source line.
+//
+//go:noinline
+func nilPointer() *int { return nil }
+
 //go:noinline
 func crashNil() {
-	var p *int
+	p := nilPointer()
 	*p = 1
+}
+
+func crashWithRecovery() {
+	mode := os.Getenv("MJ_TEST_CRASH_MODE")
+	defer crashRepanic()
+	if mode == "twice" {
+		defer crashRepanic()
+	}
+	if mode == "boom" {
+		panic("boom")
+	}
+	crashOuter(crashNil)
+}
+
+// Like workerbin.recordWorkerLastWords, re-panic before the defer returns.
+func crashRepanic() {
+	if recovered := recover(); recovered != nil {
+		panic(recovered)
+	}
 }
 
 // recurse grows the stack until the runtime stops the process.
@@ -181,25 +208,109 @@ func TestCrashCategoryBoundaries(t *testing.T) {
 	}
 }
 
+func crashSample(t *testing.T, mode, traceback string) []byte {
+	t.Helper()
+	crash := filepath.Join(t.TempDir(), "crash")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashHelper$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_MODE="+mode, "MJ_TEST_CRASH_PATH="+crash, "MJ_TEST_CRASH_DAEMON=1", "GOTRACEBACK="+traceback)
+	if out, err := core.RunWithInput(cmd, nil); err != nil || out.Status.Success() {
+		t.Fatalf("helper did not crash: %v %s", err, out.Stderr)
+	}
+	data, err := os.ReadFile(crash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data[:min(len(data), crashSampleSize)] // What the daemon reads.
+}
+
+func TestCrashRepanic(t *testing.T) {
+	for _, tc := range []struct {
+		mode, traceback string
+		want            []string
+	}{
+		{"repanic", "single", []string{"crashWithRecovery", "crashOuter", "crashNil", "crashRepanic"}},
+		{"twice", "single", []string{"crashWithRecovery", "crashOuter", "crashNil", "crashRepanic", "crashRepanic"}},
+		{"boom", "single", []string{"crashWithRecovery", "crashRepanic"}},
+		{"repanic", "system", []string{"crashWithRecovery", "crashOuter", "crashNil", "crashRepanic"}},
+	} {
+		t.Run(tc.mode+"/"+tc.traceback, func(t *testing.T) {
+			sample := crashSample(t, tc.mode, tc.traceback)
+			event, _, ok := CrashEvent(sample, "daemon", Decision{Collect: true})
+			if !ok {
+				t.Fatalf("missing event\n%s", sample)
+			}
+			stack := event.Exception.Values[0].Stacktrace
+			if stack == nil || len(stack.Frames) != len(tc.want) {
+				t.Fatalf("got %+v, want %v\n%s", stack, tc.want, sample)
+			}
+			for i, frame := range stack.Frames {
+				if frame.Function != "internal/telemetry."+tc.want[i] || frame.Filename != "internal/telemetry/crash_test.go" || frame.Line <= 0 {
+					t.Fatalf("unexpected frame %d: %+v\n%s", i, frame, sample)
+				}
+			}
+			var h CrashHeader
+			header, body, _ := bytes.Cut(sample, []byte("\n"))
+			if err := json.Unmarshal(header[len("mj-crash "):], &h); err != nil {
+				t.Fatal(err)
+			}
+			checkCompatibleWorkerCrash(t, h, string(body), stack.Frames)
+			if tc.mode == "repanic" {
+				// End after the whole boundary pair, before the fault itself.
+				fault := bytes.Index(sample, []byte(modulePrefix+"internal/telemetry.crashNil("))
+				if fault < 0 {
+					t.Fatal("missing fault in traceback")
+				}
+				short, _, ok := CrashEvent(sample[:fault], "daemon", Decision{Collect: true})
+				if !ok || short.Exception.Values[0].Stacktrace != nil {
+					t.Fatal("accepted a boundary without a faulting frame")
+				}
+			}
+		})
+	}
+}
+
+func TestCrashTrapBoundaries(t *testing.T) {
+	const frame = "p.f()\n\tp/f.go:1 +0x12\n"
+	const inline = "p.tiny(...)\n\tp/tiny.go:1\n"
+	const signal = "runtime.sigpanic()\n\truntime/signal.go:1 +0x10\n"
+	const boundary = "panic()\n\truntime/panic.go:2 +0x20\n"
+	for _, tc := range []struct {
+		trace     string
+		hasSignal bool
+		want      []int // Interrupted physical frame indices.
+	}{
+		{frame + boundary + frame, false, nil},
+		{frame + boundary + inline + frame + frame, true, []int{2}},
+		{frame + signal + inline + frame + boundary + frame + signal + frame, true, []int{2, 6}},
+	} {
+		calls := parseCrashCalls(tc.trace, tc.hasSignal)
+		var got []int
+		for i, c := range calls {
+			if c.trap {
+				got = append(got, i)
+			}
+		}
+		if len(calls) == 0 || !slices.Equal(got, tc.want) {
+			t.Errorf("traps %v, want %v in %q", got, tc.want, tc.trace)
+		}
+	}
+	for _, bad := range []string{boundary + inline, signal, "panic()\n\truntime/panic.go:2 +0xg\n" + frame} {
+		if calls := parseCrashCalls(frame+bad, true); calls != nil {
+			t.Errorf("accepted malformed boundary %q", bad)
+		}
+	}
+}
+
 func TestDaemonCrashEventStacktrace(t *testing.T) {
 	for _, tc := range []struct{ mode, inner string }{{"panic", "crashPanic"}, {"nil", "crashNil"}, {"inline", "crashPanic"}} {
 		t.Run(tc.mode, func(t *testing.T) {
-			crash := filepath.Join(t.TempDir(), "crash")
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashHelper$")
-			cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_MODE="+tc.mode, "MJ_TEST_CRASH_PATH="+crash, "MJ_TEST_CRASH_DAEMON=1")
+			traceback := "single"
 			if tc.mode == "panic" {
-				cmd.Env = append(cmd.Env, "GOTRACEBACK=all")
+				traceback = "all"
 			}
-			if out, err := core.RunWithInput(cmd, nil); err != nil || out.Status.Success() {
-				t.Fatalf("helper did not crash: %v %s", err, out.Stderr)
-			}
-			data, err := os.ReadFile(crash)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sample := data[:min(len(data), crashSampleSize)] // What the daemon reads.
+			sample := crashSample(t, tc.mode, traceback)
 			frames := func(sample []byte) []CrashFrame {
 				event, _, ok := CrashEvent(sample, "daemon", Decision{Collect: true})
 				if encoded, _ := json.Marshal(event); !ok || bytes.Contains(encoded, []byte("canary")) {

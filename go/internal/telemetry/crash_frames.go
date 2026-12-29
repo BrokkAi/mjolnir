@@ -35,6 +35,10 @@ func crashFrames(h CrashHeader, process string, body []byte, truncated bool, ope
 	} else if truncated || body[len(body)-1] != '\n' {
 		return nil
 	}
+	calls := parseCrashCalls(trace, start[2] >= 0)
+	if len(calls) == 0 {
+		return nil
+	}
 	image := open(h)
 	if image == nil {
 		return nil
@@ -51,7 +55,36 @@ func crashFrames(h CrashHeader, process string, body []byte, truncated bool, ope
 	}
 
 	var frames []CrashFrame
-	trap := start[2] >= 0 // A signal interrupted the innermost instruction.
+	for _, c := range slices.Backward(calls) {
+		// Go prints the inline call site for the containing frame, but
+		// gosym maps its PC to the innermost inlined function. Generic
+		// names are also ambiguous because Go elides type arguments.
+		if c.inlined || !strings.HasPrefix(c.call, modulePrefix) || strings.Contains(c.call, "[...]") {
+			continue
+		}
+		frame, ok := verifyCrashFrame(table, c.call, c.location, c.trap)
+		if !ok {
+			return nil
+		}
+		frames = append(frames, frame)
+	}
+	if len(frames) == 0 {
+		return nil
+	}
+	return &Stacktrace{Frames: frames}
+}
+
+type crashCall struct {
+	call, location string
+	inlined, trap  bool
+}
+
+// Find the interrupted instruction before filtering any physical frames.
+// System traces show runtime.sigpanic immediately before each fault. With
+// runtime frames hidden, re-panicking defers precede the last panic call.
+func parseCrashCalls(trace string, hasSignal bool) []crashCall {
+	var calls []crashCall
+	var afterPanic, afterSigpanic int
 	inlined := false
 	for trace != "" {
 		call, rest, _ := strings.Cut(trace, "\n")
@@ -59,37 +92,43 @@ func crashFrames(h CrashHeader, process string, body []byte, truncated bool, ope
 		if strings.HasPrefix(call, "created by ") && ok && strings.HasPrefix(location, "\t") && tail == "" {
 			break
 		}
-		if !ok || !strings.HasPrefix(location, "\t") || !strings.HasSuffix(call, ")") {
+		if !ok || !strings.HasPrefix(location, "\t") || !strings.HasSuffix(call, ")") || strings.HasPrefix(call, "\t") || strings.HasPrefix(call, " ") {
 			return nil
 		}
 		trace = tail
-		if strings.HasSuffix(call, "(...)") && !strings.Contains(location, " +0x") {
+		isPanic := strings.HasPrefix(call, "panic(")
+		isSigpanic := strings.HasPrefix(call, "runtime.sigpanic(")
+		if isPanic || isSigpanic {
+			if _, _, ok := crashLocation(location); !ok {
+				return nil
+			}
+		} else if strings.HasSuffix(call, "(...)") && !strings.Contains(location, " +0x") {
 			inlined = true
 			continue
 		}
-		pcIsTrap := trap
-		trap = strings.HasPrefix(call, "runtime.sigpanic(")
-		if inlined {
-			// Go prints the inline call site for the containing frame,
-			// but gosym maps its PC to the innermost inlined function.
-			inlined = false
-			continue
+		trap := afterSigpanic != 0 && afterSigpanic == len(calls)
+		calls = append(calls, crashCall{call: call, location: location[1:], inlined: inlined, trap: trap})
+		inlined = false
+		if isSigpanic {
+			afterSigpanic = len(calls)
+		} else if isPanic {
+			afterPanic = len(calls)
 		}
-		// Go elides type arguments, so generic names are ambiguous.
-		if !strings.HasPrefix(call, modulePrefix) || strings.Contains(call, "[...]") {
-			continue
-		}
-		frame, ok := verifyCrashFrame(table, call, location[1:], pcIsTrap)
-		if !ok {
-			return nil
-		}
-		frames = append(frames, frame)
 	}
-	if inlined || len(frames) == 0 {
+	if inlined || max(afterPanic, afterSigpanic) == len(calls) {
 		return nil
 	}
-	slices.Reverse(frames)
-	return &Stacktrace{Frames: frames}
+	if hasSignal && afterSigpanic == 0 {
+		calls[afterPanic].trap = true // Index zero for a direct fault.
+	}
+	return calls
+}
+
+func crashLocation(location string) (string, uint64, bool) {
+	source, offset, _ := strings.Cut(location, " +0x")
+	offset, _, _ = strings.Cut(offset, " fp=")
+	off, err := strconv.ParseUint(offset, 16, 64)
+	return source, off, err == nil && off != 0
 }
 
 func verifyCrashFrame(table *gosym.Table, call, location string, trap bool) (CrashFrame, bool) {
@@ -99,10 +138,8 @@ func verifyCrashFrame(table *gosym.Table, call, location string, trap bool) (Cra
 		return CrashFrame{}, false
 	}
 	fn := table.LookupFunc(call[:args])
-	source, offset, _ := strings.Cut(location, " +0x")
-	offset, _, _ = strings.Cut(offset, " fp=")
-	off, err := strconv.ParseUint(offset, 16, 64)
-	if fn == nil || err != nil || off == 0 || off >= fn.End-fn.Entry {
+	source, off, ok := crashLocation(location)
+	if fn == nil || !ok || off >= fn.End-fn.Entry {
 		return CrashFrame{}, false
 	}
 	pc := fn.Entry + off
