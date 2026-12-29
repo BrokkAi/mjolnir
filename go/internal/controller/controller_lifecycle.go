@@ -253,6 +253,10 @@ func (capture *suspendCapture) finalLiveSync(ctx context.Context, executor core.
 	return receipt, err
 }
 
+var newHistoryOnlyPublishProbe = func(wait context.Context) core.CommandExecutor {
+	return core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(wait)
+}
+
 // A legacy checkout probe can stall in path resolution before it starts
 // Git. Only the reader's snapshots and its own cancellable Git executor
 // may outlive the caller waiting to publish.
@@ -262,8 +266,8 @@ func validateHistoryOnlyBeforePublish(ctx context.Context, session *core.Session
 	defer cancel()
 	return core.RunWithCommandExecutorContext(bounded, executor, purpose, func(wait context.Context) error {
 		record, settings := core.DeepClone(session), core.DeepClone(config)
+		probe := newHistoryOnlyPublishProbe(wait)
 		_, err := core.FileReadOffRuntime(wait, purpose, func() (struct{}, error) {
-			probe := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(wait)
 			return struct{}{}, ValidateHistoryOnlySuspend(record, settings, probe)
 		})
 		return err
