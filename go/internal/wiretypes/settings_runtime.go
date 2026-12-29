@@ -15,6 +15,10 @@ type RejectedRuntime struct {
 	// all, such as Apple container on Linux: nothing to fix, so a summary
 	// of what a machine runs leaves it out. An older daemon omits it.
 	Unsupported bool `json:"unsupported,omitempty"`
+	// Blocks is whether this reason stops what the machine answered from
+	// being recorded at all, such as a Windows host that still has a
+	// container runtime: a summary of what the machine runs still gives it.
+	Blocks bool `json:"blocks,omitempty"`
 }
 
 func (r *RejectedRuntime) UnmarshalJSON(data []byte) error {

@@ -624,16 +624,16 @@ func engineRuntimeID(machineID string, engine string) string {
 // under the configuration file's lock. A runtime switched off with
 // `enabled = false` is still configured, so its kind is never added again.
 // A machine that changed or was removed while it was probed is left as it
-// is now. Each changed machine has an entry, empty for an OS-only edit.
-// A refused OS change is reported on that probe alone.
-func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func() bool) (map[core.MachineID]map[string]core.TargetTemplate, error) {
+// is now. Returns the runtimes added, by machine, and the machines it
+// recorded as Windows hosts, in id order; the file is not touched when there
+// are none. A refused OS change is reported on that probe alone.
+func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func() bool) (added map[core.MachineID]map[string]core.TargetTemplate, recordedWindows []core.MachineID, err error) {
 	if cancelled() {
-		return nil, l10n.Errorf("machine runtime detection cancelled")
+		return nil, nil, l10n.Errorf("machine runtime detection cancelled")
 	}
-	var changed map[core.MachineID]map[string]core.TargetTemplate
 	unchanged := errors.New("no machine changes")
-	_, _, err := core.ConfigUpdateToCancellable(configPath, cancelled, func(latest *core.Config) (struct{}, error) {
-		changed = map[core.MachineID]map[string]core.TargetTemplate{}
+	_, _, err = core.ConfigUpdateToCancellable(configPath, cancelled, func(latest *core.Config) (struct{}, error) {
+		added, recordedWindows = map[core.MachineID]map[string]core.TargetTemplate{}, nil
 		for i, probe := range probes {
 			id := probe.MachineID
 			promoted := false
@@ -656,31 +656,35 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 				*latest = updated
 				promoted = ok
 			}
+			if promoted {
+				recordedWindows = append(recordedWindows, id)
+			}
 			configured, _ := probe.WithMachineSettings()
-			added := latest.MachineRuntimeAdditions(id, probe.EffectiveMachine(), func(yield func(string, core.TargetTemplate) bool) {
+			runtimes := latest.MachineRuntimeAdditions(id, probe.EffectiveMachine(), func(yield func(string, core.TargetTemplate) bool) {
 				for _, runtime := range configured.Runtimes() {
 					if !yield(runtime.ID, runtime.Target) {
 						return
 					}
 				}
 			})
-			if promoted || len(added) > 0 {
+			if len(runtimes) > 0 {
 				if latest.Targets == nil {
 					latest.Targets = map[string]core.TargetTemplate{}
 				}
-				maps.Copy(latest.Targets, added)
-				changed[id] = added
+				maps.Copy(latest.Targets, runtimes)
+				added[id] = runtimes
 			}
 		}
-		if len(changed) == 0 {
+		if len(added) == 0 && len(recordedWindows) == 0 {
 			return struct{}{}, unchanged
 		}
+		slices.Sort(recordedWindows)
 		return struct{}{}, nil
 	})
 	if err != nil && !errors.Is(err, unchanged) {
-		return nil, err
+		return nil, nil, err
 	}
-	return changed, nil
+	return added, recordedWindows, nil
 }
 
 // cloneSSHConnection copies an SSH connection so a runtime derived from a

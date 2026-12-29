@@ -586,7 +586,7 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 }
 
 func TestWindowsMachineDraftDiscovery(t *testing.T) {
-	for _, mode := range []string{"direct", "merge", "stale", "refused"} {
+	for _, mode := range []string{"direct", "merge", "stale", "refused", "container"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := core.DefaultConfig()
 			m := core.MachineSsh{SSH: core.SshConnection{Host: "win.test"}, WorkspacePrefix: core.DefaultWorkspacePrefix}
@@ -600,6 +600,9 @@ func TestWindowsMachineDraftDiscovery(t *testing.T) {
 				m.WorkspacePrefix = "/srv/work"
 			}
 			cfg.Machines["win"] = m
+			if mode == "container" {
+				cfg.Targets["win-podman"] = core.TargetTemplateSshPodman{SSH: m.SSH, ContainerTemplate: core.ContainerTemplate{Image: "example.test/image"}}
+			}
 			_, draft := DraftOpen(&cfg)
 			var added []string
 			var err error
@@ -622,6 +625,14 @@ func TestWindowsMachineDraftDiscovery(t *testing.T) {
 			}
 			if mode == "refused" && len(probe.Finding.(wiretypes.MachineFindingAnswered).Rejected) != 1 {
 				t.Fatal(probe)
+			}
+			// The machine's page says which runtime stops it from being
+			// recorded as Windows, even though that runtime is configured.
+			if mode == "container" {
+				answer := DescribeMachineAnswer("win", probe.Finding, MachineRuntimeIDs(draft, "win"), len(added) > 0)
+				if text := answer.Text(); !answer.Warning || !strings.Contains(text, "win-podman") || !strings.Contains(text, "Settings › Runtimes") {
+					t.Fatalf("%+v", answer)
+				}
 			}
 		})
 	}

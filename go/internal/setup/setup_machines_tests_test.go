@@ -121,7 +121,7 @@ func TestProbedRuntimesAreAddedOnceAndOnlyToTheMachineThatWasProbed(t *testing.T
 		t.Fatal(err)
 	}
 
-	added, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	added, _, err := AddMachineRuntimes(path, probes, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestProbedRuntimesAreAddedOnceAndOnlyToTheMachineThatWasProbed(t *testing.T
 
 	// A second client's probe of the same machine adds nothing and leaves
 	// the file as it is.
-	again, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	again, _, err := AddMachineRuntimes(path, probes, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,9 +394,9 @@ func TestWindowsMachineDiscovery(t *testing.T) {
 		}
 		probes = append(probes, p)
 	}
-	changed, err := AddMachineRuntimes(path, probes, func() bool { return false })
-	if err != nil || len(changed) != 2 || len(changed["fresh"]) != 1 || changed["existing"] == nil || !strings.Contains(probes[0].found()[0].Detail, "blocked-podman") {
-		t.Fatalf("%v %v %+v", changed, err, probes)
+	added, recorded, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	if err != nil || len(added) != 1 || len(added["fresh"]) != 1 || !slices.Equal(recorded, []core.MachineID{"existing", "fresh"}) || !strings.Contains(probes[0].found()[0].Detail, "blocked-podman") {
+		t.Fatalf("%v %v %v %+v", added, recorded, err, probes)
 	}
 	cfg, err = core.ConfigLoadFrom(path)
 	if err != nil {
@@ -550,7 +550,7 @@ permissions = "guardian"
 		}
 	}
 
-	added, err := AddMachineRuntimes(path, []MachineProbe{probe}, func() bool { return false })
+	added, _, err := AddMachineRuntimes(path, []MachineProbe{probe}, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}

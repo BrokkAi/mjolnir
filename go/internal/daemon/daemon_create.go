@@ -959,11 +959,13 @@ func launchTargetRepointed(ctx context.Context, config *core.Config, targetID st
 }
 
 // detectLaunchWindows asks the host of a target recorded as POSIX whether it
-// runs Windows, and on a Windows answer applies the promotion to the launch
-// snapshot config only. With a configuration path (Create) it records the
-// answer in that file first and returns the notice that says so; without one
-// (the wizard's preflight) it changes nothing on disk. Other answers and
-// probe failures change nothing: provisioning reports an unanswered host.
+// runs Windows. Without a configuration path (the wizard's preflight) a
+// Windows answer corrects only the launch snapshot. With one (Create) the
+// answer is decided and recorded against that file under its lock, and the
+// snapshot takes the machine as the file now holds it, with the notice that
+// says so. Other answers and probe failures, including the probe's own
+// deadline, change nothing: provisioning reports an unanswered host. Only the
+// user or the daemon stopping the launch makes this a cancellation.
 func detectLaunchWindows(config *core.Config, target core.TargetTemplate, path string, executor core.CommandExecutor) (*l10n.Message, error) {
 	asked := target.SSHConnection()
 	if asked == nil || !asked.Os.IsPosix() {
@@ -971,7 +973,7 @@ func detectLaunchWindows(config *core.Config, target core.TargetTemplate, path s
 	}
 	ssh := core.SshTargetFromSshConnection(asked)
 	platform, err := targets.DetectSSHPlatform(executor, &ssh)
-	if executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) {
+	if executor.CancellationRequestedWithoutDeadline() {
 		return nil, core.ErrOperationCancelled
 	}
 	if err != nil || platform.Os != targets.TargetOsWindows {
@@ -981,52 +983,82 @@ func detectLaunchWindows(config *core.Config, target core.TargetTemplate, path s
 	if !ok {
 		return nil, nil
 	}
-	corrected, _, err := config.WithDetectedWindows(id, *asked)
-	if err != nil {
-		return nil, err
-	}
-	if path == "" {
+	// The wizard's preflight corrects only its snapshot. A launched target
+	// that is not bare cannot run on Windows whatever the file holds now, so
+	// Create refuses it with the snapshot's reason before touching the file.
+	if _, bare := target.(core.TargetTemplateSshBare); !bare || path == "" {
+		corrected, _, err := config.WithDetectedWindows(id, *asked)
+		if err != nil {
+			return nil, err
+		}
 		*config = corrected
 		return nil, nil
 	}
 
-	// ConfigUpdate saves on success, even for an empty edit. Skip that write
-	// when another launch already recorded Windows or the machine moved.
-	unchanged := errors.New("no Windows machine edit needed")
-	alreadyRecorded := errors.New("Windows machine already recorded")
-	_, _, err = core.ConfigUpdateToCancellable(path, executor.CancellationRequested, func(disk *core.Config) (bool, error) {
+	// ConfigUpdate saves on success, even for an empty edit, so an edit
+	// that has nothing to record ends with errNothingToRecord instead.
+	errNothingToRecord := errors.New("no Windows machine edit needed")
+	var latest core.Config
+	_, _, err = core.ConfigUpdateToCancellable(path, executor.CancellationRequestedWithoutDeadline, func(disk *core.Config) (struct{}, error) {
 		updated, changed, err := disk.WithDetectedWindows(id, *asked)
 		if err != nil {
-			return false, err
+			return struct{}{}, err
 		}
 		if !changed {
-			machine, ok := disk.Machines[id].(core.MachineSsh)
-			windows := *asked
-			windows.Os = core.SshHostOsWindows
-			if ok && core.SSHConnectionEqual(machine.SSH, windows) {
-				return false, alreadyRecorded
-			}
-			return false, unchanged
+			latest = *disk
+			return struct{}{}, errNothingToRecord
 		}
 		*disk = updated
-		return true, nil
+		latest = updated
+		return struct{}{}, nil
 	})
-	if errors.Is(err, alreadyRecorded) {
-		*config = corrected
-		return nil, nil
-	}
-	if errors.Is(err, unchanged) {
-		return nil, nil
-	}
-	if err != nil {
-		if executor.CancellationRequested() {
+	recorded := err == nil
+	if err != nil && !errors.Is(err, errNothingToRecord) {
+		if executor.CancellationRequestedWithoutDeadline() {
 			return nil, core.ErrOperationCancelled
 		}
 		return nil, err
 	}
-	*config = corrected
+	// The file may hold the machine under another connection by now; then
+	// the answer is about a host it no longer names, and the launch goes on
+	// with its snapshot as for any other configuration drift.
+	windows := *asked
+	windows.Os = core.SshHostOsWindows
+	if machine, ok := latest.Machines[id].(core.MachineSsh); !ok || !core.SSHConnectionEqual(machine.SSH, windows) {
+		return nil, nil
+	}
+	adoptRecordedMachine(config, &latest, id)
+	if !recorded {
+		// Another launch or discovery recorded it first and said so.
+		return nil, nil
+	}
 	notice := l10n.Msg("Mjolnir detected Windows on %s and recorded it on machine %s.", asked.Host, string(id))
 	return &notice, nil
+}
+
+// adoptRecordedMachine gives the launch snapshot machine id and its runtimes
+// as the locked file holds them, and nothing else from the file. A runtime
+// the snapshot still has on that machine but the file no longer does (one
+// removed while the host was asked) leaves the snapshot too.
+func adoptRecordedMachine(snapshot *core.Config, latest *core.Config, id core.MachineID) {
+	before := maps.Collect(snapshot.MachineRuntimes(id))
+	snapshot.Machines = maps.Clone(snapshot.Machines)
+	snapshot.Machines[id] = latest.Machines[id]
+	snapshot.Targets = maps.Clone(snapshot.Targets)
+	snapshot.DisabledTargets = maps.Clone(snapshot.DisabledTargets)
+	for runtimeID := range before {
+		delete(snapshot.Targets, runtimeID)
+		delete(snapshot.DisabledTargets, runtimeID)
+	}
+	for runtimeID, runtime := range latest.MachineRuntimes(id) {
+		snapshot.Targets[runtimeID] = runtime
+		if _, disabled := latest.DisabledTargets[runtimeID]; disabled {
+			if snapshot.DisabledTargets == nil {
+				snapshot.DisabledTargets = map[string]struct{}{}
+			}
+			snapshot.DisabledTargets[runtimeID] = struct{}{}
+		}
+	}
 }
 
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, placement *createPlacement, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
@@ -1172,7 +1204,10 @@ restart:
 	// refused where it always was, without contacting its host.
 	if selected, disabled := config.EnsureTargetEnabled(request.TargetTemplateID); disabled == nil {
 		if ssh := selected.SSHConnection(); ssh != nil && ssh.Os.IsPosix() {
-			windowsNotice, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*l10n.Message, error) {
+			// Bounded like the project directory check before registration
+			// (30 seconds): a host whose shell hangs falls through to
+			// provisioning, which reports it.
+			windowsNotice, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 30*time.Second, func(_ context.Context, executor core.CancellableProcessExecutor) (*l10n.Message, error) {
 				return detectLaunchWindows(&config, selected, core.ConfigPath(), executor)
 			})
 			if err != nil {

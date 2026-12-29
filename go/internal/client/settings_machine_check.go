@@ -122,7 +122,7 @@ func (s SettingsText) probeForDraft(draft *any, current *core.Config, original *
 			}
 			if err != nil {
 				answer.Rejected = append(answer.Rejected, wiretypes.RejectedRuntime{
-					Kind: "bare", Label: "Bare", Detail: s.loc.Reason(err),
+					Kind: "bare", Label: "Bare", Detail: s.loc.Reason(err), Blocks: promoting,
 				})
 				if promoting {
 					original.Finding = answer
@@ -228,6 +228,9 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 			answer.Headline = s.loc.F("%s answered. Its runtimes: %s.", name, list)
 		}
 		answer.Details = s.rejectedRuntimeDetails(finding.Rejected, list != "")
+		if slices.ContainsFunc(finding.Rejected, func(runtime wiretypes.RejectedRuntime) bool { return runtime.Blocks }) {
+			answer.Warning = true
+		}
 		return answer
 	default:
 		return MachineAnswer{Headline: s.loc.F("Asking %s what it can run…", name)}
@@ -243,31 +246,39 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 // was found. Detect runtimes keeps every reason.
 func (s SettingsText) rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething bool) []string {
 	if runsSomething {
-		var labels []string
+		var lines, labels []string
 		for _, runtime := range rejected {
-			if !runtime.Unsupported {
+			switch {
+			case runtime.Blocks:
+				lines = append(lines, s.rejectedRuntimeLine(runtime))
+			case !runtime.Unsupported:
 				labels = append(labels, runtime.Label)
 			}
 		}
-		if len(labels) == 0 {
-			return nil
+		if len(labels) != 0 {
+			lines = append(lines, s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", ")))
 		}
-		return []string{s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", "))}
+		return lines
 	}
 	var lines []string
 	for _, runtime := range rejected {
-		remediation := ""
-		if runtime.Remediation != nil {
-			remediation = *runtime.Remediation
-		}
-		// A detail that names its runtime needs no label before it.
-		detail := strings.TrimSpace(runtime.Detail)
-		if !strings.HasPrefix(detail, runtime.Label) {
-			detail = s.loc.F("%s: %s", runtime.Label, detail)
-		}
-		lines = append(lines, settingsSentence(detail, remediation))
+		lines = append(lines, s.rejectedRuntimeLine(runtime))
 	}
 	return lines
+}
+
+// rejectedRuntimeLine is why the machine cannot run runtime, and the fix.
+func (s SettingsText) rejectedRuntimeLine(runtime wiretypes.RejectedRuntime) string {
+	remediation := ""
+	if runtime.Remediation != nil {
+		remediation = *runtime.Remediation
+	}
+	// A detail that names its runtime needs no label before it.
+	detail := strings.TrimSpace(runtime.Detail)
+	if !strings.HasPrefix(detail, runtime.Label) {
+		detail = s.loc.F("%s: %s", runtime.Label, detail)
+	}
+	return settingsSentence(detail, remediation)
 }
 
 // UnreachableMachineSentence is why a machine called name did not answer

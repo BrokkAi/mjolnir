@@ -142,7 +142,7 @@ func run(ctx context.Context, state *RuntimeState, cancellation context.Context)
 			} else {
 				outcome = joined
 			}
-			if outcome.err == nil && (len(outcome.report.AddedProfiles) != 0 || len(outcome.report.AddedRuntimes) != 0) {
+			if outcome.err == nil && (len(outcome.report.AddedProfiles) != 0 || len(outcome.report.AddedRuntimes) != 0 || len(outcome.report.RecordedWindows) != 0) {
 				// Publish the newly written configuration without waiting for
 				// the periodic config watcher to notice it.
 				refreshRuntimeController(ctx, state)
@@ -196,10 +196,11 @@ func discoveries(report *setup.AvailabilityReport) (string, bool) {
 	}
 	// Rust walks a `BTreeMap`: by machine id.
 	for _, machine := range slices.Sorted(maps.Keys(report.AddedRuntimes)) {
-		if len(report.AddedRuntimes[machine]) == 0 {
-			continue
-		}
 		sentences = append(sentences, fmt.Sprintf("Added runtimes for %s: %s.", machine, strings.Join(report.AddedRuntimes[machine], ", ")))
+	}
+	// The configuration changed under the user, so say what changed.
+	for _, machine := range report.RecordedWindows {
+		sentences = append(sentences, fmt.Sprintf("Recorded that machine %s runs Windows.", machine))
 	}
 	if len(sentences) == 0 {
 		return "", false

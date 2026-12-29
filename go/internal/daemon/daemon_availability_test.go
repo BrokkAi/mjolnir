@@ -590,3 +590,17 @@ image = "example.invalid/agent:latest"
 		}
 	}
 }
+
+// A check that only recorded a machine as a Windows host changed the user's
+// configuration all the same, so the discovery notice says so, and does not
+// claim it added runtimes there.
+func TestAvailabilityDiscoveriesReportARecordedWindowsMachine(t *testing.T) {
+	report := setup.AvailabilityReport{
+		AddedRuntimes:   map[core.MachineID][]string{"linux": {"linux-podman"}},
+		RecordedWindows: []core.MachineID{"win"},
+	}
+	text, found := discoveries(&report)
+	if want := "Added runtimes for linux: linux-podman. Recorded that machine win runs Windows."; !found || text != want {
+		t.Fatalf("%q, want %q", text, want)
+	}
+}

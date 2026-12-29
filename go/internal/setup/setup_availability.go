@@ -33,8 +33,10 @@ type AvailabilityReport struct {
 	Machines []MachineProbe
 	// The profiles this check added.
 	AddedProfiles []string
-	// The runtimes this check added, empty for a machine whose OS alone changed.
+	// The runtimes this check added, by machine.
 	AddedRuntimes map[core.MachineID][]string
+	// The machines this check recorded as Windows hosts, in id order.
+	RecordedWindows []core.MachineID
 }
 
 // ProfileCheck is one entry of [AvailabilityReport.Profiles]: the profile as
@@ -142,7 +144,7 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 	if cancelled() {
 		return AvailabilityReport{}, l10n.Errorf("availability check cancelled")
 	}
-	addedByMachine, err := AddMachineRuntimes(configPath, machineProbes, cancelled)
+	addedByMachine, recordedWindows, err := AddMachineRuntimes(configPath, machineProbes, cancelled)
 	if err != nil {
 		return AvailabilityReport{}, err
 	}
@@ -155,6 +157,9 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 	// the ones added, and the ones a recorded operating system changed.
 	for machine, runtimes := range addedByMachine {
 		addedRuntimes[machine] = slices.Sorted(maps.Keys(runtimes))
+		maps.Copy(targetTemplates, maps.Collect(latest.MachineRuntimes(machine)))
+	}
+	for _, machine := range recordedWindows {
 		maps.Copy(targetTemplates, maps.Collect(latest.MachineRuntimes(machine)))
 	}
 	// The runtimes a session can start on, as the picker offers them.
@@ -170,6 +175,8 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 		Machines:      machineProbes,
 		AddedProfiles: added,
 		AddedRuntimes: addedRuntimes,
+
+		RecordedWindows: recordedWindows,
 	}, nil
 }
 

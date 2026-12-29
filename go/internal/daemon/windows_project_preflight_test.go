@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,14 +20,21 @@ type projectPreflightHost struct {
 	core.CommandExecutorDefaults
 	t                *testing.T
 	linux, cancelled bool
-	uname            int
-	present          bool
-	publications     int
-	commands         int
-	ensures          int
+	// hung is a shell that never answers `uname` before the probe's
+	// deadline; onProbe runs while the host is being asked.
+	hung         bool
+	onProbe      func()
+	uname        int
+	present      bool
+	publications int
+	commands     int
+	ensures      int
 }
 
-func (h *projectPreflightHost) CancellationRequested() bool { return h.cancelled }
+func (h *projectPreflightHost) CancellationRequested() bool { return h.cancelled || h.hung }
+func (h *projectPreflightHost) CancellationRequestedWithoutDeadline() bool {
+	return h.cancelled
+}
 func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	h.commands++
 	line := command.Args[len(command.Args)-1]
@@ -34,6 +42,12 @@ func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandO
 	case command.Purpose == "detect target platform":
 		if strings.Contains(line, "uname") {
 			h.uname++
+			if h.onProbe != nil {
+				h.onProbe()
+			}
+			if h.hung {
+				return core.CommandOutput{}, &core.CommandTimedOut{Program: command.Program, Purpose: command.Purpose, Timeout: 30 * time.Second}
+			}
 			if h.linux {
 				return core.CommandOutput{Stdout: []byte("Linux x86_64\n")}, nil
 			}
@@ -100,8 +114,7 @@ func (h *projectPreflightHost) ExecuteWithStdin(_ *core.CommandSpec, r io.Reader
 func (h *projectPreflightHost) ExecuteWithStdinWithoutDeadline(c *core.CommandSpec, r io.Reader) (core.CommandOutput, error) {
 	return h.ExecuteWithStdin(c, r)
 }
-func (h *projectPreflightHost) CancellationRequestedWithoutDeadline() bool { return false }
-func (h *projectPreflightHost) PauseDeadline() *core.DeadlinePause         { return core.DeadlinePauseNone() }
+func (h *projectPreflightHost) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
 func TestWindowsProjectPreflightAndDiscoveryPrepareMissingHelper(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
@@ -174,10 +187,38 @@ func TestDetectLaunchWindows(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 	host.cancelled = false
-	config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: bare.SSH}
+	// The probe's own deadline is not the user stopping the launch: a host
+	// whose shell hangs leaves the launch to provisioning, which reports it.
+	host.hung = true
+	if n, err := detectLaunchWindows(&config, bare, path, host); err != nil || n != nil || config.Targets["win"].SSHConnection().Os.IsWindows() || read() != original {
+		t.Fatalf("deadline notice=%v err=%v", n, err)
+	}
+	host.hung = false
+	config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: bare.SSH, ContainerTemplate: core.ContainerTemplate{Image: "example.test/image"}}
 	if _, err := detectLaunchWindows(&config, config.Targets["podman"], path, host); err == nil || !strings.Contains(err.Error(), "Remove that runtime") || read() != original {
 		t.Fatalf("podman: %v", err)
 	}
+	// A container runtime removed from the file while the host is asked no
+	// longer stands in the way: Create decides against the locked file, and
+	// the launch snapshot takes the machine as the file now holds it.
+	removed := config
+	removed.Targets = maps.Clone(config.Targets)
+	removedPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := config.SaveTo(removedPath); err != nil {
+		t.Fatal(err)
+	}
+	host.onProbe = func() {
+		if _, _, err := core.ConfigUpdateTo(removedPath, func(disk *core.Config) (struct{}, error) {
+			delete(disk.Targets, "podman")
+			return struct{}{}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := detectLaunchWindows(&removed, removed.Targets["win"], removedPath, host); err != nil || n == nil || !removed.Targets["win"].SSHConnection().Os.IsWindows() || removed.Targets["podman"] != nil {
+		t.Fatalf("removed during probe notice=%v err=%v targets=%v", n, err, removed.Targets)
+	}
+	host.onProbe = nil
 	delete(config.Targets, "podman")
 	stale := core.DefaultConfig()
 	moved := bare
