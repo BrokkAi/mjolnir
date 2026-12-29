@@ -4356,6 +4356,8 @@ type ProjectedMailboxDelivery struct {
 	CarrierCommandID *string
 	AcceptedOrdinal  *uint64
 	Reason           *string
+	// The daemon holds this failure while the worker decides whether to retry this exact completion.
+	QuotaFailureOrdinal *uint64 `json:"-"`
 }
 
 // ChildReportView is the child turn a finish report describes.
@@ -4566,18 +4568,9 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 }
 
 func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID string, turns []projectedTurnSummary, reports map[string]core.SubagentHandback, active *core.MaterializedTurn) ([]ProjectedMailboxDelivery, error) {
-	var activeRoot *string
-	if active != nil {
-		root := core.CarriedCommand(active.CommandID)
-		activeRoot = &root
-	}
 	queued, err := readMaterializedQueuedCommandIDs(connection, sessionID)
 	if err != nil {
 		return nil, err
-	}
-	queuedRoots := map[string]struct{}{}
-	for _, id := range queued {
-		queuedRoots[core.CarriedCommand(id)] = struct{}{}
 	}
 	// turns is newest-first. Index each root once: the first entry is the
 	// turn the parent sees, and a later (older) entry says whether an
@@ -4585,18 +4578,48 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	type rootTurn struct {
 		turn                          *projectedTurnSummary
 		earlierInterruptedOrCancelled bool
+		status                        core.ProjectedMailboxStatus
+		quotaFailureOrdinal           *uint64
 	}
 	turnsByRoot := map[string]*rootTurn{}
+	var quotaStops []*projectedTurnSummary
 	for index := range turns {
 		turn := &turns[index]
 		root := core.CarriedCommand(turn.CommandID)
 		entry, ok := turnsByRoot[root]
 		if !ok {
-			turnsByRoot[root] = &rootTurn{turn: turn}
+			entry = &rootTurn{turn: turn}
+			turnsByRoot[root] = entry
+			if completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted); ok &&
+				core.ClassifyPromptCompletion(completed.StopReason) == core.PromptCompletionQuotaLimit {
+				entry.quotaFailureOrdinal = new(turn.CompletedOrdinal)
+				quotaStops = append(quotaStops, turn)
+			}
 			continue
 		}
 		if kind := turn.Result().Kind; kind == core.TurnResultKindInterrupted || kind == core.TurnResultKindCancelled {
 			entry.earlierInterruptedOrCancelled = true
+		}
+	}
+	sent := &rootTurn{status: core.ProjectedMailboxStatusSent}
+	if active != nil {
+		turnsByRoot[core.CarriedCommand(active.CommandID)] = sent
+	}
+	for _, id := range queued {
+		turnsByRoot[core.CarriedCommand(id)] = sent
+	}
+	for root := range reports {
+		turnsByRoot[root] = &rootTurn{status: core.ProjectedMailboxStatusAcknowledged}
+	}
+	// Newest first, so a retry that also stopped for quota already points
+	// to its own retry. A handback or live attempt takes precedence.
+	for _, stop := range quotaStops {
+		root := core.CarriedCommand(stop.CommandID)
+		if turnsByRoot[root].turn != stop {
+			continue
+		}
+		if retry := turnsByRoot[core.GeneratedPromptQuotaRetry.CommandID(stop.CompletedOrdinal)]; retry != nil {
+			turnsByRoot[root] = retry
 		}
 	}
 	type stateRow struct {
@@ -4642,22 +4665,20 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			}
 			deliveryPath = &path
 		}
+		var quotaFailureOrdinal *uint64
 		var reason *string
 		var status core.ProjectedMailboxStatus
 		switch {
 		case row.acknowledged:
 			status = core.ProjectedMailboxStatusAcknowledged
 		case row.carrier != nil:
-			root := *row.carrier
-			_, reported := reports[root]
-			_, queuedRoot := queuedRoots[root]
-			indexed, found := turnsByRoot[root]
-			switch {
-			case reported:
-				status = core.ProjectedMailboxStatusAcknowledged
-			case (activeRoot != nil && *activeRoot == root) || queuedRoot:
-				status = core.ProjectedMailboxStatusSent
-			case found:
+			indexed := turnsByRoot[*row.carrier]
+			if indexed == nil {
+				indexed = sent
+			}
+			if indexed.turn == nil {
+				status = indexed.status
+			} else {
 				turn := indexed.turn
 				if unanswered(turn) {
 					// An empty recovery cannot say what the interrupted
@@ -4676,6 +4697,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 						status = core.ProjectedMailboxStatusAcknowledged
 					case core.TurnResultKindFailed, core.TurnResultKindRejected:
 						reason = result.Message
+						quotaFailureOrdinal = indexed.quotaFailureOrdinal
 						status = core.ProjectedMailboxStatusFailed
 					case core.TurnResultKindCancelled, core.TurnResultKindInterrupted, core.TurnResultKindInputRequired:
 						status = core.ProjectedMailboxStatusUnknown
@@ -4683,8 +4705,6 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 						panic(fmt.Sprintf("unknown turn result kind %s", result.Kind))
 					}
 				}
-			default:
-				status = core.ProjectedMailboxStatusSent
 			}
 		case row.discarded != nil:
 			reason = row.discarded
@@ -4695,14 +4715,15 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			status = core.ProjectedMailboxStatusUnknown
 		}
 		deliveries[row.eventKey] = ProjectedMailboxDelivery{
-			EventKey:         row.eventKey,
-			SenderSessionID:  row.senderSessionID,
-			FromParent:       row.fromParent,
-			DeliveryPath:     deliveryPath,
-			Status:           status,
-			CarrierCommandID: row.carrier,
-			AcceptedOrdinal:  row.acceptedOrdinal,
-			Reason:           reason,
+			EventKey:            row.eventKey,
+			SenderSessionID:     row.senderSessionID,
+			FromParent:          row.fromParent,
+			DeliveryPath:        deliveryPath,
+			Status:              status,
+			CarrierCommandID:    row.carrier,
+			AcceptedOrdinal:     row.acceptedOrdinal,
+			Reason:              reason,
+			QuotaFailureOrdinal: quotaFailureOrdinal,
 		}
 	}
 	type outboxRow struct {

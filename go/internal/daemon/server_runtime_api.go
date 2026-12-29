@@ -2210,6 +2210,21 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 	if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
 		return nil, nil, nil, err
 	}
+	// The store can see a quota stop before the worker settles it.
+	// Hold only that turn's deliveries under the same decision as its finish.
+	for i := range summaries {
+		child := &summaries[i]
+		if _, waiting := child.V2.state.(childStateWaitingForWorker); !waiting {
+			continue
+		}
+		rows := deliveries[child.V0]
+		for j := range rows {
+			delivery := &rows[j]
+			if delivery.QuotaFailureOrdinal != nil && equalOptions(delivery.QuotaFailureOrdinal, child.V2.LastCompletedOrdinal) {
+				delivery.Status, delivery.Reason = core.ProjectedMailboxStatusSent, nil
+			}
+		}
+	}
 	return summaries, starts, deliveries, nil
 }
 

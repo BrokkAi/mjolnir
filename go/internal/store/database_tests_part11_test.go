@@ -1940,6 +1940,72 @@ func TestMailboxDeliveryStateDerivesTurnOutcomesAndExplicitAcknowledgements(t *t
 	dtEqual(t, at("failure").Reason, dtPtr("provider failed"))
 }
 
+// #1916: a recovered wake still exposed the original quota failure to the parent.
+func TestMailboxDeliveryStateFollowsQuotaRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stops   int
+		outcome core.TurnOutcomeKind
+		status  core.ProjectedMailboxStatus
+		reason  *string
+	}{
+		{"retry succeeds", 1, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}, core.ProjectedMailboxStatusAcknowledged, nil},
+		{"second retry fails", 2, core.TurnOutcomeKindRejected{Message: "provider failed"}, core.ProjectedMailboxStatusFailed, dtPtr("provider failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := dtDatabase(t, "store.sqlite3")
+			_, child := subagentPair(t, path)
+			const key = "subagent-message-12345678"
+			command := "mailbox-wake-12345678"
+			mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+				core.MaterializedMailboxDeliveryEventAccepted{EventKey: key, FromParent: true, Ordinal: 1},
+				core.MaterializedMailboxDeliveryEventClaimedByCommand{
+					EventKeys:        []string{key},
+					CarrierCommandID: command,
+					Path:             core.ProjectedMailboxPathWake,
+					Ordinal:          1,
+				},
+			}}
+			dtMust(applyProjectionEventTest(path, child.ID, 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+			connection := dtOpen(t, path)
+			check := func(status core.ProjectedMailboxStatus, reason *string) {
+				t.Helper()
+				delivery := dtMust(LoadProjectedMailboxDeliveries(connection, child.ID))[0]
+				dtEqual(t, delivery.EventKey, key)
+				if delivery.Status != status || !reflect.DeepEqual(delivery.Reason, reason) {
+					t.Errorf("delivery = %s (%s), want %s (%s)", delivery.Status, dtShow(delivery.Reason), status, dtShow(reason))
+				}
+			}
+			ordinal := uint64(4)
+			for stop := range tc.stops {
+				turn := mailboxTurn(command, ordinal, core.TurnOutcomeKindCompleted{StopReason: core.QuotaStopReason})
+				turn.Diagnostic = &core.TurnDiagnostic{Message: "You've hit your weekly limit · resets Dec 9, 11pm (UTC)", Code: dtPtr("usageLimitExceeded")}
+				mailboxInsertTurn(t, connection, "INSERT", child.ID, turn)
+				check(core.ProjectedMailboxStatusFailed, &turn.Diagnostic.Message)
+
+				// Only a retry carrying this completion ordinal answers the wake.
+				command = core.GeneratedPromptQuotaRetry.CommandID(ordinal)
+				if stop == 0 {
+					ordinal += 2
+					mailboxInsertTurn(t, connection, "INSERT", child.ID, mailboxTurn("unrelated", ordinal, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}))
+					check(core.ProjectedMailboxStatusFailed, &turn.Diagnostic.Message)
+				} else {
+					command = core.RestartContinuationID(command)
+				}
+				ordinal += 2
+				dtOK(t, replaceMaterializedQueuedPromptsIn(path, child.ID, []core.MaterializedQueuedPrompt{{
+					CommandID: command, Kind: core.QueuedCommandKindPrompt{}, Content: []any{},
+					QueuedAtMs: int64(ordinal - 1), AcceptedOrdinal: dtPtr(ordinal - 1),
+				}}))
+				check(core.ProjectedMailboxStatusSent, nil)
+				dtOK(t, replaceMaterializedQueuedPromptsIn(path, child.ID, nil))
+			}
+			mailboxInsertTurn(t, connection, "INSERT", child.ID, mailboxTurn(command, ordinal, tc.outcome))
+			check(tc.status, tc.reason)
+		})
+	}
+}
+
 func TestMailboxDeliveryStateSurvivesCheckpointProjectionReplacement(t *testing.T) {
 	path := dtDatabase(t, "store.sqlite3")
 	record := session("session-1", "project-1")
