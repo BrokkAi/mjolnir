@@ -499,7 +499,7 @@ func TestDecisionArtifactRouteServesOnlyReadyImagesOfOpenCards(t *testing.T) {
 		core.DecisionEvidenceImagePair{Left: core.DecisionImageRef{Path: "before.png"}, Right: core.DecisionImageRef{Path: "after.png"}},
 	}}
 	out, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: "lead", RequestID: "img", Proposal: proposal})
-	if err != nil || len(out.NewArtifacts) != 2 {
+	if err != nil || !out.NewArtifacts || len(out.Card.Artifacts) != 2 {
 		t.Fatalf("%+v %v", out, err)
 	}
 	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100*1024)...) // more than one buffer, and not text

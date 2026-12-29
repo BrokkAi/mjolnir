@@ -39,7 +39,9 @@ func (r *RuntimeState) ProposeDecision(ctx context.Context, in store.ProposeDeci
 		}
 		if err == nil {
 			r.publishRevision()
-			r.startDecisionArtifacts(out.NewArtifacts)
+			if out.NewArtifacts {
+				r.wakeDecisionArtifacts()
+			}
 		}
 		return out, err
 	})
@@ -49,7 +51,9 @@ func (r *RuntimeState) AppendDecisionContext(ctx context.Context, in store.Appen
 		out, err := store.AppendDecisionContext(in)
 		if err == nil {
 			r.publishRevision()
-			r.startDecisionArtifacts(out.NewArtifacts)
+			if out.NewArtifacts {
+				r.wakeDecisionArtifacts()
+			}
 		}
 		return out.Card, err
 	})

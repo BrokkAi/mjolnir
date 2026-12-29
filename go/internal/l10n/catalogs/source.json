@@ -7390,6 +7390,11 @@
         "internal/cli/dashboard_surface.go"
       ]
     },
+    "Copying image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.": {
       "in": [
         "internal/setup/doctor_catalog.go"
@@ -11050,6 +11055,16 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Image could not be copied": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image could not be copied: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Image paste is unavailable in a text answer field": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -11063,6 +11078,11 @@
     "Image paste is unavailable while searching history": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Image ready": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Import": {

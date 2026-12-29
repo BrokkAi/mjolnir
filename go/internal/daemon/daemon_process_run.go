@@ -469,8 +469,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	}
 	// Before this daemon can serve a card: drop the image copies no open card
 	// holds, and keep the pending ones for the copies to start once serving.
-	pendingDecisionArtifacts, err := store.RecoverDecisionArtifacts()
-	if err != nil {
+	if err := store.SweepDecisionArtifacts(); err != nil {
 		return fmt.Errorf("recover decision card images: %w", err)
 	}
 	// Freeze worker sources before any session can be created or upgraded.
@@ -1393,7 +1392,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		slog.Info("the daemon is serving")
 		startupWork.Release()
 		ec2Replacement.startStartupRecovery()
-		state.startDecisionArtifacts(pendingDecisionArtifacts)
+		goLogged("decision artifact copier", state.runDecisionArtifacts)
 
 		// The accept goroutine hands each connection straight to its own
 		// client task, so a slow session publication in the serving loop

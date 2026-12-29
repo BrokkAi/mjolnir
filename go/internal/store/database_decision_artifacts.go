@@ -39,16 +39,14 @@ func readDecisionArtifacts(q Queryer, decisionID string) ([]core.DecisionArtifac
 
 // insertDecisionArtifacts stores a pending row for each image a write added
 // to an open card, in the write's transaction.
-func insertDecisionArtifacts(tx *Transaction, sessionID, decisionID string, sources []core.DecisionArtifactSource, nowMs int64) ([]DecisionArtifactJob, error) {
-	var jobs []DecisionArtifactJob
+func insertDecisionArtifacts(tx *Transaction, decisionID string, sources []core.DecisionArtifactSource, nowMs int64) (bool, error) {
 	for _, source := range sources {
 		if _, err := tx.Exec(`INSERT INTO decision_artifacts(artifact_id,decision_id,source_path,status,created_at_ms) VALUES (?1,?2,?3,?4,?5)`,
 			source.ArtifactID, decisionID, source.Path, core.DecisionArtifactStatusPending, nowMs); err != nil {
-			return nil, err
+			return false, err
 		}
-		jobs = append(jobs, DecisionArtifactJob{ArtifactID: source.ArtifactID, SessionID: sessionID, DecisionID: decisionID, SourcePath: source.Path})
 	}
-	return jobs, nil
+	return len(sources) > 0, nil
 }
 
 // settleDecisionArtifactWith moves a pending copy to its end state. A closed
@@ -122,33 +120,34 @@ func loadDecisionArtifactWith(q Queryer, sessionID, decisionID, artifactID strin
 	return data, mimeType, nil
 }
 
-// RecoverDecisionArtifacts runs once at daemon startup, in one write: it
-// deletes the copies that no open card holds and returns the copies still
-// pending, whose ingestion the previous daemon did not finish.
-func RecoverDecisionArtifacts() ([]DecisionArtifactJob, error) {
-	return submitDatabaseWrite("recover decision artifacts", recoverDecisionArtifactsWith)
+// SweepDecisionArtifacts drops copies no open card holds at daemon startup.
+func SweepDecisionArtifacts() error {
+	_, err := submitDatabaseWrite("sweep decision artifacts", sweepDecisionArtifactsWith)
+	return err
 }
 
-func recoverDecisionArtifactsWith(conn *Connection) ([]DecisionArtifactJob, error) {
-	return decisionTx(conn, func(tx *Transaction) ([]DecisionArtifactJob, error) {
-		if _, err := tx.Exec(`DELETE FROM decision_artifacts WHERE NOT EXISTS
- (SELECT 1 FROM decision_cards d WHERE d.decision_id=decision_artifacts.decision_id AND d.status='open')`); err != nil {
-			return nil, err
-		}
-		rows, err := tx.Query(`SELECT a.artifact_id,d.session_id,a.decision_id,a.source_path FROM decision_artifacts a
- JOIN decision_cards d ON d.decision_id=a.decision_id WHERE a.status='pending' ORDER BY a.rowid ASC`)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var jobs []DecisionArtifactJob
-		for rows.Next() {
-			var job DecisionArtifactJob
-			if err := rows.Scan(&job.ArtifactID, &job.SessionID, &job.DecisionID, &job.SourcePath); err != nil {
-				return nil, err
-			}
-			jobs = append(jobs, job)
-		}
-		return jobs, rows.Err()
-	})
+func sweepDecisionArtifactsWith(conn *Connection) (struct{}, error) {
+	_, err := conn.Exec(`DELETE FROM decision_artifacts WHERE NOT EXISTS
+ (SELECT 1 FROM decision_cards d WHERE d.decision_id=decision_artifacts.decision_id AND d.status='open')`)
+	return struct{}{}, err
+}
+
+// NextPendingDecisionArtifact returns the oldest copy owed to an open card.
+func NextPendingDecisionArtifact() (DecisionArtifactJob, bool, error) {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return DecisionArtifactJob{}, false, err
+	}
+	defer conn.Close()
+	return nextPendingDecisionArtifactWith(conn)
+}
+
+func nextPendingDecisionArtifactWith(q Queryer) (DecisionArtifactJob, bool, error) {
+	var job DecisionArtifactJob
+	err := q.QueryRow(`SELECT a.artifact_id,d.session_id,a.decision_id,a.source_path FROM decision_artifacts a
+ JOIN decision_cards d ON d.decision_id=a.decision_id WHERE a.status='pending' AND d.status='open' ORDER BY a.rowid ASC LIMIT 1`).Scan(&job.ArtifactID, &job.SessionID, &job.DecisionID, &job.SourcePath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job, false, nil
+	}
+	return job, err == nil, err
 }

@@ -36,16 +36,14 @@ type RespondDecisionInput struct {
 type ProposeDecisionOutcome struct {
 	Card         core.DecisionCard
 	OperatorAway bool
-	// NewArtifacts are the image copies this call asked for. A retry of a
-	// card already stored asks for none.
-	NewArtifacts []DecisionArtifactJob
+	// NewArtifacts reports whether this write inserted pending images.
+	NewArtifacts bool
 }
 
-// AppendDecisionContextOutcome is the card after an append, and the image
-// copies this call asked for.
+// AppendDecisionContextOutcome is the card after an append, and whether it added images.
 type AppendDecisionContextOutcome struct {
 	Card         core.DecisionCard
-	NewArtifacts []DecisionArtifactJob
+	NewArtifacts bool
 }
 type WithdrawDecisionOutcome struct {
 	Status string
@@ -258,7 +256,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if err != nil {
 				return out, err
 			}
-			if out.NewArtifacts, err = insertDecisionArtifacts(tx, in.SessionID, id, sources, now); err != nil {
+			if out.NewArtifacts, err = insertDecisionArtifacts(tx, id, sources, now); err != nil {
 				return out, err
 			}
 			if out.Card.Artifacts, err = readDecisionArtifacts(tx, id); err != nil {
@@ -419,7 +417,7 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if rows, err := inserted.RowsAffected(); err != nil {
 			return out, err
 		} else if rows > 0 {
-			if out.NewArtifacts, err = insertDecisionArtifacts(tx, in.SessionID, in.DecisionID, sources, now); err != nil {
+			if out.NewArtifacts, err = insertDecisionArtifacts(tx, in.DecisionID, sources, now); err != nil {
 				return out, err
 			}
 			if err := stampDecisionChange(tx, in.DecisionID); err != nil {

@@ -1583,7 +1583,7 @@ func decisionContextProperties() (jsonvalue.Object, jsonvalue.Object) {
 	stringsArray := subagentObject("type", "array", "items", str("A table cell."))
 	table := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "table", "description", "Evidence block type."), "title", str("Optional table title."), "headers", subagentObject("type", "array", "items", str("A column heading."), "description", "Table column headings."), "rows", subagentObject("type", "array", "items", stringsArray, "description", "Table rows."), "note", str("Optional table note.")), "required", []any{"type", "headers", "rows"}, "additionalProperties", false)
 	markdown := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "markdown", "description", "Evidence block type."), "title", str("Optional evidence title."), "text", str("Markdown evidence.")), "required", []any{"type", "text"}, "additionalProperties", false)
-	imagePath := "A PNG or JPEG file on your own target, as a path relative to your working directory. Mjolnir copies it after this call returns, so keep the file unchanged until the card shows the image as ready."
+	imagePath := "A PNG or JPEG file on your own target, as a path relative to your working directory. Mjolnir copies it after this call returns, so keep the file unchanged until the card shows \"Image ready\". If copying fails, the card shows \"Image could not be copied\" and the reason."
 	imageProperties := func(extra ...any) jsonvalue.Object {
 		return subagentObject(append(extra, "path", str(imagePath), "label", str("Optional caption naming what the image shows."))...)
 	}

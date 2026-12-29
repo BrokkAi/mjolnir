@@ -80,10 +80,11 @@ func TestDecisionImagesEndWithTheirCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantJobs := []DecisionArtifactJob{
-		{"dec_img-a1", "lead", "dec_img", "a.png"}, {"dec_img-a2", "lead", "dec_img", "l.png"}, {"dec_img-a3", "lead", "dec_img", "r.png"},
+	job, ok, err := nextPendingDecisionArtifactWith(conn)
+	if err != nil || !ok || job != (DecisionArtifactJob{"dec_img-a1", "lead", "dec_img", "a.png"}) {
+		t.Fatalf("first job: %+v %v", job, err)
 	}
-	if !reflect.DeepEqual(out.NewArtifacts, wantJobs) || len(out.Card.Artifacts) != 3 || out.Card.Artifacts[0].Status != core.DecisionArtifactStatusPending {
+	if !out.NewArtifacts || len(out.Card.Artifacts) != 3 || out.Card.Artifacts[0].Status != core.DecisionArtifactStatusPending {
 		t.Fatalf("proposal: %+v", out)
 	}
 	if ref := out.Card.Evidence[1].(core.DecisionEvidenceImagePair).Right.ArtifactID; ref != "dec_img-a3" {
@@ -99,16 +100,16 @@ func TestDecisionImagesEndWithTheirCard(t *testing.T) {
 
 	// A retry of the same request asks for nothing and stores nothing.
 	retry, err := proposeDecisionWith(conn, in)
-	if err != nil || len(retry.NewArtifacts) != 0 || artifactRows(t, conn) != 3 {
+	if err != nil || retry.NewArtifacts || artifactRows(t, conn) != 3 {
 		t.Fatalf("retry: %+v rows %d %v", retry, artifactRows(t, conn), err)
 	}
 	// An append continues the numbering; its retry asks for nothing.
 	appendIn := AppendDecisionContextInput{SessionID: "lead", DecisionID: "dec_img", RequestID: "more", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceImage{Path: "b.png"}}}}
 	appended, err := appendDecisionContextWith(conn, appendIn)
-	if err != nil || len(appended.NewArtifacts) != 1 || appended.NewArtifacts[0].ArtifactID != "dec_img-a4" || len(appended.Card.Artifacts) != 4 {
+	if err != nil || !appended.NewArtifacts || len(appended.Card.Artifacts) != 4 || appended.Card.Artifacts[3].ArtifactID != "dec_img-a4" {
 		t.Fatalf("append: %+v %v", appended, err)
 	}
-	if again, err := appendDecisionContextWith(conn, appendIn); err != nil || len(again.NewArtifacts) != 0 || artifactRows(t, conn) != 4 {
+	if again, err := appendDecisionContextWith(conn, appendIn); err != nil || again.NewArtifacts || artifactRows(t, conn) != 4 {
 		t.Fatalf("append retry: %+v %v", again, err)
 	}
 	// An agent cannot name its own artifact.
@@ -230,7 +231,7 @@ func TestDecisionImageIsServedOnlyWhileReady(t *testing.T) {
 
 // Startup deletes copies no open card holds (whatever left them) and returns
 // the pending ones for the new daemon to start again.
-func TestRecoverDecisionArtifactsDeletesOrphansAndListsPending(t *testing.T) {
+func TestSweepDecisionArtifactsDeletesOrphansAndKeepsPending(t *testing.T) {
 	conn := decisionArtifactConn(t)
 	if _, err := proposeDecisionWith(conn, imageProposal("open", core.DecisionEvidenceImage{Path: "p.png"}, core.DecisionEvidenceImage{Path: "q.png"})); err != nil {
 		t.Fatal(err)
@@ -245,12 +246,12 @@ func TestRecoverDecisionArtifactsDeletesOrphansAndListsPending(t *testing.T) {
 	// What the trigger would have deleted, as an older or interrupted write
 	// could have left it.
 	schemaTestExec(t, conn, "INSERT INTO decision_artifacts(artifact_id,decision_id,source_path,status,created_at_ms) VALUES('stale','dec_closed','s.png','pending',1)")
-	jobs, err := recoverDecisionArtifactsWith(conn)
-	if err != nil {
+	if _, err := sweepDecisionArtifactsWith(conn); err != nil {
 		t.Fatal(err)
 	}
-	if want := []DecisionArtifactJob{{"dec_open-a1", "lead", "dec_open", "p.png"}}; !reflect.DeepEqual(jobs, want) {
-		t.Fatalf("pending: %+v", jobs)
+	job, ok, err := nextPendingDecisionArtifactWith(conn)
+	if err != nil || !ok || job != (DecisionArtifactJob{"dec_open-a1", "lead", "dec_open", "p.png"}) {
+		t.Fatalf("pending: %+v %v", job, err)
 	}
 	if ids := dtQueryColumn[string](t, conn, "SELECT artifact_id FROM decision_artifacts ORDER BY rowid"); !reflect.DeepEqual(ids, []string{"dec_open-a1", "dec_open-a2"}) {
 		t.Fatalf("kept: %v", ids)

@@ -187,6 +187,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	recentLaunch, recentLaunchReceiver := async.NewWatch[*core.RecentLaunch](nil)
 	recentLaunchReceiver.Close()
 	state := &RuntimeState{
+		decisionArtifactsWake: make(chan struct{}, 1),
 		launchID:              nil,
 		WebViewer:             NewViewerControl(),
 		revisions:             revisions,

@@ -16,26 +16,58 @@ import (
 // Tests replace it.
 var readDecisionImageFile = read
 
-// startDecisionArtifacts begins the copy of each image a card write asked
-// for. The write has committed and its caller is answered without waiting:
-// fetching from a target can take as long as the target takes, so it does not
-// hold the call, the delegation lane or an upgrade admission. A copy the
-// daemon's end interrupts stays pending in the store, and the next daemon
-// starts it again (RecoverDecisionArtifacts).
-func (r *RuntimeState) startDecisionArtifacts(jobs []store.DecisionArtifactJob) {
-	for _, job := range jobs {
-		goLogged("decision artifact copy", func() { r.copyDecisionArtifact(r.shutdown, job) })
+// The store owns the queue. A buffered wake covers a commit between the
+// copier finding no work and going to sleep, even when other wakes coalesce.
+func (r *RuntimeState) wakeDecisionArtifacts() {
+	select {
+	case r.decisionArtifactsWake <- struct{}{}:
+	default:
+	}
+}
+
+// One copier bounds memory to one fetch and decode across all cards.
+// Interrupted copies stay pending for the next daemon.
+func (r *RuntimeState) runDecisionArtifacts() {
+	ctx := r.shutdown
+	r.wakeDecisionArtifacts() // drain copies inherited at startup
+	delay := time.Second
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.decisionArtifactsWake:
+		}
+		for ctx.Err() == nil {
+			job, ok, err := store.NextPendingDecisionArtifact()
+			if err == nil && ok {
+				err = r.copyDecisionArtifact(ctx, job)
+			}
+			if err != nil {
+				slog.Error("decision image store operation failed, retrying", "artifact_id", job.ArtifactID, "error", err, "delay", delay)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				delay = min(delay*2, 30*time.Second)
+				continue
+			}
+			delay = time.Second
+			if !ok {
+				break
+			}
+		}
 	}
 }
 
 // copyDecisionArtifact fetches an image the agent named, re-encodes it with
 // the same bound as an image a person pastes, and records the result or the
 // reason it could not. One attempt: a failed copy shows as failed on the card.
-func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.DecisionArtifactJob) {
+func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.DecisionArtifactJob) error {
 	started := time.Now()
 	image, err := fetchDecisionImage(ctx, job)
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	var changed bool
 	var writeErr error
@@ -45,11 +77,10 @@ func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.Decis
 		changed, writeErr = store.CompleteDecisionArtifact(job.ArtifactID, image.MimeType, int(image.Width), int(image.Height), image.Bytes)
 	}
 	if writeErr != nil {
-		slog.Error("could not record a decision card image", "session_id", job.SessionID, "decision_id", job.DecisionID, "artifact_id", job.ArtifactID, "error", writeErr)
-		return
+		return writeErr
 	}
 	if !changed {
-		return // the card closed first, and its close deleted the row
+		return nil // the card closed first, and its close deleted the row
 	}
 	outcome := "ready"
 	if err != nil {
@@ -57,6 +88,7 @@ func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.Decis
 	}
 	slog.Info("decision card image copied", "session_id", job.SessionID, "decision_id", job.DecisionID, "artifact_id", job.ArtifactID, "outcome", outcome, "elapsed_ms", time.Since(started).Milliseconds())
 	r.publishRevision()
+	return nil
 }
 
 func fetchDecisionImage(ctx context.Context, job store.DecisionArtifactJob) (client.OptimizedImage, error) {

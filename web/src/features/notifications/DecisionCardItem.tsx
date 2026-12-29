@@ -1,7 +1,7 @@
 import { ActionCardAbandonButton, ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS, CARD_PRIMARY_BUTTON_CLASS } from '../../components/ActionCard';
 import { newCommandId } from '../conversation/Composer';
 import { useState } from 'react';
-import type { DecisionCard, DecisionResponseKind, SessionRow } from '../../api/types';
+import type { DecisionCard, DecisionImageRef, DecisionResponseKind, SessionRow } from '../../api/types';
 import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownContent';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -76,8 +76,8 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : block.type === 'table' ? <>
         <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{block.headers.map((h, j) => <th className="border-b border-line p-2" key={j}><InlineMarkdown text={h} /></th>)}</tr></thead><tbody>{block.rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td className="border-b border-line p-2" key={k}><InlineMarkdown text={cell} /></td>)}</tr>)}</tbody></table></div>
         {block.note && <MarkdownContent compact className="text-muted" text={block.note} />}
-      </> : block.title ? null : block.type === 'image' ? block.label && <p>{block.label}</p>
-        : <>{block.left.label && <p>{block.left.label}</p>}{block.right.label && <p>{block.right.label}</p>}</>}
+      </> : block.type === 'image' ? <ImageCaption image={block} card={card} />
+        : <><ImageCaption image={block.left} card={card} /><ImageCaption image={block.right} card={card} /></>}
     </section>)}
     <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} <InlineMarkdown text={qa.question} /></button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <MarkdownContent compact className="text-muted" text={qa.citation} />}</div>}</div>; })}</div>
     {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
@@ -100,4 +100,17 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       </div>}
     </div>
   </ActionCardShell>;
+}
+
+function ImageCaption({ image, card }: { image: DecisionImageRef; card: DecisionCard }) {
+  const name = image.label || image.path.split(/[\\/]/).filter(Boolean).at(-1) || image.path;
+  const artifact = card.artifacts?.find(a => a.artifact_id === image.artifact_id);
+  return <div className="break-words">
+    <p>{name}</p>
+    {artifact?.status === 'pending' && <p className="text-sm text-muted">{t('Copying image…')}</p>}
+    {artifact?.status === 'ready' && <p className="text-sm text-muted">{t('Image ready')}</p>}
+    {artifact?.status === 'failed' && <p className="text-sm text-danger">
+      {artifact.error ? tf('Image could not be copied: %s', artifact.error) : t('Image could not be copied')}
+    </p>}
+  </div>;
 }

@@ -778,6 +778,28 @@ func decisionImageName(ref core.DecisionImageRef) string {
 	return core.VisiblePath(ref.Path)
 }
 
+func (r *decisionRows) image(ref core.DecisionImageRef, artifacts []core.DecisionArtifact) {
+	r.text(decisionImageName(ref), chat.Style{}, 0)
+	for _, a := range artifacts {
+		if a.ArtifactID != ref.ArtifactID {
+			continue
+		}
+		switch a.Status {
+		case core.DecisionArtifactStatusPending:
+			r.text(l10n.T("Copying image…"), chat.Muted(), 0)
+		case core.DecisionArtifactStatusReady:
+			r.text(l10n.T("Image ready"), chat.Muted(), 0)
+		case core.DecisionArtifactStatusFailed:
+			message := l10n.T("Image could not be copied")
+			if a.Error != "" {
+				message = l10n.F("Image could not be copied: %s", a.Error)
+			}
+			r.text(message, chat.Style{}.Foreground(chat.ThemePalette().Error), 0)
+		}
+		return
+	}
+}
+
 func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)
@@ -813,13 +835,13 @@ func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 			if block.Title != "" {
 				rows.text(block.Title, bold, 0)
 			}
-			rows.text(decisionImageName(block.Ref()), chat.Style{}, 0)
+			rows.image(block.Ref(), card.Artifacts)
 		case core.DecisionEvidenceImagePair:
 			if block.Title != "" {
 				rows.text(block.Title, bold, 0)
 			}
-			rows.text(decisionImageName(block.Left), chat.Style{}, 0)
-			rows.text(decisionImageName(block.Right), chat.Style{}, 0)
+			rows.image(block.Left, card.Artifacts)
+			rows.image(block.Right, card.Artifacts)
 		}
 	}
 	rows.blank()
