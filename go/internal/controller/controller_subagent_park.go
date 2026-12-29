@@ -1488,6 +1488,11 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 	_, err = store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt)
 	if !errors.Is(err, store.ErrParkedMoveUnclaimed) {
 		connection.Close()
+		if err != nil && boot.MoveOperationID == "" {
+			// The ready worker keeps its boot, and the session's actor
+			// activates it on reconnecting.
+			return &pendingWakeBoot{err}
+		}
 		if err != nil {
 			return err
 		}
@@ -1782,6 +1787,15 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		return failedWakePending, readErr
 	}
 	missingDirectory := evidence.missingDirectory
+	// When this daemon's store stopped the wake, only the worker's own exit
+	// record shows that the worker failed as well. Without one the boot stays
+	// pending, and the session's actor finishes it once the store answers: the
+	// wake is neither undone nor reported, and a child gets no last_error, which
+	// its parent would read as the child's failure.
+	storeFailed := store.IsLocalFailure(observeErr)
+	if storeFailed && !moving && evidence.exit == nil {
+		return failedWakePending, observeErr
+	}
 	if moving {
 		if evidence.claimed {
 			return failedWakeMoveTookEffect, observeErr
@@ -1817,19 +1831,27 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		return failedWakeSettled, fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
 		detail := observeErr.Error()
-		if missingDirectory != nil {
+		switch {
+		case missingDirectory != nil:
 			detail = missingDirectory.Message
+		case storeFailed && evidence.exit != nil:
+			// The worker failed as well, and its reason, not the store's, is
+			// why the wake failed.
+			detail = "the worker exited"
+			if cause := evidence.exit.ClientCause(); cause != "" {
+				detail += ": " + cause
+			}
 		}
-		var evidence *core.WakeFailure
+		var failure *core.WakeFailure
 		if boot.Login != nil && core.TextReportsAuthFailure(detail) {
-			evidence = &core.WakeFailure{
+			failure = &core.WakeFailure{
 				Kind:        core.WakeFailureAuthentication,
 				ProfileID:   boot.ProfileID,
 				StagedLogin: boot.Login,
 			}
 		}
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
-			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: evidence}); err != nil {
+			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: failure}); err != nil {
 			return failedWakePending, err
 		}
 		return failedWakeSettled, errors.New(detail)
@@ -1839,9 +1861,12 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 }
 
 type failedWakeEvidence struct {
-	claimed          bool
-	unused           bool
-	nativeID         *string
+	claimed  bool
+	unused   bool
+	nativeID *string
+	// exit is the exit record that names this boot's launch, or nil when there
+	// is none, it cannot be read or it names no launch.
+	exit             *workerstaging.WorkerExitRecord
 	missingDirectory *core.WorkerHarnessStartupFailure
 }
 
@@ -1865,7 +1890,7 @@ func inspectFailedWake(sessionID string, boot failedWakeBoot, observeErr error, 
 	if err != nil {
 		return failedWakeEvidence{}, fmt.Errorf("read the worker launch fence for evidence: %w", err)
 	}
-	matchingExit, err := readWakeExit(executor, backend, sessionID, workerRoot, layout, dead)
+	matchingExit, err := readWakeExit(executor, backend, sessionID, workerRoot, layout, dead, boot.ID)
 	if err != nil {
 		// A Move can lose its only proof of a safe rollback on a failed
 		// read. An ordinary wake uses the exit only for its diagnosis.
@@ -1875,6 +1900,9 @@ func inspectFailedWake(sessionID string, boot failedWakeBoot, observeErr error, 
 		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", err.Error())
 	}
 	var evidence failedWakeEvidence
+	if matchingExit != nil && wakeExitMatchesLaunch(matchingExit, boot.ID) {
+		evidence.exit = matchingExit
+	}
 	if matchingExit != nil {
 		failure := matchingExit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
@@ -1882,7 +1910,7 @@ func inspectFailedWake(sessionID string, boot failedWakeBoot, observeErr error, 
 		}
 	}
 	if moving {
-		failedBeforeOpen := evidence.missingDirectory != nil && wakeExitMatchesLaunch(matchingExit, boot.ID)
+		failedBeforeOpen := evidence.missingDirectory != nil && evidence.exit != nil
 		evidence.unused, evidence.nativeID, err = stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot, failedBeforeOpen)
 		if err != nil {
 			return failedWakeEvidence{}, err
@@ -1891,9 +1919,10 @@ func inspectFailedWake(sessionID string, boot failedWakeBoot, observeErr error, 
 	return evidence, nil
 }
 
-// A wake can only use the evidence written by its own launch. Retry a
-// failed read, but a malformed record cannot provide any exit evidence.
-func readWakeExit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, workerRoot string, layout core.WorkerRootLayout, dead bool) (*workerstaging.WorkerExitRecord, error) {
+// A wake can only use the evidence written by its own launch, whose ID is the
+// boot's. Retry a failed read, but a malformed record cannot provide any exit
+// evidence.
+func readWakeExit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, workerRoot string, layout core.WorkerRootLayout, dead bool, launchID string) (*workerstaging.WorkerExitRecord, error) {
 	var data []byte
 	if windows, ok := targets.WindowsTargetOf(backend); ok && !dead {
 		// Windows probes do not inspect records while the root is held.
@@ -1918,10 +1947,6 @@ func readWakeExit(executor core.CommandExecutor, backend *core.TargetsTargetLoca
 	}
 	if record == nil || !layout.RequireLaunchID {
 		return record, nil
-	}
-	launchID, err := workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("identify the failed wake's launch: %w", err)
 	}
 	if !wakeExitMatchesLaunch(record, launchID) {
 		return nil, nil

@@ -89,6 +89,11 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 		refresh, stopRefresh := startInterval(500 * time.Millisecond)
 		defer stopRefresh()
 		var installed *pollableWorkerInputs
+		// installedWithoutStore: a target of the installed inputs lacks its
+		// recovery plan because the store failed. Without that plan its actor
+		// can neither restart a dead worker nor settle a pending boot, so each
+		// tick prepares the targets again until the store answers.
+		installedWithoutStore := false
 		type credentialKey struct {
 			inputs  *pollableWorkerInputs
 			schemes map[string]bool
@@ -152,8 +157,8 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 			inputs := current.inputs
 			workerController := inputs.controller()
 			state.sessionManager.UpdateModelPolicies(&workerController.Config, &workerController.State)
-			if installed != inputs {
-				refreshed, joinErr, cancelled := awaitBlocking(cancellation, inputs.prepare)
+			if installed != inputs || installedWithoutStore {
+				prepared, joinErr, cancelled := awaitBlocking(cancellation, inputs.prepare)
 				if cancelled {
 					return struct{}{}
 				}
@@ -162,6 +167,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 					cancelToken(cancellation)
 					return struct{}{}
 				}
+				refreshed := prepared.targets
 				retained := map[string]struct{}{}
 				for index := range refreshed {
 					retained[refreshed[index].SessionID] = struct{}{}
@@ -203,7 +209,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 					state.publishRevision()
 				}
 				state.ReviewHost().RetainSessions(retained)
-				installed = inputs
+				installed, installedWithoutStore = inputs, prepared.storeFailed
 			}
 			// Publish worker targets before probing profile homes for credential sync.
 			config := workerController.Config

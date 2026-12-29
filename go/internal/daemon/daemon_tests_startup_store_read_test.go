@@ -745,3 +745,72 @@ func TestAStoreOutageRestartsTheReadinessDeadline(t *testing.T) {
 		}
 	})
 }
+
+// A store that fails while a started wake is settled leaves the session
+// Running with its boot for the actor. The queued prompt stays queued, and
+// nothing is reported or saved as the session's error.
+func TestAStoreFailureSettlingAWakeKeepsThePromptQueued(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	// Every attempt prepares a whole worker launch, which takes seconds on a busy
+	// machine under the race detector. The bound only ends a test that hangs.
+	const wakeBound = time.Minute
+	logs := startupRetryLogs(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "session-1", core.SessionStateParked)
+	// A wake writes to its worker root before it takes the session.
+	project := t.TempDir()
+	record.ProjectDirectory = &project
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), record.ID)}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := storeRuntimeWithManager(t, record.ID)
+	// Only settlement deletes the boot intent. SQLite reports an execution
+	// error here, leaving both the saved start and its intent intact.
+	startupRetryExec(t, `CREATE TRIGGER fail_settlement BEFORE DELETE ON worker_restart_intents
+BEGIN SELECT abs(-9223372036854775808); END`)
+	request := queuedPromptAction("keep after acceptance")
+	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
+		t.Fatal(err)
+	}
+	startupTestWaitUntil(t, wakeBound, "queue to handle settlement failure", func() bool {
+		_, refused := startupTestOutcomes(t, record.ID, request.CommandID)[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+		return refused || startupLogLines(logs, "WARN", "startup delivery cannot use the store") != 0
+	})
+	startupTestCancelAndJoin(t, state)
+	intent, err := store.LoadWorkerRestart(record.ID)
+	if err != nil || intent == nil {
+		t.Fatalf("expected the saved boot intent, got %+v, %v", intent, err)
+	}
+	saved, err := store.ReadDurableSessionRecord(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.LastError != nil {
+		t.Errorf("last_error = %q", *saved.LastError)
+	}
+	if draft := sessionDraftInput(t, state); draft != "" {
+		t.Errorf("prompt returned to draft: %q", draft)
+	}
+	notices, err := store.LoadSessionNotices(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 0 {
+		t.Errorf("got %d notices", len(notices))
+	}
+	if startupLogLines(logs, "ERROR", "lifecycle operation failed") != 0 {
+		t.Error("reported lifecycle failure")
+	}
+	if phase := startupStorePhase(t, request.CommandID); phase != "pending" {
+		t.Errorf("phase = %q, want pending", phase)
+	}
+}

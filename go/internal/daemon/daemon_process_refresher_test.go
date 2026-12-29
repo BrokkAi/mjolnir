@@ -216,3 +216,54 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 		t.Fatalf("the create's result: %v", err)
 	}
 }
+
+// A target prepared while the store fails lacks its recovery plan, and its
+// actor then cannot finish a pending boot. The refresher prepares it again once
+// the store answers, though no record or setting changed.
+func TestTargetRefresherRetriesRecoveryAfterStoreFailureWithoutSessionChanges(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "session-1", core.SessionStateRunning)
+	project := t.TempDir()
+	record.ProjectDirectory = &project
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), record.ID)}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.committed = committed
+	repair := startupUnreadable(t, "session_memory_keys")
+	published, receiver := async.NewWatch([]sessiontypes.RelaySessionTarget{})
+	defer receiver.Close()
+	cancellation := newCancellationToken(context.Background())
+	refresher := spawnManagerTargetRefresher(published, cancellation, state)
+	defer func() {
+		cancelToken(cancellation)
+		if _, err := refresher.Join(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := receiver.Changed(waitCtx); err != nil {
+		t.Fatal(err)
+	}
+	if first := receiver.Borrow(); len(first) != 1 || first[0].SessionID != record.ID || first[0].WorkerRecovery != nil {
+		t.Fatalf("expected one worker without a recovery plan, got %+v", first)
+	}
+	repair()
+	for {
+		if err := receiver.Changed(waitCtx); err != nil {
+			t.Fatalf("the target still lacks a recovery plan after store repair: %v", err)
+		}
+		if next := receiver.Borrow(); len(next) == 1 && next[0].SessionID == record.ID && next[0].WorkerRecovery != nil {
+			return
+		}
+	}
+}
