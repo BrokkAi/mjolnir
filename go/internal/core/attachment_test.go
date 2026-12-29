@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -211,10 +212,66 @@ func TestFileAttachmentNamesAndMetadataAreSafe(t *testing.T) {
 	}
 }
 
+func TestVisitArchiveArtifactsStopsUnderLock(t *testing.T) {
+	store := NewAttachmentStore(t.TempDir())
+	first := LowerHex(attachmentDigest(nil))
+	for _, name := range []string{first, strings.Repeat("f", 64)} {
+		if err := os.WriteFile(filepath.Join(store.Root(), name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lockPath := attachmentWithExtension(store.Root(), "lock")
+	stop := errors.New("stop")
+	err := store.VisitArchiveArtifacts(func(a NativeArtifact) error {
+		if a.RelativePath != filepath.Join(ArchiveAttachmentDir, first) {
+			t.Fatalf("visited %q", a.RelativePath)
+		}
+		lock, acquired, err := TryAcquireFileLock(lockPath)
+		if acquired {
+			lock.Drop()
+		}
+		if err != nil || acquired {
+			t.Fatalf("lock during callback: acquired=%v, err=%v", acquired, err)
+		}
+		return stop
+	})
+	if err != stop {
+		t.Fatalf("got %v, want callback error unchanged", err)
+	}
+	lock, acquired, err := TryAcquireFileLock(lockPath)
+	if err != nil || !acquired {
+		t.Fatalf("lock after callback: acquired=%v, err=%v", acquired, err)
+	}
+	lock.Drop()
+}
+
+func TestVisitArchiveArtifactsRejectsInvalidBlobs(t *testing.T) {
+	check := func(want string, create func(string) error) {
+		t.Helper()
+		store := NewAttachmentStore(t.TempDir())
+		if err := create(filepath.Join(store.Root(), LowerHex(attachmentDigest(nil)))); err != nil {
+			t.Fatal(err)
+		}
+		err := store.VisitArchiveArtifacts(func(a NativeArtifact) error {
+			t.Fatalf("visited invalid blob %q", a.RelativePath)
+			return nil
+		})
+		if err == nil || err.Error() != want {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+	}
+	check("attachment is not a regular file", func(path string) error { return os.Mkdir(path, 0700) })
+	if runtime.GOOS != "windows" {
+		check("attachment is not a regular file", func(path string) error { return os.Symlink("missing", path) })
+	}
+	check("attachment exceeds file budget", func(path string) error { return os.WriteFile(path, make([]byte, MaxFileBytes+1), 0600) })
+	check("corrupt attachment in checkpoint", func(path string) error { return os.WriteFile(path, []byte("changed"), 0600) })
+}
+
 func TestFileAttachmentCheckpointPreservesBlobsAndResolvesWorkerPath(t *testing.T) {
 	store := AttachmentStoreWorker(t.TempDir())
 	restored := AttachmentStoreWorker(t.TempDir())
-	data := bytes.Repeat([]byte{0xa5}, MaxImageBytes+1)
+	data := bytes.Repeat([]byte{0xa5}, MaxFileBytes)
 	reference, err := NewFileAttachmentRef(data, "input.bin", "application/octet-stream")
 	if err != nil {
 		t.Fatal(err)
@@ -250,25 +307,27 @@ func TestFileAttachmentCheckpointPreservesBlobsAndResolvesWorkerPath(t *testing.
 		t.Fatalf("materialized file was not repaired: %v", err)
 	}
 
-	artifacts, err := store.ArchiveArtifacts()
+	if err := os.WriteFile(filepath.Join(store.Root(), ".tmp123"), data[:1], 0600); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	err = store.VisitArchiveArtifacts(func(artifact NativeArtifact) error {
+		count++
+		blob, ok := artifact.Data.(NativeArtifactDataBytes)
+		if !ok || artifact.Mode != 0600 || artifact.RelativePath != filepath.Join(ArchiveAttachmentDir, LowerHex(attachmentDigest(blob))) {
+			t.Fatalf("unexpected attachment %q (%T, %o)", artifact.RelativePath, artifact.Data, artifact.Mode)
+		}
+		installed, err := restored.RestoreArtifact(artifact.RelativePath, blob)
+		if err == nil && !installed {
+			t.Fatalf("artifact %s was not restored", artifact.RelativePath)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(artifacts) != 2 {
-		t.Fatalf("%d artifacts", len(artifacts))
-	}
-	for _, artifact := range artifacts {
-		artifactBytes, err := NativeArtifactDataBytesOf(artifact.Data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		restoredArtifact, err := restored.RestoreArtifact(artifact.RelativePath, artifactBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !restoredArtifact {
-			t.Fatalf("artifact %s was not restored", artifact.RelativePath)
-		}
+	if count != 2 {
+		t.Fatalf("%d artifacts", count)
 	}
 	read, err := restored.ReadFile(&empty)
 	if err != nil {

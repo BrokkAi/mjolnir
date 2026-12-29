@@ -1084,7 +1084,7 @@ func TestProjectMemoryLaunchSettingsBehindAFolderThatCannotBeSearched(t *testing
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("restore: roots %v, error %v; want a permission error", roots, err)
 	}
-	artifacts, _, err := CollectCheckpointSupplementalArtifacts(relay, home, workspace, nil)
+	artifacts, _, err := CollectCheckpointReportsAndMemory(relay, home, workspace, nil)
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("capture: artifacts %v, error %v; want a permission error", artifactPaths(artifacts), err)
 	}

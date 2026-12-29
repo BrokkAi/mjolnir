@@ -735,17 +735,21 @@ func (s *AttachmentStore) MaterializeFile(reference *FileAttachmentRef) (string,
 	return path, nil
 }
 
-// ArchiveArtifacts archives blobs independently of any prompt; references
-// already live in canonical history. Unfinished temporary files are never
-// exported.
-func (s *AttachmentStore) ArchiveArtifacts() ([]NativeArtifact, error) {
-	artifacts := []NativeArtifact{}
-	entries, err := os.ReadDir(s.root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return artifacts, nil
-	}
+// VisitArchiveArtifacts visits verified blobs in digest order, independently
+// of prompt references. The store stays locked through each visit, so the
+// callback must not call back into this store.
+func (s *AttachmentStore) VisitArchiveArtifacts(visit func(NativeArtifact) error) error {
+	lock, err := s.lock()
 	if err != nil {
-		return nil, err
+		return err
+	}
+	defer lock.Drop()
+	if exists, err := attachmentDirectoryExists(s.root); err != nil || !exists {
+		return err
+	}
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return err
 	}
 	for _, entry := range entries {
 		digest := entry.Name()
@@ -753,29 +757,31 @@ func (s *AttachmentStore) ArchiveArtifacts() ([]NativeArtifact, error) {
 			continue
 		}
 		if !entry.Type().IsRegular() {
-			return nil, errors.New("attachment is not a regular file")
+			return errors.New("attachment is not a regular file")
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if info.Size() > MaxFileBytes {
-			return nil, errors.New("attachment exceeds file budget")
+			return errors.New("attachment exceeds file budget")
 		}
 		data, err := os.ReadFile(filepath.Join(s.root, digest))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if LowerHex(attachmentDigest(data)) != digest {
-			return nil, errors.New("corrupt attachment in checkpoint")
+			return errors.New("corrupt attachment in checkpoint")
 		}
-		artifacts = append(artifacts, NativeArtifact{
+		if err := visit(NativeArtifact{
 			RelativePath: filepath.Join(ArchiveAttachmentDir, digest),
 			Data:         NativeArtifactDataBytes(data),
 			Mode:         0o600,
-		})
+		}); err != nil {
+			return err
+		}
 	}
-	return artifacts, nil
+	return nil
 }
 
 func (s *AttachmentStore) RestoreArtifact(relativePath string, data []byte) (bool, error) {
