@@ -17,11 +17,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
 import time
-import tomllib
 import uuid
 
 from reliability_lab import Lab, ScenarioFailure, process_is_running, replace_present
@@ -36,74 +37,29 @@ SOURCE_HOOK = "container_upgrade_source_retained_before_replacement"
 READY_HOOK = "container_upgrade_worker_ready_before_retirement"
 
 
-def _toml_key(key):
-    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
-
-
-def _toml_value(value):
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, str):
-        return json.dumps(value)
-    if isinstance(value, list):
-        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
-    raise TypeError(f"unsupported TOML value: {value!r}")
-
-
-def _dump_toml(table, prefix=()):
-    lines = []
-    nested = []
-    if prefix:
-        lines.append("[" + ".".join(_toml_key(part) for part in prefix) + "]")
-    for key, value in table.items():
-        if isinstance(value, dict):
-            nested.append((key, value))
-        else:
-            lines.append(f"{_toml_key(key)} = {_toml_value(value)}")
-    for key, value in nested:
-        if lines:
-            lines.append("")
-        lines.extend(_dump_toml(value, (*prefix, key)))
-    return lines
-
-
-def _render_podman_storage_conf(store, config_file):
-    data = {}
-    loaded_config = False
-    if config_file and Path(config_file).is_file():
-        data = tomllib.loads(Path(config_file).read_text())
-        loaded_config = True
-    storage = data.setdefault("storage", {})
-    if driver := store.get("graphDriverName"):
-        storage["driver"] = driver
-    if graph_root := store.get("graphRoot"):
-        storage["graphroot"] = graph_root
-        storage["rootless_storage_path"] = graph_root
-    if run_root := store.get("runRoot"):
-        storage["runroot"] = run_root
-    if not loaded_config:
-        # When no storage.conf exists to copy, carry reported driver options
-        # forward, unwrapping Podman's structured mount_program metadata.
-        options = storage.setdefault("options", {})
-        for dotted_key, raw in sorted((store.get("graphOptions") or {}).items()):
-            value = raw.get("Executable") if isinstance(raw, dict) else raw
-            if isinstance(value, list) and not all(isinstance(item, (bool, int, float, str)) for item in value):
-                continue
-            if not isinstance(value, (bool, int, float, str, list)):
-                continue
-            target = options
-            parts = dotted_key.split(".")
-            for part in parts[:-1]:
-                target = target.setdefault(part, {})
-            target[parts[-1]] = value
-    return "\n".join(_dump_toml(data)) + "\n"
+_PODMAN_ENV_KEYS = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "PATH",
+    "CONTAINERS_STORAGE_CONF",
+    "CONTAINERS_STORAGE_CONF_OVERRIDE",
+    "CONTAINERS_CONF",
+    "CONTAINERS_CONF_OVERRIDE",
+    "CONTAINERS_REGISTRIES_CONF",
+)
+_PODMAN_PATH_KEYS = {
+    "CONTAINERS_STORAGE_CONF",
+    "CONTAINERS_STORAGE_CONF_OVERRIDE",
+    "CONTAINERS_CONF",
+    "CONTAINERS_CONF_OVERRIDE",
+    "CONTAINERS_REGISTRIES_CONF",
+}
 
 
 class Regression(Lab):
-    _podman_storage_conf = None
-
     def __init__(self, args):
         self.args = args
         self.instance = args.instance
@@ -112,39 +68,25 @@ class Regression(Lab):
         self.image_run_id = uuid.uuid4().hex[:12]
         super().__init__(args.mj, "container-upgrades", 1326)
 
-    def _resolve_podman_storage_conf(self, isolated_env):
-        if self._podman_storage_conf is not None:
-            return self._podman_storage_conf
-        configured = os.environ.get("CONTAINERS_STORAGE_CONF")
-        if configured:
-            self._podman_storage_conf = configured
-            return configured
-        info = subprocess.run(
-            ["podman", "info", "--format", "{{json .Store}}"],
-            capture_output=True, text=True, timeout=WAIT,
-        )
-        if info.returncode != 0:
-            self._podman_storage_conf = ""
-            return ""
-        store = json.loads(info.stdout)
-        graph_root = store.get("graphRoot") or ""
-        config_file = store.get("configFile") or ""
-        if config_file and Path(config_file).is_file() and graph_root:
-            probe_env = {**isolated_env, "CONTAINERS_STORAGE_CONF": config_file}
-            probe = subprocess.run(
-                ["podman", "info", "--format", "{{.Store.GraphRoot}}"],
-                env=probe_env, capture_output=True, text=True, timeout=WAIT,
-            )
-            if probe.returncode == 0 and probe.stdout.strip() == graph_root:
-                self._podman_storage_conf = config_file
-                return config_file
-        if not graph_root or not self.runtime_root.exists():
-            self._podman_storage_conf = ""
-            return ""
-        generated = self.runtime_root / "podman-storage.conf"
-        generated.write_text(_render_podman_storage_conf(store, config_file))
-        self._podman_storage_conf = str(generated)
-        return self._podman_storage_conf
+    def _install_host_podman_shim(self):
+        real = shutil.which("podman")
+        if real is None:
+            raise ScenarioFailure("podman is required on PATH")
+        host_bin = self.root / "host-bin"
+        host_bin.mkdir(exist_ok=True)
+        shim = host_bin / "podman"
+        lines = ["#!/bin/sh"]
+        for key in _PODMAN_ENV_KEYS:
+            value = os.environ.get(key)
+            if value is None:
+                lines.append(f"unset {key}")
+                continue
+            if key in _PODMAN_PATH_KEYS and value:
+                value = str(Path(value).absolute())
+            lines.append(f"export {key}={shlex.quote(value)}")
+        lines.append(f'exec {shlex.quote(str(Path(real).absolute()))} "$@"')
+        shim.write_text("\n".join(lines) + "\n")
+        shim.chmod(0o700)
 
     def environment(self):
         env = super().environment()
@@ -152,8 +94,9 @@ class Regression(Lab):
                    GH_CONFIG_DIR=str(self.runtime_root / "empty-gh"))
         for name in ["GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MJ_SESSION_ID"]:
             env.pop(name, None)
-        if storage_conf := self._resolve_podman_storage_conf(env):
-            env["CONTAINERS_STORAGE_CONF"] = storage_conf
+        host_bin = self.root / "host-bin"
+        if host_bin.is_dir():
+            env["PATH"] = f"{host_bin}{os.pathsep}{env['PATH']}"
         return env
 
     def cli(self, *arguments, old=False, check=True):
@@ -414,6 +357,7 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     def prepare_container_fixture(self, image=OLD_IMAGE):
         self.prepare(fake_acp_prompt_delay_ms=0)
+        self._install_host_podman_shim()
         (self.runtime_root / "empty-gh").mkdir()
         (self.runtime_root / "releases").mkdir()
         (self.runtime_root / "build-cache").mkdir()
@@ -646,7 +590,10 @@ def unused_timer_wait():
             database = self.data / "mj.sqlite3"
             if database.exists():
                 with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                    owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")]
+                    try:
+                        owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")]
+                    except sqlite3.OperationalError:
+                        owned = []
                 for session in owned:
                     assert session.replace("-", "").isalnum()
                     for kind in ["container", "volume"]:
