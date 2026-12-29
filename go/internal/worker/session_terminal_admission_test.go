@@ -121,7 +121,7 @@ func TestScheduledWakesAllowIdleReservations(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cron := jsonvalue.Object{{Key: "cron", Value: "0 0 29 2 *"}, {Key: "prompt", Value: "leap"}}
+			cron := jsonvalue.Object{{Key: "cron", Value: "0 0 29 2 *"}, {Key: "prompt", Value: "leap"}, {Key: "recurring", Value: false}}
 			view, err := utilMCPCronCreate(guard.service, cron)
 			if err != nil {
 				t.Fatal(err)

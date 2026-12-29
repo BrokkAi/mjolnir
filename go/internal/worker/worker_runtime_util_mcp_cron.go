@@ -84,7 +84,8 @@ func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
 	if !ok {
 		recurring = true
 	}
-	next, err := utilMCPCronNext(schedule, time.Now())
+	now := time.Now()
+	next, err := utilMCPCronNext(schedule, now)
 	if err != nil {
 		return nil, err
 	}
@@ -100,8 +101,11 @@ func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
 		return nil, fmt.Errorf("shorten the cron expression or prompt: %w", err)
 	}
 	if recurring {
-		at := time.Now().Add(7 * 24 * time.Hour).UnixMilli()
+		at := now.Add(7 * 24 * time.Hour).UnixMilli()
 		job.ExpiresAtMs = &at
+		if job.ExpiredAt(job.NextFireAtMs) {
+			return nil, errors.New("recurring cron jobs expire after 7 days and the first match must be earlier. Use recurring=false for a one-shot wake or choose an earlier schedule")
+		}
 	}
 	if _, err := s.changeSchedule(id, &job); err != nil {
 		return nil, err
@@ -173,13 +177,6 @@ func (s *utilMCPService) changeSchedule(id string, replacement *core.ScheduledWa
 	return cancelled, err
 }
 
-func wakeDeadline(job core.ScheduledWake) int64 {
-	if job.ExpiresAtMs != nil {
-		return min(job.NextFireAtMs, *job.ExpiresAtMs)
-	}
-	return job.NextFireAtMs
-}
-
 // A zero deadline waits for the first schedule. Stop the timer even when
 // the service shuts down or an edit moves the deadline.
 func (s *utilMCPService) waitForSchedule(deadline time.Time) bool {
@@ -213,7 +210,7 @@ func (s *utilMCPService) runScheduledWakes() {
 		previous := retries
 		retries = make(map[string]*scheduledWakeRetry, len(previous))
 		dueAt := func(job core.ScheduledWake) time.Time {
-			at := time.UnixMilli(wakeDeadline(job))
+			at := time.UnixMilli(job.NextFireAtMs)
 			if retry := retries[job.ID]; retry != nil && retry.retryAt.After(at) {
 				return retry.retryAt
 			}
@@ -267,13 +264,13 @@ func (r *DurableRelay) fireScheduledWake(job core.ScheduledWake, now time.Time) 
 		return false, nil
 	}
 	job = r.snapshot.ScheduledWakes[i]
-	if now.UnixMilli() < wakeDeadline(job) {
+	if now.UnixMilli() < job.NextFireAtMs {
 		return false, nil
 	}
 	if r.workerReserved() {
 		return false, &mailboxEventRefusal{key: job.ID, refusal: relayProtocolRefusal(core.RelayErrorCodeInvalidState, "worker reserved", true)}
 	}
-	if job.ExpiresAtMs != nil && now.UnixMilli() >= *job.ExpiresAtMs {
+	if job.ExpiredAt(now.UnixMilli()) {
 		next := relayStagedSnapshot(&r.snapshot)
 		next.ScheduledWakes = slices.Delete(next.ScheduledWakes, i, i+1)
 		return false, r.commitSnapshot(next)
@@ -296,7 +293,7 @@ func (r *DurableRelay) fireScheduledWake(job core.ScheduledWake, now time.Time) 
 		if err != nil {
 			slog.Error("cron has no next occurrence; retiring after this wake", "id", job.ID, "error", err)
 		}
-		if job.ExpiresAtMs != nil && !next.IsZero() && next.UnixMilli() >= *job.ExpiresAtMs {
+		if !next.IsZero() && job.ExpiredAt(next.UnixMilli()) {
 			next = time.Time{}
 		}
 	}

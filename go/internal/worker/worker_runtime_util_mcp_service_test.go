@@ -150,6 +150,31 @@ func utilMCPTestScheduledWakes(relay *RelayCell) []core.ScheduledWake {
 	})
 }
 
+func TestUtilMcpCronFirstMatchAfterExpiry(t *testing.T) {
+	root := t.TempDir()
+	relay := utilMCPTestRelay(t, root)
+	defer relay.Close()
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+
+	date := time.Now().AddDate(0, 0, 14)
+	cron := fmt.Sprintf("0 0 %d %d *", date.Day(), date.Month())
+	args := jsonvalue.Object{{Key: "cron", Value: cron}, {Key: "prompt", Value: "later"}}
+	if _, err := utilMCPCronCreate(guard.service, args); err == nil || !strings.Contains(err.Error(), "7 days") || !strings.Contains(err.Error(), "recurring=false") {
+		t.Fatalf("expected actionable recurring expiry error, got %v", err)
+	}
+	if jobs := utilMCPTestScheduledWakes(relay); len(jobs) != 0 {
+		t.Fatalf("rejected cron persisted: %+v", jobs)
+	}
+	args = append(args, jsonvalue.Member{Key: "recurring", Value: false})
+	if _, err := utilMCPCronCreate(guard.service, args); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := utilMCPTestScheduledWakes(relay); len(jobs) != 1 || jobs[0].Recurring || jobs[0].ExpiresAtMs != nil {
+		t.Fatalf("expected one non-expiring one-shot cron, got %+v", jobs)
+	}
+}
+
 func TestUtilMcpCronFiringAndDeletion(t *testing.T) {
 	root := t.TempDir()
 	relay := utilMCPTestRelay(t, root)

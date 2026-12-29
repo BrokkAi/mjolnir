@@ -677,15 +677,17 @@ func TestArchivedMailboxCountsIDLessFinishedReceipts(t *testing.T) {
 	}
 }
 
-func TestCanonicalMailboxValidateRejectsNonPositiveWakeExpiry(t *testing.T) {
-	var zero, negative, positive int64 = 0, -1, 1_000
+func TestCanonicalMailboxValidateWakeExpiry(t *testing.T) {
+	var zero, negative, before, equal, after int64 = 0, -1, 999, 1_000, 1_001
 	tests := []struct {
 		name    string
 		expires *int64
 		valid   bool
 	}{
 		{"nil expiry", nil, true},
-		{"positive expiry", &positive, true},
+		{"expiry after fire", &after, true},
+		{"expiry at fire", &equal, false},
+		{"expiry before fire", &before, false},
 		{"zero expiry", &zero, false},
 		{"negative expiry", &negative, false},
 	}
@@ -699,7 +701,7 @@ func TestCanonicalMailboxValidateRejectsNonPositiveWakeExpiry(t *testing.T) {
 				t.Fatalf("valid expiry rejected: %v", err)
 			}
 			if !tc.valid && err == nil {
-				t.Fatal("non-positive expiry accepted")
+				t.Fatal("invalid expiry accepted")
 			}
 		})
 	}

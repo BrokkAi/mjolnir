@@ -805,6 +805,11 @@ type ScheduledWake struct {
 	ExpiresAtMs  *int64 `json:"expires_at_ms,omitempty"`
 }
 
+// ExpiredAt reports whether this wake has reached or passed its expiry at ms.
+func (w ScheduledWake) ExpiredAt(ms int64) bool {
+	return w.ExpiresAtMs != nil && ms >= *w.ExpiresAtMs
+}
+
 // ScheduledWakeSummary keeps full prompt bodies out of operational reports.
 type ScheduledWakeSummary struct {
 	ID           string `json:"id"`

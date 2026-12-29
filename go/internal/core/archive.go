@@ -1600,6 +1600,9 @@ func (m *CanonicalMailbox) Validate() error {
 		if wake.ExpiresAtMs != nil && *wake.ExpiresAtMs <= 0 {
 			return fmt.Errorf("archived scheduled wake %q has a non-positive expiry", wake.ID)
 		}
+		if wake.ExpiredAt(wake.NextFireAtMs) {
+			return fmt.Errorf("archived scheduled wake %q fires at or after its expiry", wake.ID)
+		}
 		if seen[wake.ID] {
 			return fmt.Errorf("duplicate archived scheduled wake %q", wake.ID)
 		}

@@ -53,7 +53,7 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	wake := newDispatchWakeChannel()
 	guard := utilMCPTestService(t, root, relay, wake)
 	path := filepath.Join(root, UtilMCPSocket)
-	utilMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap"})
+	utilMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap", "recurring": false})
 	var ordinal uint64
 	var digest string
 	relay.Write(func(observed *DurableRelay) {

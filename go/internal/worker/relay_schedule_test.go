@@ -24,7 +24,7 @@ func TestRelayScheduledWakesSurviveReopen(t *testing.T) {
 	}
 	var id string
 	withService(func(relay *RelayCell) {
-		job := utilMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap"})
+		job := utilMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap", "recurring": false})
 		var ok bool
 		id, ok = job["id"].(string)
 		if !ok || id == "" {
