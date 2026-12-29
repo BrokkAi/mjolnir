@@ -103,7 +103,10 @@ def wait_hook(lab: Lab, hook: str) -> int:
                 lab.record_action("hook-reached", hook=hook, pid=pid)
                 return pid
         time.sleep(0.02)
-    raise ScenarioFailure(f"timed out waiting for test hook {hook}")
+    raise ScenarioFailure(
+        f"timed out waiting for test hook {hook}. Build both mj and mj-worker "
+        "with GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh"
+    )
 
 
 def kill_hook_owner(lab: Lab, hook: str, pid: int) -> None:
@@ -308,36 +311,63 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
     return None
 
 
-def staged_directories(lab: Lab) -> set[pathlib.Path]:
-    """The directories in which the daemon now stages files with logins."""
-    try:
-        return set((lab.data / "staging").iterdir())
-    except FileNotFoundError:
-        return set()
-
-
-def wait_staging_cleared(lab: Lab, staged: set[pathlib.Path]) -> None:
-    """Wait until the running daemon removed what a crashed one staged."""
+def wait_removed(paths: set[pathlib.Path]) -> None:
     deadline = time.monotonic() + TIMEOUT
-    while left := staged & staged_directories(lab):
+    while left := [path for path in paths if path.exists()]:
         if time.monotonic() >= deadline:
-            raise ScenarioFailure(f"a crashed daemon's staged logins stayed on disk: {sorted(map(str, left))}")
+            raise ScenarioFailure(f"cleanup left paths on disk: {sorted(map(str, left))}")
         time.sleep(0.05)
-    lab.record_action("staging-cleared", count=len(staged))
 
 
-def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> object:
+@contextlib.contextmanager
+def crashed_daemon(lab: Lab, hook: str):
     pid = wait_hook(lab, hook)
     wait_slow_probe(lab)
-    staged = staged_directories(lab)
+    staged = set((lab.data / "private-staging").glob(f"p{pid}-*"))
     if not staged:
         raise ScenarioFailure("the running slow probe has no staged directory")
     kill_hook_owner(lab, hook, pid)
-    if lab.daemon_pid == pid:
-        lab.daemon_pid = None
-    client = restart_after_daemon_crash(lab, port, ordinal)
-    wait_staging_cleared(lab, staged)
-    return client
+    lab.daemon_pid = None
+    yield
+    wait_removed(staged)
+    lab.record_action("staging-cleared", count=len(staged))
+
+
+def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> None:
+    with crashed_daemon(lab, hook):
+        restart_after_daemon_crash(lab, port, ordinal)
+
+
+def restart_at_publication(
+    lab: Lab, hook: str, port: int, session_id: str, expected: tuple[int, str],
+    *, old_build: pathlib.Path | None = None,
+) -> None:
+    with crashed_daemon(lab, hook):
+        if old_build is None:
+            # Only the first restart should pause the next publication.
+            (lab.hooks / f"{hook}.reached").unlink()
+            (lab.hooks / f"{hook}.continue").unlink()
+        root = lab.data / "workers" / session_id
+        wait_removed(set((root / "sync-staging").iterdir()))
+        worker = int((root / "worker.pid").read_text())
+        if worker not in lab.owned_pids():
+            raise ScenarioFailure(f"cannot pause unowned worker {worker}")
+        # Do not let reattachment repair a missing generation. The daemon
+        # sweeps temporary archives only after finishing the mirror sweep.
+        os.kill(worker, signal.SIGSTOP)
+        try:
+            probe = lab.data / "mirror-archive-temp" / "sweep-probe"
+            probe.mkdir(parents=True)
+            restart_after_daemon_crash(lab, port, 1 if old_build is None else 2)
+            wait_removed({probe})
+            current = published_mirror(lab, session_id)
+            if current != expected:
+                raise ScenarioFailure(f"restart lost publication {expected}, got {current}")
+            if old_build is not None and old_build.exists():
+                raise ScenarioFailure(f"restart did not clean up {old_build}")
+            lab.record_action("restart-validated", hook=hook, published=current)
+        finally:
+            os.kill(worker, signal.SIGCONT)
 
 
 def run_hook(lab: Lab, hook: str) -> None:
@@ -505,53 +535,52 @@ def run_hook(lab: Lab, hook: str) -> None:
         lab.record_action("restart-validated", hook=hook, generation=row[0])
         return
 
-    if hook == "live_sync_worker_prepared":
+    if hook.startswith("live_sync_"):
+        # Session creation is asynchronous. Give provisioning its own wait
+        # before timing the first sync on attachment.
+        session_id = str(wait_session(lab, title, {"running"})["id"])
         pid = wait_hook(lab, hook)
-        raw = lab.project / "raw-sentinel"
-        raw.write_text("raw directory survives\n")
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
-                raise ScenarioFailure("worker staged first generation after publication")
-        kill_hook_owner(lab, hook, pid)
-        wait_slow_probe(lab)
-        lab.stop_daemon()
-        lab.daemon_pid = None
-        restart_after_daemon_crash(lab, port, 1)
-        session = wait_session(lab, title, {"running", "error"})
-        if raw.read_text() != "raw directory survives\n":
-            raise ScenarioFailure("worker crash changed the raw project")
-        # The replacement worker may legitimately publish a fresh generation
-        # by now; whatever is published must be complete and valid.
-        published = published_mirror(lab, str(session["id"]))
-        lab.record_action("restart-validated", hook=hook, state=session["state"], published=published)
-        return
+        previous = published_mirror(lab, session_id)
+        if hook != "live_sync_published_before_cleanup" and previous is not None:
+            raise ScenarioFailure("unpublished first build was already visible")
 
-    if hook in {"live_sync_published_before_cleanup", "live_sync_build_before_publish"}:
-        wait_hook(lab, hook)
-        hooked = None
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            published = db.execute("SELECT session_id FROM session_mirrors").fetchone()
-        if hook == "live_sync_build_before_publish":
-            if published is not None:
-                raise ScenarioFailure("unpublished first build was already visible")
-        elif published is None:
-            raise ScenarioFailure("publication hook reached without a published generation")
+        if hook == "live_sync_worker_prepared":
+            raw = lab.project / "raw-sentinel"
+            raw.write_text("raw directory survives\n")
+            kill_hook_owner(lab, hook, pid)
+            wait_slow_probe(lab)
+            lab.stop_daemon()
+            lab.daemon_pid = None
+            restart_after_daemon_crash(lab, port, 1)
+            if raw.read_text() != "raw directory survives\n":
+                raise ScenarioFailure("worker crash changed the raw project")
+        elif hook == "live_sync_published_before_cleanup":
+            if previous is None:
+                raise ScenarioFailure("publication hook reached without a published generation")
+            old_build = lab.data / "session-mirrors" / session_id / previous[1]
+            restart_at_publication(lab, hook, port, session_id, previous)
+            wait_session(lab, title, {"running"})
+            # Reattachment triggers another sync, held before old-build cleanup.
+            wait_hook(lab, hook)
+            replacement = published_mirror(lab, session_id)
+            if replacement is None or replacement[0] <= previous[0] or replacement[1] == previous[1]:
+                raise ScenarioFailure(f"expected a replacement for {previous}, got {replacement}")
+            if not old_build.is_dir():
+                raise ScenarioFailure(f"old build already removed at publication: {old_build}")
+            restart_at_publication(lab, hook, port, session_id, replacement, old_build=old_build)
+            wait_session(lab, title, {"running"})
+            lab.record_action("replacement-cleaned", previous=previous, published=replacement)
+            return
         else:
-            # The daemon is held at the hook, so nothing can replace this
-            # generation before it is verified.
-            hooked = published_mirror(lab, published[0])
-        crash_and_restart_daemon(lab, hook, port, 1)
-        session = wait_session(lab, title, {"running"})
-        session_id = str(session["id"])
+            crash_and_restart_daemon(lab, hook, port, 1)
+
+        wait_session(lab, title, {"running"})
         deadline = time.monotonic() + TIMEOUT
         while (current := published_mirror(lab, session_id)) is None:
             if time.monotonic() >= deadline:
                 raise ScenarioFailure("no published generation after restart")
             time.sleep(0.05)
-        generation, build = current
-        if hooked is not None and (generation < hooked[0] or generation == hooked[0] and build != hooked[1]):
-            raise ScenarioFailure(f"generation {hooked} published before the crash was lost; now {current}")
-        lab.record_action("restart-validated", hook=hook, build=build)
+        lab.record_action("restart-validated", hook=hook, published=current)
         return
 
     if hook == "journal_append_before_snapshot_publication":
