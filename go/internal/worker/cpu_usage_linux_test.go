@@ -1,7 +1,6 @@
 // Port of the tests of mj-worker/src/cpu_usage/linux.rs.
 //
-// Linux only: cgroup and /proc CPU counters. A Windows worker samples no CPU
-// time (cpu_usage_windows.go; #1797).
+// Linux only: cgroup and /proc CPU counters.
 
 package worker
 

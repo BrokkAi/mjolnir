@@ -639,8 +639,8 @@ func TestWindowsSSHStoragePlanKeepsFullDiskHolds(t *testing.T) {
 				t.Fatalf("missing dedicated storage probe for %s in %s", host, summary(plan))
 			}
 			entry := plan[index]
-			if len(entry.Probes) != 0 {
-				t.Fatalf("got %d CPU probes, want storage only", len(entry.Probes))
+			if len(entry.Probes) != 1 || !entry.Probes[0].IsWindowsCommand() || entry.Probes[0].StorageConnection() != connection {
+				t.Fatalf("missing Windows capacity probe on %s", host)
 			}
 			report := func(at, free uint64, want core.StorageCondition) {
 				t.Helper()
@@ -649,7 +649,9 @@ func TestWindowsSSHStoragePlanKeepsFullDiskHolds(t *testing.T) {
 				}}
 				recordCapacityUpdate(readings, &capacityPollUpdate{target: entry, Storage: []core.HostStorageSample{sample}, StorageSampledAtEpochSeconds: at})
 				view, _ := targets.View(host, connection)
-				row := core.NewHostCapacityRow(&entry, &core.TargetCapacityState{OnDemand: true}, []core.TargetStorageView{view})
+				var state core.TargetCapacityState
+				state.Apply(nil, nil, at, 1) // The host has no published helper yet.
+				row := core.NewHostCapacityRow(&entry, &state, []core.TargetStorageView{view})
 				if row.HasReading || row.OnDemand || len(row.Filesystems) != 1 || row.Filesystems[0].Condition != want {
 					t.Fatalf("at %d got %+v, want storage alone with condition %s", at, row, want)
 				}

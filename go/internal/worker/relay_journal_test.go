@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -2106,6 +2108,242 @@ func TestRoutinePreparePendingAssessmentDoesNotFlushBufferedText(t *testing.T) {
 	}
 	if relay.pendingTextChunk == nil {
 		t.Fatal("the chunk is still buffered")
+	}
+}
+
+// Interleave an accepted acknowledgement and dirty native-use evidence
+// with a frontier-only notice. The following commit can flush the remaining
+// changes, roll back and retry, or fail a sync and fence the writer.
+type commitTrace struct {
+	steps []string
+	err   error
+}
+
+func (s commitTrace) Clone() commitTrace {
+	return commitTrace{steps: slices.Clone(s.steps), err: s.err}
+}
+func (s commitTrace) Key() string { return strings.Join(s.steps, "\n") }
+
+type commitWriter struct{ root, mutant string }
+
+func (commitWriter) Name() string { return "writer" }
+func (w commitWriter) Moves(s commitTrace) iter.Seq2[string, commitTrace] {
+	return func(yield func(string, commitTrace) bool) {
+		var actions []string
+		switch len(s.steps) {
+		case 0, 1, 2:
+			actions = []string{"ack", "dirty", "notice"}
+		case 3:
+			actions = []string{"frontier", "batch"}
+		case 4:
+			actions = []string{"success", "rollback", "sync"}
+		}
+		for _, action := range actions {
+			if slices.Contains(s.steps, action) {
+				continue
+			}
+			next := s.Clone()
+			next.steps = append(next.steps, action)
+			if len(next.steps) == 5 {
+				next.err = w.replay(next.steps)
+			}
+			if !yield(action, next) {
+				return
+			}
+		}
+	}
+}
+
+// Replay each complete history in its own database. Digests and store IDs
+// belong to that replay only and never identify model states.
+func (w commitWriter) replay(steps []string) error {
+	dir := dbMust(os.MkdirTemp(w.root, "relay-"))
+	r := dbMust(DurableRelayOpen(dir, session, "test"))
+	defer r.Shutdown()
+	dbMust(r.appendRelayEvent(nil, core.RelayObservationSessionOpened{NativeSessionID: "native"}))
+	durable := r.snapshot.Clone()
+	live := durable.Clone()
+	check := func() error {
+		if !core.ValueEqual(*r.db.committedSnapshot(), durable) {
+			return fmt.Errorf("committed cache disagrees with last successful write")
+		}
+		if !core.ValueEqual(dbMust(relayDBLoadSnapshot(r.db.conn)), durable) {
+			return fmt.Errorf("SQLite disagrees with last successful write")
+		}
+		if !core.ValueEqual(r.snapshot, live) {
+			return fmt.Errorf("working image lost accepted changes or kept rolled-back state")
+		}
+		if r.durableAcknowledgedThrough != durable.AcknowledgedThrough {
+			return fmt.Errorf("durable acknowledgement advanced independently of commit")
+		}
+		outbox := dbMust(r.db.recentOutboxEvents(core.RelayHotEventCapacity))
+		// Only events decoded from disk retain the original observation JSON.
+		if uint64(len(outbox)) != durable.LatestOrdinal-durable.AcknowledgedThrough ||
+			!slices.EqualFunc(outbox, r.hotEvents, func(stored, hot core.RelayEvent) bool {
+				return stored.Ordinal == hot.Ordinal && stored.Digest == hot.Digest && core.ValidateRelayEventSelf(&hot) == nil
+			}) {
+			return fmt.Errorf("outbox and hot events must retain exactly the unacknowledged suffix")
+		}
+		return nil
+	}
+	write := func(kind, outcome string) error {
+		reader := r.db.committedSnapshot()
+		before := durable.Clone()
+		next := live.Clone()
+		switch outcome {
+		case "rollback":
+			r.injectCommitWriteFault()
+		case "sync":
+			r.injectCommitSyncFault()
+		}
+		var err error
+		if kind == "batch" {
+			err = r.persistSnapshot()
+		} else {
+			event := dbMust(r.prepareRelayEvent(nil, core.RelayObservationNotice{Message: "update"}, leaseAckNone))
+			next.AdvanceFrontier(live.LatestOrdinal+1, event.Digest)
+			_, err = r.commitPreparedRelayEvent(event, leaseAckNone)
+		}
+		if (err == nil) != (outcome == "success") || r.db.fault != nil {
+			return fmt.Errorf("%s %s returned %v", kind, outcome, err)
+		}
+		if !core.ValueEqual(*reader, before) {
+			return fmt.Errorf("commit mutated a previously published snapshot")
+		}
+		switch outcome {
+		case "success":
+			durable, live = next, next
+			if w.mutant == "stale-native" && kind == "frontier" {
+				r.db.committed.NativeUseEvidence = before.NativeUseEvidence
+			}
+		case "rollback":
+			// The accepted acknowledgement outlives the failed write.
+			ack, digest := live.AcknowledgedThrough, live.AcknowledgedDigest
+			live = durable.Clone()
+			live.AcknowledgedThrough, live.AcknowledgedDigest = ack, digest
+			switch w.mutant {
+			case "lose-ack":
+				r.snapshot.AcknowledgedThrough = durable.AcknowledgedThrough
+			case "publish-failed":
+				r.db.committed = &next
+			case "ack-durable":
+				r.durableAcknowledgedThrough = ack
+			case "prune-early":
+				r.hotEvents = nil
+			}
+		case "sync":
+			// A real sync error has unknown durability. Demand a fence,
+			// without asserting which image will survive on disk.
+			// A frontier append advanced the live image in place. A staged
+			// batch still has its original working image.
+			if kind == "frontier" {
+				before.AcknowledgedThrough, before.AcknowledgedDigest = live.AcknowledgedThrough, live.AcknowledgedDigest
+				live = before
+			}
+			if !core.ValueEqual(r.snapshot, live) {
+				return fmt.Errorf("incorrect working image after sync failure")
+			}
+			if !core.ValueEqual(*r.db.committedSnapshot(), durable) {
+				return fmt.Errorf("sync failure published an unconfirmed image")
+			}
+			if w.mutant == "unfenced" {
+				r.fatalSyncError = nil
+			}
+			if _, err := r.appendRelayEvent(nil, core.RelayObservationNotice{Message: "blocked"}); err == nil || r.persistSnapshot() == nil {
+				return fmt.Errorf("journal accepted another write after sync failure")
+			}
+			return nil
+		}
+		return check()
+	}
+	for _, step := range steps[:3] {
+		switch step {
+		case "ack":
+			_, refusal, err := r.acknowledge(live.LatestOrdinal, live.LatestDigest)
+			if err != nil || refusal != nil {
+				return fmt.Errorf("acknowledgement failed: %v %v", refusal, err)
+			}
+			live.AcknowledgedThrough, live.AcknowledgedDigest = live.LatestOrdinal, live.LatestDigest
+		case "dirty":
+			// Supply the dirty input to the frontier commit from 07fc9d32b.
+			// MarkNativeSessionUsed now commits a staged snapshot itself.
+			r.snapshot.NativeSessionUsed = true
+			r.snapshot.RecordNativeUse(core.NativeSessionUseUsed)
+			live.NativeSessionUsed = true
+			live.RecordNativeUse(core.NativeSessionUseUsed)
+		case "notice":
+			if err := write("frontier", "success"); err != nil {
+				return err
+			}
+		}
+	}
+	kind, outcome := steps[3], steps[4]
+	if err := write(kind, outcome); err != nil || outcome == "sync" {
+		return err
+	}
+	if outcome == "rollback" {
+		if err := write(kind, "success"); err != nil {
+			return err
+		}
+	}
+	r.Shutdown()
+	db, reopened, err := relayDBOpenOrMigrate(dir, session)
+	if err != nil {
+		return err
+	}
+	defer db.close()
+	if !core.ValueEqual(reopened, durable) || !core.ValueEqual(*db.committedSnapshot(), durable) {
+		return fmt.Errorf("reopened database lost committed state")
+	}
+	return nil
+}
+
+func commitCacheSystem(root, mutant string, steps ...string) *modelcheck.System[commitTrace] {
+	return modelcheck.New(commitTrace{steps: steps}).Actor(commitWriter{root, mutant}).
+		Invariant("cache_matches_commit", func(s commitTrace) error { return s.err })
+}
+
+func TestRelayCommitCacheAndRollback(t *testing.T) {
+	t.Parallel()
+	sys := commitCacheSystem(t.TempDir(), "")
+	sys.Reachable("dirty_flush_before_rollback", func(s commitTrace) bool {
+		return slices.Equal(s.steps, []string{"dirty", "notice", "ack", "frontier", "rollback"})
+	})
+	sys.Reachable("staged_rollback", func(s commitTrace) bool {
+		return slices.Equal(s.steps, []string{"notice", "ack", "dirty", "batch", "rollback"})
+	})
+	res := sys.Acyclic("finite").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("commit exploration truncated")
+	}
+	for _, outcome := range []string{"success", "rollback", "sync"} {
+		// Six orderings, each followed by either commit path.
+		if got := res.Coverage["writer/"+outcome]; got != 12 {
+			t.Fatalf("%s covered %d times, want 12", outcome, got)
+		}
+	}
+}
+
+func TestRelayCommitCacheMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ mutant, want string }{
+		{"stale-native", "committed cache"},
+		{"lose-ack", "working image"},
+		{"publish-failed", "committed cache"},
+		{"ack-durable", "durable acknowledgement"},
+		{"prune-early", "outbox and hot events"},
+		{"unfenced", "journal accepted"},
+	} {
+		t.Run(tc.mutant, func(t *testing.T) {
+			t.Parallel()
+			sys := commitCacheSystem(t.TempDir(), tc.mutant, "dirty", "notice", "ack")
+			res := sys.Explore(modelcheck.Options{StopOnProperty: "cache_matches_commit", Workers: 1})
+			v, ok := res.Violation("cache_matches_commit")
+			if !ok || !strings.HasPrefix(v.Err.Error(), tc.want) {
+				t.Fatalf("want violation of %q, got %v", tc.want, v.Err)
+			}
+			t.Log(modelcheck.FormatViolation(v))
+		})
 	}
 }
 

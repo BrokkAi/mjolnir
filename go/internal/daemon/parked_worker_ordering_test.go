@@ -468,8 +468,12 @@ esac
 		case "move-cancel", "move-cancel-bad-config", "move-closed", "move-failed":
 			switch mode {
 			case "move-cancel-bad-config":
+				// Cancel over the daemon's HTTP API, which resolves the session id
+				// before the cancel: that must not parse config.toml either.
+				api := startTestDashboardHTTPAPI(t, state)
+				defer api.Stop(t)
 				fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
-				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+				fencedMustNoError(t, "cancel Move", api.HTTP.CancelMove(t.Context(), id, &op.OperationID))
 				select {
 				case err := <-done:
 					// The daemon's own reload may still report the bad file.

@@ -21,7 +21,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	}
 	root := t.TempDir()
 	config := core.DefaultConfig()
-	config.Targets["local"] = posixContainerTarget()
+	config.Targets["local"] = controller.ResumeCompatibilityConfig().Targets["ssh-bare"]
 	for _, id := range []string{"source", "subscription", "peer"} {
 		home := filepath.Join(root, id)
 		if err := os.MkdirAll(home, 0700); err != nil {
@@ -30,7 +30,8 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
 	}
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
-	parent.Target = posixContainerPlacement("parent")
+	parent.Target = quotaChildPlacement(parent.ID)
+	parent.ProjectDirectory = &root
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,8 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		child := runtimeTestSession(spec.id, core.DefaultWorkspaceID, core.SessionStateParked)
 		child.HarnessKind = core.HarnessKindClaude
 		child.LastProfile = "source"
-		child.Target = posixContainerPlacement(spec.id)
+		child.Target = quotaChildPlacement(child.ID)
+		child.ProjectDirectory = &root
 		relation := runtimeTestSubagent(spec.id, "parent")
 		if spec.id == "writer-role" {
 			relation.Kind = core.SubagentKindReviewer
@@ -129,4 +131,9 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		}
 		move.reservation.Release()
 	}
+}
+
+// Use a bare POSIX target even on Windows, where Move cannot use local bare.
+func quotaChildPlacement(id string) core.TargetLocator {
+	return core.TargetLocatorSshBare{Host: "builder", Workspace: ".local/share/hel/workspaces/" + id}
 }

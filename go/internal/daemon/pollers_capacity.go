@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Probe definitions and the newest manual refresh they were derived for.
@@ -927,6 +928,18 @@ func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation
 
 type capacityResourceRunner func(context.Context, *core.CommandSpec) (core.CommandOutput, error)
 
+// capacityExecutor runs the pinned helper's platform query and invocation
+// through the same SSH runner and cancellation as the other host probes.
+type capacityExecutor struct {
+	core.CommandExecutor
+	ctx context.Context
+	run capacityResourceRunner
+}
+
+func (e capacityExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.run(e.ctx, command)
+}
+
 // collectCapacityWith reads CPU and memory. A fleet needs every instance.
 func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
 	switch target.Kind {
@@ -934,7 +947,27 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 		if len(target.Probes) == 0 {
 			return core.DeploymentCapacityUsage{}, false, probeUnavailable(target)
 		}
-		output, err := run(ctx, &target.Probes[0])
+		probe := &target.Probes[0]
+		var output core.CommandOutput
+		var err error
+		if probe.IsWindowsCommand() {
+			if probe.SSHSession == nil {
+				return core.DeploymentCapacityUsage{}, false, errors.New("Windows capacity probe has no SSH target")
+			}
+			// Polling never publishes a worker. Until the first preparation
+			// the host answers with storage alone, without an outage backoff.
+			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &probe.SSHSession.Target}
+			executor := capacityExecutor{core.CancellableProcessExecutorWithTimeout(resourcePollTimeout).WithCancellation(ctx), ctx, run}
+			output, err = workerstaging.RunWindowsWorkerOperationForRecovery(executor, &locator, []string{"windows-host-capacity"})
+			if _, pinFailure := workerstaging.WindowsWorkerPinRefusal(err); !pinFailure && errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+				return core.DeploymentCapacityUsage{}, false, nil
+			}
+			if err == nil {
+				output, err = targets.CheckOutput(probe, output)
+			}
+		} else {
+			output, err = run(ctx, probe)
+		}
 		if err != nil {
 			return core.DeploymentCapacityUsage{}, false, err
 		}
@@ -1302,9 +1335,10 @@ func collectLocalCapacityWith(ctx context.Context, collect func() (core.Deployme
 // it is retried with the same backoff the executor and the relay use (launch
 // finding R3-5); any other failure is reported at once.
 func executeResourceCommand(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
-	// Only a Windows host's free-space measurement is a Windows command here.
+	// The Windows callers interpret raw status themselves. The store checks
+	// worker framing and the free-space probe accepts partial stat batches.
 	if command.IsWindowsCommand() {
-		return executeWindowsStorageCommand(ctx, command)
+		return core.CancellableProcessExecutorWithTimeout(resourcePollTimeout).WithCancellation(ctx).Execute(command)
 	}
 	// The poller bounds the whole probe, retries included, with
 	// `RESOURCE_POLL_TIMEOUT`; a refusal that outlasts the retry bound fails it sooner.
@@ -1345,16 +1379,6 @@ func executeResourceCommand(ctx context.Context, command *core.CommandSpec) (cor
 		}
 		return core.CommandOutput{}, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(stderr))
 	}
-}
-
-// executeWindowsStorageCommand runs one command of a Windows host's free-space
-// measurement through the shared executor: its input goes through the shared
-// concurrent pipe handler, SSH refusals are retried with the shared backoff,
-// ctx stops and reaps the child, and the raw exit status is returned for the
-// caller to judge (`xargs` exits 123 when a path is missing). Neither the
-// command line nor its stderr is logged here: both can hold private names.
-func executeWindowsStorageCommand(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
-	return core.CancellableProcessExecutorWithTimeout(resourcePollTimeout).WithCancellation(ctx).Execute(command)
 }
 
 // terminateResourceProbe stops a probe's child and waits until it has been

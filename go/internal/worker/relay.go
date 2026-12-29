@@ -1202,56 +1202,8 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		})
 	}
 	snapshot.Steering = restored.UncertainSteering.Operation()
-	// The archived worker's mail, as the restore policy selected it. A
-	// claimed context may name a prompt the controller admits later under
-	// the same command ID; dispatch finds it there before that prompt starts.
-	if mailbox := restored.Mailbox; mailbox != nil {
-		snapshot.ScheduledWakes = mailbox.ScheduledWakes
-		snapshot.PendingMailboxEvents = mailbox.PendingEvents
-		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
-		snapshot.ReleasedFinishedKeys = mailbox.ReleasedFinishedKeys
-		snapshot.FinishedKeyPins = mailbox.FinishedKeyPins
-		snapshot.MailboxPromptContexts = mailbox.PromptContexts
-		blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
-			if values == nil {
-				return nil, nil
-			}
-			decoded := make([]acpschema.ContentBlock, 0, len(values))
-			for _, value := range values {
-				var block acpschema.ContentBlock
-				if err := json.Unmarshal(value, &block); err != nil {
-					return nil, err
-				}
-				decoded = append(decoded, block)
-			}
-			return decoded, nil
-		}
-		pending, err := blocks(mailbox.QuotaInput.Pending)
-		if err != nil {
-			return core.RelaySnapshot{}, err
-		}
-		snapshot.QuotaInterruptedInput = pending
-		snapshot.FrozenPromptContexts = mailbox.QuotaInput.FrozenPromptContexts
-		if mailbox.QuotaInput.Steered != nil {
-			snapshot.SteeredPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Steered))
-			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Steered)) {
-				steered, err := blocks(mailbox.QuotaInput.Steered[id])
-				if err != nil {
-					return core.RelaySnapshot{}, err
-				}
-				snapshot.SteeredPromptContexts[id] = steered
-			}
-		}
-		if mailbox.QuotaInput.Claimed != nil {
-			snapshot.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Claimed))
-			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed)) {
-				claimed, err := blocks(mailbox.QuotaInput.Claimed[id])
-				if err != nil {
-					return core.RelaySnapshot{}, err
-				}
-				snapshot.QuotaPromptContexts[id] = claimed
-			}
-		}
+	if err := snapshot.RestoreMailbox(restored.Mailbox); err != nil {
+		return core.RelaySnapshot{}, err
 	}
 	return snapshot, nil
 }

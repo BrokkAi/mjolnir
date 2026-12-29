@@ -338,7 +338,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		}
 		return session
 	}
-	moved, kept := parked("moved", "other"), parked("kept", "held")
+	moved, kept := parked("moved-session", "other"), parked("kept-session", "held")
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		t.Fatal(err)

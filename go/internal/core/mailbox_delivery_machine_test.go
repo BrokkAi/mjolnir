@@ -5,6 +5,9 @@ package core
 import (
 	"fmt"
 	"iter"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
@@ -249,6 +252,175 @@ func TestAnsweredRefusalUncertainMutantIsCaught(t *testing.T) {
 func TestDiscardedConsumedMutantIsCaught(t *testing.T) {
 	t.Parallel()
 	assertReviewMutant(t, reviewDecisionModel{discardConsumed: true}, "consumed_mail_is_not_discarded")
+}
+
+// A first accepted event can be leased and acknowledged while a second
+// acceptance and its outbox receipt race a live checkpoint. Replay each
+// ordering from scratch so sibling histories never share a relay or archive.
+type mailCutTrace []string
+
+func (s mailCutTrace) Clone() mailCutTrace { return slices.Clone(s) }
+func (s mailCutTrace) Key() string         { return strings.Join(s, "\n") }
+
+func (s mailCutTrace) actions() []string {
+	has := func(step string) bool { return slices.Contains(s, step) }
+	var actions []string
+	if has("accept") && !has("receipt") {
+		actions = append(actions, "receipt")
+	}
+	if has("restore") {
+		return actions
+	}
+	if !has("accept") {
+		actions = append(actions, "accept")
+		if !has("lease") && !has("cut") {
+			actions = append(actions, "lease")
+		}
+	}
+	if has("lease") && !has("ack") {
+		actions = append(actions, "ack")
+	}
+	if !has("cut") {
+		actions = append(actions, "cut")
+	} else if has("accept") {
+		actions = append(actions, "restore")
+	}
+	return actions
+}
+
+func (s mailCutTrace) check(mutant string) error {
+	if !slices.Contains(s, "restore") {
+		return nil
+	}
+	first := MailboxEvent{Key: "first", Source: "operator", Body: MailboxEventBodyPlainText{Text: "older"}}
+	second := MailboxEvent{Key: "second", Source: "operator", Body: MailboxEventBodyPlainText{Text: "newer"}}
+	live := NewRelaySnapshot("recipient")
+	accept := func(event MailboxEvent, ordinal uint64) error {
+		return live.ApplyCommandQueued(event.Key, RelayCommandDeliverMailboxEvent{Event: event}, 0, false, ordinal, 0, nil)
+	}
+	if err := accept(first, 1); err != nil {
+		return err
+	}
+	row := OutboxRow{AttemptID: ptrTo("old"), AttemptCommandID: &second.Key}
+	var accepted, acknowledged, cut uint64
+	var archive CanonicalMailbox
+	for i, step := range s {
+		ordinal := uint64(i + 2)
+		switch step {
+		case "lease":
+			if err := live.ApplyMailboxHookLeaseCreated(&MailboxHookLease{
+				LeaseID: "lease", HookEvent: "PostToolUse", Events: []MailboxEvent{first},
+			}); err != nil {
+				return err
+			}
+		case "ack":
+			acknowledged = ordinal
+			if err := live.ApplyMailboxEventsDelivered([]string{first.Key}, MailboxDeliveryPathToolHook, nil,
+				ptrTo("PostToolUse"), []MailboxEvent{first}, ptrTo("lease"), nil, ordinal, nil); err != nil {
+				return err
+			}
+		case "accept":
+			accepted = ordinal
+			if err := accept(second, ordinal); err != nil {
+				return err
+			}
+		case "receipt":
+			event := RowEventAccepted{CommandID: second.Key, Ordinal: accepted, AttemptID: "old"}
+			if decision, ok := ApplyRow(&row, event).(RowDecisionAccepted); ok {
+				row = OutboxRow{Accepted: true, AcceptedCommandID: &decision.CommandID, AcceptedOrdinal: &decision.Ordinal}
+			}
+		case "cut":
+			cut = ordinal
+			source := live
+			switch mutant {
+			case "lose-lease":
+				source.MailboxHookLease = nil
+			case "lose-pending":
+				source.PendingMailboxEvents = nil
+			}
+			archive = source.MailboxAtCut()
+		case "restore":
+			switch mutant {
+			case "read-live":
+				archive = live.MailboxAtCut()
+			case "reverse":
+				slices.Reverse(archive.PendingEvents)
+			case "duplicate":
+				archive.PendingEvents = append(archive.PendingEvents, archive.PendingEvents...)
+			case "forget-delivery":
+				archive.DeliveredEventKeys = nil
+			}
+			session := CanonicalSessionSnapshot{Mailbox: &archive}
+			dst := NewRelaySnapshot("recipient")
+			if err := dst.RestoreMailbox(session.RestoredMailbox(true, mutant == "defer")); err != nil {
+				return err
+			}
+			// The oracle uses only event order, never the contents of the cut.
+			var pending []MailboxEvent
+			var delivered map[string]uint64
+			if acknowledged != 0 && acknowledged < cut {
+				delivered = map[string]uint64{first.Key: acknowledged}
+			} else {
+				pending = append(pending, first)
+			}
+			if accepted < cut {
+				pending = append(pending, second)
+			}
+			if dst.MailboxHookLease != nil || !mailboxEventsEqual(dst.PendingMailboxEvents, pending) ||
+				!maps.Equal(dst.DeliveredMailboxEventKeys, delivered) {
+				return fmt.Errorf("restored pending %v delivered %v lease %v, want %v %v and no lease",
+					dst.PendingMailboxEvents, dst.DeliveredMailboxEventKeys, dst.MailboxHookLease, pending, delivered)
+			}
+			// Only the first event can be delivered. The second can be
+			// retained only by the pending list, just as in buildMirrorMailboxCut.
+			retained := slices.ContainsFunc(archive.PendingEvents, func(e MailboxEvent) bool { return e.Key == second.Key })
+			event := RowEventRestore{CutOrdinal: cut, Retained: retained || mutant == "assume-retained"}
+			_, reoffer := ApplyRow(&row, event).(RowDecisionReoffer)
+			if reoffer != (accepted > cut) {
+				return fmt.Errorf("reoffer %t for acceptance %d at cut %d", reoffer, accepted, cut)
+			}
+			if reoffer && (mutant != "unfenced" || row.AttemptID == nil) {
+				row = OutboxRow{}
+			}
+		}
+	}
+	if slices.Contains(s, "receipt") && row.Accepted != (accepted < cut) {
+		return fmt.Errorf("receipt settled=%t for acceptance %d at cut %d", row.Accepted, accepted, cut)
+	}
+	return nil
+}
+
+func mailCutSystem(mutant string) *modelcheck.System[mailCutTrace] {
+	return modelcheck.New(mailCutTrace{}).
+		Actor(deliveryActor[mailCutTrace, string]{mailCutTrace.actions, func(s mailCutTrace, step string) (mailCutTrace, bool) {
+			return append(s, step), true
+		}}).
+		Invariant("accepted_mail_crosses_cut_once", func(s mailCutTrace) error { return s.check(mutant) })
+}
+
+func TestAcceptedMailboxAtCheckpoint(t *testing.T) {
+	t.Parallel()
+	sys := mailCutSystem("")
+	witness := func(steps ...string) func(mailCutTrace) bool {
+		return func(s mailCutTrace) bool { return slices.Equal(s, steps) }
+	}
+	sys.Reachable("leased_fifo", witness("lease", "accept", "receipt", "cut", "restore"))
+	sys.Reachable("ack_before", witness("lease", "ack", "cut", "accept", "restore"))
+	sys.Reachable("ack_after", witness("lease", "cut", "ack", "accept", "restore"))
+	sys.Reachable("late_retained", witness("accept", "cut", "restore", "receipt"))
+	sys.Reachable("late_fenced", witness("cut", "accept", "restore", "receipt"))
+	checkDelivery(t, sys, "leased_fifo", "ack_before", "ack_after", "late_retained", "late_fenced")
+}
+
+func TestMailboxCutMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"lose-lease", "lose-pending", "read-live", "reverse", "duplicate",
+		"forget-delivery", "defer", "assume-retained", "unfenced"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			checkDeliveryMutant(t, mailCutSystem(mutant), "accepted_mail_crosses_cut_once")
+		})
+	}
 }
 
 // --- restore_order_probe ---

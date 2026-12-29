@@ -63,12 +63,17 @@ func continuationRecoveryFor(v *client.ManagedSessionView, retryAtMs *int64) cor
 // target, `one`, as these tests start it.
 func continuationRemote(t *testing.T) *sessionruntime.RemoteSessionManagerChannels {
 	t.Helper()
+	return continuationRemoteFor(t, "one")
+}
+
+func continuationRemoteFor(t *testing.T, id string) *sessionruntime.RemoteSessionManagerChannels {
+	t.Helper()
 	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	remote.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
-		SessionID: "one",
+		SessionID: id,
 		Spec:      core.NewCommandSpec("unused", nil),
 	}})
 	return remote

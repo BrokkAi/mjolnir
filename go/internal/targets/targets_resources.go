@@ -103,9 +103,15 @@ machine_fingerprint 2>/dev/null || :
 // that stops answering hangs until the probe's deadline, and that must not
 // cost the host its CPU and memory reading.
 func SSHHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
+	const purpose = "sample deployment host capacity"
+	if ssh.Os.IsWindows() {
+		// The pinned host helper needs the login's architecture first.
+		// The capacity poller runs both steps through the worker store.
+		return SSHPlatformProbe(ssh).WithPurpose(purpose)
+	}
 	script := fmt.Sprintf("set -eu\n%s\ncase $platform in\nDarwin)\n%s\n;;\nLinux)\n%s\n;;\n*) echo 'unsupported host operating system for capacity sampling' >&2; exit 1;;\nesac",
 		machineFingerprintScript, darwinHostResourceUsageScript, hostResourceUsageScript)
-	return core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c", script, "mj-capacity"}).WithPurpose("sample deployment host capacity")
+	return core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c", script, "mj-capacity"}).WithPurpose(purpose)
 }
 
 // SSHHostStorageCommand measures the free space at each of storagePaths on a
