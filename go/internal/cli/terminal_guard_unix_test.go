@@ -37,13 +37,13 @@ import (
 )
 
 // What the guard asks a terminal on entry, and what the fake terminal here
-// answers: a white background and device attributes, and the Kitty keyboard
-// flags before device attributes when it speaks that protocol.
+// answers: a white background and device attributes, and any keyboard
+// replies before device attributes.
 const (
 	fakeBackgroundQuery  = "\x1b]11;?\x1b\\\x1b[c"
 	fakeBackgroundAnswer = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?1;2c"
-	fakeKeyboardQuery    = "\x1b[?u\x1b[c"
-	fakeKeyboardAnswer   = "\x1b[?1u\x1b[?1;2c"
+	fakeKeyboardQuery    = "\x1b[?u\x1b[?4m\x1b[c"
+	fakeKittyReply       = "\x1b[?1u"
 	fakeDevicesAnswer    = "\x1b[?1;2c"
 )
 
@@ -51,12 +51,10 @@ const (
 // side: what the program writes to the slave is what an emulator shows, and
 // what the test writes to the master is what a person typed.
 type fakeTerminal struct {
-	t       *testing.T
-	pty     *xpty.UnixPty
-	console uv.Console
-	// speaksKeyboard is whether the terminal answers the Kitty keyboard
-	// query.
-	speaksKeyboard bool
+	t             *testing.T
+	pty           *xpty.UnixPty
+	console       uv.Console
+	keyboardReply string
 
 	mu       sync.Mutex
 	output   bytes.Buffer
@@ -67,18 +65,18 @@ type fakeTerminal struct {
 	events     []string
 }
 
-func newFakeTerminal(t *testing.T, columns, rows int, speaksKeyboard bool) *fakeTerminal {
+func newFakeTerminal(t *testing.T, columns, rows int, keyboardReply string) *fakeTerminal {
 	t.Helper()
 	pty, err := xpty.NewUnixPty(columns, rows)
 	if err != nil {
 		t.Fatalf("open a pseudo-terminal: %v", err)
 	}
 	terminal := &fakeTerminal{
-		t:              t,
-		pty:            pty,
-		console:        uv.NewConsole(pty.Slave(), pty.Slave(), []string{"TERM=xterm-256color"}),
-		speaksKeyboard: speaksKeyboard,
-		screen:         vt.NewEmulator(columns, rows),
+		t:             t,
+		pty:           pty,
+		console:       uv.NewConsole(pty.Slave(), pty.Slave(), []string{"TERM=xterm-256color"}),
+		keyboardReply: keyboardReply,
+		screen:        vt.NewEmulator(columns, rows),
 	}
 	record := func(kind string) func(ansi.Mode) {
 		return func(mode ansi.Mode) {
@@ -115,8 +113,10 @@ func (f *fakeTerminal) serve() {
 			f.output.Write(chunk[:n])
 			// The emulator would answer the queries on a pipe nobody reads,
 			// and the answers that matter are this terminal's.
-			shown := bytes.ReplaceAll(chunk[:n], []byte(fakeBackgroundQuery), nil)
-			shown = bytes.ReplaceAll(shown, []byte(fakeKeyboardQuery), nil)
+			shown := chunk[:n]
+			for _, query := range []string{fakeBackgroundQuery, ansi.RequestKittyKeyboard, ansi.QueryModifyOtherKeys, ansi.RequestPrimaryDeviceAttributes} {
+				shown = bytes.ReplaceAll(shown, []byte(query), nil)
+			}
 			_, _ = f.screen.Write(shown)
 			var answers []string
 			for {
@@ -130,11 +130,7 @@ func (f *fakeTerminal) serve() {
 					continue
 				case keyboard >= 0:
 					f.answered += keyboard + len(fakeKeyboardQuery)
-					if f.speaksKeyboard {
-						answers = append(answers, f.unlessIgnored(fakeKeyboardQuery, fakeKeyboardAnswer))
-					} else {
-						answers = append(answers, f.unlessIgnored(fakeKeyboardQuery, fakeDevicesAnswer))
-					}
+					answers = append(answers, f.unlessIgnored(fakeKeyboardQuery, f.keyboardReply+fakeDevicesAnswer))
 					continue
 				}
 				break
@@ -272,7 +268,7 @@ const (
 )
 
 func TestTheGuardEntersAndLeavesAsCrosstermDoes(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	cooked := terminal.state()
 	guard := terminal.enterGuard()
 	if terminal.state() == cooked {
@@ -305,21 +301,32 @@ func TestTheGuardEntersAndLeavesAsCrosstermDoes(t *testing.T) {
 	claimTerminalNotices().Close()
 }
 
-func TestAnUnansweredKeyboardQueryLeavesKeyReportingAlone(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, false)
-	guard := terminal.enterGuard()
-	entered := fakeBackgroundQuery + fakeKeyboardQuery + wantEnterModes
-	terminal.waitWritten("the terminal modes", func(w string) bool { return len(w) >= len(entered) })
-	guard.close()
-	left := entered + "" + wantLeaveModes + "\x1b[?25h"
-	if written := terminal.waitWritten("the restored modes", func(w string) bool { return len(w) >= len(left) }); written != left {
-		t.Fatalf("the session wrote %q, want %q", written, left)
+func TestGuardNegotiatesAndRestoresKeyboardMode(t *testing.T) {
+	for _, test := range []struct{ name, reply, enable, restore string }{
+		{"DA1 only", "", "", ""},
+		{"Kitty preferred", "\x1b[?0u\x1b[>4;1m", "\x1b[>1u", "\x1b[<1u"},
+		{"level zero", "\x1b[>4;0m", "\x1b[>4;2m", "\x1b[>4;0m"},
+		{"level one", "\x1b[>4;1m", "\x1b[>4;2m", "\x1b[>4;1m"},
+		{"already enabled", "\x1b[>4;2m", "", ""},
+		{"unknown level", "\x1b[>4;3m", "", ""},
+		{"malformed reply", "\x1b[>4;1;0m", "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, test.reply)
+			guard := terminal.enterGuard()
+			guard.close()
+			want := fakeBackgroundQuery + fakeKeyboardQuery + wantEnterModes + test.enable + test.restore + wantLeaveModes + "\x1b[?25h"
+			written := terminal.waitWritten("the restored modes", func(w string) bool { return strings.HasSuffix(w, "\x1b[?25h") })
+			if written != want {
+				t.Fatalf("the session wrote %q, want %q", written, want)
+			}
+		})
 	}
 }
 
 // A terminal that cannot be written to must not be left half taken.
 func TestAFailedEntryRestoresRawModeAndReleasesTheNotices(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	cooked := terminal.state()
 	// The program's output has nowhere to go.
 	readEnd, writeEnd, err := os.Pipe()
@@ -343,7 +350,7 @@ func TestAFailedEntryRestoresRawModeAndReleasesTheNotices(t *testing.T) {
 }
 
 func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	guard := terminal.enterGuard()
 	events, err := guard.startInput()
 	if err != nil {
@@ -437,7 +444,7 @@ func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 }
 
 func TestComposerAcceptsModifiedEnterNewlinesFromTerminalInput(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	guard := terminal.enterGuard()
 	events, err := guard.startInput()
 	if err != nil {
@@ -587,7 +594,7 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 
 // Hard-won: #2332: Ctrl+Shift+C, which copies in many terminals, counted as Ctrl-C and ended a quit that was still saving.
 func TestOnlyCtrlCAloneIsAnInterrupt(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	events, err := terminal.enterGuard().startInput()
 	if err != nil {
 		t.Fatal(err)
@@ -666,7 +673,7 @@ func TestEscapesInsideAPasteAreLeftToThePaste(t *testing.T) {
 // back, and what is typed meanwhile must not be taken from the shell that
 // follows.
 func TestTheGuardIsGivenBackWhileTheLoopIsNotReading(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	cooked := terminal.state()
 	guard := terminal.enterGuard()
 	if _, err := guard.startInput(); err != nil {
@@ -764,7 +771,7 @@ func (f *fakeTerminal) enterGuardForExit() *terminalGuard {
 
 // A forced exit restores the terminal while the loop is still drawing.
 func TestNothingIsDrawnAfterAForcedExitRestoresTheTerminal(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, false)
+	terminal := newFakeTerminal(t, 80, 24, "\x1b[>4;1m")
 	cooked := terminal.state()
 	guard := terminal.enterGuardForExit()
 	loop := startBusyLoop(t, guard)
@@ -779,7 +786,7 @@ func TestNothingIsDrawnAfterAForcedExitRestoresTheTerminal(t *testing.T) {
 	loop.waitFrames(t, 20)
 	loop.stopping.Store(true)
 	loop.waitStopped(t)
-	const left = wantLeaveModes + "\x1b[?25h"
+	const left = "\x1b[>4;1m" + wantLeaveModes + "\x1b[?25h"
 	written := terminal.waitWritten("the restored modes", func(w string) bool { return strings.Contains(w, left) })
 	if !strings.HasSuffix(written, endSynchronizedUpdate+left) {
 		t.Fatalf("the restore was not the last thing written, after a whole frame: %q", written[max(0, len(written)-200):])
@@ -795,7 +802,7 @@ func TestAForcedExitWhileTheTerminalIsBeingTakenUndoesOnlyWhatWasTaken(t *testin
 		{"keyboard", fakeKeyboardQuery, fakeBackgroundQuery + fakeKeyboardQuery},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 			terminal.mu.Lock()
 			terminal.unanswered = test.unanswered
 			terminal.mu.Unlock()
@@ -854,7 +861,7 @@ func TestCtrlCTypedDuringTheQuestionsEndsTheEntry(t *testing.T) {
 		{"Kitty at the keyboard question", fakeKeyboardQuery, "\x1b[99;5u"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 			terminal.mu.Lock()
 			terminal.unanswered = test.unanswered
 			terminal.mu.Unlock()
@@ -898,7 +905,7 @@ func TestKeysLikeCtrlCDuringTheQuestionsDoNotEndTheEntry(t *testing.T) {
 		{"a letter u", "u"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 			terminal.mu.Lock()
 			terminal.unanswered = fakeBackgroundQuery
 			terminal.mu.Unlock()
@@ -959,7 +966,7 @@ func TestASignalEndsAnEntryWhoseWriteIsBlocked(t *testing.T) {
 		{"keyboard push", keyboardEnhancementPush, questions + wantEnterModes + "\x1b[>1u" + "\x1b[<1u" + wantLeaveModes + "\x1b[?25h"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 			// An answer that comes after the exit would be echoed.
 			terminal.mu.Lock()
 			terminal.unanswered = test.stuckAt
@@ -1021,7 +1028,7 @@ func TestASignalEndsAnEntryWhoseWriteIsBlocked(t *testing.T) {
 // at any point of it. Raw mode must not outlast it, or come back, and the
 // entry must not go on to an exit of its own.
 func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	cooked := terminal.state()
 	for round := range 200 {
 		guard := &terminalGuard{console: uv.NewConsole(terminal.pty.Slave(), terminal.pty.Slave(), []string{"TERM=xterm-256color"})}
@@ -1051,7 +1058,7 @@ func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {
 // A terminal that takes no output blocks the loop inside a write. The exit
 // must not wait for that, and must still turn raw mode off.
 func TestAForcedExitDoesNotWaitForATerminalThatTakesNoOutput(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, false)
+	terminal := newFakeTerminal(t, 80, 24, "")
 	cooked := terminal.state()
 	guard := terminal.enterGuardForExit()
 	// The terminal cannot record what it reads, so it stops reading.
@@ -1132,7 +1139,7 @@ func cellsMatch(terminal *fakeTerminal, frame *uv.Buffer) []string {
 // frames that change a few cells, move the cursor, hold wide and styled
 // characters, and change size are all shown exactly.
 func TestFramesAreShownExactlyAsDrawn(t *testing.T) {
-	terminal := newFakeTerminal(t, 40, 10, true)
+	terminal := newFakeTerminal(t, 40, 10, fakeKittyReply)
 	guard := terminal.enterGuard()
 	frames := 0
 	var last *uv.Buffer
@@ -1221,7 +1228,7 @@ func TestFramesAreShownExactlyAsDrawn(t *testing.T) {
 }
 
 func TestTitleBellAndClipboardAreWrittenAsCrosstermWritesThem(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, false)
+	terminal := newFakeTerminal(t, 80, 24, "")
 	guard := terminal.enterGuard()
 	base := len(terminal.waitWritten("entry", func(w string) bool { return strings.HasSuffix(w, "\x1b[?2004h") }))
 	for _, title := range []string{"one", "one", "two"} {
@@ -1243,7 +1250,7 @@ func TestTitleBellAndClipboardAreWrittenAsCrosstermWritesThem(t *testing.T) {
 }
 
 func TestTheTerminalModesAreSetAndResetInPairs(t *testing.T) {
-	terminal := newFakeTerminal(t, 80, 24, true)
+	terminal := newFakeTerminal(t, 80, 24, fakeKittyReply)
 	guard := terminal.enterGuard()
 	guard.close()
 	terminal.waitWritten("the restored modes", func(w string) bool { return strings.HasSuffix(w, "\x1b[?25h") })

@@ -17,6 +17,7 @@ package core
 import (
 	"cmp"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"iter"
 	"strings"
 )
@@ -66,7 +67,11 @@ func (s *SharedSnapshot[T]) Mut() *T {
 
 // MarshalJSON writes the inner value (serde transparent).
 func (s SharedSnapshot[T]) MarshalJSON() ([]byte, error) {
-	return relayMarshalJSON(s.Get())
+	return SerdeJSON(s)
+}
+
+func (s SharedSnapshot[T]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayEncode(enc, s.Get())
 }
 
 // UnmarshalJSON reads the inner value (serde transparent).
@@ -423,64 +428,46 @@ func (m SnapshotMap[K, V]) Equal(other SnapshotMap[K, V], eq func(a, b *V) bool)
 	return equal
 }
 
-func appendSerdePlainString(dst []byte, s string) ([]byte, error) {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
-			encoded, err := SerdeJSON(s)
-			if err != nil {
-				return nil, err
+func (m SnapshotMap[K, V]) MarshalJSON() ([]byte, error) { return SerdeJSON(m) }
+
+// MarshalJSONTo streams string keys in tree order. Other keys need JSON's
+// ordering by their encoded names, which can differ from tree order.
+func (m SnapshotMap[K, V]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	typed, ok := any(m).(SnapshotMap[string, V])
+	if !ok && !m.IsEmpty() {
+		entries := make(map[K]*V, m.Len())
+		for k, v := range m.All() {
+			entries[k] = v
+		}
+		return relayEncode(enc, entries)
+	}
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	for k, v := range typed.All() {
+		if err := enc.WriteToken(jsontext.String(k)); err != nil {
+			return err
+		}
+		var err error
+		if v == nil {
+			err = enc.WriteToken(jsontext.Null)
+		} else {
+			switch value := any(v).(type) {
+			case *SessionAttention:
+				err = enc.WriteToken(jsontext.String(string(*value)))
+			case *string:
+				err = enc.WriteToken(jsontext.String(*value))
+			case *uint64:
+				err = enc.WriteToken(jsontext.Uint(*value))
+			default:
+				err = relayEncode(enc, v)
 			}
-			return append(dst, encoded...), nil
+		}
+		if err != nil {
+			return err
 		}
 	}
-	dst = append(dst, '"')
-	dst = append(dst, s...)
-	return append(dst, '"'), nil
-}
-
-func marshalStringSnapshotMap[V ~string](m SnapshotMap[string, V]) ([]byte, error) {
-	buf := make([]byte, 0, m.Len()*48+2)
-	buf = append(buf, '{')
-	first := true
-	var err error
-	for key, value := range m.All() {
-		if !first {
-			buf = append(buf, ',')
-		}
-		first = false
-		if buf, err = appendSerdePlainString(buf, key); err != nil {
-			return nil, err
-		}
-		buf = append(buf, ':')
-		if value == nil {
-			buf = append(buf, "null"...)
-			continue
-		}
-		if buf, err = appendSerdePlainString(buf, string(*value)); err != nil {
-			return nil, err
-		}
-	}
-	return append(buf, '}'), nil
-}
-
-// MarshalJSON writes the map as a JSON object, with members ordered as
-// encoding/json orders a Go map's.
-func (m SnapshotMap[K, V]) MarshalJSON() ([]byte, error) {
-	if m.IsEmpty() {
-		return []byte("{}"), nil
-	}
-	switch typed := any(m).(type) {
-	case SnapshotMap[string, SessionAttention]:
-		return marshalStringSnapshotMap(typed)
-	case SnapshotMap[string, string]:
-		return marshalStringSnapshotMap(typed)
-	}
-	entries := make(map[K]*V, m.Len())
-	for key, value := range m.All() {
-		entries[key] = value
-	}
-	return relayMarshalJSON(entries)
+	return enc.WriteToken(jsontext.EndObject)
 }
 
 // UnmarshalJSON reads a JSON object.

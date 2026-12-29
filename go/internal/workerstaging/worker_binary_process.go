@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -1650,54 +1649,11 @@ func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.Targ
 // NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
 // downloading, publishing or waiting on the target store lock.
 func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
-	_, digest, err := windowsPinnedCleanupSource(context.Background(), executor, locator)
+	_, digest, err := windowsPinnedSource(context.Background(), executor, locator, false)
 	if err != nil {
 		return nil, err
 	}
 	return newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest), nil
-}
-
-// windowsPinnedCleanupSource chooses the same startup-pinned source and digest
-// for preparation and read-only cleanup.
-func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
-	platform, err := TargetPlatform(locator, executor)
-	if err != nil {
-		return nil, "", err
-	}
-	snapshot := PinnedWorkerBinarySources.Get()
-	if snapshot == nil {
-		return nil, "", windowsWorkerPinFailure(errors.New("worker sources were not pinned at startup"))
-	}
-	key := WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}
-	pinned, found := snapshot.Entries[key]
-	if !found || pinned.Availability == nil {
-		return nil, "", windowsWorkerPinFailure(fmt.Errorf("Windows worker source unavailable at daemon startup: %s", pinned.Error))
-	}
-	source := pinned.Availability
-	var digest string
-	switch value := source.(type) {
-	case WorkerBinaryAvailabilityRemote:
-		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
-			return nil, "", windowsWorkerPinFailure(err)
-		}
-		digest = strings.ToLower(value.SHA256)
-	case WorkerBinaryAvailabilityLocal:
-		parent := filepath.Dir(value.Path)
-		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == pinnedWorkerFileName() && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
-			digest = strings.ToLower(filepath.Base(parent))
-		} else {
-			if err := ctx.Err(); err != nil {
-				return nil, "", err
-			}
-			digest, err = core.WorkerExecutableDigest(value.Path)
-			if err != nil {
-				return nil, "", windowsWorkerPinFailure(err)
-			}
-		}
-	default:
-		return nil, "", windowsWorkerPinFailure(errors.New("unrecognized pinned worker source"))
-	}
-	return source, digest, nil
 }
 
 // RunWindowsStoreOperationWithInput runs the already prepared helper with input.

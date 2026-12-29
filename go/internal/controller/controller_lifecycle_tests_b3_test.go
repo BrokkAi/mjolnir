@@ -827,7 +827,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				} else {
 					wantTime = pub.PublishedAt
 					if name == "local-delta" {
-						cand, err := archiveRestoreCandidate(&s, &c.Config, s.Checkpoint)
+						cand, err := archiveRestoreCandidate(t.Context(), &s, &c.Config, s.Checkpoint)
 						requireNoError(t, err)
 						published, err := chronoRFC3339Error("mirror time", pub.PublishedAt)
 						requireNoError(t, err)

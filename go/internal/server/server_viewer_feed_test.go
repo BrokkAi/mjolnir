@@ -693,3 +693,52 @@ func TestReviewReasonSurvivesSummaryAndDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestWireMetadataDeltaMatchesFullProjection(t *testing.T) {
+	empty := feedSnapshot(1)
+	full := feedSnapshot(2, feedRow(t, "a", "live"))
+	full.PriorityNotifications = &core.PriorityNotifications{}
+	full.PriorityActivity = &core.PriorityActivity{}
+	full.OperatorAway, full.OperatorAwayRevision, full.AutoAfkMinutes = true, 4, 5
+	full.ToolOutput, full.ToolOutputLines, full.Language = core.ToolOutputInline, 9, "es"
+	full.OracleConfigured, full.OrchestratorsConfigured, full.SubagentsConfigured = true, true, true
+	full.ServerVersion, full.NoContainerEngine = "3", true
+	full.Workspaces = []ViewerWorkspace{{}}
+	full.Capacity = []ViewerTargetCapacity{{ID: "local"}}
+	full.TargetAvailabilityNotes = []wiretypes.AvailabilityNote{{}}
+	full.LaunchFailures = []ViewerLaunchFailure{{ID: "failed"}}
+	words := l10n.MsgC("transcript role", "Agent")
+	full.Notices = []wiretypes.RuntimeNotice{{ID: 1, Words: &words}}
+	full.Profiles = []ViewerProfile{{}}
+	full.Targets = []ViewerTarget{{}}
+	full.Bundles = []ViewerBundle{{}}
+	full.ReviewConfig.Trigger = core.ReviewTriggerPush
+	full.LastSubagentPolicies = map[string]core.SubagentPolicy{"test": {Mode: core.SubagentPolicyNative}}
+	full.ProfileCapabilities = core.NewSharedSnapshot(core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{"test": {}}})
+	changed := full
+	changed.PriorityActivity = &core.PriorityActivity{Items: []core.PriorityItem{{Headline: "updated"}}}
+	changed.PriorityNotifications = &core.PriorityNotifications{Items: []core.PriorityItem{{Headline: "updated"}}}
+	for _, lang := range []l10n.Language{"en", "es"} {
+		language := l10n.For(lang)
+		prev := &empty
+		before, err := wireMetadata(prev, 10, language)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, current := range []*ViewerSnapshot{&full, &full, &changed, &empty, &empty} {
+			now := int64(11 + i)
+			after, err := wireMetadata(current, now, language)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delta, next, err := wireMetadataDelta(prev, before, current, now, language)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(next, after) || !reflect.DeepEqual(delta, compareMetadata(before, after)) {
+				t.Fatalf("%s step %d: metadata mismatch\nnext %#v\nwant %#v\ndelta %#v", lang, i, next, after, delta)
+			}
+			prev, before = current, next
+		}
+	}
+}

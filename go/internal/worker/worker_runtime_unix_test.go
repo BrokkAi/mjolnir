@@ -342,10 +342,10 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 	config := launchConfig(home)
 	config.Harness = core.HarnessKindDsh
 	config.Environment = map[string]string{core.HarnessKindDsh.HomeEnv(): home}
-	apply := func(config *core.WorkerLaunchConfig) {
+	apply := func(role *core.SubagentMcpRole) {
 		t.Helper()
-		if _, _, _, err := applyProfileConfiguration(context.Background(), root, config,
-			profileCapabilities{managedSubagent: false, reviewTools: false, subagentRole: nil},
+		if _, _, _, err := applyProfileConfiguration(context.Background(), root, &config,
+			profileCapabilities{subagentRole: role},
 			map[string]string{}, gitHarnessSandbox{}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -359,17 +359,29 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
 	} {
 		config.Subagents = policy
-		apply(&config)
-		written, err := os.ReadFile(patch)
+		base, err := core.DshSessionHomePatch(personal, policy.SuppressesNative())
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := core.DshSessionHomePatch(personal, policy.SuppressesNative())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(written) != want || !strings.Contains(want, "    projectRootMarkers: [\".hg\"]\n") {
-			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
+		disabled := base + "- id: tool-ask-user\n  disabled: true\n"
+		message, parent, child := core.SubagentMcpRoleMessageOnly, core.SubagentMcpRoleParent, core.SubagentMcpRoleChild
+		for _, tc := range []struct {
+			role *core.SubagentMcpRole
+			want string
+		}{
+			{nil, base},
+			{&message, disabled},
+			{&parent, disabled},
+			{&child, base},
+		} {
+			apply(tc.role)
+			written, err := os.ReadFile(patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(written) != tc.want || !strings.Contains(base, "    projectRootMarkers: [\".hg\"]\n") {
+				t.Fatalf("%+v: patch %q, want %q", policy, written, tc.want)
+			}
 		}
 	}
 	config.Harness = core.HarnessKindMcode
@@ -387,7 +399,7 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
 	} {
 		config.Subagents = policy
-		apply(&config)
+		apply(nil)
 		written, err := os.ReadFile(mcodeConfig)
 		if err != nil {
 			t.Fatal(err)
@@ -1323,9 +1335,9 @@ func TestReleasingInPlaceMoveHoldWakesDispatch(t *testing.T) {
 	}
 }
 
-func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T) {
-	temp := t.TempDir()
-	root := temp
+// seedRetiredLogin writes a retired-logins receipt over 64KiB under root.
+func seedRetiredLogin(t *testing.T, root string) core.RetiredLoginSnapshot {
+	t.Helper()
 	if err := os.Mkdir(filepath.Join(root, "retired-logins"), 0o777); err != nil {
 		t.Fatal(err)
 	}
@@ -1348,6 +1360,13 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 	if err := os.WriteFile(filepath.Join(root, "retired-logins/move.json"), record, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return login
+}
+
+func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T) {
+	temp := t.TempDir()
+	root := temp
+	login := seedRetiredLogin(t, root)
 	relay := preparationTestRelay(t, root)
 	var before core.RelayOperationalState
 	relay.Write(func(guard *DurableRelay) {
@@ -1405,28 +1424,7 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 
 func TestInPlaceMoveRetiredListingSerializesWithAckOnAnotherConnection(t *testing.T) {
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "retired-logins"), 0o777); err != nil {
-		t.Fatal(err)
-	}
-	padding, err := json.Marshal(map[string]string{"padding": strings.Repeat("x", 70000)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	login := core.RetiredLoginSnapshot{
-		ID:                "move",
-		ProfileID:         "source",
-		Harness:           core.HarnessKindCodex,
-		StoreID:           "store",
-		LoginRelativePath: "auth.json",
-		Bytes:             padding,
-	}
-	record, err := json.Marshal(retiredLoginRecord{OperationID: "move", StoreID: "store", Login: &login})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "retired-logins/move.json"), record, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	login := seedRetiredLogin(t, root)
 	credentials := newSharedCredentials(credentialEndpointResult{err: errors.New("no login")})
 	relay := preparationTestRelay(t, root)
 	type connection struct {
@@ -1494,6 +1492,8 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	launch := launchConfig(profile)
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	login := seedRetiredLogin(t, temp)
+	receipt := filepath.Join(temp, "retired-logins/move.json")
 	relay := preparationTestRelay(t, temp)
 	var storeID string
 	relay.Write(func(guard *DurableRelay) {
@@ -1531,6 +1531,24 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 		t.Fatalf("credential request during the hold = %#v", refused)
 	}
 
+	// With no pending-reload WAL, the hold alone defers the retired login
+	// listing and refuses its acknowledgement, leaving the receipt on disk.
+	if _, err := os.Stat(filepath.Join(temp, core.PendingReloadFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the pending reload record exists: %v", err)
+	}
+	runtimeUnixSend(t, client, "read-retired-held", core.RelayRequestReadRetiredLogins{})
+	deferred, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || !deferred.Deferred || len(deferred.Logins) != 0 || deferred.HasMore {
+		t.Fatalf("the hold must defer retired logins: %#v", deferred)
+	}
+	runtimeUnixSend(t, client, "ack-retired-held", core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)})
+	if _, isError := runtimeUnixReceive(t, reader, client).Body.(core.RelayResponseBodyError); !isError {
+		t.Fatal("the hold must refuse a retired login acknowledgement")
+	}
+	if _, err := os.Stat(receipt); err != nil {
+		t.Fatalf("the receipt did not survive the refused acknowledgement: %v", err)
+	}
+
 	// Releasing the dispatch hold re-admits credential RPCs.
 	runtimeUnixSend(t, client, "release", core.RelayRequestReleaseInPlaceMoveDispatch{OperationID: "move-cred", ExpectedStoreID: storeID})
 	if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadInPlaceMoveDispatchReleased); !ok {
@@ -1539,6 +1557,18 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	runtimeUnixSend(t, client, "cred-released", core.RelayRequestCredentialState{})
 	if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadCredentialState); !ok {
 		t.Fatal("credential requests were not re-admitted")
+	}
+	runtimeUnixSend(t, client, "read-retired-released", core.RelayRequestReadRetiredLogins{})
+	listed, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || listed.Deferred || !reflect.DeepEqual(listed.Logins, []core.RetiredLoginSnapshot{login}) {
+		t.Fatalf("the released hold must list the retired login: %#v", listed)
+	}
+	runtimeUnixSend(t, client, "ack-retired-released", core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)})
+	if _, ok := runtimeUnixReceive(t, reader, client).Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatal("the released hold must accept the acknowledgement")
+	}
+	if _, err := os.Stat(receipt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the receipt survived its acknowledgement: %v", err)
 	}
 	_ = client.CloseWrite()
 	if err, joinErr := handler.Join(context.Background()); err != nil || joinErr != nil {

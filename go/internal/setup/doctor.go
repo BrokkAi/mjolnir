@@ -844,11 +844,15 @@ func RenderHuman(checks []DoctorCheck, output io.Writer) error {
 	return nil
 }
 
+func doctorSmokeCommand() string {
+	return core.MjCommand("doctor --json --smoke")
+}
+
 func SetupInstructions(platform InstructionsPlatform) string {
 	mj := core.MjCommand("")
 	doctor := core.MjCommand("doctor")
 	doctorJSON := core.MjCommand("doctor --json")
-	smoke := core.MjCommand("doctor --json --smoke")
+	smoke := doctorSmokeCommand()
 	githubRewrites := strings.Join(rewriteCommands(), "\n")
 	// Rust's `\` at the end of a line in these string literals also drops the
 	// next line's indentation, so the numbered steps' continuation lines start
@@ -1702,7 +1706,7 @@ func AppleContainerCheck(platform *targets.ApplePlatform, executor core.CommandE
 			"runtime.apple-container",
 			l10n.T("Apple container runtime"),
 			l10n.F("Disposable run/exec/remove smoke test failed: %s", alternate(err)),
-			l10n.F("Fix the configured image or container runtime, then run `%s` again.", core.MjCommand("doctor --json --smoke")),
+			l10n.F("Fix the configured image or container runtime, then run `%s` again.", doctorSmokeCommand()),
 		)
 	}
 	return doctorCheckReady(

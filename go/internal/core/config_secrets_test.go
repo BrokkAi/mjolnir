@@ -294,3 +294,25 @@ func TestAKeySavedFromSetupIsWhatTheProfileEntryReads(t *testing.T) {
 		t.Fatalf("MINIMAX_API_KEY = %q, %v", got, ok)
 	}
 }
+
+func TestSecretResolverFromSecretsBytesMatchesFile(t *testing.T) {
+	for _, body := range []string{"", "invalid = [", `OTHER = "value"`, `KEY = " "`, `KEY = "valid"`} {
+		config := filepath.Join(t.TempDir(), "config.toml")
+		path := SecretsPathBeside(config)
+		if body != "" {
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := EnvironmentValueFromSecret{Value: "KEY"}
+		want, wantErr := SecretResolverBeside(config).resolve("TEST", ref)
+		data, readErr := os.ReadFile(path)
+		if err := os.WriteFile(path, []byte(`KEY = "changed"`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := SecretResolverFromSecretsBytes(path, data, readErr).resolve("TEST", ref)
+		if got != want || (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
+			t.Fatalf("input %q: got (%q, %v), want (%q, %v)", body, got, err, want, wantErr)
+		}
+	}
+}

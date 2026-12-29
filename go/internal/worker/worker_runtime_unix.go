@@ -3480,7 +3480,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
 			}
-			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative)
+			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative, subagentRole)
 		}); err != nil {
 			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
 		}
@@ -4013,6 +4013,7 @@ func prepareHarnessPrivateWith(
 		if err != nil {
 			return nil, err
 		}
+		prepared.setDecisionGrant(subagentRole)
 		if err := freezeNodeEntrypoints(ctx, freezing.path, prepared); err != nil {
 			prepared.Release()
 			return nil, err

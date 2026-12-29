@@ -207,7 +207,7 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 		bulkSpec:             nil,
 		child:                stdio.Child,
 		input:                stdio.Stdin,
-		output:               bufio.NewReaderSize(stdio.Stdout, 8192),
+		output:               bufio.NewReaderSize(stdio.Stdout, 65536),
 		outputCloser:         stdio.Stdout,
 		requestTimeout:       requestTimeout,
 		adoptionWaitProgress: nil,

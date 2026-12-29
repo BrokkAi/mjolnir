@@ -139,6 +139,13 @@ func (args *workspacesArgs) bind(cmd *cobra.Command, run func() error) {
 		args.command = workspacesCommandCreate{create}
 		return run()
 	})
+	var export workspaceExportArgs
+	exportCmd := subcommand("export", "Export a workspace's sessions to a new instance database")
+	meta.subcommand(exportCmd)
+	export.bind(exportCmd, func() error {
+		args.command = workspacesCommandExport{export}
+		return run()
+	})
 	group(cmd, false, run)
 }
 
@@ -154,6 +161,9 @@ type workspacesCommandList struct{ args workspacesListArgs }
 // already has the name.
 type workspacesCommandCreate struct{ args workspaceCreateArgs }
 
+type workspacesCommandExport struct{ args workspaceExportArgs }
+
+func (workspacesCommandExport) isWorkspacesCommand() {}
 func (workspacesCommandList) isWorkspacesCommand()   {}
 func (workspacesCommandCreate) isWorkspacesCommand() {}
 
@@ -1265,6 +1275,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 			return workspacesList(ctx, command.args)
 		case workspacesCommandCreate:
 			return workspacesCreate(ctx, command.args)
+		case workspacesCommandExport:
+			return workspacesExport(ctx, command.args, requestedWorkspace)
 		}
 	// The dashboard commands run through runCommandExit, which Rust's
 	// run_command folds into this match.
