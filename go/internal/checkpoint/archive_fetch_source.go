@@ -38,7 +38,14 @@ func (p *FetchedPath) SourceForStore(destination core.SshHostOs) (string, error)
 			return FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
 		}
 		if share, network := strings.CutPrefix(windowsPath, `\\`); network {
-			return fetchNetworkName + `\` + FetchComponents(share, `\`), nil
+			// A share's server and names need not be valid names on a
+			// Windows volume (a Samba share may hold `con` or `a:b`).
+			return fetchNetworkName + `\` + mapComponents(share, `\`, func(name string) string {
+				if name != "." && name != ".." && windowsReservedOrInvalidName(name) {
+					return FetchComponentDigest(name)
+				}
+				return FetchComponent(name)
+			}), nil
 		}
 		return FetchComponents(source, `/\`), nil
 	case destination == core.SshHostOsWindows:
@@ -74,7 +81,7 @@ func windowsStoreFetchComponentSafe(name string) bool {
 	if name == "" || name == "." || name == ".." || len(name) > 251 || FetchComponent(name) != name {
 		return false
 	}
-	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
+	if name[0] == ' ' || windowsReservedOrInvalidName(name) {
 		return false
 	}
 	for index := 0; index < len(name); index++ {
@@ -87,18 +94,34 @@ func windowsStoreFetchComponentSafe(name string) bool {
 			return false
 		}
 	}
+	return true
+}
+
+// windowsReservedOrInvalidName is whether a Windows volume refuses name or
+// reads it as another: it ends in a space or a dot, holds a character no
+// Windows file name may hold, or is a device name such as `CON` or `nul.txt`
+// in any letter case.
+func windowsReservedOrInvalidName(name string) bool {
+	if name == "" {
+		return false
+	}
+	if last := name[len(name)-1]; last == ' ' || last == '.' {
+		return true
+	}
+	for index := 0; index < len(name); index++ {
+		if character := name[index]; character < 0x20 || strings.IndexByte(`<>:"|?*`, character) >= 0 {
+			return true
+		}
+	}
 	stem := name
 	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
 		stem = stem[:dot]
 	}
-	stem = strings.TrimRight(stem, " ")
+	stem = strings.ToLower(strings.TrimRight(stem, " "))
 	switch stem {
 	case "con", "prn", "aux", "nul", "clock$":
-		return false
+		return true
 	}
-	if len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) &&
-		'0' <= stem[3] && stem[3] <= '9' {
-		return false
-	}
-	return true
+	return len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) &&
+		'0' <= stem[3] && stem[3] <= '9'
 }
