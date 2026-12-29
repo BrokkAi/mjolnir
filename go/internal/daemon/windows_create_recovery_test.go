@@ -440,7 +440,15 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 	marker := filepath.Join(root, "ssh-called")
 	t.Setenv("MJ_TEST_RETRY_SSH", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	ssh := "#!/bin/sh\nprintf called > \"$MJ_TEST_RETRY_SSH\"\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
+	// The empty pin is filled at preparation, so the upload is what fails.
+	ssh := `#!/bin/sh
+printf called > "$MJ_TEST_RETRY_SSH"
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *tar.exe*) cat >/dev/null; exit 1;;
+ *) printf 'AMD64\n';;
+esac
+`
 	core.InstallScriptOnlyFake(bin, "ssh", ssh)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
 	config := core.DefaultConfig()
@@ -467,8 +475,8 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 		t.Fatalf("invalid retry contacted host: %v", err)
 	}
 	request.TargetTemplateID = "winbox"
-	if _, err := state.startResumeSession(t.Context(), request, NewLifecycleControl()); err == nil || !strings.Contains(err.Error(), "startup") {
-		t.Fatalf("missing pinned worker: %v", err)
+	if _, err := state.startResumeSession(t.Context(), request, NewLifecycleControl()); err == nil || !strings.Contains(err.Error(), "prepare Windows launch destination") {
+		t.Fatalf("failed preparation: %v", err)
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("valid retry did not inspect destination: %v", err)
