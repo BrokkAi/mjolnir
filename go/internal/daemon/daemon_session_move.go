@@ -287,10 +287,8 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		controllerArg := owner.controller()
 		source := controllerArg.State.Sessions.GetShared(selection.SessionID)
 		if source == nil {
-			// Say the id is unknown, not that a Move is in a bad state; a
-			// prefix is the usual cause (#1899).
-			return sourceFacts{}, core.RefusalUnusablef(
-				"there is no session %s; Move takes a session's full id, which `%s` shows", selection.SessionID, core.MjCommand("sessions --all"))
+			// The HTTP API resolved a prefix; the session can still be gone.
+			return sourceFacts{}, core.RefusalUnusablef("target session %s does not exist or was destroyed", selection.SessionID)
 		}
 		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
 		return sourceFacts{

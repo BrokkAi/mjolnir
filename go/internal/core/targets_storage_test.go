@@ -600,9 +600,19 @@ func TestWindowsSSHStorageOnlyHostReadingAges(t *testing.T) {
 	if reason, stale := refreshed.Staleness(expiry + 1); stale {
 		t.Fatalf("refreshed storage still stale: %s", reason)
 	}
-	refreshed.ProbeError = new("probe failed")
-	refreshed.StorageViews = nil // Omitted from the client response.
-	if _, stale := refreshed.Staleness(expiry + 1); !stale {
-		t.Fatal("a failed probe left retained client readings looking current")
+	row.ProbeError = new("probe failed")
+	client := row
+	client.StorageViews = nil // Omitted from the client response.
+	for _, reading := range []HostCapacityRow{row, client} {
+		if reason, stale := reading.Staleness(expiry); stale {
+			t.Fatalf("CPU probe failure marked recent storage stale: %s", reason)
+		}
+		if reason, stale := reading.Staleness(expiry + 1); !stale || strings.Contains(reason, *row.ProbeError) {
+			t.Fatalf("expected storage to age independently, got %q", reason)
+		}
+	}
+	row.HasReading = true
+	if reason, stale := row.Staleness(oldest); !stale || !strings.Contains(reason, *row.ProbeError) {
+		t.Fatalf("expected retained capacity to be stale on probe failure, got %q", reason)
 	}
 }

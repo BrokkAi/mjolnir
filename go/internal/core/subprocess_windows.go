@@ -228,10 +228,9 @@ type jobAccounting struct {
 }
 
 const (
-	jobObjectBasicAccountingInformation = 1
-	jobObjectQuery                      = 0x0004
-	jobObjectTerminate                  = 0x0008
-	processSynchronize                  = windows.SYNCHRONIZE
+	jobObjectQuery     = 0x0004
+	jobObjectTerminate = 0x0008
+	processSynchronize = windows.SYNCHRONIZE
 )
 
 var (
@@ -321,6 +320,25 @@ func (j *OwnedJob) captureProcessIDs(ids []uint32, processes map[uint32]windows.
 	return firstError
 }
 
+func (j *OwnedJob) accounting() (jobAccounting, error) {
+	var info jobAccounting
+	if err := windows.QueryInformationJobObject(windows.Handle(j.handle), windows.JobObjectBasicAccountingInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return jobAccounting{}, fmt.Errorf("query job: %w", err)
+	}
+	return info, nil
+}
+
+// CPUTime includes the worker and all its descendants, even those that
+// exited between samples. The kernel reports cumulative 100 ns intervals.
+func (j *OwnedJob) CPUTime() (time.Duration, error) {
+	info, err := j.accounting()
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(info.TotalUserTime+info.TotalKernelTime) * 100, nil
+}
+
 // Terminate terminates every process in the job without waiting for them to
 // exit, for an owner that waits on the process it started.
 func (j *OwnedJob) Terminate(exitCode uint32) error {
@@ -350,10 +368,9 @@ func (j *OwnedJob) TerminateAndWait(exitCode uint32, timeout time.Duration) erro
 		if err := j.captureProcesses(processes); err != nil && captureError == nil {
 			captureError = err
 		}
-		var info jobAccounting
-		if err := windows.QueryInformationJobObject(windows.Handle(j.handle), jobObjectBasicAccountingInformation,
-			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
-			teardownError = fmt.Errorf("query job: %w", err)
+		info, err := j.accounting()
+		if err != nil {
+			teardownError = err
 			break
 		}
 		if info.ActiveProcesses == 0 {

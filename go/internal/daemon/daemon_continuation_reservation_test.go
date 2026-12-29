@@ -21,7 +21,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	}
 	root := t.TempDir()
 	config := core.DefaultConfig()
-	config.Targets["local"] = posixContainerTarget()
+	config.Targets["local"] = controller.ResumeCompatibilityConfig().Targets["ssh-bare"]
 	for _, id := range []string{"source", "nearly-empty", "peer"} {
 		home := filepath.Join(root, id)
 		if err := os.MkdirAll(home, 0700); err != nil {
@@ -29,16 +29,18 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 		}
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
 	}
-	session := runtimeTestSession("one", core.DefaultWorkspaceID, core.SessionStateParked)
+	session := runtimeTestSession("quota-child", core.DefaultWorkspaceID, core.SessionStateParked)
 	session.HarnessKind = core.HarnessKindClaude
 	session.LastProfile = "source"
-	session.Target = posixContainerPlacement("one")
+	session.Target = quotaChildPlacement(session.ID)
+	session.ProjectDirectory = &root
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
-	parent.Target = posixContainerPlacement("parent")
+	parent.Target = quotaChildPlacement(parent.ID)
+	parent.ProjectDirectory = &root
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
-	relation := runtimeTestSubagent("one", "parent")
+	relation := runtimeTestSubagent(session.ID, parent.ID)
 	if err := store.RegisterSubagentWithStartup(&session, &relation, nil, nil, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	choose := func() planMove {
 		t.Helper()
 		fallback := core.QuotaRecovery{ProfileID: "source"}
-		selected, err := prepareQuotaMovePlan(t.Context(), state, "one", endedTurn{}, core.HarnessKindClaude, model, &fallback, quotaMoveShape{child: true}, nil, now*1000)
+		selected, err := prepareQuotaMovePlan(t.Context(), state, session.ID, endedTurn{}, core.HarnessKindClaude, model, &fallback, quotaMoveShape{child: true}, nil, now*1000)
 		if err != nil {
 			t.Fatal(err)
 		}

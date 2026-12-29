@@ -558,7 +558,7 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 }
 
 // addSSHHostConnections gives an SSH host, the capacity entry at index, one
-// CPU probe per configured POSIX connection, and records each connection as a
+// CPU probe per configured connection, and records each connection as a
 // storage route owned by the first entry that configures it (addLiveRoutes
 // gives the live sessions' routes). A route measures what that connection can
 // read, against its own home and quota: the common SSH host paths, the runtime
@@ -590,7 +590,7 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 			*routes = append(*routes, storageRoute{ssh: connection.SSH, paths: append(sshHostStoragePaths(connection.SSH.Os), connection.Paths...), owner: index})
 		}
 		switch {
-		case connection.SSH.Os.IsWindows(), len(host.TargetIDs) == 0 && !byRoute:
+		case len(host.TargetIDs) == 0 && !byRoute:
 		case host.StableIdentity.SamplesNitroPool():
 			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
 		default:
