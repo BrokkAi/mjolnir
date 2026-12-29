@@ -34,7 +34,9 @@ const parityUnlock = "MJ_PARITY_STOP_UNLOCK"
 const parityPhase = "MJ_PARITY_STOP_PHASE"
 
 // parityStopEvent gives the helper worker a stop event. "graceful" listens on
-// it as a worker does and releases the lock when it is set; "ignore" stops
+// it as a worker does, and when it is set releases the lock and exits,
+// leaving its grandchild in the job; "handoff" also waits, after releasing
+// the lock, until the test has taken it as a successor; "ignore" stops
 // listening before its startup record, so the event exists but nothing
 // answers it.
 const parityStopEvent = "MJ_PARITY_STOP_EVENT"
@@ -138,10 +140,15 @@ func parityHelper(t *testing.T) bool {
 		defer guard.Drop()
 		parityWrite(t, filepath.Join(root, "bound"), []byte("ready"))
 	}
-	if stopEvent == "graceful" {
+	if stopEvent == "graceful" || stopEvent == "handoff" {
 		<-stops
 		parityWrite(t, filepath.Join(root, "flushed"), []byte("ready"))
 		owner.Release()
+		if stopEvent == "handoff" {
+			parityWrite(t, filepath.Join(root, "unlocked"), []byte("ready"))
+			parityWaitPath(t, filepath.Join(root, "successor"))
+		}
+		return true
 	}
 	if os.Getenv(parityUnlock) != "" {
 		owner.Release()
@@ -417,7 +424,10 @@ func assertFlushed(t *testing.T, root string, want bool) {
 	}
 }
 
-func TestGracefulStopLetsWorkerReleaseLockBeforeJobDrain(t *testing.T) {
+// The worker exits on the stop event, which would close its job's last
+// handle but the stop's, and its grandchild must still be gone when the stop
+// returns.
+func TestGracefulStopLetsWorkerExitBeforeJobDrain(t *testing.T) {
 	if parityHelper(t) {
 		return
 	}
@@ -471,4 +481,49 @@ func TestKillSkipsStopEvent(t *testing.T) {
 	stopAndTime(t, root, 0)
 	assertFlushed(t, root, false)
 	p.assertStopped(t)
+}
+
+// A successor that takes the lock once the stopped worker released it does
+// not make the stop wait out its grace or fail.
+func TestGracefulStopIgnoresSuccessorThatTakesTheLock(t *testing.T) {
+	if parityHelper(t) {
+		return
+	}
+	root := t.TempDir()
+	p := parityStart(t, root, false, false, parityStopEvent+"=handoff")
+	successor := make(chan *WorkerRootOwner, 1)
+	go func() {
+		defer close(successor)
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(root, "unlocked")); err == nil {
+				break
+			}
+			time.Sleep(workerStopPollInterval)
+		}
+		owner, err := WorkerRootOwnerAcquire(root)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.WriteFile(filepath.Join(root, "successor"), []byte("ready"), 0600); err != nil {
+			t.Error(err)
+		}
+		successor <- owner
+	}()
+	took := stopAndTime(t, root, TermGrace)
+	owner := <-successor
+	if owner == nil {
+		t.Fatal("successor did not take the lock")
+	}
+	defer owner.Release()
+	if took >= TermGrace {
+		t.Fatalf("graceful stop took %s, its whole grace", took)
+	}
+	assertFlushed(t, root, true)
+	p.assertStopped(t)
+	held, err := WorkerRootOwnerIsHeld(root)
+	if err != nil || !held {
+		t.Fatalf("successor lost the lock: held=%v err=%v", held, err)
+	}
 }

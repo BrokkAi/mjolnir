@@ -442,23 +442,33 @@ func SignalNamedEvent(name string) (bool, error) {
 // TerminateAndWaitNamedJob terminates the job called name and waits for it;
 // false when no such job exists.
 func TerminateAndWaitNamedJob(name string, timeout time.Duration) (bool, error) {
-	wide, err := windows.UTF16PtrFromString(name)
-	if err != nil {
+	job, found, err := OpenNamedJob(name)
+	if err != nil || !found {
 		return false, err
 	}
-	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectTerminate|jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
-	if handle == 0 {
-		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
-			return false, nil
-		}
-		return false, callError
-	}
-	job := &OwnedJob{handle: handle}
 	defer job.close()
 	if err := job.TerminateAndWait(1, timeout); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// OpenNamedJob opens the job called name to terminate and wait for it; false
+// when no such job exists. While the handle is open the job outlives its
+// other handles, so KILL_ON_JOB_CLOSE cannot start an unawaited teardown.
+func OpenNamedJob(name string) (*OwnedJob, bool, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, false, err
+	}
+	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectTerminate|jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
+	if handle == 0 {
+		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
+			return nil, false, nil
+		}
+		return nil, false, callError
+	}
+	return &OwnedJob{handle: handle}, true, nil
 }
 
 // SpawnChildInJob starts command suspended, assigns it to a kill-on-close

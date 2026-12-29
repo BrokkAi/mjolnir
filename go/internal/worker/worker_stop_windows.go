@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -76,14 +77,8 @@ func WorkerStopStop(root string, grace time.Duration) error {
 	}
 	jobName := core.WorkerJobName(pid, birth)
 	if grace > 0 {
-		released, err := stopWorkerGracefully(root, pid, birth, grace)
-		if err != nil {
-			return err
-		}
-		if released {
-			// What the worker left in its job ends as Unix kills what
-			// outlived it in its tree.
-			_, err := core.TerminateAndWaitNamedJob(jobName, workerStopKillWait)
+		stopped, err := stopWorkerGracefully(pid, birth, grace)
+		if err != nil || stopped {
 			return err
 		}
 	}
@@ -117,27 +112,36 @@ func WorkerStopStop(root string, grace time.Duration) error {
 }
 
 // stopWorkerGracefully sets the stop event of the worker with this pid and
-// birth and waits up to grace for it to release root's lock. False when the
-// worker has no stop event, because it predates it or runs in another Windows
-// session, and when it still holds the lock after grace; the caller then
-// terminates its job.
-func stopWorkerGracefully(root string, pid uint32, birth string, grace time.Duration) (bool, error) {
-	signalled, err := core.SignalNamedEvent(core.WorkerStopEventName(pid, birth))
-	if err != nil || !signalled {
+// birth, waits up to grace for that process to exit, and then terminates its
+// job and waits for every process in it. It holds the job open throughout, so
+// the worker's exit cannot start the job's teardown unawaited, and it waits
+// on the worker's own process, so a successor taking the root's lock cannot
+// change the result. A worker without a stop event, built before it, has its
+// job terminated at once. False when the job is already gone; the caller
+// then checks the lock.
+func stopWorkerGracefully(pid uint32, birth string, grace time.Duration) (bool, error) {
+	identity, err := core.WindowsWorkerIdentity(pid, birth)
+	if err != nil {
 		return false, err
 	}
-	deadline := time.Now().Add(grace)
-	for {
-		held, err := WorkerRootOwnerIsHeld(root)
-		if err != nil {
-			return false, err
-		}
-		if !held {
-			return true, nil
-		}
-		if !time.Now().Before(deadline) {
-			return false, nil
-		}
-		time.Sleep(workerStopPollInterval)
+	job, found, err := core.OpenNamedJob(core.WorkerJobName(pid, birth))
+	if err != nil || !found {
+		return false, err
 	}
+	defer job.Close()
+	signalled, err := core.SignalNamedEvent(core.WorkerStopEventName(pid, birth))
+	if err != nil {
+		return false, err
+	}
+	var waitErr error
+	if signalled {
+		waitErr = core.WaitWorkerExit(identity, grace)
+	}
+	// What the worker left in its job ends as Unix kills what outlived it in
+	// its tree. Once the job is empty, no process of this worker holds the
+	// root's lock.
+	if err := errors.Join(waitErr, job.TerminateAndWait(1, workerStopKillWait)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
