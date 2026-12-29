@@ -15376,7 +15376,11 @@
     },
     "Project %s changed while the session was starting, so no session was created. Start the session again.": {
       "in": [
-        "internal/controller/controller.go",
+        "internal/controller/controller.go"
+      ]
+    },
+    "Project %s changed while this request was running. Try again.": {
+      "in": [
         "internal/controller/project_launch.go"
       ]
     },
@@ -30570,7 +30574,7 @@
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
       "in": [
-        "internal/daemon/daemon_capacity.go",
+        "internal/daemon/daemon_create.go",
         "internal/server/server_api_sessions.go"
       ]
     },

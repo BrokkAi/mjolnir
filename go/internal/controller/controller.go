@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -279,32 +280,63 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 }
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
-	config, created, err := core.ConfigUpdate(func(config *core.Config) (QuickBundleCreation, error) {
-		p, err := PrepareLaunchProject(*config, sources, discovered)
+	for {
+		p, err := PrepareProjectSources(sources, discovered, projectCatalogExecutor())
 		if err != nil {
 			return QuickBundleCreation{}, err
 		}
-		_, err = store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+		created, err := p.Persist()
+		if !errors.Is(err, ErrProjectNameTaken) {
+			return created, err
+		}
+	}
+}
+
+// PrepareProjectSources reads the current config and checks the sources
+// without holding a config lock over Git or SSH.
+func PrepareProjectSources(sources []string, discovered bool, executor core.CommandExecutor) (*LaunchProject, error) {
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return nil, err
+	}
+	return PrepareLaunchProjectWithExecutor(config, sources, discovered, executor)
+}
+
+// ErrProjectNameTaken means another save claimed a newly proposed name.
+// No write was attempted. Prepare again against the updated configuration.
+var ErrProjectNameTaken = errors.New("proposed project name was taken")
+
+// Persist rechecks the prepared edit against the latest config and returns
+// the exact config saved, including unrelated changes made during discovery.
+func (p *LaunchProject) Persist() (QuickBundleCreation, error) {
+	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		if _, err := p.Apply(config); err != nil {
+			_, known := p.original.Bundles[p.sourceID]
+			_, taken := config.Bundles[p.sourceID]
+			// Never retry a change to an existing project or canonical alias.
+			if !known && taken && (p.sourceID == p.BundleID || sameProjectSettings(config, &p.original, p.BundleID)) {
+				return struct{}{}, ErrProjectNameTaken
+			}
+			return struct{}{}, err
+		}
+		return store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
 			return struct{}{}, p.storeProjects(tx, nil)
 		})
-		if err != nil {
-			return QuickBundleCreation{}, err
-		}
-		*config = p.Config
-		return p.QuickBundleCreation, nil
 	})
 	if err != nil {
 		return QuickBundleCreation{}, err
 	}
+	created := p.QuickBundleCreation
 	created.Config = config
 	return created, nil
 }
 
-const projectCatalogTimeout = 15 * time.Second
+// ProjectCatalogNetworkTimeout preserves the catalog's limit for an uncached
+// remote HEAD. Reading the checkout itself has no network deadline.
+const ProjectCatalogNetworkTimeout = 15 * time.Second
 
 func projectCatalogExecutor() core.CommandExecutor {
-	executor := core.CancellableProcessExecutorWithTimeout(projectCatalogTimeout)
-	return &executor
+	return core.NewCancellableProcessExecutor(new(atomic.Bool)).WithIdentityProbeTimeout(ProjectCatalogNetworkTimeout)
 }
 
 // cloneBundle copies a bundle so editing the copy's repositories leaves the
@@ -790,13 +822,13 @@ type SessionRegistration struct {
 
 type SessionLaunchOptions struct {
 	// Resolve raw directory input on the prepared target before registration.
-	// Callers supplying a resolved directory leave this nil.
-	ProjectDirectoryExecutor core.CommandExecutor
-	DrawnProfile             bool
-	ExpectedHarness          *core.HarnessKind
-	SourceProfile            *string
-	InitialStartup           []store.StartupStepEntry
-	LaunchProject            *LaunchProject
+	// Callers supplying a resolved directory leave this false.
+	ResolveProjectDirectory bool
+	DrawnProfile            bool
+	ExpectedHarness         *core.HarnessKind
+	SourceProfile           *string
+	InitialStartup          []store.StartupStepEntry
+	LaunchProject           *LaunchProject
 	// The provider preference key resolved alongside the admitted profile.
 	ProviderKey *string
 	// Allow this interactive launch to seed later new-session forms.
@@ -1235,13 +1267,32 @@ func (c *Controller) RegisterSessionReportingReview(profileID string, bundleID s
 }
 
 func (c *Controller) registerSessionWithExecutor(profileID string, bundleID string, targetID string, title string, options SessionLaunchOptions, executor core.CommandExecutor) (SessionRegistration, error) {
-	providerKey := options.ProviderKey
+	prepared, err := c.PrepareSessionRegistration(profileID, bundleID, targetID, title, options, executor)
+	if err != nil {
+		return SessionRegistration{}, err
+	}
+	return c.RegisterPreparedSession(prepared, options.ResourceAllocation, options.MachineFingerprint)
+}
+
+// PreparedSessionRegistration holds the results of read-only preparation.
+// No process or capacity reservation survives in it.
+type PreparedSessionRegistration struct {
+	admission          launchAdmission
+	record             core.SessionRecord
+	registerProject    store.RegisterProject
+	reviewNotice       *l10n.Message
+	credentialsRemoved bool
+}
+
+// PrepareSessionRegistration validates the launch and reads its checkout
+// before the daemon reserves capacity or admits the session write.
+func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, title string, options SessionLaunchOptions, executor core.CommandExecutor) (*PreparedSessionRegistration, error) {
 	oracleChoice := options.OracleChoice
 	launchBase := (*string)(nil)
 	if options.Base != nil {
 		base := strings.TrimSpace(*options.Base)
 		if base == "" {
-			return SessionRegistration{}, core.RefusalUnusablef("`base` must not be empty; name a branch, tag or commit, or omit `base`")
+			return nil, core.RefusalUnusablef("`base` must not be empty; name a branch, tag or commit, or omit `base`")
 		}
 		launchBase = &base
 	}
@@ -1249,7 +1300,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.Branch != nil {
 		trimmed := strings.TrimSpace(*options.Branch)
 		if trimmed == "" {
-			return SessionRegistration{}, core.RefusalUnusablef("`branch` must not be empty; name a branch, or omit `branch`")
+			return nil, core.RefusalUnusablef("`branch` must not be empty; name a branch, or omit `branch`")
 		}
 		branch = &trimmed
 	}
@@ -1257,17 +1308,17 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.SessionTitleOverride != nil {
 		normalized, ok := core.NormalizeSessionTitle(*options.SessionTitleOverride)
 		if !ok {
-			return SessionRegistration{}, core.RefusalUnusablef("the session name cannot be empty; give it a name, or leave it unset")
+			return nil, core.RefusalUnusablef("the session name cannot be empty; give it a name, or leave it unset")
 		}
 		sessionTitleOverride = &normalized
 	}
 	profile, err := c.Config.NamedProfile(profileID)
 	if err != nil {
-		return SessionRegistration{}, err
+		return nil, err
 	}
 	template, err := c.Config.EnsureTargetEnabled(targetID)
 	if err != nil {
-		return SessionRegistration{}, err
+		return nil, err
 	}
 	_ = template.IsYolo()
 	// A raw project starts at `branch` or `base` only in a managed worktree.
@@ -1276,37 +1327,37 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	noManagedWorktree := options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree
 	if noManagedWorktree && core.IsBareProjectTarget(template) {
 		if launchBase != nil {
-			return SessionRegistration{}, core.RefusalUnusablef("`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.")
+			return nil, core.RefusalUnusablef("`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.")
 		}
 		// With `at`, `branch` names the branch created there, and `at`
 		// refuses the pair itself.
 		if branch != nil && options.At == nil {
-			return SessionRegistration{}, core.RefusalUnusablef("`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.")
+			return nil, core.RefusalUnusablef("`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.")
 		}
 	}
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
-		return SessionRegistration{}, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
+		return nil, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
 	}
 	if options.ManagedWorktreeWhenAvailable {
 		if options.CreateManagedWorktree != nil {
-			return SessionRegistration{}, core.RefusalUnusablef("`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.")
+			return nil, core.RefusalUnusablef("`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.")
 		}
 		if !core.IsBareProjectTarget(template) {
-			return SessionRegistration{}, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
+			return nil, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
 		}
 	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
-		return SessionRegistration{}, core.RefusalUnusableMsg(refusal)
+		return nil, core.RefusalUnusableMsg(refusal)
 	}
 	if !core.ManagedCloneSupported(template) && (branch != nil || launchBase != nil) {
-		return SessionRegistration{}, core.RefusalUnusablef(
+		return nil, core.RefusalUnusablef(
 			"a Windows host reached over SSH cannot have a managed clone yet (#1791), so `branch` and `base` cannot choose its starting revision")
 	}
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree {
 		if err := RequireManagedCloneTarget(template); err != nil {
-			return SessionRegistration{}, err
+			return nil, err
 		}
 	}
 	var bundle *core.ProjectBundle
@@ -1321,17 +1372,16 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		withhold: c.Config.Github.WithholdsCredentials(options.NoGithubCredentials),
 	}
 	if (options.ProjectDirectory != nil) != core.IsBareProjectTarget(template) {
-		return SessionRegistration{}, core.RefusalUnusablef("`project_directory` is required exactly for bare targets")
+		return nil, core.RefusalUnusablef("`project_directory` is required exactly for bare targets")
 	}
-	mountHost, hasMountHost := core.MountHistoryHost(template)
-	if len(options.AdditionalMounts) != 0 && !hasMountHost {
-		return SessionRegistration{}, core.RefusalUnusablef("attached directories are unsupported for bare targets")
+	if _, ok := core.MountHistoryHost(template); len(options.AdditionalMounts) != 0 && !ok {
+		return nil, core.RefusalUnusablef("attached directories are unsupported for bare targets")
 	}
 	if options.ProjectDirectory != nil {
-		if options.ProjectDirectoryExecutor != nil {
-			resolved, err := c.ResolveProjectDirectory(targetID, *options.ProjectDirectory, options.ProjectDirectoryExecutor)
+		if options.ResolveProjectDirectory {
+			resolved, err := c.ResolveProjectDirectory(targetID, *options.ProjectDirectory, executor)
 			if err != nil {
-				return SessionRegistration{}, err
+				return nil, err
 			}
 			options.ProjectDirectory = &resolved
 		}
@@ -1340,11 +1390,11 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			validate = core.ValidateLocalBareProjectPath
 		}
 		if err := validate(*options.ProjectDirectory); err != nil {
-			return SessionRegistration{}, err
+			return nil, err
 		}
 	}
 	if options.ProjectDirectory == nil && bundle == nil {
-		return SessionRegistration{}, core.RefusalUnusablef("unknown bundle %s", core.RustDebugString(bundleID))
+		return nil, core.RefusalUnusablef("unknown bundle %s", core.RustDebugString(bundleID))
 	}
 	// `at` becomes an exact checkout of the bundle's primary repository,
 	// which then owns the branch. Without it, the branch is an existing
@@ -1353,10 +1403,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	var launchBranch *string
 	if options.At != nil {
 		if bundle == nil {
-			return SessionRegistration{}, core.RefusalUnusablef("`at` requires `bundle_id`: it checks out the bundle's primary repository")
+			return nil, core.RefusalUnusablef("`at` requires `bundle_id`: it checks out the bundle's primary repository")
 		}
 		if options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree {
-			return SessionRegistration{}, core.RefusalUnusablef("`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.")
+			return nil, core.RefusalUnusablef("`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.")
 		}
 		exact := core.ExactCheckout{
 			RepositoryID:   bundle.PrimaryRepo,
@@ -1365,24 +1415,24 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			NoLaterHistory: options.NoLaterHistory,
 		}
 		if err := exact.Validate(); err != nil {
-			return SessionRegistration{}, err
+			return nil, err
 		}
 		exact.Commit = asciiLower(exact.Commit)
 		checkout = &exact
 	} else {
 		if options.NoLaterHistory {
-			return SessionRegistration{}, core.RefusalUnusablef("`no_later_history` requires `at`: it limits the history of that checkout")
+			return nil, core.RefusalUnusablef("`no_later_history` requires `at`: it limits the history of that checkout")
 		}
 		launchBranch = branch
 	}
 	if options.NoLaterHistory {
 		// The other repositories would start with their whole history.
 		if bundle == nil || len(bundle.Repositories) != 1 {
-			return SessionRegistration{}, core.RefusalUnusablef("`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history")
+			return nil, core.RefusalUnusablef("`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history")
 		}
 		if launchBase != nil {
 			if !core.IsObjectID(*launchBase) {
-				return SessionRegistration{}, core.RefusalUnusablef("with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by")
+				return nil, core.RefusalUnusablef("with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by")
 			}
 			lowered := asciiLower(*launchBase)
 			launchBase = &lowered
@@ -1390,7 +1440,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	attached := core.AttachesDirectories(template, len(options.AdditionalMounts) != 0)
 	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
-		return SessionRegistration{}, core.RefusalUnusableMsg(words)
+		return nil, core.RefusalUnusableMsg(words)
 	}
 	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
@@ -1401,7 +1451,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		snapshot, removed, err := mjimport.LaunchSnapshot(bundle, executor)
 		credentialsRemoved = removed
 		if err != nil {
-			return SessionRegistration{}, err
+			return nil, err
 		}
 		project = &snapshot
 	} else if options.ProjectDirectory != nil {
@@ -1413,7 +1463,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		directory := *options.ProjectDirectory
 		host, resolved, err := mjimport.ResolveDirectory(template, directory, executor)
 		if err != nil {
-			return SessionRegistration{}, err
+			return nil, err
 		}
 		plainDirectory = resolved.Plain
 		if options.ManagedWorktreeWhenAvailable {
@@ -1426,7 +1476,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		// Refuse before the session exists, rather than fail at launch.
 		if plainDirectory != "" {
 			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase, false, plainDirectory); err != nil {
-				return SessionRegistration{}, err
+				return nil, err
 			}
 		}
 		primaryCheckout = !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
@@ -1454,21 +1504,13 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		notice := off.Notice(plainDirectory)
 		reviewNotice = &notice
 	}
-	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), options.ResourceAllocation); err != nil {
-		return SessionRegistration{}, err
-	}
-	var selectedContainerSize *store.HostContainerSizeChoice
-	if host, size, ok := selectedHostContainerSize(template, options.ResourceAllocation); ok && options.RememberContainerSize {
-		selectedContainerSize = &store.HostContainerSizeChoice{Host: host, Size: size}
-	}
 	if err := core.ValidateAdditionalMounts(options.AdditionalMounts); err != nil {
-		return SessionRegistration{}, err
+		return nil, err
 	}
 	id, err := core.NewSessionID()
 	if err != nil {
-		return SessionRegistration{}, err
+		return nil, err
 	}
-	createdAt := now()
 	var subagents core.SubagentPolicy
 	if options.Subagents != nil {
 		subagents = *options.Subagents
@@ -1477,10 +1519,9 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	containerWorkspace, err := core.NewContainerWorkspace(id)
 	if err != nil {
-		return SessionRegistration{}, err
+		return nil, err
 	}
 	targetRuntime := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, c.Config.Guardian)
-	targetRuntime.MachineFingerprint = options.MachineFingerprint
 	var draftInput string
 	if options.InitialPrompt != nil {
 		draftInput = *options.InitialPrompt
@@ -1528,21 +1569,43 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		NoGithubEvents:       options.NoGithubEvents,
 		NoGithubCredentials:  admission.withhold,
 		TargetTemplateID:     targetID,
-		ResourceAllocation:   options.ResourceAllocation,
 		AdditionalMounts:     slices.Clone(options.AdditionalMounts),
 		State:                core.SessionStateProvisioning,
 		Target:               nil,
 		NativeSessionID:      nil,
 		ACPSessionTitle:      nil,
 		SessionTitleOverride: sessionTitleOverride,
-		CreatedAt:            createdAt,
-		UpdatedAt:            createdAt,
 		DraftInput:           draftInput,
 		LastError:            nil,
 		DismissedFailure:     nil,
 		LastCheckpointError:  nil,
 		Checkpoint:           nil,
 	}
+	return &PreparedSessionRegistration{
+		admission: admission, record: record, registerProject: registerProject,
+		reviewNotice: reviewNotice, credentialsRemoved: credentialsRemoved,
+	}, nil
+}
+
+// RegisterPreparedSession applies the admitted placement and rechecks the
+// prepared configuration under the config lock before saving.
+func (c *Controller) RegisterPreparedSession(p *PreparedSessionRegistration, allocation core.SessionResourceAllocation, fingerprint string) (SessionRegistration, error) {
+	options := p.admission.options
+	providerKey := options.ProviderKey
+	template := p.admission.prepared.Targets[p.admission.targetID]
+	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), allocation); err != nil {
+		return SessionRegistration{}, err
+	}
+	var selectedContainerSize *store.HostContainerSizeChoice
+	if host, size, ok := selectedHostContainerSize(template, allocation); ok && options.RememberContainerSize {
+		selectedContainerSize = &store.HostContainerSizeChoice{Host: host, Size: size}
+	}
+	record := p.record
+	id := record.ID
+	record.ResourceAllocation = allocation
+	record.TargetRuntime.MachineFingerprint = fingerprint
+	record.CreatedAt = now()
+	record.UpdatedAt = record.CreatedAt
 	// Creation authors the whole record, so it writes the whole row. The
 	// record reaches memory only once it is durable: a session this process
 	// alone knows about is one the database can never resume or clean up.
@@ -1567,7 +1630,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		})
 		return err == nil, err
 	}
-	projectNoticeWords, err := admission.commit(id, registerProject, save)
+	projectNoticeWords, err := p.admission.commit(id, p.registerProject, save)
 	if err != nil {
 		return SessionRegistration{}, err
 	}
@@ -1587,7 +1650,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if selectedContainerSize != nil {
 		c.State.RememberContainerSize(selectedContainerSize.Host, selectedContainerSize.Size)
 	}
-	if hasMountHost {
+	if mountHost, ok := core.MountHistoryHost(template); ok {
 		// Mount history only seeds the attach dialog's suggestions. The
 		// session row is already committed, so a failed suggestion write is
 		// reported rather than turned into a failed registration.
@@ -1598,9 +1661,9 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 	}
 	return SessionRegistration{
-		GitURLCredentialsRemoved: credentialsRemoved,
+		GitURLCredentialsRemoved: p.credentialsRemoved,
 		ID:                       id,
-		ReviewNotice:             reviewNotice,
+		ReviewNotice:             p.reviewNotice,
 		ProjectNoticeWords:       projectNoticeWords,
 	}, nil
 }

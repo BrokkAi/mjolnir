@@ -67,6 +67,12 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 			french: "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet : La limite de requêtes de l'API GitHub est atteinte. Attendez quelques minutes et réessayez.",
 		},
 		{
+			name:   "handoff after creation",
+			err:    core.UpgradeHandoffWaitingRefusal(),
+			want:   "me/fresh is on GitHub, but it could not be saved as a project: a daemon upgrade handoff is waiting",
+			french: "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet : un transfert de mise à niveau du démon est en attente",
+		},
+		{
 			name:   "refusal without words",
 			err:    core.RefusalPrecondition("The saved projects changed meanwhile."),
 			want:   "me/fresh is on GitHub, but it could not be saved as a project: The saved projects changed meanwhile.",

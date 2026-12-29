@@ -314,6 +314,31 @@ func TestExecutorDeadlinesNameTheDurationAndPurposeWithoutRelabellingCancellatio
 	}
 }
 
+func TestWrappedIdentityProbeTimeoutPreservesCallerStops(t *testing.T) {
+	probe := NewCommandSpec("git", []string{"--version"}).WithPurpose("resolve remote default branch")
+	probe.identityProbe = true
+	metadata := NewCommandSpec("git", []string{"--version"})
+	command := metadata.Wrapping(&probe)
+	flag := new(atomic.Bool)
+	executor := NewCancellableProcessExecutor(flag)
+	bounded := executor.WithIdentityProbeTimeout(0)
+	if _, err := bounded.Execute(&command); err == nil || !strings.Contains(err.Error(), "timed out after 0 s") {
+		t.Fatalf("wrapped probe = %v", err)
+	}
+	if output, err := bounded.Execute(&metadata); err != nil || output.Status != 0 {
+		t.Fatalf("metadata after probe = %d, %v", output.Status, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := executor.WithCancellation(ctx).WithIdentityProbeTimeout(0).Execute(&command); !errors.Is(err, context.Canceled) {
+		t.Fatalf("context cancellation = %v", err)
+	}
+	flag.Store(true)
+	if _, err := bounded.Execute(&command); !errors.Is(err, ErrOperationCancelled) {
+		t.Fatalf("flag cancellation = %v", err)
+	}
+}
+
 func TestCleanupTimeoutReplacesAnExpiredDeadlineAndKeepsSharedCancellation(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "completed")
 	command := NewCommandSpec(subprocessShell(t), []string{"-c", "printf ran > \"$1\"", "cleanup-deadline", marker})

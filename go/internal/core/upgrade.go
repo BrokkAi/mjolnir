@@ -545,6 +545,26 @@ func (g *Gate) WaitUntilDraining(ctx context.Context) error {
 	}
 }
 
+// CancelOnDrain signals the start of a handoff and optionally cancels
+// restartable work. The caller stops and joins the watcher on return.
+func (g *Gate) CancelOnDrain(ctx context.Context, cancel context.CancelFunc) (<-chan struct{}, func()) {
+	watchCtx, stop := context.WithCancel(ctx)
+	fired := make(chan struct{})
+	var joined sync.WaitGroup
+	joined.Go(func() {
+		if g.WaitUntilDraining(watchCtx) == nil {
+			close(fired)
+			if cancel != nil {
+				cancel()
+			}
+		}
+	})
+	return fired, func() {
+		stop()
+		joined.Wait()
+	}
+}
+
 // Enter admits a short control operation. The handoff waits for it. Refused
 // only once the handoff has happened.
 func (g *Gate) Enter(label string) (*UpgradeWork, error) {

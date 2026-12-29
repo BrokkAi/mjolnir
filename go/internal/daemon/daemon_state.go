@@ -1046,13 +1046,25 @@ func (r *RuntimeState) WithController(read func(*controller.Controller) any) any
 }
 
 func (r *RuntimeState) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {
-	var created controller.QuickBundleCreation
-	err := r.updateBundles(func() (core.Config, error) {
-		var err error
-		created, err = controller.PersistProjectSources(sources, discovered)
-		return created.Config, err
-	})
-	return created, err
+	// The request already owns upgrade admission. Only the inspection
+	// can be refused on drain. Once writing, finish the save and publication.
+	for {
+		project, err := prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+			return controller.PrepareProjectSources(sources, discovered, executor.WithIdentityProbeTimeout(controller.ProjectCatalogNetworkTimeout))
+		})
+		if err != nil {
+			return controller.QuickBundleCreation{}, err
+		}
+		var created controller.QuickBundleCreation
+		err = r.updateBundles(func() (core.Config, error) {
+			var err error
+			created, err = project.Persist()
+			return created.Config, err
+		})
+		if !errors.Is(err, controller.ErrProjectNameTaken) {
+			return created, err
+		}
+	}
 }
 
 func (r *RuntimeState) RemoveProject(ctx context.Context, bundleID string) error {

@@ -798,7 +798,7 @@ func (e *GithubBundleSelectionError) IntoError() error {
 // session when its repositories resolve to more than one App installation or
 // GitHub cannot say which installation they use. A bundle with a repository
 // the App is not installed on is admitted; its session gets no App token.
-func ValidateBundleInstallations(ctx context.Context, config *core.Config, bundleID string) *GithubBundleSelectionError {
+func ValidateBundleInstallations(ctx context.Context, config *core.Config, bundleID string, executor core.CommandExecutor) *GithubBundleSelectionError {
 	if config.Github.SessionTokenPath != nil {
 		return nil
 	}
@@ -817,7 +817,7 @@ func ValidateBundleInstallations(ctx context.Context, config *core.Config, bundl
 	if err != nil {
 		return &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
 	}
-	repositories, err := githubRepositories(&bundle, core.ProcessExecutor{})
+	repositories, err := githubRepositories(&bundle, executor)
 	if err != nil {
 		return &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
 	}

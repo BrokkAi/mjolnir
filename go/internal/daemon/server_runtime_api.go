@@ -5651,15 +5651,19 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 	}
 	config := projection.Metadata.InstalledConfig()
 	projectValidation := request.ProjectDirectory != nil
+	admitted := admission != nil
 	work := func(cancelled *atomic.Bool) preflightResult {
-		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
+		running := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
+		executor := running.WithIdentityProbeTimeout(30 * time.Second)
+		if admitted {
+			executor = repairExecutor{running}
+		}
 		preflight, err := preflightNewRequest(config, request, executor)
 		if err == nil {
 			return server.InnerOk[client.PreflightNew, server.PreflightFailure](preflight)
 		}
 		return server.InnerErr[client.PreflightNew, server.PreflightFailure](newPreflightFailure(err, direct, projectValidation))
 	}
-	admitted := admission != nil
 	operation := func(ctx context.Context) (preflightResult, error) {
 		// Daemon shutdown (`shutdown`) ends the wait for a slot and the
 		// blocking work alike, and cancels its process.
@@ -5667,6 +5671,10 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 		defer stop()
 		watch := context.AfterFunc(shutdown, stop)
 		defer watch()
+		if !admitted {
+			_, stopDrain := cancelOnDrain(bounded, stop)
+			defer stopDrain()
+		}
 		slot, err := slots.Acquire(bounded)
 		if err != nil {
 			admission.Release()

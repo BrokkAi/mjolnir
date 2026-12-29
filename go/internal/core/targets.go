@@ -414,6 +414,9 @@ type CommandSpec struct {
 	// person's cancellation and the operation deadline do not stop it (see
 	// ShutdownOnly). Executor-local behavior, not part of serialized plans.
 	shutdownOnly bool
+	// identityProbe marks the network fallback for project identity.
+	// Executor-local, never serialized.
+	identityProbe bool
 	// withoutTerminal starts the command in a session of its own, which has
 	// no controlling terminal, instead of only a process group of its own
 	// (see WithoutControllingTerminal). Executor-local, not serialized.

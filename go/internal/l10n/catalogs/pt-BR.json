@@ -3396,6 +3396,7 @@
     "Profiles pane": "Painel Perfis",
     "Profiles pane menu": "Menu do painel Perfis",
     "Project %s changed while the session was starting, so no session was created. Start the session again.": "O projeto %s mudou enquanto a sessão estava iniciando, então nenhuma sessão foi criada. Inicie a sessão novamente.",
+    "Project %s changed while this request was running. Try again.": "O projeto %s mudou durante a solicitação. Tente novamente.",
     "Project %s is no longer configured.": "O projeto %s não está mais configurado.",
     "Project %s is not a Git repository. Restore the checkout or choose another directory.": "O projeto %s não é um repositório Git. Restaure a cópia de trabalho ou escolha outro diretório.",
     "Project %s is used by a session: %s. Destroy those sessions before removing it.": "O projeto %s é usado por uma sessão: %s. Destrua essas sessões antes de removê-lo.",

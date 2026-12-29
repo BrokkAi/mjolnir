@@ -169,7 +169,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	if primary != nil {
 		primary.selected.Reservation.CommitSession(&sessionID)
 		followup := store.StartFollowup{Model: &primary.selected.Model, Effort: primary.selected.Effort}
-		if err := primary.backend.StartFollowup(ctx, sessionID, followup); err != nil {
+		if err := primary.backend.StartFollowup(context.WithoutCancel(ctx), sessionID, followup); err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", primary.selected.Model, "effort", primary.selected.Effort, "error", err)
 			placementNotices = append(placementNotices, l10n.Msg(
@@ -295,17 +295,18 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	var bundleSize *core.HostContainerSize
 	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
 	if repos != nil {
-		launchProject, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
-			return prepareLaunchProject(config, targetID, *repos, false, executor)
+		launchProject, err = prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+			project, err := prepareLaunchProject(config, targetID, *repos, false, executor)
+			if err != nil {
+				return nil, err
+			}
+			return project, validateLaunchGithub(ctx, &project.Config, project.BundleID, noGithubCredentials, executor)
 		})
 		if err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
 		bundleID, project = launchProject.BundleID, &launchProject.Project
 		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
-		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID, noGithubCredentials); err != nil {
-			return controller.OrchestratorRegistration{}, err
-		}
 	} else {
 		// Older bare sessions may have no snapshot. The source directory
 		// is checked on the target before registration.
@@ -364,6 +365,22 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selection = &chosen
 	}
+	// Resolve the inherited source before the admission that commits it.
+	type inheritedDirectory struct {
+		path  string
+		plain core.PlainDirectoryReason
+	}
+	var resolved inheritedDirectory
+	if directory != nil {
+		resolved, err = prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (inheritedDirectory, error) {
+			loaded := controller.ConfigOnlyController(config)
+			path, plain, err := loaded.ResolveAndClassifyProjectDirectory(targetID, *directory, executor.WithIdentityProbeTimeout(reportRootTimeout))
+			return inheritedDirectory{path, plain}, err
+		})
+		if err != nil {
+			return controller.OrchestratorRegistration{}, err
+		}
+	}
 	// Admission resolves the child's default from its own capacity sample; the
 	// allocation it returns is the one the placement below stores on the child.
 	capacity, err := r.admitContainerLaunch(ctx, containerLaunch{targetID: targetID, defaultForBundle: &bundleID, launchProject: launchProject})
@@ -392,17 +409,14 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 				return controller.OrchestratorRegistration{}, err
 			}
 		}
-		var resolved *string
 		if directory != nil {
-			executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
-			path, plain, err := loaded.ResolveAndClassifyProjectDirectory(targetID, *directory, &executor)
-			if err != nil {
-				return controller.OrchestratorRegistration{}, err
+			if !core.ValueEqual(template, loaded.Config.Targets[targetID]) {
+				return controller.OrchestratorRegistration{}, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
 			}
-			if plain != "" {
+			if resolved.plain != "" {
 				return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
 			}
-			resolved = &path
+			directory = &resolved.path
 		}
 		model := selection.Model
 		return loaded.RegisterOrchestratorWithManager(sessiontypes.RegisterSubagentRequest{
@@ -428,7 +442,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			BundleID:           bundleID,
 			LaunchProject:      launchProject,
 			Project:            project,
-			Directory:          resolved,
+			Directory:          directory,
 			Allocation:         capacity.allocation,
 			MachineFingerprint: capacity.machineFingerprint,
 		}, &r.sessionManager)
@@ -897,7 +911,7 @@ func (registration *createRegistration) notices(launchProject *controller.Launch
 // A project's image can supply its own worker or require a host binary.
 // Check the resolved candidate while preparation is still cancellable.
 func prepareLaunchProject(config core.Config, targetID string, sources []string, discovered bool, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
-	project, err := controller.PrepareLaunchProjectForAdmission(config, sources, discovered, executor)
+	project, err := controller.PrepareLaunchProjectWithExecutor(config, sources, discovered, executor.WithIdentityProbeTimeout(controller.ProjectCatalogNetworkTimeout))
 	if err != nil {
 		return nil, err
 	}
@@ -914,11 +928,11 @@ func prepareLaunchProject(config core.Config, targetID string, sources []string,
 
 // Validate the same project the controller will register, including
 // projects that are still private to this launch.
-func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID string, noGithubCredentials bool) error {
+func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID string, noGithubCredentials bool, executor core.CommandExecutor) error {
 	if config.Github.WithholdsCredentials(noGithubCredentials) {
 		return nil
 	}
-	failure := sessionruntime.ValidateBundleInstallations(ctx, config, bundleID)
+	failure := sessionruntime.ValidateBundleInstallations(ctx, config, bundleID, executor)
 	if failure == nil {
 		return nil
 	}
@@ -1027,6 +1041,7 @@ restart:
 	var capacity containerAdmission
 	var upgradeWork *core.UpgradeWork
 	var registration createRegistration
+	var prepared *controller.PreparedSessionRegistration
 	explicitPolicy := request.Subagents != nil
 	downgraded := false
 	if err = checkEc2Launch(ctx, config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
@@ -1088,6 +1103,19 @@ restart:
 			goto failed
 		}
 	}
+	// The API checked a snapshot. The target may have changed since.
+	if sizeOverride != (core.ContainerSizeOverride{}) {
+		target, targetErr := config.EnsureTargetEnabled(request.TargetTemplateID)
+		if targetErr != nil {
+			err = targetErr
+			goto failed
+		}
+		if !core.IsContainerTarget(target) {
+			err = core.RefusalUnusablef(
+				"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", request.TargetTemplateID)
+			goto failed
+		}
+	}
 	// Reject invalid input before destination preparation contacts the host.
 	if request.ProjectDirectory != nil {
 		if err = core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
@@ -1114,7 +1142,7 @@ restart:
 			if !discovered {
 				source = *request.ProjectDirectory
 			}
-			launchProject, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+			launchProject, err = prepareBeforeAdmission(ctx, r.shutdown, control.Cancelled, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
 				return prepareLaunchProject(config, request.TargetTemplateID, []string{source}, discovered, executor)
 			})
 			if err != nil {
@@ -1131,9 +1159,6 @@ restart:
 	if request.ProjectDirectory == nil && request.BundleID != "" {
 		// Withholding credentials is sticky once we skip installation validation.
 		request.NoGithubCredentials = config.Github.WithholdsCredentials(request.NoGithubCredentials)
-		if err = validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials); err != nil {
-			goto failed
-		}
 	}
 	// A Windows destination is published before admission and its checked
 	// configuration is carried through registration and provisioning.
@@ -1152,6 +1177,60 @@ prepareDestination:
 			goto failed
 		}
 	}
+	switch {
+	// A copied launch carries its source's policy (possibly downgraded for
+	// the drawn profile), which is nobody's choice for this provider.
+	case downgraded || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
+		subagentPreference = store.SubagentPreferenceWriteSkip
+	case explicitPolicy:
+		subagentPreference = store.SubagentPreferenceWriteReplace
+	default:
+		subagentPreference = store.SubagentPreferenceWriteIfAbsent
+	}
+
+	prepared, err = prepareBeforeAdmission(ctx, r.shutdown, control.Cancelled, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (*controller.PreparedSessionRegistration, error) {
+		if request.ProjectDirectory == nil && request.BundleID != "" {
+			if err := validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials, executor); err != nil {
+				return nil, err
+			}
+		}
+		loaded := controller.ConfigOnlyController(config)
+		return loaded.PrepareSessionRegistration(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
+			LaunchProject:           launchProject,
+			DrawnProfile:            alternatives,
+			ExpectedHarness:         expectedHarness,
+			SourceProfile:           request.ProviderOfProfile,
+			InitialStartup:          initial,
+			ProviderKey:             providerKey,
+			RememberLaunchChoices:   request.RememberLaunchChoices,
+			SubagentPreference:      subagentPreference,
+			RememberContainerSize:   request.RememberContainerSize,
+			CreateManagedWorktree:   request.CreateManagedWorktree,
+			At:                      request.At,
+			Branch:                  request.Branch,
+			Base:                    request.Base,
+			NoLaterHistory:          request.NoLaterHistory,
+			Subagents:               &policy,
+			OracleChoice:            request.OracleChoice,
+			Review:                  request.Review,
+			NoProjectMemory:         request.NoProjectMemory,
+			NoGithubEvents:          request.NoGithubEvents,
+			NoGithubCredentials:     request.NoGithubCredentials,
+			NotificationsIgnored:    request.NotificationsIgnored,
+			WorkCompleteIgnored:     request.WorkCompleteIgnored,
+			InitialPrompt:           request.InitialPrompt,
+			WorkspaceID:             request.WorkspaceID,
+			AdditionalMounts:        request.AdditionalMounts,
+			ProjectDirectory:        request.ProjectDirectory,
+			ResolveProjectDirectory: true,
+			SessionTitleOverride:    request.SessionTitleOverride,
+
+			ManagedWorktreeWhenAvailable: request.ManagedWorktreeWhenAvailable,
+		}, executor.WithIdentityProbeTimeout(controller.ProjectCatalogNetworkTimeout))
+	})
+	if err != nil {
+		goto failed
+	}
 	capacity, err = r.admitContainerLaunch(ctx, containerLaunch{
 		targetID:         request.TargetTemplateID,
 		allocation:       request.ResourceAllocation,
@@ -1168,22 +1247,20 @@ prepareDestination:
 			goto failed
 		}
 	}
+	if err = ctx.Err(); err != nil {
+		capacity.Drop()
+		goto failed
+	}
+	if control.Cancelled.Load() || (r.shutdown != nil && r.shutdown.Err() != nil) {
+		err = core.ErrOperationCancelled
+		capacity.Drop()
+		goto failed
+	}
 	// Discovery is restartable preparation, not admitted lifecycle work.
 	upgradeWork, err = core.UpgradeActivityUnlessDraining("session admission")
 	if err != nil {
 		capacity.Drop()
 		goto failed
-	}
-
-	switch {
-	// A copied launch carries its source's policy (possibly downgraded for
-	// the drawn profile), which is nobody's choice for this provider.
-	case downgraded || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
-		subagentPreference = store.SubagentPreferenceWriteSkip
-	case explicitPolicy:
-		subagentPreference = store.SubagentPreferenceWriteReplace
-	default:
-		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
 
 	// Once admission starts, hold capacity until the writer answers even
@@ -1201,41 +1278,7 @@ prepareDestination:
 			return createRegistration{}, err
 		}
 		defer releaseEc2Admission()
-		pathExecutor := control.executor().WithDeadline(30 * time.Second)
-		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
-			LaunchProject:            launchProject,
-			DrawnProfile:             alternatives,
-			ExpectedHarness:          expectedHarness,
-			SourceProfile:            request.ProviderOfProfile,
-			InitialStartup:           initial,
-			ProviderKey:              providerKey,
-			RememberLaunchChoices:    request.RememberLaunchChoices,
-			SubagentPreference:       subagentPreference,
-			RememberContainerSize:    request.RememberContainerSize,
-			CreateManagedWorktree:    request.CreateManagedWorktree,
-			At:                       request.At,
-			Branch:                   request.Branch,
-			Base:                     request.Base,
-			NoLaterHistory:           request.NoLaterHistory,
-			Subagents:                &policy,
-			OracleChoice:             request.OracleChoice,
-			Review:                   request.Review,
-			NoProjectMemory:          request.NoProjectMemory,
-			NoGithubEvents:           request.NoGithubEvents,
-			NoGithubCredentials:      request.NoGithubCredentials,
-			NotificationsIgnored:     request.NotificationsIgnored,
-			WorkCompleteIgnored:      request.WorkCompleteIgnored,
-			InitialPrompt:            request.InitialPrompt,
-			WorkspaceID:              request.WorkspaceID,
-			AdditionalMounts:         request.AdditionalMounts,
-			ResourceAllocation:       capacity.allocation,
-			MachineFingerprint:       capacity.machineFingerprint,
-			ProjectDirectory:         request.ProjectDirectory,
-			ProjectDirectoryExecutor: &pathExecutor,
-			SessionTitleOverride:     request.SessionTitleOverride,
-
-			ManagedWorktreeWhenAvailable: request.ManagedWorktreeWhenAvailable,
-		})
+		registration, err := loaded.RegisterPreparedSession(prepared, capacity.allocation, capacity.machineFingerprint)
 		if err != nil {
 			return createRegistration{}, err
 		}
@@ -1290,6 +1333,7 @@ prepareDestination:
 	{
 		defer capacity.Drop()
 		defer upgradeWork.Release()
+		ctx := context.WithoutCancel(ctx)
 		registered := registration.registered
 		admissionTiming.SetSessionID(registered.Session.ID)
 		endAdmissionTiming()
@@ -1324,6 +1368,9 @@ prepareDestination:
 		return registered, registration.reviewNotice, notices, nil
 	}
 failed:
+	if control.Cancelled.Load() || isUpgradeHandoffRefusal(err) || (r.shutdown != nil && r.shutdown.Err() != nil) {
+		return client.RegisteredSession{}, nil, nil, err
+	}
 	if launchTargetRepointed(ctx, &config, request.TargetTemplateID, placed, launchProject) {
 		snapshot = nil
 		original.NoGithubCredentials = request.NoGithubCredentials

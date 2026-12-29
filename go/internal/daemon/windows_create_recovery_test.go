@@ -844,7 +844,8 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
 			hook := "fresh_create_after_capacity"
-			if scenario.container || scenario.unreachable {
+			// An incompatible old target can fail project preparation before it reaches capacity.
+			if scenario.container || scenario.unreachable || windows || scenario.managed {
 				hook = "fresh_create_before_capacity"
 			}
 			t.Setenv("MJ_TEST_HOOK", hook)

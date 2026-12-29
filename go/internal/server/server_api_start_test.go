@@ -293,10 +293,14 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 			`,"prompt":"add a README line","no_github_events":true,"no_github_credentials":true,"remember_container_size":true`))
 	})
 	request := receiveAction(t, server.actions)
+	preparation := requireNewAction(t, request).Preparation
+	if preparation == nil || preparation.Err() != nil {
+		t.Fatal("expected a live session preparation context")
+	}
 	// The Rust test's empty mounts and dirty acknowledgements are nil here: the
 	// handler leaves both unset. The size is nil too: the daemon resolves it.
 	want := ControllerActionNew{
-
+		Preparation:           preparation,
 		OracleChoice:          nil,
 		RememberLaunchChoices: false,
 		RememberContainerSize: true,
@@ -329,6 +333,9 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 	request.Reply.Send(ActionOutcomeAccepted{ID: ptr("session-2"), Notices: []l10n.Message{core.NoReviewersReviewOff(), l10n.Msg("%s", warning)}})
 
 	answered := response.Await(t)
+	if preparation.Err() == nil {
+		t.Fatal("preparation outlived the HTTP request")
+	}
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
 	}

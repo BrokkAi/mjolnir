@@ -1,15 +1,18 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -154,4 +157,137 @@ func TestDirectoryLaunchHandoffInterruptsGit(t *testing.T) {
 		t.Fatalf("expected handoff refusal, got %v", err)
 	}
 	assertNoRestoreRegistration(t, before)
+}
+
+// #2048: a create of a saved project reads its checkout's Git metadata before
+// anything is written. A Git that never answers must stop with the create,
+// whoever ends it, hold no upgrade admission, and leave nothing registered.
+func TestCreateStopsABlockedGitMetadataReadWithoutPersisting(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	// Each cause has its own checkout, so no case sees another's gate files.
+	causes := []string{"caller", "lifecycle", "handoff", "runtime"}
+	roots := map[string]string{}
+	for _, cause := range causes {
+		root, err := core.Canonicalize(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[cause] = root
+	}
+	_, workspace, state := restoreFixture(t, func(config *core.Config, _ string) {
+		for cause, root := range roots {
+			config.ReplaceBundle(cause, store.LocalBundle(root))
+		}
+	})
+	before := restoreConfigContents(t)
+	// Daemon shutdown stays cancelled, so its case is last.
+	runtimeShutdown, stopRuntime := context.WithCancel(t.Context())
+	defer stopRuntime()
+	state.shutdown = runtimeShutdown
+	for _, cause := range causes {
+		ctx, cancelCaller := context.WithCancel(t.Context())
+		defer cancelCaller()
+		control := NewLifecycleControl()
+		policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+		request := client.CreateSessionRequest{
+			WorkspaceID: workspace, ProfileID: "codex", BundleID: cause, TargetTemplateID: "podman",
+			Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: cause,
+		}
+		run := func() error {
+			if cause == "lifecycle" {
+				_, _, _, err := state.StartCreateSessionControlled(ctx, request, control, nil, nil, false, core.ContainerSizeOverride{}, false)
+				return err
+			}
+			_, err := state.startCreateSession(ctx, request)
+			return err
+		}
+		var err error
+		switch cause {
+		case "caller":
+			err = interruptBlockedGit(t, roots[cause], run, cancelCaller)
+		case "lifecycle":
+			err = interruptBlockedGit(t, roots[cause], run, func() { control.cancelForShutdown() })
+		case "runtime":
+			err = interruptBlockedGit(t, roots[cause], run, stopRuntime)
+		case "handoff":
+			err = drainDuringGit(t, roots[cause], run)
+		}
+		if cause == "handoff" && !isUpgradeHandoffRefusal(err) ||
+			cause != "handoff" && !(errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)) {
+			t.Fatalf("%s: the create ended with %v", cause, err)
+		}
+		if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+			t.Fatalf("%s: the stopped create still holds upgrade admission: %v", cause, labels)
+		}
+		assertNoRestoreRegistration(t, before)
+		if intents, err := store.LoadSessionCreateIntents(); err != nil || len(intents) != 0 {
+			t.Fatalf("%s: create intents %+v, %v", cause, intents, err)
+		}
+	}
+}
+
+// #2048: creating a bundle inspects its checkout before it writes anything.
+// While Git blocks there, another config change must still finish, and a
+// handoff must stop the inspection with a refusal and save no bundle. The
+// request's own "bundle creation" admission stays held until it returns.
+func TestCreateBundleFromSourcesBlockedInGitLetsConfigChangeFinishAndStopsOnHandoff(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	checkout, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, state := restoreFixture(t, func(*core.Config, string) {})
+
+	gate := core.UpgradeGate()
+	defer gate.ExpireDrainForTest()
+	admission, err := gate.EnterUnlessDraining("bundle creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+
+	var created controller.QuickBundleCreation
+	var afterSave string
+	err = interruptBlockedGit(t, checkout, func() error {
+		var err error
+		created, err = state.CreateBundleFromSources(t.Context(), []string{checkout}, false)
+		return err
+	}, func() {
+		saved := make(chan error, 1)
+		go func() { saved <- state.SaveSidebarSize(t.Context(), core.PaneSizeMinimized) }()
+		select {
+		case err := <-saved:
+			if err != nil {
+				t.Errorf("config change during blocked Git failed: %v", err)
+			}
+		case <-time.After(daemonTestWait):
+			// interruptBlockedGit releases Git on failure, which lets the
+			// stuck save finish; join it then.
+			t.Cleanup(func() {
+				if err := <-saved; err != nil {
+					t.Errorf("config change during cleanup: %v", err)
+				}
+			})
+			t.Fatal("config change waited for the blocked checkout inspection")
+		}
+		if config, err := core.ConfigLoad(); err != nil || config.SidebarSize != core.PaneSizeMinimized {
+			t.Fatalf("saved sidebar size %v, %v", config.SidebarSize, err)
+		}
+		afterSave = restoreConfigContents(t)
+		if labels := gate.ActiveLabels(); !slices.Equal(labels, []string{"bundle creation"}) {
+			t.Errorf("admissions during inspection = %v, want only the request's", labels)
+		}
+		gate.BeginDraining()
+	})
+	if !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("expected handoff refusal, got %v", err)
+	}
+	if created.BundleID != "" {
+		t.Fatalf("refused creation returned %+v", created)
+	}
+	assertNoRestoreRegistration(t, afterSave)
 }

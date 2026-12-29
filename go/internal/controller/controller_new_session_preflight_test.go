@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -69,6 +71,50 @@ func remoteController() Controller {
 	}
 	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "one", Repositories: repositories}
 	return ConfigOnlyController(config)
+}
+
+type slowPreflightExecutor struct {
+	core.CancellableProcessExecutor
+}
+
+func (e slowPreflightExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if slices.Contains(command.Args, "core.sshCommand") {
+		return core.CommandOutput{Status: 1}, nil
+	}
+	time.Sleep(time.Minute)
+	return core.CommandOutput{}, errors.New("probe finished")
+}
+
+// #2048: a busy host exhausted the remote probe budget reading a checkout.
+func TestPreflightDeadlineExcludesCheckoutMetadata(t *testing.T) {
+	controller := remoteController()
+	root := t.TempDir()
+	controller.Config.Bundles["local"] = store.LocalBundle(root)
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			bundle, target string
+			directory      *string
+			expired        bool
+		}{
+			{"local", "podman", nil, false},
+			{"", "local-bare", &root, false},
+			{"project", "podman", nil, true},
+		} {
+			executor := slowPreflightExecutor{core.CancellableProcessExecutorWithTimeout(30 * time.Second)}
+			start := time.Now()
+			_, err := controller.PreflightNewSession(tc.bundle, tc.target, tc.directory, executor)
+			if err == nil || time.Since(start) < time.Minute {
+				t.Fatalf("%s: expected a slow probe failure, got %v", tc.target, err)
+			}
+			if executor.CancellationRequested() != tc.expired {
+				t.Fatalf("%s: deadline should expire only during network lookup", tc.target)
+			}
+			time.Sleep(time.Minute)
+			if !executor.CancellationRequested() {
+				t.Fatalf("%s: deadline remained paused after preflight", tc.target)
+			}
+		}
+	})
 }
 
 func TestPreflightResolvesAllRemoteBranchesAndSanitizesPreviewURLs(t *testing.T) {

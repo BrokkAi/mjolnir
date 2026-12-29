@@ -371,13 +371,12 @@ func startCreateSession(ctx context.Context, state *serverState, r *http.Request
 	if err != nil {
 		return nil, err
 	}
-	// The runtime takes its admission at registration. Retain it through
-	// durable publication even when the HTTP client disconnects.
-	registered, err := runDetached(ctx, "session creation", func(ctx context.Context) (client.RegisteredSession, error) {
-		return backend.TerminalStartCreateSession(ctx, request)
-	})
+	// The runtime detaches at registration and owns durable publication.
+	preparation, stop := state.createPreparation(ctx)
+	defer stop()
+	registered, err := backend.TerminalStartCreateSession(preparation, request)
 	if err != nil {
-		return nil, err
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	return JSONResponse(http.StatusOK, registered), nil
 }

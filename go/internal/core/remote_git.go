@@ -148,9 +148,9 @@ type ResolvedGitSource struct {
 // only makes the command noninteractive and parses its bounded result.
 func (s *ResolvedGitSource) DefaultBranch(executor CommandExecutor) (string, error) {
 	if s.Checkout == "" || s.Remote == "" {
-		return probeDefaultBranch("", s.Network.FetchURL, s.Network.FetchURL, executor)
+		return probeDefaultBranch("", s.Network.FetchURL, s.Network.FetchURL, executor, false)
 	}
-	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor)
+	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor, false)
 }
 
 func resolvedNetworkSource(fetch string, pushes []string) ResolvedGitSource {
@@ -227,7 +227,7 @@ const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [
 // it in errors. A remote named in its checkout is reached with the checkout's
 // configuration, such as an `http.extraHeader` holding its credentials, and
 // its URL rewritten once, as a fetch there does.
-func probeDefaultBranch(checkout string, repository string, fetchURL string, executor CommandExecutor) (string, error) {
+func probeDefaultBranch(checkout string, repository string, fetchURL string, executor CommandExecutor, identityProbe bool) (string, error) {
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(fetchURL), err)
 	}
@@ -244,6 +244,7 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), RedactGitDiagnostic(err.Error(), fetchURL))
 	}
 	command = command.WithPurpose("resolve remote default branch")
+	command.identityProbe = identityProbe
 
 	output, err := executor.Execute(&command)
 	if err != nil {

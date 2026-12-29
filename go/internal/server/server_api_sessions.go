@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 
@@ -277,9 +278,23 @@ func requestedContainerSize(cpus, memoryBytes *uint64) (*core.SessionResourceAll
 	return &allocation, core.ContainerSizeOverride{}
 }
 
+// createPreparation cancels disposable work without changing the result of
+// an accepted mutation into a retryable handoff refusal.
+func (state *serverState) createPreparation(ctx context.Context) (context.Context, context.CancelFunc) {
+	preparation, cancel := context.WithCancel(ctx)
+	if state.shutdown == nil {
+		return preparation, cancel
+	}
+	stop := context.AfterFunc(state.shutdown, cancel)
+	return preparation, func() {
+		stop()
+		cancel()
+	}
+}
+
 // discoverProject finds the project source of a directory on the controller
 // host, and whether credentials were stripped from its remote URL.
-func discoverProject(ctx context.Context, directory, targetID string) (source string, stripped bool, err error) {
+func (state *serverState) discoverProject(ctx context.Context, directory, targetID string) (source string, stripped bool, err error) {
 	if err := core.ValidateAbsoluteInput(directory); err != nil {
 		return "", false, ApiFailureBadRequestf("invalid `project_directory`: %v", err)
 	}
@@ -288,17 +303,32 @@ func discoverProject(ctx context.Context, directory, targetID string) (source st
 		stripped bool
 		err      error
 	}
-	found, err := core.SpawnBlockingIn(ctx, func() lookup {
-		executor := core.ProcessExecutor{}
+	if state.upgradeGate.IsDraining() {
+		return "", false, ApiFailureHandoff()
+	}
+	probe, cancel := context.WithCancel(ctx)
+	defer cancel()
+	draining, stop := state.upgradeGate.CancelOnDrain(probe, cancel)
+	defer stop()
+	found, err := core.SpawnBlockingIn(probe, func() lookup {
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(probe)
 		resolved, err := buildcache.ResolveTargetInputPath(core.TargetTemplateLocalBare{}, directory, executor)
 		if err != nil {
 			return lookup{err: err}
 		}
 		source, stripped, err := core.DiscoverCheckoutSource(resolved, executor)
 		return lookup{source: source, stripped: stripped, err: err}
-	}).Join(ctx)
+	}).Join(context.WithoutCancel(probe))
 	if err != nil {
 		return "", false, ApiFailureUnavailablef("project lookup failed: %v", err)
+	}
+	select {
+	case <-draining:
+		return "", false, ApiFailureHandoff()
+	default:
+	}
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
 	}
 	if found.err == nil {
 		return found.source, found.stripped, nil
@@ -450,6 +480,8 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
 	}
 
+	preparation, stop := state.createPreparation(ctx)
+	defer stop()
 	var bundleID, source string
 	stripped := false
 	// An initially bare directory belongs to the target, possibly over SSH.
@@ -465,7 +497,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 		if !request.LocalProject {
-			source, stripped, err = discoverProject(ctx, *request.ProjectDirectory, targetID)
+			source, stripped, err = state.discoverProject(preparation, *request.ProjectDirectory, targetID)
 			if err != nil {
 				return nil, err
 			}
@@ -481,6 +513,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	resourceAllocation, sizeOverride := requestedContainerSize(request.Cpus, request.MemoryBytes)
 	created := ControllerActionNew{
+		Preparation:              preparation,
 		LaunchConfig:             launch.Config,
 		DirectoryLaunch:          directoryLaunch,
 		DiscoveredSource:         source,
