@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1072,6 +1073,8 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
 	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 
+	// The idle park must reach the worker, past the review startup gate.
+	reviewHostReady(t, state)
 	parks := make(chan error, 3)
 	go func() {
 		cause := "startup rejected"
@@ -1326,5 +1329,31 @@ func TestShutdownInterruptsTheRollbackOfACreateAndTheNextDaemonFinishesIt(t *tes
 		if _, err := os.Stat(filepath.Join(root, id)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("session %s: the worker root is still there: %v", id, err)
 		}
+	}
+}
+
+func TestHousekeepingParkWaitsForOpenReview(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := runtimeTestSession(parkTestParent, core.DefaultWorkspaceID, core.SessionStateRunning)
+	parkedMust(t, store.SaveSession(&parent))
+	child := runtimeTestSession(parkTestChild, parent.WorkspaceID, core.SessionStateRunning)
+	subagent := runtimeTestSubagent(child.ID, parent.ID)
+	parkedMust(t, store.SaveSubagentSession(&child, &subagent))
+	reviewer := runtimeTestSession("reviewer", parent.WorkspaceID, core.SessionStateDisconnected)
+	relation := runtimeTestSubagent(reviewer.ID, parkTestChild)
+	relation.Kind = core.SubagentKindReviewer
+	parkedMust(t, store.RegisterSubagentWithStartup(&reviewer, &relation, nil, nil, nil, true))
+	id := "park-review"
+	driver, _ := review.TurnReviewDriverStart(core.TurnReviewSeed{Task: "review", UserMessages: []core.UserMessage{}, Declined: []core.ReviewOverride{}}, id, 1)
+	driver.DeltaCaptured([]core.RepoDelta{{Root: t.TempDir(), CurrentTree: "new", Patch: "+change", ChangedLines: 1}})
+	group := core.ActiveReviewGroup{Driver: driver.Snapshot(), Reviewers: []core.ResolvedReviewSettings{{}}, Registrations: []core.ReviewerRegistration{{Role: "reviewer-1", RequestKey: relation.RequestKey, ChildSessionID: &reviewer.ID}}}
+	parkedMust(t, store.SaveTurnReviewState(parkTestChild, &core.TurnReviewState{OpenReviews: []core.OpenReview{{Active: &id, ActiveGroup: &group}}}))
+	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	pollDaemonTest(t, 10*time.Second, "review restoration", func() bool { _, ok := state.ReviewHost().View(parkTestChild); return ok })
+	if got := parkOutcomeOf(t, t.Context(), state); got != controller.ParkOutcomeBusy {
+		t.Fatal(got)
 	}
 }

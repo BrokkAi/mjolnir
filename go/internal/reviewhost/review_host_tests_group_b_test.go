@@ -11,6 +11,7 @@
 package reviewhost
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -1086,4 +1087,122 @@ func TestTheEndOfATurnArmsNoReview(t *testing.T) {
 		t.Fatal("a view armed a review")
 	}
 	groupBShutdown(t, host)
+}
+
+// The actor has received the request in its queue by the time Recv asks for Done.
+type waitingForReviewReply struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c waitingForReviewReply) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestSettlementDefersReviewAdmission(t *testing.T) {
+	for _, scenario := range []string{"person", "agent", "shutdown"} {
+		t.Run(scenario, func(t *testing.T) {
+			id := testSessionID("settlement")
+			manager := newFakeManager(t, id)
+			host := fastReviewHost(manager.control, armed(), newFakeEnvironment())
+			if scenario != "shutdown" {
+				defer groupBShutdown(t, host)
+			}
+			ctx := testContext(t)
+			if err := host.NotifySessionSuspended(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			hold := func(id string) func() {
+				open, release, err := host.HoldSettlement(ctx, id)
+				if open || err != nil {
+					t.Fatalf("hold %s: %v %v", id, open, err)
+				}
+				return release
+			}
+			first, second := hold(id), hold(id)
+			request := waitingForReviewReply{ctx, make(chan struct{}, 1)}
+			done := make(chan error, 1)
+			go func() {
+				if scenario != "agent" {
+					done <- host.Start(request, id)
+					return
+				}
+				_, err := host.BeginPush(request, id, ReviewScopeWorkingDirectory{})
+				done <- err
+			}()
+			select {
+			case <-request.waiting:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			first()
+			first()
+			other := hold("other")
+			defer other()
+			if open, err := host.HasOpenReview(ctx, id); open || err != nil {
+				t.Fatalf("while held: %v %v", open, err)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("early reply: %v", err)
+			default:
+			}
+			if scenario == "shutdown" {
+				groupBShutdown(t, host)
+				select {
+				case err := <-done:
+					refusal, ok := core.RefusalOf(err)
+					if !ok || !strings.Contains(refusal.Message(), "the daemon is shutting down") {
+						t.Fatalf("shutdown refusal: %v", err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				return
+			}
+			second()
+			_, _, capture := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+				_, ok := action.(client.ReviewerActionCaptureDelta)
+				return ok
+			})
+			open, release, err := host.HoldSettlement(ctx, id)
+			release()
+			capture.Send(refused("test capture stopped"))
+			if !open || err != nil {
+				t.Fatalf("during preparation: %v %v", open, err)
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("expected capture refusal")
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
+func TestCancelledSettlementReleasesUnseenGrant(t *testing.T) {
+	host := TurnReviewHost{Events: async.NewUnbounded[HostEvent](), Shared: &HostShared{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := host.HoldSettlement(ctx, "child"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	state := HostState{StartupReady: true}
+	for _, held := range []bool{true, false} {
+		event, ok, _ := host.Events.TryRecv()
+		if !ok {
+			t.Fatal("missing settlement event")
+		}
+		state.Handle(t.Context(), event)
+		if state.settling("child") != held {
+			t.Fatalf("want held=%t after %T", held, event)
+		}
+	}
 }

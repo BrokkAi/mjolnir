@@ -1809,6 +1809,7 @@ type NoticeSlot struct {
 	// lastID is the newest id given out; ids are never used again.
 	lastID            NoticeID
 	persistentFailure *string
+	standingWarning   *string
 	// generation is bumped when the displayed text or the log changes, so a
 	// dirty-gated renderer can tell without keeping a copy of either.
 	generation uint64
@@ -2024,7 +2025,7 @@ func (n Notices) Expire(id NoticeID, display time.Duration) bool {
 	return true
 }
 
-// ClearAny empties the bar whoever set the notice. It is for a person who asks
+// ClearAny clears the transient notice whoever set it. It is for a person who asks
 // for that, and for a bar with a single owner, such as a chat's own feedback
 // row. An operation that ends uses Clear with its own notice; a key press that
 // merely happened to arrive uses Dismiss.
@@ -2045,14 +2046,13 @@ func (n Notices) Dismiss() bool {
 	if slot.persistentFailure != nil {
 		return false
 	}
-	if slot.notice == nil {
-		return true
+	if slot.notice != nil {
+		if n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
+			return false
+		}
+		slot.write(nil)
 	}
-	if n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
-		return false
-	}
-	slot.write(nil)
-	return true
+	return slot.standingWarning == nil
 }
 
 // Current is the current notice, if any.
@@ -2065,12 +2065,13 @@ func (n Notices) Current() (string, bool) {
 	if slot.notice != nil {
 		return slot.notice.text, true
 	}
+	if slot.standingWarning != nil {
+		return *slot.standingWarning, true
+	}
 	return "", false
 }
 
-// Shown is the notice on the bar with its id, for a caller that decides from
-// what the notice reports. It is zero while the bar is empty or a persistent
-// failure covers it.
+// Shown returns the visible transient notice with its id, or zero if none.
 func (n Notices) Shown() (NoticeID, string) {
 	slot, unlock := n.lock()
 	defer unlock()
@@ -2084,28 +2085,39 @@ func (n Notices) Shown() (NoticeID, string) {
 // owner reports recovery (nil). Transient notices remain available after
 // recovery and in the notice log.
 func (n Notices) SetPersistentFailure(err *string) {
-	var failure *string
-	if err != nil {
-		text := core.SanitizeTerminalLine(*err)
-		failure = &text
-	}
 	slot, unlock := n.lock()
 	defer unlock()
-	if optionalStringEqual(slot.persistentFailure, failure) {
-		return
-	}
-	if failure != nil {
-		slot.history = append(slot.history, NoticeRecord{Text: *failure, At: n.Now(), Failure: true})
-		if excess := len(slot.history) - NoticeHistory; excess > 0 {
-			slot.history = slices.Delete(slot.history, 0, excess)
-		}
-	}
-	if slot.persistentFailure != nil && failure == nil && slot.notice != nil {
+	if slot.persistentFailure != nil && err == nil && slot.notice != nil {
 		// The covered notice is readable from now on.
 		slot.notice.setAt = n.Now()
 	}
-	slot.persistentFailure = failure
-	slot.generation++
+	slot.setContinuing(&slot.persistentFailure, err, n.Now)
+}
+
+// SetStandingWarning shows a warning whenever the bar has no other notice.
+// Only its owner clears it, by reporting recovery (nil).
+func (n Notices) SetStandingWarning(warning *string) {
+	slot, unlock := n.lock()
+	defer unlock()
+	slot.setContinuing(&slot.standingWarning, warning, n.Now)
+}
+
+func (s *NoticeSlot) setContinuing(current **string, message *string, now func() time.Time) {
+	if message != nil {
+		text := core.SanitizeTerminalLine(*message)
+		message = &text
+	}
+	if optionalStringEqual(*current, message) {
+		return
+	}
+	if message != nil {
+		s.history = append(s.history, NoticeRecord{Text: *message, At: now(), Failure: true})
+		if excess := len(s.history) - NoticeHistory; excess > 0 {
+			s.history = slices.Delete(s.history, 0, excess)
+		}
+	}
+	*current = message
+	s.generation++
 }
 
 // Generation counts changes to the shared slot's text and log. A renderer

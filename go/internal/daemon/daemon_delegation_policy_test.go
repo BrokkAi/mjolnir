@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -634,6 +635,53 @@ func TestARequestedQuotaRefreshSurvivesALaterBatchPublication(t *testing.T) {
 
 	liveSessionsOn("first", "second")
 	assertQuotaQuiet(t, updates)
+}
+
+// A quota probe can replace an expired login even when
+// its reading no longer applies. Discovery must wake without a named read.
+func TestQuotaCredentialChangeWakesExpiredDiscovery(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	state := testRuntimeState(t)
+	home := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"x": loggedInCodexProfile(t, home)}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		login := filepath.Join(home, "auth.json")
+		const renewed = `{"OPENAI_API_KEY":"renewed-key"}`
+		probe := func(id string) profilecatalog.ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				data, err := os.ReadFile(login)
+				if err != nil {
+					return core.ProfileConfig{}, err
+				}
+				if string(data) != renewed {
+					return core.ProfileConfig{}, errors.New("create ACP session (ACP auth_required): Authentication required: Your session has expired. Sign in again to continue.")
+				}
+				return profilecatalog.TestChoices(id), nil
+			}
+		}
+		catalog := profilecatalog.BuildProfileCatalog(ctx, probe, func(id, _ string) profilecatalog.ProbeRun { return probe(id) })
+		catalog.SyncNow(ctx, &config)
+		synctest.Wait()
+		if ready, err := catalog.ReadyCandidates(""); err != nil || len(ready) != 0 {
+			t.Fatalf("before renewal: ready=%v err=%v", ready, err)
+		}
+		requireNoError(t, os.WriteFile(login, []byte(renewed), 0o600))
+		p := policy{state: state, catalog: catalog, reports: async.NewMutex(accounts.QuotaReportMap{})}
+		p.credentials.Handle.Triggers = async.NewUnbounded[core.SyncTrigger]()
+		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			Report:             wiretypes.ProfileQuota{ProfileID: "x", Harness: core.HarnessKindCodex},
+			CredentialsChanged: true,
+		}})
+		synctest.Wait()
+		if ready, err := catalog.ReadyCandidates(""); err != nil || len(ready) != 1 {
+			t.Fatalf("after renewal: ready=%v err=%v", ready, err)
+		}
+	})
 }
 
 // Hard-won: #1487: an old quota result repopulated an edited profile's slot.
