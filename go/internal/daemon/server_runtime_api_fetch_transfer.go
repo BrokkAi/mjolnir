@@ -74,98 +74,6 @@ func storeBaseArguments(session string) []string {
 	return []string{"store-fetch", "--session", session}
 }
 
-// fetchSourceForStore maps a source path into an argument the destination's
-// worker store-fetch can turn into a unique location on its filesystem.
-// Windows-to-POSIX maps the Windows drive (such as C:) or network share (such
-// as //server/share) to the first POSIX components. Windows-to-Windows keeps a
-// drive path as it is, and puts a network path below the reserved name
-// windowsStoreFetchNetwork, because the destination drops the volume: this
-// keeps the server and share, so two shares stay apart and a share root still
-// has a name. POSIX-to-Windows passes
-// through only conservatively Windows-safe lowercase components and digests
-// every other component, because a Windows volume treats / and \ alike, folds
-// case, and alters reserved or trailing-dot/space names. Every destination gets
-// checkpoint.FetchComponent's names, because its command line must be text, and
-// stores the copy under them as they are. The original source stays with the
-// daemon.
-func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
-	absolute := sourceOS == core.SshHostOsWindows && core.IsAbsoluteForSSH(core.SshHostOsWindows, source)
-	// A verbatim drive or UNC path names the same volume as its ordinary
-	// spelling.
-	windowsPath := core.WindowsPathWithoutVerbatimPrefix(core.TextForSSH(core.SshHostOsWindows, source))
-	switch {
-	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
-		if !absolute {
-			return "", fmt.Errorf("Windows fetch source is not a drive or network path: %s", source)
-		}
-		return checkpoint.FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
-	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:
-		parts := strings.Split(source, "/")
-		for index, part := range parts {
-			if part != "" {
-				parts[index] = windowsStoreFetchComponent(part)
-			}
-		}
-		return strings.Join(parts, "/"), nil
-	case sourceOS == core.SshHostOsWindows:
-		if share, network := strings.CutPrefix(windowsPath, `\\`); absolute && network {
-			return windowsStoreFetchNetwork + `\` + checkpoint.FetchComponents(share, `\`), nil
-		}
-		return checkpoint.FetchComponents(source, `/\`), nil
-	default:
-		return checkpoint.FetchComponents(source, "/"), nil
-	}
-}
-
-// windowsStoreFetchNetwork is the first name of a fetched network path on a
-// Windows destination. It has checkpoint.FetchDigestPrefix, which
-// checkpoint.FetchComponent never leaves on a name of the source, and is not a
-// digest, so no drive path's names can spell it.
-const windowsStoreFetchNetwork = checkpoint.FetchDigestPrefix + "unc"
-
-// windowsStoreFetchComponent keeps a component only when it is conservatively
-// safe on Windows and already lowercase; otherwise it replaces it with a
-// reserved prefix and the SHA-256 digest of the exact component.
-func windowsStoreFetchComponent(name string) string {
-	if windowsStoreFetchComponentSafe(name) {
-		return name
-	}
-	return checkpoint.FetchComponentDigest(name)
-}
-
-func windowsStoreFetchComponentSafe(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 251 || checkpoint.FetchComponent(name) != name {
-		return false
-	}
-	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
-		return false
-	}
-	for index := 0; index < len(name); index++ {
-		character := name[index]
-		switch {
-		case 'a' <= character && character <= 'z',
-			'0' <= character && character <= '9',
-			character == '.', character == '_', character == '-', character == ' ':
-		default:
-			return false
-		}
-	}
-	stem := name
-	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
-		stem = stem[:dot]
-	}
-	stem = strings.TrimRight(stem, " ")
-	switch stem {
-	case "con", "prn", "aux", "nul", "clock$":
-		return false
-	}
-	if len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) &&
-		'0' <= stem[3] && stem[3] <= '9' {
-		return false
-	}
-	return true
-}
-
 func restoreFetchSource(body []byte, source string) ([]byte, error) {
 	var saved checkpoint.SavedFetch
 	if err := json.Unmarshal(body, &saved); err != nil {
@@ -355,7 +263,7 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}
-		source, err := fetchSourceForStore(fetched.Path, fetched.SourceOS, layout.Backend.HostOS())
+		source, err := fetched.SourceForStore(layout.Backend.HostOS())
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}

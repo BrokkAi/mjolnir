@@ -353,7 +353,7 @@ func TestFetchedCopiesNeverShareAPath(t *testing.T) {
 			copies[strings.ToLower(copied)] = name
 		}
 		for _, name := range names {
-			source, err := fetchSourceForStore(route.prefix+name, route.source, route.destination)
+			source, err := fetchSourceFor(route.prefix+name, route.source, route.destination)
 			requireNoError(t, err)
 			if !utf8.ValidString(source) {
 				t.Errorf("%q is not text", source)
@@ -365,14 +365,16 @@ func TestFetchedCopiesNeverShareAPath(t *testing.T) {
 				t.Errorf("%q stored at %s", source, saved.Path)
 			}
 			store(name, saved.Path)
-			// `mj fetch` splits names as the machine it runs on does.
-			if route.source != posix || route.destination != posix {
+			// `mj fetch` names the copy for the machine it runs on, from the
+			// same mapping.
+			if route.destination != core.ThisMachineOS() {
 				continue
 			}
 			payload, err := os.CreateTemp(t.TempDir(), "payload")
 			requireNoError(t, err)
 			fetched, err := checkpoint.FetchedPathFromFile(checkpoint.FetchedKindFile, route.prefix+name, payload)
 			requireNoError(t, err)
+			fetched.SourceOS = route.source
 			direct, err := fetched.Save(temp, "child")
 			requireNoError(t, err)
 			requireNoError(t, fetched.Close())
@@ -385,7 +387,7 @@ func TestFetchedCopiesNeverShareAPath(t *testing.T) {
 			store(name, direct.Path)
 		}
 	}
-	if got, err := fetchSourceForStore(`C:\w/a\b.txt`, windows, windows); err != nil || got != `C:\w/a\b.txt` {
+	if got, err := fetchSourceFor(`C:\w/a\b.txt`, windows, windows); err != nil || got != `C:\w/a\b.txt` {
 		t.Errorf("an ordinary path changed: %q, %v", got, err)
 	}
 }

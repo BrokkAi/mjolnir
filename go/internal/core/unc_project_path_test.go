@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // A Windows SSH project may live on a network share (#2046). Every consumer of
 // a project path reads it with the same rule as registration, on every
@@ -72,7 +75,9 @@ func TestABackslashNetworkPathStaysRelativeOnAPosixTarget(t *testing.T) {
 	if ValidateBareProjectPath(SshHostOsPosix, `\\server\share\repo`) == nil {
 		t.Error("POSIX registration accepted a backslash network path")
 	}
-	if projectDirectoryIsSafe(`\\server\share\repo`, false, SshHostOsPosix) {
+	// A Windows controller keeps accepting a host path in a POSIX record
+	// (state.go's legacy allowance), as it does a drive path.
+	if runtime.GOOS != "windows" && projectDirectoryIsSafe(`\\server\share\repo`, false, SshHostOsPosix) {
 		t.Error("POSIX stored record accepted a backslash network path")
 	}
 }
