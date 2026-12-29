@@ -1823,7 +1823,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	case core.ChildParkWakeFailureMarkError:
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
 			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
-			return failedWakePending, err
+			return failedWakePending, unrecordedWakeFailure(*missingDirectory, err)
 		}
 		if !c.State.Subagents.ContainsKey(sessionID) {
 			return failedWakeSettled, *missingDirectory
@@ -1852,12 +1852,19 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
 			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: failure}); err != nil {
-			return failedWakePending, err
+			return failedWakePending, unrecordedWakeFailure(errors.New(detail), err)
 		}
 		return failedWakeSettled, errors.New(detail)
 	case core.ChildParkWakeFailureLeaveForActor:
 	}
 	return failedWakePending, observeErr
+}
+
+// unrecordedWakeFailure is a wake's known failure that the store could not
+// save. The store's error is only text in it: the wake failed whatever the
+// store does, so it is reported as the worker's failure, not as an outage.
+func unrecordedWakeFailure(failure, record error) error {
+	return fmt.Errorf("%w (could not record failed wake: %s)", failure, record.Error())
 }
 
 type failedWakeEvidence struct {

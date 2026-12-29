@@ -22,7 +22,8 @@ import (
 // A wake that the daemon's store stopped after its start was saved is left to
 // the session's actor, with no last_error for the child's parent to read,
 // unless this launch's worker left an exit record. That record is matched by
-// the boot's ID without the store, and its reason is the wake's failure.
+// the boot's ID without the store, and its reason is the wake's failure, also
+// when the store cannot save it.
 func TestAStoreFailurePreservesTheChildWakeUnlessItsWorkerFailed(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !subagentParkInChild(t, parkOnLocalBare) {
@@ -36,11 +37,14 @@ func TestAStoreFailurePreservesTheChildWakeUnlessItsWorkerFailed(t *testing.T) {
 	for _, wake := range []struct {
 		name, exit   string
 		workerFailed bool
+		// unsaved: the store also fails to save the undone wake.
+		unsaved bool
 	}{
-		{"missing", "", false},
-		{"earlier", `{"launch_id":"an-earlier-launch","reason":"startup failed"}`, false},
-		{"malformed", `{"launch_id":`, false},
-		{"matching", `{"launch_id":"this-launch","reason":"startup failed"}`, true},
+		{"missing", "", false, false},
+		{"earlier", `{"launch_id":"an-earlier-launch","reason":"startup failed"}`, false, false},
+		{"malformed", `{"launch_id":`, false, false},
+		{"matching", `{"launch_id":"this-launch","reason":"startup failed"}`, true, false},
+		{"matching and unsaved", `{"launch_id":"this-launch","reason":"startup failed"}`, true, true},
 	} {
 		t.Run(wake.name, func(t *testing.T) {
 			owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "undone wake")
@@ -62,7 +66,7 @@ func TestAStoreFailurePreservesTheChildWakeUnlessItsWorkerFailed(t *testing.T) {
 
 			id := core.LatchRelaySession
 			boot := failedWakeBoot{ID: owner.OperationID()}
-			if wake.workerFailed {
+			if wake.workerFailed && !wake.unsaved {
 				t.Run("unreadable intents", func(t *testing.T) {
 					db, err := sql.Open("sqlite", store.DatabasePath())
 					requireNoError(t, err)
@@ -83,11 +87,39 @@ func TestAStoreFailurePreservesTheChildWakeUnlessItsWorkerFailed(t *testing.T) {
 					}
 				})
 			}
+			if wake.unsaved {
+				db, err := sql.Open("sqlite", store.DatabasePath())
+				requireNoError(t, err)
+				defer db.Close()
+				defer func() {
+					requireNoError(t, store.FailSessionUnpark(ctx, id, boot.ID, store.SessionUnparkFailureRetryable{Detail: "reset fixture"}))
+				}()
+				// Undoing the wake deletes its boot intent.
+				_, err = db.Exec(`CREATE TRIGGER fail_undo BEFORE DELETE ON worker_restart_intents
+BEGIN SELECT abs(-9223372036854775808); END`)
+				requireNoError(t, err)
+				defer func() {
+					_, err := db.Exec("DROP TRIGGER fail_undo")
+					requireNoError(t, err)
+				}()
+			}
 			outcome, failure := controller.settleFailedUnpark(ctx, owner, id, boot, unreadable, executor, &backend, root)
 			recorded, err := store.ReadDurableSessionRecord(id)
 			requireNoError(t, err)
 			intent, err := store.LoadWorkerRestart(id)
 			requireNoError(t, err)
+			if wake.unsaved {
+				// The worker's failure is still the wake's, and is reported;
+				// the boot stays for the session's actor.
+				if outcome != failedWakePending || failure == nil || store.IsLocalFailure(failure) ||
+					!strings.Contains(failure.Error(), "startup failed") || !strings.Contains(failure.Error(), "could not record failed wake") {
+					t.Errorf("want the worker's unrecorded failure, got outcome %v, error %v, local %v", outcome, failure, store.IsLocalFailure(failure))
+				}
+				if recorded.State != core.SessionStateRunning || intent == nil || recorded.LastError != nil {
+					t.Errorf("want running with its boot and no last_error, got %v, %+v, %v", recorded.State, intent, recorded.LastError)
+				}
+				return
+			}
 			if wake.workerFailed {
 				workerReason := func(reason string) bool {
 					return strings.Contains(reason, "startup failed") && !strings.Contains(reason, "disk I/O error")
