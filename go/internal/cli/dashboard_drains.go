@@ -358,6 +358,7 @@ func (c *dashboardContext) drainRuntimeNotices() {
 	if !arrived {
 		return
 	}
+	c.dashboard.SetStagingWarning(latest.StagingWarning)
 	for _, notice := range c.reportedNotices.TakeNew(latest.Incarnation, latest.Notices) {
 		c.showRuntimeNotice(latest.Incarnation, notice)
 	}

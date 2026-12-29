@@ -1040,7 +1040,7 @@ func SaveSecrets(path string, values map[string]string) error {
 	if err := toml.NewEncoder(&body).Encode(existing); err != nil {
 		return fmt.Errorf("encode secrets file %s: %w", path, err)
 	}
-	return atomicWriteWithParent(path, body.Bytes(), true)
+	return AtomicWriteSecret(path, body.Bytes())
 }
 
 // SecretsPermissionProblem says why a secrets file is not private to its

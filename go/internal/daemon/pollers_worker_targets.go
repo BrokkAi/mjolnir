@@ -29,14 +29,18 @@ func DashboardWorkerTargets(controllerArg *controller.Controller) []WorkerPollTa
 }
 
 func workerPollTarget(controllerArg *controller.Controller, session *core.SessionRecord, operation async.Result[*core.MoveOperation]) (WorkerPollTarget, bool) {
-	return workerPollTargetWithResolver(controllerArg, session, operation, nil)
+	target, ok, _ := workerPollTargetWithResolver(controllerArg, session, operation, nil)
+	return target, ok
 }
 
-func workerPollTargetWithResolver(controllerArg *controller.Controller, session *core.SessionRecord, operation async.Result[*core.MoveOperation], resolver *core.CodexProviderResolver) (WorkerPollTarget, bool) {
+// workerPollTargetWithResolver also reports whether the target lacks its
+// recovery plan only because this daemon's store failed, so that the plan can
+// be prepared again once the store answers.
+func workerPollTargetWithResolver(controllerArg *controller.Controller, session *core.SessionRecord, operation async.Result[*core.MoveOperation], resolver *core.CodexProviderResolver) (_ WorkerPollTarget, ok, storeFailed bool) {
 	spec, err := controllerArg.ReconnectCommand(session.ID)
 	if err != nil {
 		slog.Warn("could not build worker poll target", "session_id", session.ID, "error", errorChainText(err))
-		return WorkerPollTarget{}, false
+		return WorkerPollTarget{}, false, false
 	}
 	target := WorkerPollTarget{SessionID: session.ID, Spec: spec}
 	// The recovery plan needs the move operation loaded; a failed load is a
@@ -51,6 +55,7 @@ func workerPollTargetWithResolver(controllerArg *controller.Controller, session 
 	}
 	if recoveryErr != nil {
 		slog.Debug("worker recovery target unavailable", "session_id", session.ID, "error", errorChainText(recoveryErr))
+		storeFailed = store.IsLocalFailure(recoveryErr)
 	}
 	memory, found, err := controllerArg.ProjectMemorySyncTarget(session.ID)
 	switch {
@@ -59,7 +64,7 @@ func workerPollTargetWithResolver(controllerArg *controller.Controller, session 
 	case found:
 		target.ProjectMemory = &memory
 	}
-	return target, true
+	return target, true, storeFailed
 }
 
 func DashboardWorkerTargetsExcluding(controllerArg *controller.Controller, excludedSessions map[string]struct{}) []WorkerPollTarget {

@@ -354,6 +354,8 @@ func WaitForHarnessPreparedInStage(ctx context.Context, relay NativeSessionProbe
 	return err
 }
 
+// startupCancelledMessage words a cancelled startup wait. The error carries
+// core.ErrOperationCancelled, which is what its readers ask.
 const startupCancelledMessage = "operation cancelled while waiting for ACP runtime startup"
 
 // startupDeadlineError is the legacy startup deadline passing.
@@ -409,7 +411,7 @@ func observeReadiness(ctx context.Context, relay NativeSessionProbe, executor co
 			return result.readiness, result.observed, nil
 		case <-timer.C:
 			if executor.CancellationRequested() {
-				return abandon(errors.New(startupCancelledMessage))
+				return abandon(core.OperationCancelled(startupCancelledMessage))
 			}
 		case <-ctx.Done():
 			timer.Stop()
@@ -440,14 +442,14 @@ func waitForStartup(ctx context.Context, relay NativeSessionProbe, executor core
 	changeWaitUsable := true
 	for {
 		if executor.CancellationRequested() {
-			return "", false, errors.New(startupCancelledMessage)
+			return "", false, core.OperationCancelled(startupCancelledMessage)
 		}
 		readiness, observed, err := observeReadiness(ctx, relay, executor, deadline)
 		if err != nil {
 			return "", false, err
 		}
 		if executor.CancellationRequested() {
-			return "", false, errors.New(startupCancelledMessage)
+			return "", false, core.OperationCancelled(startupCancelledMessage)
 		}
 		if deadline != nil {
 			deadline.observe(&readiness, time.Now())
@@ -467,7 +469,7 @@ func waitForStartup(ctx context.Context, relay NativeSessionProbe, executor core
 		case NativeSessionReadinessKindPreparing:
 		}
 		if executor.CancellationRequested() {
-			return "", false, errors.New(startupCancelledMessage)
+			return "", false, core.OperationCancelled(startupCancelledMessage)
 		}
 		now := time.Now()
 		if end, hasEnd := deadlineEnd(); hasEnd && !now.Before(end) {
@@ -508,7 +510,7 @@ func waitForStartup(ctx context.Context, relay NativeSessionProbe, executor core
 				return "", false, fmt.Errorf("%s: %w", startupCancelledMessage, ctx.Err())
 			}
 			if executor.CancellationRequested() {
-				return "", false, errors.New(startupCancelledMessage)
+				return "", false, core.OperationCancelled(startupCancelledMessage)
 			}
 		}
 	}

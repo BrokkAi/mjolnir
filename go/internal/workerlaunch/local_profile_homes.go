@@ -32,7 +32,7 @@
 // profile home can be shared by several Mjolnir instances, and one instance
 // cannot tell another's stopped session from an ended one.
 //
-// Platform parts: linkDirectory and RunningProcessArguments differ between
+// Platform parts: linkDirectory and runningProcessArguments differ between
 // Unix (local_profile_homes_unix.go) and other systems
 // (local_profile_homes_nonunix.go); processCommandLines, sysinfo's process
 // listing, is in local_profile_homes_processes_<os>.go.
@@ -313,20 +313,28 @@ func SessionSharesProfileLogin(session *core.SessionRecord, harness core.Harness
 	).IsLinked()
 }
 
-// runningProcessArgumentsWithoutPs is RunningProcessArguments where there is
+// RunningProcessArguments lists the arguments of every running process.
+// A failed listing is logged and returns ok false.
+func RunningProcessArguments(executor core.CommandExecutor) (arguments []string, ok bool) {
+	arguments, err := runningProcessArguments(executor)
+	if err != nil {
+		slog.Warn("could not list running processes", "error", err)
+		return nil, false
+	}
+	return arguments, true
+}
+
+// runningProcessArgumentsWithoutPs is runningProcessArguments where there is
 // no usable `ps`: each process's command line as the platform reports it,
 // its arguments joined with spaces the way `ps` prints them. A process whose
 // command line cannot be read lists as empty. An empty listing cannot be
-// right, since it would not even hold this process, so it counts as one that
-// failed (ok false, after a warning "could not list running processes: no
-// command line was readable").
-func runningProcessArgumentsWithoutPs() (arguments []string, ok bool) {
-	arguments = processCommandLines()
+// right, since it would not even hold this process.
+func runningProcessArgumentsWithoutPs() ([]string, error) {
+	arguments := processCommandLines()
 	for _, argument := range arguments {
 		if argument != "" {
-			return arguments, true
+			return arguments, nil
 		}
 	}
-	slog.Warn("could not list running processes: no command line was readable")
-	return nil, false
+	return nil, errors.New("no command line was readable")
 }

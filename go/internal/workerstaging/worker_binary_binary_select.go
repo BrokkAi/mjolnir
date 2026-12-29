@@ -486,6 +486,26 @@ func remoteWorkerKey(root, digest string) string {
 	return filepath.Join(root, strings.ToLower(digest), pinnedWorkerFileName())
 }
 
+// OpenPinnedWorker opens only an existing startup pin. A crash report must
+// never select an arbitrary file, trigger a download or repin a worker.
+func OpenPinnedWorker(ctx context.Context, digest string) *os.File {
+	snapshot := PinnedWorkerBinarySources.Get()
+	if snapshot == nil || !isWorkerDigest(digest) {
+		return nil
+	}
+	if _, ok := snapshotDigests(snapshot)[digest]; !ok {
+		return nil
+	}
+	use, err := pinnedCacheUseShared(ctx, snapshot.cacheRoot)
+	if err != nil {
+		return nil
+	}
+	defer use.drop()
+	// Once open, the descriptor identifies this image even across a rename.
+	f, _ := os.Open(remoteWorkerKey(snapshot.cacheRoot, digest))
+	return f
+}
+
 func remoteWorkerVerified(root, digest string) bool {
 	_, ok := verifiedRemoteWorkers.Load(remoteWorkerKey(root, digest))
 	return ok

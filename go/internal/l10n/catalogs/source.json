@@ -1622,7 +1622,7 @@
       ],
       "other": "  and %d more (v to view all)"
     },
-    "  error details: run `mj sessions --session %s`": {
+    "  error details: run `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -2578,6 +2578,7 @@
         "internal/daemon/server_runtime_api.go",
         "internal/l10n/message.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/profilecatalog/profile_config.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -4010,7 +4011,7 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
+    "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `%s` afterwards.": {
       "in": [
         "internal/setup/doctor_github.go"
       ]
@@ -4428,12 +4429,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "--workspace NAME (see `mj workspaces`)": {
+    "--workspace NAME (see `%s`)": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)": {
+    "--workspace NAME (this instance has none yet. Create one with `%s`)": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -4464,7 +4465,7 @@
         "internal/core/suspend_consent.go"
       ]
     },
-    ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
+    ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -4962,7 +4963,7 @@
         "internal/chat/chat_active_render.go"
       ]
     },
-    "Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `mj models --profile %s --unrestricted` lists every value.": {
+    "Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `%s` lists every value.": {
       "in": [
         "internal/setup/doctor_catalog.go"
       ]
@@ -7373,7 +7374,7 @@
         "internal/cli/dashboard_surface.go"
       ]
     },
-    "Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.": {
+    "Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.": {
       "in": [
         "internal/setup/doctor_catalog.go"
       ]
@@ -7457,6 +7458,11 @@
     "Could not check temporary private data": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Could not check temporary private data. Run `%s`.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
       ]
     },
     "Could not check the container engine on %s: %s": {
@@ -13816,7 +13822,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.": {
+    "Not checked: %s. Start Mjolnir and rerun `%s` once its models are discovered.": {
       "in": [
         "internal/setup/doctor_catalog.go"
       ]
@@ -13939,12 +13945,12 @@
         "internal/client/settings_view.go"
       ]
     },
-    "On %s, run %s, then rerun `mj doctor`.": {
+    "On %s, run %s, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor_github.go"
       ]
     },
-    "On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `mj doctor` afterwards.": {
+    "On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `%s` afterwards.": {
       "in": [
         "internal/setup/doctor_github.go"
       ]
@@ -13974,7 +13980,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.": {
+    "On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `%s` to verify the effective values.": {
       "in": [
         "internal/setup/doctor_sshd.go"
       ]
@@ -17217,9 +17223,19 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` on the daemon host to check temporary private data.": {
+      "in": [
+        "internal/server/server_viewer_wire.go"
+      ]
+    },
     "Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` to check temporary private data left at %s.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
       ]
     },
     "Run `%s` to sign in to Mistral and save a key in the profile home.": {
@@ -23673,6 +23689,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "`%s` returns once the session is suspended": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "`%s` suspends every session and stops the daemon.": {
       "in": [
         "internal/cli/main.go"
@@ -23829,7 +23850,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.": {
+    "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `%s`, then follow with `%s`.": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -23837,11 +23858,6 @@
     "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
-      ]
-    },
-    "`mj wait --session %s` returns once the session is suspended": {
-      "in": [
-        "internal/cli/api_commands.go"
       ]
     },
     "`models` lists %s that the profile does not advertise, so it is not offered.": {
@@ -25134,7 +25150,7 @@
         "internal/cli/main.go"
       ]
     },
-    "continue it with `mj resume --history %s`": {
+    "continue it with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -25902,7 +25918,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: %s": {
+    "error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26093,7 +26109,7 @@
         "internal/tui/wizards.go"
       ]
     },
-    "follow it with `mj review status --session %s`": {
+    "follow it with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26370,7 +26386,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`": {
+    "input is pending; inspect it with `%s`, answer with `%s`, or use `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26622,7 +26638,7 @@
         "internal/cli/main.go"
       ]
     },
-    "it finishes in the background; check removal with `mj sessions --session %s`": {
+    "it finishes in the background; check removal with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -27186,7 +27202,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `%s`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -27400,7 +27416,7 @@
         "internal/server/server_api_checkpoints.go"
       ]
     },
-    "name the session as an option: `mj suspend --session %s`": {
+    "name the session as an option: `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -27985,7 +28001,7 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)": {
+    "only committed work was pushed; uncommitted changes stay in the session (`%s` shows all of its work)": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -28600,6 +28616,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile authentication failed: sign in again or update the API key": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
+      ]
+    },
     "profile detection cancelled": {
       "in": [
         "internal/setup/setup_startup.go"
@@ -28858,7 +28879,7 @@
         "internal/chat/chat_attachments.go"
       ]
     },
-    "read cleanup warnings with `mj notices --session %s`": {
+    "read cleanup warnings with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -32563,7 +32584,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "watch it with `mj wait --session %s`": {
+    "watch it with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]

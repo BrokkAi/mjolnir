@@ -1303,6 +1303,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	// was on screen before it, so start after them rather than replaying
 	// them into the notice bar.
 	attachedNotices := noticeSource.BorrowAndUpdate()
+	dashboard.SetStagingWarning(attachedNotices.StagingWarning)
 	reportedNotices := wiretypes.RuntimeNoticeCursorAfter(attachedNotices.Incarnation, attachedNotices.Notices)
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
