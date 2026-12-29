@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Probe definitions and the newest manual refresh they were derived for.
@@ -293,9 +294,12 @@ func (s *capacityProbeState) restartFreeSpaceWait(targetID string) {
 }
 
 // sameCommand reports whether two commands run the same program with the
-// same arguments. Nil matches no command.
+// same arguments and, for a Windows storage probe, the same planned paths
+// (its argument vector is fixed; the paths travel on its input). Nil matches
+// no command.
 func sameCommand(left, right *core.CommandSpec) bool {
-	return left != nil && right != nil && left.Program == right.Program && slices.Equal(left.Args, right.Args)
+	return left != nil && right != nil && left.Program == right.Program && slices.Equal(left.Args, right.Args) &&
+		slices.Equal(left.WindowsStoragePaths(), right.WindowsStoragePaths())
 }
 
 type capacityProbeHold struct {
@@ -924,6 +928,18 @@ func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation
 
 type capacityResourceRunner func(context.Context, *core.CommandSpec) (core.CommandOutput, error)
 
+// capacityExecutor runs the pinned helper's platform query and invocation
+// through the same SSH runner and cancellation as the other host probes.
+type capacityExecutor struct {
+	core.CommandExecutor
+	ctx context.Context
+	run capacityResourceRunner
+}
+
+func (e capacityExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.run(e.ctx, command)
+}
+
 // collectCapacityWith reads CPU and memory. A fleet needs every instance.
 func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
 	switch target.Kind {
@@ -931,7 +947,27 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 		if len(target.Probes) == 0 {
 			return core.DeploymentCapacityUsage{}, false, probeUnavailable(target)
 		}
-		output, err := run(ctx, &target.Probes[0])
+		probe := &target.Probes[0]
+		var output core.CommandOutput
+		var err error
+		if probe.IsWindowsCommand() {
+			if probe.SSHSession == nil {
+				return core.DeploymentCapacityUsage{}, false, errors.New("Windows capacity probe has no SSH target")
+			}
+			// Polling never publishes a worker. Until the first preparation
+			// the host answers with storage alone, without an outage backoff.
+			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &probe.SSHSession.Target}
+			executor := capacityExecutor{core.CancellableProcessExecutorWithTimeout(resourcePollTimeout).WithCancellation(ctx), ctx, run}
+			output, err = workerstaging.RunWindowsWorkerOperationForRecovery(executor, &locator, []string{"windows-host-capacity"})
+			if _, pinFailure := workerstaging.WindowsWorkerPinRefusal(err); !pinFailure && errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+				return core.DeploymentCapacityUsage{}, false, nil
+			}
+			if err == nil {
+				output, err = targets.CheckOutput(probe, output)
+			}
+		} else {
+			output, err = run(ctx, probe)
+		}
 		if err != nil {
 			return core.DeploymentCapacityUsage{}, false, err
 		}
@@ -1014,6 +1050,24 @@ func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarg
 	for index := range target.StorageProbes {
 		command := target.StorageProbes[index]
 		handle := tasks.Spawn(ctx, func(ctx context.Context) storageAnswer {
+			if command.IsWindowsCommand() {
+				// Windows measures in two commands (login discovery, then
+				// one batch of Git's tools), both through run.
+				sample, err := core.MeasureWindowsSSHStorage(&command, func(spec *core.CommandSpec) (core.CommandOutput, error) {
+					return run(ctx, spec)
+				})
+				switch {
+				case err != nil && ctx.Err() != nil:
+					return storageAnswer{}
+				case err != nil:
+					return storageAnswer{answered: true, err: err}
+				}
+				sample.Host, sample.Connection = probeStorageHost(&command), command.StorageConnection()
+				if len(sample.UnmeasuredPaths) != 0 {
+					err = errors.New("Windows free-space probe could not measure all configured paths")
+				}
+				return storageAnswer{answered: true, samples: []core.HostStorageSample{sample}, err: err}
+			}
 			output, err := run(ctx, &command)
 			switch {
 			case err != nil && ctx.Err() != nil:
@@ -1281,6 +1335,11 @@ func collectLocalCapacityWith(ctx context.Context, collect func() (core.Deployme
 // it is retried with the same backoff the executor and the relay use (launch
 // finding R3-5); any other failure is reported at once.
 func executeResourceCommand(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+	// The Windows callers interpret raw status themselves. The store checks
+	// worker framing and the free-space probe accepts partial stat batches.
+	if command.IsWindowsCommand() {
+		return core.CancellableProcessExecutorWithTimeout(resourcePollTimeout).WithCancellation(ctx).Execute(command)
+	}
 	// The poller bounds the whole probe, retries included, with
 	// `RESOURCE_POLL_TIMEOUT`; a refusal that outlasts the retry bound fails it sooner.
 	retry := core.SshRefusalRetryForCommand(command)

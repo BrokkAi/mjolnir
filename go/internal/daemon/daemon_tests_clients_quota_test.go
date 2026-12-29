@@ -306,7 +306,7 @@ func TestRefreshCapacityTakesATargetIDFromARow(t *testing.T) {
 	refresh := func(targetID string) error {
 		return api.HTTP.PostJSONNoContent(t.Context(), "/api/v1/actions", server.ControllerActionRefreshCapacity{TargetID: targetID})
 	}
-	for _, targetID := range []string{"podman", "remote-podman", "remote-bare"} {
+	for _, targetID := range []string{"podman", "remote-podman", "remote-bare", "windows"} {
 		fixture.refresh.BorrowAndUpdate()
 		if err := refresh(targetID); err != nil {
 			t.Errorf("refresh capacity for %s: %v", targetID, err)
@@ -316,7 +316,7 @@ func TestRefreshCapacityTakesATargetIDFromARow(t *testing.T) {
 			t.Errorf("refresh capacity for %s did not wake the capacity poller (changed %v, %v)", targetID, changed, err)
 		}
 	}
-	for _, targetID := range []string{"windows", "missing", core.LocalCapacityHostID} {
+	for _, targetID := range []string{"missing", core.LocalCapacityHostID} {
 		fixture.refresh.BorrowAndUpdate()
 		err := refresh(targetID)
 		var failure *client.HttpApiError

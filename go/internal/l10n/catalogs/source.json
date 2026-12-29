@@ -3201,6 +3201,11 @@
         "internal/controller/ec2_create.go"
       ]
     },
+    "%s exceeds the %d-byte limit": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "%s exited with %s: %s%s": {
       "in": [
         "internal/controller/ec2_aws.go"
@@ -3412,7 +3417,8 @@
     },
     "%s is not a regular file": {
       "in": [
-        "internal/checkpoint/archive.go"
+        "internal/checkpoint/archive.go",
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.": {
@@ -3749,8 +3755,8 @@
     },
     "%s set to %s": {
       "in": [
-        "internal/transcript/transcript.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"": {
@@ -6353,6 +6359,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Check the configured drives and shares under that login.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -7331,6 +7342,11 @@
         "internal/chat/chat_active_dispatch.go"
       ]
     },
+    "Copied image link": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Copied session ID": {
       "in": [
         "internal/cli/dashboard_actions.go"
@@ -7377,6 +7393,11 @@
     "Copy to the terminal clipboard failed: %s": {
       "in": [
         "internal/cli/dashboard_surface.go"
+      ]
+    },
+    "Copying image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.": {
@@ -7859,6 +7880,7 @@
     },
     "Could not read the saved configuration.": {
       "in": [
+        "internal/server/server.go",
         "internal/server/server_settings.go"
       ]
     },
@@ -9863,7 +9885,7 @@
     },
     "Execution policy restored": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Existing bundle to run. Bare targets use `--project-directory` instead": {
@@ -10675,7 +10697,7 @@
     },
     "Goal: %s": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Google OAuth login": {
@@ -11038,6 +11060,16 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Image could not be copied": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image could not be copied: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Image paste is unavailable in a text answer field": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -11051,6 +11083,16 @@
     "Image paste is unavailable while searching history": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Image preview failed: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image ready": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Import": {
@@ -11956,6 +11998,11 @@
     "Loading history": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Loading image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Loading projects…": {
@@ -12933,11 +12980,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Move is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
-      ]
-    },
     "Move is starting the worker. Waiting for it to finish.": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -13116,6 +13158,11 @@
     "Moving %s…": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Moving a session to another target is not yet supported when a Windows host is involved (#1795). Choose a profile on the session's own target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Moving session": {
@@ -14279,6 +14326,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Opening image in browser…": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Opening imported session…": {
       "in": [
         "internal/cli/dashboard_drains.go"
@@ -14621,6 +14673,11 @@
     "Paste failed: %v; this agent accepts only clipboard text": {
       "in": [
         "internal/chat/chat_composer.go"
+      ]
+    },
+    "Path below ~ must not name a drive or alternate stream.": {
+      "in": [
+        "internal/core/path_input.go"
       ]
     },
     "Path completion failed: %s": {
@@ -18046,22 +18103,22 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
-    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
@@ -18147,8 +18204,8 @@
     },
     "Session mode: %s": {
       "in": [
-        "internal/transcript/projection_observation.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": {
@@ -18829,6 +18886,11 @@
     "Some child sessions could not suspend. %s": {
       "in": [
         "internal/daemon/daemon_close.go"
+      ]
+    },
+    "Some configured paths through %s were not measured": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Some models or efforts could not be loaded: %s": {
@@ -19782,6 +19844,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Tab then z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Tab to Ask or Steer · Alt+1-9 choose": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -19795,11 +19862,6 @@
     "Tank": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "Target %s clones the repository itself and takes no project directory.": {
@@ -20405,6 +20467,11 @@
         "internal/daemon/daemon_container_upgrade.go"
       ]
     },
+    "The container of session %s's stopped target %s is gone, so Resume cannot restart it in place. Any work its workspace storage kept stays on the target until you destroy the session.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20638,7 +20705,7 @@
     },
     "The harness accepted the %s change but no longer offers this setting": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "The harness changed from %s to %s. Start the session again.": {
@@ -21236,6 +21303,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "The sub-agent’s harness has not started. Its startup work remains queued. %s": {
+      "in": [
+        "internal/daemon/daemon_snapshot.go"
+      ]
+    },
     "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again.": {
       "in": [
         "internal/checkpoint/snapshot.go"
@@ -21259,6 +21331,7 @@
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
       "in": [
         "internal/controller/controller.go",
+        "internal/controller/controller_resume.go",
         "internal/daemon/daemon_resume.go"
       ]
     },
@@ -22711,7 +22784,7 @@
     },
     "User cancelled queued restart recovery": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "User messages only": {
@@ -25585,6 +25658,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "decision artifact not found": {
+      "in": [
+        "internal/server/server_decisions.go"
+      ]
+    },
     "decision not found": {
       "in": [
         "internal/server/server_decisions.go"
@@ -27086,6 +27164,11 @@
         "internal/chat/components.go"
       ]
     },
+    "max-bytes cannot be combined with list=true": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "max_chars must be 1–64000": {
       "in": [
         "internal/core/history.go"
@@ -27178,6 +27261,11 @@
       ]
     },
     "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.": {
+      "in": [
+        "internal/worker/worker_runtime_project_tools.go"
+      ]
+    },
+    "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise install` in that checkout.": {
       "in": [
         "internal/worker/worker_runtime_project_tools.go"
       ]
@@ -30105,7 +30193,7 @@
     },
     "shell command was cancelled before it started": {
       "in": [
-        "internal/worker/worker_runtime_unix_dispatch.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "show available Mjolnir and agent commands": {
@@ -30651,6 +30739,7 @@
     },
     "target session %s does not exist or was destroyed": {
       "in": [
+        "internal/daemon/daemon_session_move.go",
         "internal/daemon/server_runtime_api.go",
         "internal/daemon/server_runtime_api_a1_execute.go",
         "internal/daemon/server_runtime_api_subagent_input.go"
@@ -31486,6 +31575,11 @@
         "internal/core/config_secrets.go"
       ]
     },
+    "the sub-agent’s worker has not been confirmed dead": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "the suspension did not finish": {
       "in": [
         "internal/core/state.go"
@@ -31589,11 +31683,6 @@
     "there is no other workspace": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "there is no session %s; Move takes a session's full id, which `%s` shows": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "there is no such setting": {
@@ -32885,6 +32974,11 @@
     "wrote %d bytes to %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "zone %s is outside the requested regions": {

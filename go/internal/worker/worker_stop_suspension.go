@@ -83,6 +83,11 @@ func (s *SuspendSignal) wait(ctx context.Context) (core.SuspendRequest, error) {
 	}
 }
 
+func processInKernelWait(pid uint32) bool {
+	entry, found, err := processTableLookup(pid)
+	return err == nil && found && entry.kernelWait
+}
+
 // disappeared treats a process that is already gone as signalled.
 func disappeared(err error) error {
 	if errors.Is(err, syscall.ESRCH) {

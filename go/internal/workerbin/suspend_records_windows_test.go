@@ -38,6 +38,20 @@ func TestWindowsSuspendCommandsNative(t *testing.T) {
 	if records[name].Status != 0 || !bytes.Equal(records[name].Stdout, first) || records["missing"].Status != 44 {
 		t.Fatalf("read %v", records)
 	}
+	// An in-place Move reads its reload candidate's launch file by a name
+	// the controller joins with `/` (#1794).
+	layout := core.WorkerRootLayouts(true)
+	nested := layout.ReloadCandidates + "/candidate/" + layout.Settings
+	if err := os.MkdirAll(filepath.Join(root, layout.ReloadCandidates, "candidate"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, layout.ReloadCandidates, "candidate", layout.Settings), first, 0600); err != nil {
+		t.Fatal(err)
+	}
+	records = targets.ParseFramedProbes(run(nil, "read-suspend-records", "--root", root, "--name", nested), targets.DefaultProbeFrames)
+	if records[nested].Status != 0 || !bytes.Equal(records[nested].Stdout, first) {
+		t.Fatalf("read nested %v", records)
+	}
 
 	a, b := bytes.Repeat([]byte("a"), 128*1024), bytes.Repeat([]byte("b"), 128*1024)
 	write(a)

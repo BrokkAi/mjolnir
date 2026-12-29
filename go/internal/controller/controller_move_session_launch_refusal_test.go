@@ -179,7 +179,7 @@ func TestMoveWorkerSource(t *testing.T) {
 	c.Config.Targets[source.TargetTemplateID] = target
 	c.Config.Bundles[source.BundleID] = store.LocalBundle(t.TempDir())
 	c.Config.Images.Bundles = map[string]map[string]string{source.BundleID: {"linux/amd64": "custom:new"}}
-	_, err = prepare(changed)
+	_, err = c.PrepareMoveSessionControlled(ctx, catalog, changed, wake, nil, nil)
 	requireNoError(t, err)
 	prepared := c.PrepareWake(ctx, source.ID, wake)
 	defer prepared.Close()

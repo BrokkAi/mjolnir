@@ -38,6 +38,8 @@ import (
 // HTTP API, the token that stops it, and the server task's result.
 type testHTTPAPI struct {
 	HTTP *client.HttpDaemonClient
+	// URL is the base URL of the listener, for a client with another token.
+	URL string
 	// Shutdown ends the server (Rust: `CancellationToken::cancel`).
 	Shutdown context.CancelFunc
 	// stopped yields once what the server task returned.
@@ -125,7 +127,7 @@ func startTestHTTPAPIWithRevisions(t *testing.T, state *RuntimeState, revisions 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testHTTPAPI{HTTP: http, Shutdown: cancel, stopped: stopped}
+	return testHTTPAPI{HTTP: http, URL: "http://" + address, Shutdown: cancel, stopped: stopped}
 }
 
 // startTestDashboardHTTPAPI is `start_test_dashboard_http_api`: it exercises
@@ -178,7 +180,7 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testHTTPAPI{HTTP: http, Shutdown: shutdown, stopped: stopped}
+	return testHTTPAPI{HTTP: http, URL: "http://" + address.String(), Shutdown: shutdown, stopped: stopped}
 }
 
 // testRuntimeStateLoadingTheStore is `test_runtime_state_loading_the_store`: a

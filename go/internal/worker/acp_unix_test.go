@@ -948,6 +948,8 @@ func missingNativeSessionScript(t *testing.T, directory string, reloadError any)
 import json, sys
 
 RELOAD_ERROR = json.loads(__RELOAD_ERROR__)
+if len(sys.argv) > 1:
+    print(sys.argv[1], file=sys.stderr, flush=True)
 
 for line in sys.stdin:
     request = json.loads(line)
@@ -1128,7 +1130,10 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
-	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory), requests, eventsQueue)
+	const diagnostic = "earlier cache write: no space left on device"
+	spec := missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory)
+	spec.Args = append(spec.Args, diagnostic)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 
 	_, err := runner.wait(t, 10*time.Second, "the runtime must fail rather than hang")
@@ -1141,19 +1146,29 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	if !strings.Contains(err.Error(), "start a fresh session instead of retrying Resume") {
 		t.Fatalf("the failure must tell the operator what to do next: %v", err)
 	}
-	var reported []core.RuntimeEvent
+	var fault core.RuntimeEventSessionFault
 	for {
 		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
-		reported = append(reported, event)
+		if _, started := event.(core.RuntimeEventSessionStarted); started {
+			t.Fatalf("a used thread must never be replaced: %#v", event)
+		}
+		if reported, ok := event.(core.RuntimeEventSessionFault); ok {
+			fault = reported
+		}
 	}
-	if slices.ContainsFunc(reported, func(event core.RuntimeEvent) bool {
-		_, started := event.(core.RuntimeEventSessionStarted)
-		return started
-	}) {
-		t.Fatalf("a used thread must never be replaced: %#v", reported)
+	if !strings.Contains(fault.Message, "no native history for session missing-thread") || fault.NativeNoSpace != nil {
+		t.Fatalf("expected a substantive refusal without a native disk verdict: %#v", fault)
+	}
+	record := openingExit(t, sessionConfigurationOpening, fault, nil)
+	cause, _, _ := strings.Cut(fault.Message, "\n")
+	if record.Failure.IsNoSpace() || record.Failure.Message != cause || strings.Contains(cause, diagnostic) {
+		t.Fatalf("startup marker = %+v, want only the refusal %q", record.Failure, cause)
+	}
+	if !strings.Contains(record.Reason, diagnostic) {
+		t.Fatalf("exit reason lost the earlier stderr diagnostic: %q", record.Reason)
 	}
 	requests.rx.Close()
 }
@@ -1587,7 +1602,6 @@ func acpTestsRelayCell(t *testing.T, root, sessionID string) *RelayCell {
 
 // Hard-won: 1f0ee89: synchronous terminal card admission overtook an earlier ACP chunk.
 func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	owner := acpTestsRelayCell(t, t.TempDir(), "terminal-order")
 	weakOwner := weak.Make(owner)
 	reached := make(chan struct{}, 1)
@@ -1597,9 +1611,7 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 		"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Introducing the terminal"},
 	})
 	acpTestsReceive(t, reached, answerTimeout, "the introduction reaches the recorder")
-	terminal := createTerminal(t, &runner.agent, map[string]any{
-		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 600"},
-	})
+	terminal := createTerminal(t, &runner.agent, terminalScript(t, "sleep 600", "sleep"))
 	var cut *LiveBaselineReceiver
 	owner.Write(func(guard *DurableRelay) {
 		cut = guard.ReserveLiveBaseline()
@@ -1640,7 +1652,6 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 
 // Hard-won: 9a72411: a failed synthetic terminal opened an idle Claude turn with no result.
 func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-adoption")
 	owner.Write(func(guard *DurableRelay) {
@@ -1648,9 +1659,7 @@ func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 	})
 	weakOwner := weak.Make(owner)
 	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
-	terminal := createTerminal(t, &runner.agent, map[string]any{
-		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 600"},
-	})
+	terminal := createTerminal(t, &runner.agent, terminalScript(t, "sleep 600", "sleep"))
 	var cut *LiveBaselineReceiver
 	owner.Write(func(guard *DurableRelay) {
 		cut = guard.ReserveLiveBaseline()
@@ -1658,10 +1667,9 @@ func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 	if _, ready := cut.TryRecv(); ready {
 		t.Fatal("the live terminal holds the cut")
 	}
-	failed := runner.agent.call(t, "terminal/create", map[string]any{
-		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "exit 0"},
-		"cwd": filepath.Join(root, "missing-directory"),
-	})
+	params := terminalScript(t, "exit 0", "exit")
+	params["cwd"] = filepath.Join(root, "missing-directory")
+	failed := runner.agent.call(t, "terminal/create", params)
 	if _, ok := failed["error"]; !ok {
 		t.Fatalf("a spawn in a missing directory fails: %v", failed)
 	}
@@ -1723,9 +1731,7 @@ func TestADisappearedTerminalOwnerRefusesSpawn(t *testing.T) {
 	}
 	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
 	marker := filepath.Join(root, "must-not-spawn")
-	failed := runner.agent.call(t, "terminal/create", map[string]any{
-		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "touch " + core.PosixQuote(marker)},
-	})
+	failed := runner.agent.call(t, "terminal/create", terminalScript(t, "touch "+core.PosixQuote(marker), "touch", marker))
 	if _, ok := failed["error"]; !ok {
 		t.Fatalf("a terminal without an owner is refused: %v", failed)
 	}
@@ -1743,7 +1749,6 @@ func TestADisappearedTerminalOwnerRefusesSpawn(t *testing.T) {
 }
 
 func TestTerminalOutputKeepsTheLastBytesWhenAChildExceedsTheLimit(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	runner := startScriptedRuntime(t)
 	// 512 KiB is far past the 64 KiB pipe buffer: a supervisor that did not
 	// drain the pipes while the child ran would block it forever, and the
@@ -1752,12 +1757,9 @@ func TestTerminalOutputKeepsTheLastBytesWhenAChildExceedsTheLimit(t *testing.T) 
 		"while [ ${#data} -lt 524288 ]; do data=\"$data$data\"; done; " +
 		"printf '%s' \"$data\"; printf 'TAIL-MARKER'"
 	const limit = 8 * 1024
-	terminalID := createTerminal(t, &runner.agent, map[string]any{
-		"sessionId":       "scripted",
-		"command":         "/bin/sh",
-		"args":            []any{"-c", script},
-		"outputByteLimit": limit,
-	})
+	params := terminalScript(t, script, "tail")
+	params["outputByteLimit"] = limit
+	terminalID := createTerminal(t, &runner.agent, params)
 
 	exited := runner.agent.call(t, "terminal/wait_for_exit", terminalParams(terminalID))
 	if code := acpTestsGet(exited, "result", "exitCode"); code != float64(0) {
@@ -1797,14 +1799,14 @@ func acpTestsAwaitRunning(t *testing.T, runner *scriptedRuntime, terminalID stri
 	return running
 }
 
+func runningTerminalParams(t *testing.T) map[string]any {
+	spawn := terminalProgram(t, TerminalSpawn{Command: "printf running; exec sleep 300", Args: []string{}}, "running")
+	return map[string]any{"sessionId": "scripted", "command": spawn.Command, "args": spawn.Args}
+}
+
 func TestTerminalKillReportsTheSignalAndKeepsOutputReadable(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	runner := startScriptedRuntime(t)
-	terminalID := createTerminal(t, &runner.agent, map[string]any{
-		"sessionId": "scripted",
-		"command":   "printf running; exec sleep 300",
-		"args":      []any{},
-	})
+	terminalID := createTerminal(t, &runner.agent, runningTerminalParams(t))
 
 	// The wait stays outstanding while the terminal runs: an inline wait
 	// would stall the dispatch loop and nothing below could be answered.
@@ -1819,19 +1821,15 @@ func TestTerminalKillReportsTheSignalAndKeepsOutputReadable(t *testing.T) {
 	}
 
 	exited := runner.agent.answer(t, waiting)
-	if acpTestsGet(exited, "result", "signal") != "SIGKILL" {
-		t.Fatalf("exit %v", exited)
-	}
-	if acpTestsHas(exited, "result", "exitCode") {
-		t.Fatalf("a killed terminal has no exit code: %v", exited)
-	}
+	assertTerminalKilled(t, exited["result"])
 
 	// A kill does not release the terminal.
 	after := runner.agent.call(t, "terminal/output", terminalParams(terminalID))
-	if acpTestsGet(after, "result", "output") != "running" || acpTestsGet(after, "result", "exitStatus", "signal") != "SIGKILL" {
+	if acpTestsGet(after, "result", "output") != "running" {
 		t.Fatalf("output after the kill %v", after)
 	}
 
+	assertTerminalKilled(t, acpTestsGet(after, "result", "exitStatus"))
 	released := runner.agent.call(t, "terminal/release", terminalParams(terminalID))
 	if _, ok := released["result"]; !ok {
 		t.Fatalf("release %v", released)
@@ -1851,19 +1849,18 @@ func TestTerminalKillReportsTheSignalAndKeepsOutputReadable(t *testing.T) {
 	if closed.Output != "running" {
 		t.Fatalf("output %q", closed.Output)
 	}
-	if closed.Signal == nil || *closed.Signal != "SIGKILL" {
+	if goruntime.GOOS == "windows" {
+		if closed.Signal != nil || closed.ExitCode == nil || *closed.ExitCode != 1 {
+			t.Fatalf("close report %#v", closed)
+		}
+	} else if closed.Signal == nil || *closed.Signal != "SIGKILL" {
 		t.Fatalf("signal %v", closed.Signal)
 	}
 }
 
 func TestCancelKillsLiveClientTerminals(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	runner := startScriptedRuntime(t)
-	terminalID := createTerminal(t, &runner.agent, map[string]any{
-		"sessionId": "scripted",
-		"command":   "printf running; exec sleep 300",
-		"args":      []any{},
-	})
+	terminalID := createTerminal(t, &runner.agent, runningTerminalParams(t))
 
 	waiting := runner.agent.send("terminal/wait_for_exit", terminalParams(terminalID))
 	if running := acpTestsAwaitRunning(t, runner, terminalID); running != "running" {
@@ -1875,24 +1872,18 @@ func TestCancelKillsLiveClientTerminals(t *testing.T) {
 	// The answer's own bound is the cancel's: it must kill the terminal so
 	// wait_for_exit can finish.
 	exited := runner.agent.answer(t, waiting)
-	if acpTestsGet(exited, "result", "signal") != "SIGKILL" {
-		t.Fatalf("exit %v", exited)
-	}
+	assertTerminalKilled(t, exited["result"])
 
 	runner.stop(t)
 }
 
-// startTerminalWithAGrandchild starts a shell that keeps a grandchild alive
+// startTerminalWithAGrandchild starts a terminal that keeps a grandchild alive
 // and publishes both pids, so a test can prove a kill reached the whole
-// process group rather than only the shell Hel spawned.
+// process tree.
 func startTerminalWithAGrandchild(t *testing.T, runner *scriptedRuntime, pidsPath string) []int {
 	t.Helper()
 	script := fmt.Sprintf("sleep 300 & printf '%%s %%s' \"$$\" \"$!\" > '%s'; wait", pidsPath)
-	createTerminal(t, &runner.agent, map[string]any{
-		"sessionId": "scripted",
-		"command":   "/bin/sh",
-		"args":      []any{"-c", script},
-	})
+	createTerminal(t, &runner.agent, terminalScript(t, script, "tree", pidsPath))
 
 	var pids []int
 	for range 250 {
@@ -1933,7 +1924,6 @@ func assertProcessesAreGone(t *testing.T, pids []int) {
 }
 
 func TestRuntimeTeardownKillsTerminalProcessGroups(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	pidsPath := filepath.Join(t.TempDir(), "pids")
 	runner := startScriptedRuntime(t)
 	// Nothing killed or released this terminal: teardown owns it.
@@ -1945,7 +1935,6 @@ func TestRuntimeTeardownKillsTerminalProcessGroups(t *testing.T) {
 }
 
 func TestDroppingTheConnectionKillsTerminalProcessGroups(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	pidsPath := filepath.Join(t.TempDir(), "pids")
 	runner := startScriptedRuntime(t)
 	pids := startTerminalWithAGrandchild(t, runner, pidsPath)

@@ -354,28 +354,32 @@ func (s *AcpSupervisorSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AcpSupervisorSpecFrom is Rust's `From<&WorkerLaunchConfig>`.
-func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
+// Project recipes and the harness must exclude the same inherited variables.
+func launchExcludedEnvironment(config *core.WorkerLaunchConfig, inherited map[string]string) []string {
 	excluded := slices.Clone(config.ExcludedEnvironment)
 	excluded = append(excluded, core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment)
+	excluded = gitConfigExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
+	if config.NoGithubCredentials {
+		excluded = credentialFreeExclusions(excluded)
+	}
+	return sessionGitConfigExclusions(excluded, config.Environment)
+}
+
+// AcpSupervisorSpecFrom is Rust's `From<&WorkerLaunchConfig>`.
+func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	inherited := map[string]string{}
 	for _, entry := range os.Environ() {
 		if name, value, ok := strings.Cut(entry, "="); ok {
 			inherited[name] = value
 		}
 	}
-	excluded = gitConfigExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
-	if config.NoGithubCredentials {
-		excluded = credentialFreeExclusions(excluded)
-	}
-	excluded = sessionGitConfigExclusions(excluded, config.Environment)
 	environment := make(map[string]string, len(config.Environment))
 	applyEnvOverrides(environment, config.Environment)
 	return AcpSupervisorSpec{
 		Command:             config.BridgeCommand,
 		Args:                slices.Clone(config.BridgeArgs),
 		Environment:         environment,
-		ExcludedEnvironment: excluded,
+		ExcludedEnvironment: launchExcludedEnvironment(config, inherited),
 		Cwd:                 config.Cwd,
 	}
 }

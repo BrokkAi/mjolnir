@@ -10,12 +10,13 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -213,6 +214,46 @@ func TestAPIStartupPersistsTheEntireOrderedFollowupBeforeAcknowledging(t *testin
 	}
 }
 
+func projectStartupRelay(t *testing.T, childID string, relay *worker.DurableRelay) {
+	t.Helper()
+	events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.ReadProjectionGeneration(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProjectionPage(childID, generation, func(page *store.ProjectionPage) (struct{}, error) {
+		current := core.MaterializedSessionEmpty(childID)
+		for index := range events {
+			event := &events[index]
+			projected, err := transcript.ProjectRelayEvent(&current, event)
+			if err != nil {
+				return struct{}{}, err
+			}
+			mutation := projected.Mutation
+			if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation); err != nil {
+				return struct{}{}, err
+			}
+			if err := transcript.ApplyCommittedProjectionEvent(&current, event, mutation); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInitialWorkerReceiptsWinOverTerminalError(t *testing.T) {
+	initialWorkerReceipts(t, core.SessionStateError)
+}
+
+func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing.T) {
+	initialWorkerReceipts(t, core.SessionStateParked)
+}
+
 // The Rust test pauses tokio's clock after the drain has started and advances
 // it past the old receipt deadline. Here the part that waits runs in a
 // synctest bubble: the store's writer and the startup drain are created
@@ -224,7 +265,8 @@ func TestAPIStartupPersistsTheEntireOrderedFollowupBeforeAcknowledging(t *testin
 // that seeds the store is therefore replaced by one inside the bubble, over
 // the same database, because a bubbled goroutine cannot receive a reply from
 // a writer outside it.
-func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing.T) {
+func initialWorkerReceipts(t *testing.T, terminal core.SessionState) {
+	t.Helper()
 	const childID = "child-initial"
 	if os.Getenv("MJ_TEST_DURABLE_STARTUP") == "" {
 		// The parent re-runs this test alone in an isolated child.
@@ -249,43 +291,8 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 	chosenModel := "chosen-model"
 	relation.Model = &chosenModel
 	group := relation.StartupGroupID()
-	prompt := relation.InitialPrompt
-	var rows []store.StartupDelivery
-	for _, entry := range store.APIFollowupSteps(group, store.StartFollowup{Model: relation.Model, Prompt: &prompt}) {
-		stepJSON, err := core.SerdeJSON(entry.Step)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows = append(rows, store.StartupDelivery{
-			SessionID:       childID,
-			CommandID:       entry.CommandID,
-			StepJSON:        string(stepJSON),
-			Phase:           "pending",
-			GroupID:         &group,
-			AcceptedOrdinal: nil,
-			Error:           nil,
-		})
-	}
-	if err := store.RegisterSubagentWithStartup(&child, &relation, rows, nil, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	modelID := group + "-model"
-	promptID := group + "-prompt"
-	input := []core.InitialWorkerCommand{
-		{
-			CommandID: modelID,
-			Command:   core.RelayCommandSetConfig{Key: "model", Value: "chosen-model"},
-			Optional:  false,
-		},
-		{
-			CommandID: promptID,
-			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{
-				Kind: acpschema.ContentBlockKindText,
-				Text: &acpschema.TextContent{Text: relation.InitialPrompt},
-			}}},
-			Optional: false,
-		},
-	}
+	rows, input := registerSeededStartup(t, &child, &relation)
+	modelID, promptID := rows[0].CommandID, rows[1].CommandID
 	relay, err := worker.DurableRelayOpenForHarness(t.TempDir(), childID, "test", core.HarnessKindCodex, input)
 	if err != nil {
 		t.Fatal(err)
@@ -384,41 +391,17 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 		if len(unclaimed) != 0 {
 			t.Fatalf("the relay still holds %d unclaimed commands", len(unclaimed))
 		}
-		child.State = core.SessionStateParked
+		if terminal == core.SessionStateError {
+			projectStartupRelay(t, childID, relay)
+		}
+		child.State = terminal
 		if err := store.SaveSession(&child); err != nil {
 			t.Fatal(err)
 		}
-		// Replay the actual worker journal through the controller's storage
-		// boundary after the child has parked.
-		events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
-		if err != nil {
-			t.Fatal(err)
+		if terminal == core.SessionStateParked {
+			projectStartupRelay(t, childID, relay)
 		}
-		generation, err := store.ReadProjectionGeneration(childID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.ApplyProjectionPage(childID, generation, func(page *store.ProjectionPage) (struct{}, error) {
-			current := core.MaterializedSessionEmpty(childID)
-			for index := range events {
-				event := &events[index]
-				projected, err := transcript.ProjectRelayEvent(&current, event)
-				if err != nil {
-					return struct{}{}, err
-				}
-				mutation := projected.Mutation
-				if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation); err != nil {
-					return struct{}{}, err
-				}
-				if err := transcript.ApplyCommittedProjectionEvent(&current, event, mutation); err != nil {
-					return struct{}{}, err
-				}
-			}
-			return struct{}{}, nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "parked worker receipts must settle without reconnecting", func() bool {
+		startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "worker receipts must settle without reconnecting", func() bool {
 			steps, err := store.LoadStartupGroup(childID, group)
 			if err != nil {
 				t.Fatal(err)
@@ -442,12 +425,98 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 		// window runs on the bubble's clock and the queue is read after it.
 		time.Sleep(10 * time.Millisecond)
 		if _, arrived, _ := manager.requests.Requests.TryRecv(); arrived {
-			t.Fatal("receipt monitoring must not contact or restart the parked worker")
+			t.Fatal("receipt monitoring must not contact or restart the worker")
 		}
 		if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+func registerSeededStartup(t *testing.T, child *core.SessionRecord, relation *core.SubagentRecord) ([]store.StartupDelivery, []core.InitialWorkerCommand) {
+	t.Helper()
+	group := relation.StartupGroupID()
+	var rows []store.StartupDelivery
+	for _, entry := range store.APIFollowupSteps(group, store.StartFollowup{Model: relation.Model, Prompt: &relation.InitialPrompt}) {
+		body, err := core.SerdeJSON(entry.Step)
+		movesMust(t, err)
+		rows = append(rows, store.StartupDelivery{SessionID: child.ID, CommandID: entry.CommandID, StepJSON: string(body), Phase: "pending", GroupID: &group})
+	}
+	movesMust(t, store.RegisterSubagentWithStartup(child, relation, rows, nil, nil, false))
+	input := []core.InitialWorkerCommand{
+		{CommandID: rows[0].CommandID, Command: core.RelayCommandSetConfig{Key: "model", Value: *relation.Model}},
+		{CommandID: rows[1].CommandID, Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: relation.InitialPrompt}}}}},
+	}
+	return rows, input
+}
+
+func TestLegacyReadinessExpiryKeepsSeededWorkAttached(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	id := core.LeasedRelaySession
+	root := sessionruntime.RelayRootForTest(t)
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	movesMust(t, store.SaveSession(&parent))
+	child := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	relation := runtimeTestSubagent(id, parent.ID)
+	model := "chosen-model"
+	relation.Model = &model
+	rows, input := registerSeededStartup(t, &child, &relation)
+	movesMust(t, os.WriteFile(filepath.Join(root, "memory-sync-protocol"), []byte(strconv.Itoa(int(core.RelayWorkerStartupDeadlineProtocol)-1)), 0600))
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	movesMust(t, err)
+	t.Cleanup(channels.Shutdown.Close)
+	loaded, err := controller.ControllerLoad()
+	movesMust(t, err)
+	gate := channels.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, gate)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, gate, upgrades.Observer(), controller.ControllerLoad)
+	channels.Control.InstallHarnessFailureHandler(state.failUnreadySession)
+	before := state.nextNoticeID.Load()
+	movesMust(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{sessionruntime.LeasedRelayTarget(root)}))
+	handle, err := channels.Control.WaitForSession(ctx, id, 10*time.Second)
+	movesMust(t, err)
+	pollDaemonTest(t, 10*time.Second, "legacy worker connection", func() bool { return handle.CurrentView().Connected })
+	restore := sessionruntime.AdvanceActorClockForTest(sessionruntime.HarnessReadinessTimeout + time.Second)
+	defer restore()
+	pollDaemonTest(t, 10*time.Second, "the readiness notice", func() bool { return state.nextNoticeID.Load() > before })
+	syncs := func() int {
+		log, err := os.ReadFile(filepath.Join(root, core.RelayRequestLog))
+		movesMust(t, err)
+		return strings.Count("\n"+string(log), "\nattach\n")
+	}
+	reported := syncs()
+	pollDaemonTest(t, 10*time.Second, "continued sync after expiry", func() bool { return syncs() >= reported+3 })
+	current, err := store.ReadDurableSessionRecord(id)
+	movesMust(t, err)
+	if current.State != core.SessionStateRunning || current.LastError != nil || state.nextNoticeID.Load() != before+1 {
+		t.Fatalf("after expiry: %s, error %v, notices %d", current.State, current.LastError, state.nextNoticeID.Load()-before)
+	}
+	// Return the stand-in's journal to the test harness to supply late receipts.
+	movesMust(t, channels.Shutdown.Shutdown(ctx))
+	sessionruntime.WaitForRelayProxiesForTest(t)
+	relay, err := worker.DurableRelayOpenForHarness(root, id, "test", core.HarnessKindCodex, input)
+	movesMust(t, err)
+	defer relay.Shutdown()
+	_, err = relay.ClaimPendingCommands(true)
+	movesMust(t, err)
+	_, err = relay.RecordCommandCompleted(rows[0].CommandID, core.RelayCommandOutcomeConfigured{})
+	movesMust(t, err)
+	_, err = relay.ClaimPendingCommands(true)
+	movesMust(t, err)
+	_, err = relay.RecordCommandCompleted(rows[1].CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+	movesMust(t, err)
+	projectStartupRelay(t, id, relay)
+	for i := range rows {
+		movesMust(t, state.drainStartupStep(ctx, id, relation.ProfileID, ctx, &rows[i], &startupRetry{}))
+		saved, err := store.LoadStartupDelivery(rows[i].CommandID)
+		movesMust(t, err)
+		if saved.Phase != "done" {
+			t.Fatalf("late receipt: %+v", saved)
+		}
+	}
 }
 
 func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
@@ -460,9 +529,7 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	temp := t.TempDir()
-	root := filepath.Join(temp, childID)
-	seedLiveSession(t, temp, root)
+	root := filepath.Join(t.TempDir(), childID)
 	workspace := core.DefaultWorkspaceID
 	parent := runtimeTestSession(parentID, workspace, core.SessionStateRunning)
 	if err := store.SaveSession(&parent); err != nil {
@@ -472,32 +539,17 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 	child := runtimeTestSession(childID, workspace, core.SessionStateRunning)
 	child.Target = target
 	relation := runtimeTestSubagent(childID, parentID)
-	group := relation.StartupGroupID()
 	requestedModel := "requested-model"
-	first := store.APIFollowupSteps(group, store.StartFollowup{Model: &requestedModel})[0]
-	commandID, step := first.CommandID, first.Step
-	stepJSON, err := core.SerdeJSON(step)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{{
-		SessionID:       childID,
-		CommandID:       commandID,
-		StepJSON:        string(stepJSON),
-		Phase:           "pending",
-		GroupID:         &group,
-		AcceptedOrdinal: nil,
-		Error:           nil,
-	}}, nil, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	channels, state := serveLiveSession(t, root, true)
+	relation.Model = &requestedModel
+	rows, commands := registerSeededStartup(t, &child, &relation)
+	commandID, stepJSON := rows[0].CommandID, rows[0].StepJSON
+	state := testRuntimeStateLoadingTheStore(t)
 	committed, err := store.SubscribeCommittedState()
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.committed = committed
-	backend := NewApiBackend(channels.Control.Client(), func(id string) (core.SessionState, bool) {
+	backend := NewApiBackend(state.sessionManager.Client(), func(id string) (core.SessionState, bool) {
 		return state.SessionState(id)
 	}, delegationExports{state})
 	state.installReportBackend(&backend)
@@ -521,22 +573,23 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 		return finished
 	}
 
-	started, err := state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
+	open := func() (*worker.DurableRelay, error) {
+		return worker.DurableRelayOpenForHarness(root, childID, "test", core.HarnessKindCodex, commands)
+	}
+	relay, err := open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if started {
-		t.Fatal("a live worker's startup was failed")
+	if _, err := relay.ClaimPendingCommands(true); err != nil {
+		t.Fatal(err)
 	}
-	if phase := row().Phase; phase != "pending" {
-		t.Fatalf("phase = %q, want pending", phase)
+	if _, err := relay.RecordCommandRejected(commandID, core.OutcomeReasonCommandFailed, cause); err == nil {
+		t.Fatal("required configuration rejection succeeded")
 	}
-	if finished := reports(); len(finished) != 0 {
-		t.Fatalf("finished child reports = %v, want none", finished)
+	projectStartupRelay(t, childID, relay)
+	if reason, done, err := store.LoadConfigResult(childID, commandID); err != nil || !done || reason == nil || !strings.Contains(*reason, cause) {
+		t.Fatalf("missing projected rejection: %v %v %v", reason, done, err)
 	}
-
-	// A legacy readiness failure can set Error with the worker still running.
-	// This fixture implements its own accepted launch state.
 	t.Setenv("MJ_TEST_FENCE_READ_WORKER", "")
 
 	hel := filepath.Join(root, "hel")
@@ -565,7 +618,7 @@ esac
 	if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
 		SessionID:       childID,
 		CommandID:       followupCommand,
-		StepJSON:        string(stepJSON),
+		StepJSON:        stepJSON,
 		Phase:           "pending",
 		GroupID:         &followupGroupID,
 		AcceptedOrdinal: nil,
@@ -573,12 +626,9 @@ esac
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	rejected, err := state.rejectStartup(t.Context(), childID, followupGroup, startupRefusalFrom(errors.New(followupCause)))
+	err = state.rejectStartup(t.Context(), childID, followupGroup, startupRefusalFrom(errors.New(followupCause)))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !rejected {
-		t.Fatal("the later follow-up was not rejected")
 	}
 	followup, err := store.LoadStartupDelivery(followupCommand)
 	if err != nil {
@@ -603,132 +653,41 @@ esac
 		t.Fatalf("the worker was controlled by a rejected follow-up: %v", err)
 	}
 
-	durable, err := store.ReadDurableSessionRecord(childID)
-	if err != nil {
-		t.Fatal(err)
+	state.startPersistedStartupDelivery(childID)
+	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the step never started delivering", func() bool { return row().Phase == "delivering" })
+	// Let the drain poll the refusal while the relay remains open.
+	time.Sleep(250 * time.Millisecond)
+	if row().Phase != "delivering" || len(reports()) != 0 {
+		t.Fatal("live worker's startup was settled")
 	}
-	if durable == nil {
-		t.Fatal("the child has no durable record")
+	if _, err := os.Stat(filepath.Join(root, "control.log")); !os.IsNotExist(err) {
+		t.Fatalf("worker controlled before exit: %v", err)
 	}
-	if durable.State != core.SessionStateRunning {
-		t.Fatalf("child state = %q, want Running", durable.State)
-	}
-	if durable.LastError != nil {
-		t.Fatalf("child last error = %q, want none", *durable.LastError)
-	}
-	failed, err := store.FailUnreadySession(childID, cause, durable.State, durable.UpdatedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed == nil {
-		t.Fatal("the unready child was not failed")
-	}
-	// A live sync already owns the worker when the startup rejection arrives.
-	guard, turn, ok := state.sessionGate().ProjectMemorySyncSlot(childID).StartTurn()
-	if !ok {
-		t.Fatal("could not start live sync")
-	}
-	defer guard.Release()
-	done := make(chan error, 1)
-	go func() {
-		_, err := state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
-		done <- err
-	}()
-	// The stop waits for the sync to end on its own: it neither cancels it
-	// nor gives up, and while it waits its lifecycle holds no daemon handoff
-	// admission, so an upgrade does not wait for the sync.
-	waiting := func() bool {
-		running := withOwner(state, func(owner *runtimeStateOwner) bool {
-			active, ok := owner.lifecycle[childID]
-			return ok && active.kind == lifecycleKindPark && active.isRunning()
-		})
-		return running && !slices.ContainsFunc(core.UpgradeActiveLabels(), func(label string) bool {
-			return strings.HasPrefix(label, "session lifecycle")
-		})
-	}
-	wait := t.Context()
-	if deadline, ok := t.Deadline(); ok {
-		var cancelWait context.CancelFunc
-		wait, cancelWait = context.WithDeadline(wait, deadline.Add(-5*time.Second))
-		defer cancelWait()
-	}
-	for !waiting() {
-		select {
-		case err := <-done:
-			t.Fatalf("startup rejection finished during a live sync: %v", err)
-		case <-turn.Done():
-			t.Fatal("startup rejection cancelled the live sync")
-		case <-wait.Done():
-			t.Fatalf("the stop held daemon handoff admission while it waited for the live sync: %v", core.UpgradeActiveLabels())
-		case <-time.After(time.Millisecond):
-		}
-	}
-	controls, readErr := os.ReadFile(filepath.Join(root, "control.log"))
-	guard.Release()
-	if readErr != nil && !os.IsNotExist(readErr) {
-		t.Fatal(readErr)
-	}
-	if len(controls) != 0 {
-		t.Fatalf("startup rejection controlled the worker during a live sync: %q", controls)
-	}
-	err = <-done
-	if err == nil {
-		t.Fatal("a startup failure was published while the worker's stop was refused")
-	}
-	if !strings.Contains(errorChainText(err), "stop refused by fixture") {
-		t.Fatalf("error = %s", errorChainText(err))
-	}
-	if phase := row().Phase; phase != "pending" {
-		t.Fatalf("phase = %q, want pending", phase)
-	}
-	if finished := reports(); len(finished) != 0 {
-		t.Fatalf("finished child reports = %v, want none", finished)
-	}
-
+	relay.Shutdown()
 	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"fixture-launch","state":"accepted"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	exitRecord := filepath.Join(root, core.FencedWorkerExitFile)
-	if err := channels.Shutdown.Shutdown(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(live); err != nil {
 		t.Fatal(err)
 	}
-	// Restore Running so the typed-death recovery path can commit its own Error.
-	if err := store.SaveLifecycleSession(durable); err != nil {
-		t.Fatal(err)
+	worker.SetFencedLaunch("fixture-launch")
+	reopened, startErr := open()
+	if startErr == nil {
+		reopened.Shutdown()
+		t.Fatal("reopened worker ignored required rejection")
 	}
-	exit, err := json.Marshal(map[string]any{
-		"launch_id":               "fixture-launch",
-		"reason":                  "worker exited",
-		"harness_startup_failure": map[string]any{"message": cause},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exitRecord, exit, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	state.startPersistedStartupDelivery(row().SessionID)
-	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the step never started delivering", func() bool {
-		return row().Phase == "delivering"
-	})
-	exitCommand := core.NewCommandSpec("cat", []string{exitRecord})
+	worker.RecordWorkerError(root, startErr)
 	outcome, err := sessionruntime.RecoverWorkerControlled(t.Context(), sessiontypes.WorkerRecoveryPlan{
-		SourceTarget:  target,
-		LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root},
-		LaunchRoot:    root,
-		Target:        nil,
-		Workspace:     nil,
-		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead"})),
-		ExitRecord:    &targets.WorkerExitRecordRead{Command: &exitCommand},
-		BinaryRefresh: nil,
-		LaunchRefresh: nil,
-		Restart:       targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("false", nil)),
+		SourceTarget:     target,
+		LaunchLocator:    core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root},
+		LaunchRoot:       root,
+		Target:           nil,
+		Workspace:        nil,
+		LivenessProbe:    targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead"})),
+		ReadExitFromRoot: true,
+		BinaryRefresh:    nil,
+		LaunchRefresh:    nil,
+		Restart:          targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("false", nil)),
 	}, false, &childID, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
@@ -746,12 +705,17 @@ esac
 	if recorded := row().Error; recorded == nil || !strings.Contains(*recorded, cause) {
 		t.Fatalf("step error = %v, want it to contain %q", recorded, cause)
 	}
+	brief, err := store.LoadStartupDelivery(rows[1].CommandID)
+	movesMust(t, err)
+	if brief.Phase != "failed" {
+		t.Fatalf("queued brief after required refusal: %+v", brief)
+	}
 	log, err := os.ReadFile(filepath.Join(root, "control.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "liveness\nstop\nread-launch\nread-launch\nrevoke-launch\nliveness\n"; string(log) != want {
-		t.Fatalf("control.log = %q, want %q", log, want)
+	if strings.Contains(string(log), "stop") {
+		t.Fatalf("startup failure stopped the worker: %q", log)
 	}
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 		t.Fatal(err)
@@ -973,34 +937,7 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 	if _, err := relay.RecordCommandCompleted(command, core.RelayCommandOutcomeConfigured{}); err != nil {
 		t.Fatal(err)
 	}
-	events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation, err := store.ReadProjectionGeneration("session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.ApplyProjectionPage("session-1", generation, func(page *store.ProjectionPage) (struct{}, error) {
-		current := core.MaterializedSessionEmpty("session-1")
-		for index := range events {
-			event := &events[index]
-			projected, err := transcript.ProjectRelayEvent(&current, event)
-			if err != nil {
-				return struct{}{}, err
-			}
-			mutation := projected.Mutation
-			if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation); err != nil {
-				return struct{}{}, err
-			}
-			if err := transcript.ApplyCommittedProjectionEvent(&current, event, mutation); err != nil {
-				return struct{}{}, err
-			}
-		}
-		return struct{}{}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	projectStartupRelay(t, "session-1", relay)
 	// The next round settles from that result without submitting again.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -1067,4 +1004,160 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 		return len(rows) > 0
 	})
 	startupTestCancelAndJoin(t, state)
+}
+
+func TestSeededBriefReceiptOverridesLegacyRejection(t *testing.T) {
+	legacySeededBrief(t, core.SessionStateRunning)
+}
+
+func TestClosedChildRetiresLegacyRejectionWithoutStartupNotice(t *testing.T) {
+	legacySeededBrief(t, core.SessionStateStopped)
+}
+
+func TestInheritedChildErrorWaitsForWorkerDeath(t *testing.T) {
+	legacySeededBrief(t, core.SessionStateError)
+}
+
+func legacySeededBrief(t *testing.T, childState core.SessionState) {
+	t.Helper()
+	if os.Getenv("MJ_TEST_DURABLE_STARTUP") == "" {
+		startupPromptTestStore(t)
+		return
+	}
+	seeding := store.InstallIsolatedTestWriter()
+	id := core.LatchRelaySession
+	dir := t.TempDir()
+	root := filepath.Join(dir, id)
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	movesMust(t, store.SaveSession(&parent))
+	child := runtimeTestSession(id, core.DefaultWorkspaceID, childState)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	if childState == core.SessionStateError {
+		child.TargetTemplateID = "podman"
+		child.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	}
+	relation := runtimeTestSubagent(id, parent.ID)
+	group := relation.StartupGroupID()
+	entry := store.APIFollowupSteps(group, store.StartFollowup{Prompt: &relation.InitialPrompt})[0]
+	payload, err := core.SerdeJSON(entry.Step)
+	movesMust(t, err)
+	movesMust(t, store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{{
+		SessionID: id, CommandID: entry.CommandID, StepJSON: string(payload), Phase: "pending", GroupID: &group,
+	}}, nil, nil, false))
+
+	db, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	movesMust(t, err)
+	_, err = db.Exec("UPDATE startup_steps SET phase='rejecting',error='legacy rejection' WHERE command_id=?", entry.CommandID)
+	movesMust(t, db.Close())
+	movesMust(t, err)
+
+	// Restart the writer so its committed snapshot includes the legacy SQL.
+	movesMust(t, seeding.Shutdown())
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	status, err := store.LoadLatestStartupStatus(id)
+	movesMust(t, err)
+	if status == nil || !status.Pending || status.Failure != nil {
+		t.Fatalf("legacy status: %+v", status)
+	}
+	committed, err := store.WriterCommittedState()
+	movesMust(t, err)
+	if cached, known := committed.StartupStatus(id); childState == core.SessionStateRunning && (!known || cached == nil || !cached.Pending || cached.Failure != nil) {
+		t.Fatalf("legacy committed status: %+v", cached)
+	}
+	if childState == core.SessionStateError {
+		movesMust(t, os.MkdirAll(root, 0700))
+		t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("MJ_TEST_PROBE_ROOT", root)
+		core.InstallFakeCommand(root, "podman", `
+case "$*" in
+ *liveness*) echo liveness >> "$MJ_TEST_PROBE_ROOT/control.log"; cat "$MJ_TEST_PROBE_ROOT/liveness" ;;
+ *) echo unexpected >> "$MJ_TEST_PROBE_ROOT/control.log"; exit 1 ;;
+esac
+`)
+		state := testRuntimeStateLoadingTheStore(t)
+		retry := startupRetry{}
+		for _, live := range []string{"alive", "starting", "unknown", "dead"} {
+			movesMust(t, os.WriteFile(filepath.Join(root, "liveness"), []byte(live), 0600))
+			step, err := store.NextStartupDelivery(id)
+			movesMust(t, err)
+			err = state.drainStartupStep(t.Context(), id, relation.ProfileID, t.Context(), step, &retry)
+			if live == "dead" {
+				movesMust(t, err)
+			} else if err == nil || !retry.uncertain {
+				t.Fatalf("%s: expected retry, got %v", live, err)
+			}
+			saved, err := store.LoadStartupDelivery(entry.CommandID)
+			movesMust(t, err)
+			if (live == "dead") != (saved.Phase == "failed") {
+				t.Fatalf("%s: %+v", live, saved)
+			}
+		}
+		log, err := os.ReadFile(filepath.Join(root, "control.log"))
+		movesMust(t, err)
+		if string(log) != strings.Repeat("liveness\n", 4) {
+			t.Fatalf("worker controls: %q", log)
+		}
+		return
+	}
+	if childState == core.SessionStateStopped {
+		state := testRuntimeStateLoadingTheStore(t)
+		before := state.nextNoticeID.Load()
+		step, err := store.NextStartupDelivery(id)
+		movesMust(t, err)
+		movesMust(t, state.drainStartupStep(t.Context(), id, relation.ProfileID, t.Context(), step, &startupRetry{}))
+		row, err := store.LoadStartupDelivery(entry.CommandID)
+		movesMust(t, err)
+		if row.Phase != "failed" || row.Error == nil || !strings.Contains(*row.Error, "Stopped") {
+			t.Fatalf("closed child startup = %+v", row)
+		}
+		if state.nextNoticeID.Load() != before {
+			t.Fatal("closed child received a startup failure notice")
+		}
+		return
+	}
+
+	relay, err := worker.DurableRelayOpenForHarness(root, id, "1.0.0", core.HarnessKindCodex, []core.InitialWorkerCommand{{
+		CommandID: entry.CommandID, Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: relation.InitialPrompt}}}},
+	}})
+	movesMust(t, err)
+	_, err = relay.ClaimPendingCommands(true)
+	movesMust(t, err)
+	_, err = relay.RecordCommandCompleted(entry.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+	relay.Shutdown()
+	movesMust(t, err)
+	seedLiveSession(t, dir, root)
+	_, state := serveLiveSession(t, root, true)
+	state.committed, err = store.SubscribeCommittedState()
+	movesMust(t, err)
+	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "missing prompt receipt", func() bool {
+		_, ok, err := store.LoadPromptAcceptance(id, entry.CommandID)
+		movesMust(t, err)
+		return ok
+	})
+	step, err := store.NextStartupDelivery(id)
+	movesMust(t, err)
+	if step == nil || step.Phase != "rejecting" || !state.isSeededChildStartup(id, step) {
+		t.Fatalf("expected legacy seeded rejection, got %+v", step)
+	}
+	if err := state.drainStartupStep(t.Context(), id, relation.ProfileID, t.Context(), step, &startupRetry{}); err != nil {
+		t.Errorf("drain: %v", err)
+	}
+	row, err := store.LoadStartupDelivery(entry.CommandID)
+	movesMust(t, err)
+	if row.Phase != "done" {
+		t.Errorf("accepted brief phase = %q, want done", row.Phase)
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	movesMust(t, err)
+	if record.State != core.SessionStateRunning {
+		t.Errorf("child state = %v, want running", record.State)
+	}
+	if relaySealed(t, root) {
+		t.Error("accepted worker relay was stopped")
+	}
 }

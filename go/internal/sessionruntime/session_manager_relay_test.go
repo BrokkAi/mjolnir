@@ -11,9 +11,12 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -1059,5 +1063,302 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	}
 	if err := manager.Shutdown.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each leaf runs a fresh projection. Keep only the history in the model
+// key so the store's generation counter cannot split equivalent schedules.
+type projectionTrace struct {
+	steps [3]string
+	err   error
+}
+
+func (s projectionTrace) Clone() projectionTrace { return s }
+func (s projectionTrace) Key() string            { return strings.Join(s.steps[:], "/") }
+
+type projectionPeer struct{ mutant string }
+
+func (projectionPeer) Name() string { return "daemon" }
+
+func (p projectionPeer) Moves(s projectionTrace) iter.Seq2[string, projectionTrace] {
+	return func(yield func(string, projectionTrace) bool) {
+		for i, choices := range [][]string{
+			{"carry", "unconfirmed"},
+			{"clean", "abort", "supersede", "wrong-ordinal", "wrong-digest"},
+			{"reply", "lose-reply"},
+		} {
+			if s.steps[i] != "" {
+				continue
+			}
+			for _, action := range choices {
+				next := s.Clone()
+				next.steps[i] = action
+				if i == len(s.steps)-1 {
+					next.err = p.replay(next.steps)
+				}
+				if !yield(action, next) {
+					return
+				}
+			}
+			return
+		}
+	}
+}
+
+// Observe the durable queue and steering row at the instant the peer
+// receives a request, before releasing the next page or answering the ACK.
+func (p projectionPeer) checkProjection(want core.RelayCursor, hold core.SteeringOperation) error {
+	m, err := store.LoadMaterializedSession(core.LeasedRelaySession)
+	if err != nil {
+		return err
+	}
+	if m == nil || m.AppliedEventOrdinal != want.Ordinal || m.AppliedEventDigest != want.Digest {
+		return fmt.Errorf("projection missing at %v", want)
+	}
+	if len(m.QueuedPrompts) != 1 || m.QueuedPrompts[0].CommandID != hold.QueuedPromptID {
+		return fmt.Errorf("queue at %d: %+v", want.Ordinal, m.QueuedPrompts)
+	}
+	row, err := store.LoadSessionSteering(core.LeasedRelaySession)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return fmt.Errorf("missing steering row at %d", want.Ordinal)
+	}
+	switch p.mutant {
+	case "stale-ordinal":
+		row.ThroughOrdinal--
+	case "stale-digest":
+		row.ThroughDigest = core.RelayEventGenesisDigest
+	case "lose-hold":
+		row.Steering = nil
+	}
+	if row.ThroughOrdinal != want.Ordinal || row.ThroughDigest != want.Digest {
+		return fmt.Errorf("steering frontier %d:%s, want %v", row.ThroughOrdinal, row.ThroughDigest, want)
+	}
+	if row.Steering == nil || !core.ValueEqual(*row.Steering, hold) {
+		return fmt.Errorf("steering hold at %d: %+v, want %+v", want.Ordinal, row.Steering, hold)
+	}
+	return nil
+}
+
+func projectionHistory(unconfirmed bool) ([]core.RelayEvent, core.SteeringOperation, core.SteeringOperation, error) {
+	pending := core.SteeringOperation{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "held", Status: core.SteeringStatusPending}
+	final := pending
+	var last core.RelayObservation = core.RelayObservationNotice{Message: "ordinary"}
+	if unconfirmed {
+		message := "lost delivery"
+		last = core.RelayObservationSteeringUnconfirmed{CommandID: "steer", Message: message}
+		final.Status, final.Message = core.SteeringStatusUnconfirmed, &message
+	}
+	var events []core.RelayEvent
+	prev := core.RelayEventGenesisDigest
+	for i, obs := range []core.RelayObservation{
+		core.RelayObservationCommandQueued{CommandID: "held", Command: core.RelayCommandPrompt{Prompt: []schema.ContentBlock{}}, CreatedAtMs: 1},
+		core.RelayObservationCommandQueued{CommandID: "steer", Command: core.RelayCommandSteer{ActivePromptID: "active", QueuedPromptID: "held"}, CreatedAtMs: 1},
+		last,
+	} {
+		e := core.RelayEvent{Format: core.RelayEventFormatV1, Ordinal: uint64(i + 1), PreviousDigest: prev, RecordedAtMs: 100, Observation: obs}
+		digest, err := core.RelayEventDigest(&e)
+		if err != nil {
+			return nil, pending, final, err
+		}
+		e.Digest, prev = digest, digest
+		events = append(events, e)
+	}
+	return events, pending, final, nil
+}
+
+func (p projectionPeer) replay(steps [3]string) error {
+	const id = core.LeasedRelaySession
+	initial := core.MaterializedSessionEmpty(id)
+	if err := store.SaveRestoredMaterializedSession(&initial, false, nil, nil); err != nil {
+		return err
+	}
+	events, pending, final, err := projectionHistory(steps[0] == "unconfirmed")
+	if err != nil {
+		return err
+	}
+	first := core.RelayCursor{Ordinal: 2, Digest: events[1].Digest}
+	end := core.RelayCursor{Ordinal: 3, Digest: events[2].Digest}
+	snapshot := core.NewRelaySnapshot(id)
+	state := snapshot.OperationalState()
+	state.LatestOrdinal, state.LatestDigest, state.Steering = end.Ordinal, end.Digest, &final
+	catch := RelayCatchUp{
+		State: core.NewSharedSnapshot(state), Frontier: end,
+		FirstPage: RelayEventPage{Events: events[:2], ThroughOrdinal: first.Ordinal, ThroughDigest: first.Digest},
+	}
+	var abortDB *sql.DB
+	fault, lose := steps[1], steps[2] == "lose-reply"
+	switch fault {
+	case "abort":
+		// Flush has written steering inside the transaction by the time
+		// this frontier update runs. Abort both writes together.
+		abortDB, err = sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		if err != nil {
+			return err
+		}
+		defer abortDB.Close()
+		if _, err := abortDB.Exec(`CREATE TRIGGER abort_projection BEFORE UPDATE OF applied_event_ordinal ON materialized_sessions
+			WHEN NEW.applied_event_ordinal = 3 BEGIN SELECT RAISE(ABORT,'injected projection abort'); END`); err != nil {
+			return err
+		}
+		defer func() { _, _ = abortDB.Exec("DROP TRIGGER IF EXISTS abort_projection") }()
+	case "wrong-ordinal":
+		// Give applyCatchUp a valid page but an inconsistent capture.
+		// Isolate each half of its final cursor comparison.
+		catch.Frontier = core.RelayCursor{Ordinal: 1, Digest: first.Digest}
+	case "wrong-digest":
+		catch.Frontier = core.RelayCursor{Ordinal: first.Ordinal, Digest: end.Digest}
+	}
+	// A failed page restarts from the durable first page. Losing the ACK
+	// reply instead restarts at the final frontier with no events to apply.
+	for {
+		m, generation, err := store.LoadMaterializedSessionWithGeneration(id)
+		if err != nil {
+			return err
+		}
+		s := &StandaloneSession{Materialized: *m, projectionGeneration: generation, Operational: core.NewSharedSnapshot(snapshot.OperationalState())}
+		acks := 0
+		projectionErr, peerErr := projectOverPipe(s, catch, func(request core.RelayRequest) (core.RelayResponsePayload, error) {
+			if attach, ok := request.(core.RelayRequestAttach); ok {
+				if attach.AfterOrdinal != first.Ordinal || attach.AfterDigest != first.Digest {
+					return nil, fmt.Errorf("attach after %+v, want %v", attach, first)
+				}
+				if err := p.checkProjection(first, pending); err != nil {
+					return nil, err
+				}
+				if fault == "supersede" && p.mutant != "unfenced" {
+					advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(id, first.Ordinal, first.Digest, nil, nil, &pending)
+					if err != nil || !advanced {
+						return nil, fmt.Errorf("advance projection generation: %v, %v", advanced, err)
+					}
+				}
+				return core.RelayResponsePayloadAttached{State: state, Events: events[2:], ThroughOrdinal: end.Ordinal, ThroughDigest: end.Digest}, nil
+			}
+			ack, ok := request.(core.RelayRequestAcknowledge)
+			if !ok {
+				return nil, fmt.Errorf("unexpected request %T", request)
+			}
+			acks++
+			if p.mutant == "wrong-ack" {
+				ack.ThroughDigest = first.Digest
+			}
+			if fault != "clean" || ack.ThroughOrdinal != end.Ordinal || ack.ThroughDigest != end.Digest {
+				return nil, fmt.Errorf("unexpected ACK %+v during %s", ack, fault)
+			}
+			if err := p.checkProjection(end, final); err != nil {
+				return nil, err
+			}
+			if lose {
+				return nil, nil
+			}
+			return core.RelayResponsePayloadAcknowledged{ThroughOrdinal: end.Ordinal, ThroughDigest: end.Digest}, nil
+		})
+		if fault == "abort" {
+			if p.mutant == "publish-abort" {
+				s.Materialized.AppliedEventOrdinal = end.Ordinal
+			}
+			if _, err := abortDB.Exec("DROP TRIGGER abort_projection"); err != nil {
+				return err
+			}
+		}
+		if peerErr != nil {
+			return peerErr
+		}
+		if lose && acks == 1 && p.mutant == "publish-lost" {
+			s.lastAckSent = new(time.Time)
+		}
+		op := s.Operational.Get()
+		if projectionErr != nil && (s.lastAckSent != nil || op.AcknowledgedThrough != 0 || op.AcknowledgedDigest != core.RelayEventGenesisDigest) {
+			return fmt.Errorf("published ACK on failure: %w", projectionErr)
+		}
+		if fault != "clean" {
+			var superseded *store.ProjectionSupersededError
+			var expected bool
+			switch fault {
+			case "abort":
+				expected = projectionErr != nil && strings.Contains(projectionErr.Error(), "injected projection abort")
+			case "supersede":
+				expected = errors.As(projectionErr, &superseded)
+			default:
+				expected = projectionErr != nil && strings.Contains(projectionErr.Error(), "did not reach the captured relay frontier")
+			}
+			if !expected || s.Materialized.AppliedEventOrdinal != first.Ordinal || s.Materialized.AppliedEventDigest != first.Digest {
+				return fmt.Errorf("failed projection during %s: %v", fault, projectionErr)
+			}
+			if err := p.checkProjection(first, pending); err != nil {
+				return err
+			}
+			fault = "clean"
+			catch.Frontier = end
+			catch.FirstPage = RelayEventPage{Events: events[2:], ThroughOrdinal: end.Ordinal, ThroughDigest: end.Digest}
+			continue
+		}
+		if acks != 1 {
+			return fmt.Errorf("got %d ACKs, want one: %v", acks, projectionErr)
+		}
+		if lose {
+			if projectionErr == nil {
+				return errors.New("accepted lost ACK reply")
+			}
+			lose = false
+			state.AcknowledgedThrough, state.AcknowledgedDigest = end.Ordinal, end.Digest
+			catch.State = core.NewSharedSnapshot(state)
+			catch.FirstPage = RelayEventPage{ThroughOrdinal: end.Ordinal, ThroughDigest: end.Digest}
+			continue
+		}
+		if projectionErr != nil {
+			return projectionErr
+		}
+		if s.lastAckSent == nil || op.AcknowledgedThrough != end.Ordinal || op.AcknowledgedDigest != end.Digest {
+			return fmt.Errorf("missing published ACK for %v", end)
+		}
+		return nil
+	}
+}
+
+func TestAcknowledgementFollowsProjection(t *testing.T) {
+	const child = "MJ_TEST_PROJECTION_ACK_MODEL"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, t.Name())
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	const property = "ack_follows_projection"
+	system := func(start projectionTrace, mutant string) *modelcheck.System[projectionTrace] {
+		return modelcheck.New(start).Actor(projectionPeer{mutant}).
+			Invariant(property, func(s projectionTrace) error { return s.err })
+	}
+	// Replays share this child's isolated database.
+	res := system(projectionTrace{}, "").Acyclic("finite").Check(t, modelcheck.Options{Workers: 1, StopOnProperty: property})
+	if t.Failed() {
+		return
+	}
+	for _, action := range []string{"reply", "lose-reply"} {
+		if res.Truncated || res.Coverage["daemon/"+action] != 10 {
+			t.Fatalf("incomplete projection exploration: %+v", res.Coverage)
+		}
+	}
+	for _, tc := range []struct{ mutant, fault, want string }{
+		{"stale-ordinal", "clean", "steering frontier"},
+		{"stale-digest", "clean", "steering frontier"},
+		{"lose-hold", "clean", "steering hold"},
+		{"unfenced", "supersede", "unexpected ACK"},
+		{"wrong-ack", "clean", "unexpected ACK"},
+		{"publish-abort", "abort", "failed projection during abort"},
+		{"publish-lost", "clean", "published ACK on failure"},
+	} {
+		t.Run(tc.mutant, func(t *testing.T) {
+			start := projectionTrace{steps: [3]string{"unconfirmed", tc.fault}}
+			res := system(start, tc.mutant).Explore(modelcheck.Options{Workers: 1, StopOnProperty: property})
+			v, ok := res.Violation(property)
+			if !ok || !strings.HasPrefix(v.Err.Error(), tc.want) {
+				t.Fatalf("want violation of %q, got %v", tc.want, v.Err)
+			}
+			t.Log(modelcheck.FormatViolation(v))
+		})
 	}
 }

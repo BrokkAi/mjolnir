@@ -105,6 +105,8 @@ type windowsGitHost struct {
 	mu      sync.Mutex
 	notices []string
 	scripts []string
+	// profile is the host's USERPROFILE; empty is `C:\Users\Jörg`.
+	profile string
 }
 
 func newWindowsGitHost() *windowsGitHost {
@@ -148,8 +150,31 @@ func newWindowsGitHost() *windowsGitHost {
 			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 		case line == `cmd /d /u /c "set USERPROFILE"`:
 			var data []byte
-			for _, unit := range utf16.Encode([]rune("USERPROFILE=C:\\Users\\Jörg\r\n")) {
+			profile := host.profile
+			if profile == "" {
+				profile = `C:\Users\Jörg`
+			}
+			for _, unit := range utf16.Encode([]rune("USERPROFILE=" + profile + "\r\n")) {
 				data = binary.LittleEndian.AppendUint16(data, unit)
+			}
+			return core.CommandOutput{Status: 0, Stdout: data}, nil
+		case strings.Contains(line, `/d /u /c "set DIRCMD=& echo mj:directories&`):
+			// A listing as `cmd /u` writes it, for the directory the line enters.
+			listings := map[string][]string{
+				`cd /d "C:\Users\Jörg\dir\."`: {"mj:directories", "repo", "répertoire", "mj:files", "notes.txt"},
+				`cd /d "C:\Users\."`:          {"mj:directories", "Jörg", "Jörg.WINBOX", "Public"},
+				`cd /d "C:\Users\Jörg\."`:     {"mj:directories", "dir", "Projects", "Proposals"},
+			}
+			var data []byte
+			for directory, entries := range listings {
+				if !strings.Contains(line, directory) {
+					continue
+				}
+				for _, entry := range entries {
+					for _, unit := range utf16.Encode([]rune(entry + "\r\n")) {
+						data = binary.LittleEndian.AppendUint16(data, unit)
+					}
+				}
 			}
 			return core.CommandOutput{Status: 0, Stdout: data}, nil
 		case strings.Contains(script, `"branch" "--show-current"`):
@@ -351,15 +376,59 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != `C:\Users\Jörg\dir\repo` {
 		t.Fatalf("project directory = %v", preflight.ProjectDirectory)
 	}
-	// Completion has no Windows listing: no candidates, and no command sent.
-	before := len(host.scriptsSnapshot())
+	// Completion lists the expanded directory on the host and answers in the
+	// shape the user typed: `~` with `/` after it.
 	completion, err := controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, "~/dir/", core.CompletionKindDirectories, host)
 	requireNoError(t, err)
-	if len(completion.Candidates) != 0 {
-		t.Fatalf("candidates = %q", completion.Candidates)
+	if want := []string{"~/dir/repo/", "~/dir/répertoire/"}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
 	}
-	if after := len(host.scriptsSnapshot()); after != before {
-		t.Fatalf("completion ran %d commands", after-before)
+	if completion.Insert == nil || *completion.Insert != "~/dir/r" {
+		t.Fatalf("insert = %v", completion.Insert)
+	}
+	completion, err = controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, "~/dir/N", core.CompletionKindAny, host)
+	requireNoError(t, err)
+	if want := []string{"~/dir/notes.txt"}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
+	}
+	// A bare `~` lists the profile's parent. A sibling profile whose name
+	// starts the same way (`Jörg.WINBOX`) is not below home and is left out.
+	completion, err = controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, "~", core.CompletionKindDirectories, host)
+	requireNoError(t, err)
+	if want := []string{"~/"}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
+	}
+	// A drive path keeps the separators and the directory the user typed.
+	completion, err = controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, `C:\Users\Jörg\dir\R`, core.CompletionKindDirectories, host)
+	requireNoError(t, err)
+	if want := []string{`C:\Users\Jörg\dir\repo\`, `C:\Users\Jörg\dir\répertoire\`}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
+	}
+	// `~\` is the Windows spelling of `~/`, whatever this controller is, and
+	// the shared prefix extends the text as the host compares names.
+	expanded, err = controller.ResolveInputPath("winbox", `~\dir\repo`, host)
+	requireNoError(t, err)
+	if want := `C:\Users\Jörg\dir\repo`; expanded != want {
+		t.Fatalf("expanded = %q, want %q", expanded, want)
+	}
+	backslashed := `~\dir\repo`
+	preflight, err = controller.PreflightNewSession("", "winbox", &backslashed, host)
+	requireNoError(t, err)
+	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != `C:\Users\Jörg\dir\repo` {
+		t.Fatalf("project directory = %v", preflight.ProjectDirectory)
+	}
+	completion, err = controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, `~\dir\`, core.CompletionKindDirectories, host)
+	requireNoError(t, err)
+	if want := []string{"~/dir/repo/", "~/dir/répertoire/"}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
+	}
+	completion, err = controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, `~\p`, core.CompletionKindDirectories, host)
+	requireNoError(t, err)
+	if want := []string{"~/Projects/", "~/Proposals/"}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
+	}
+	if completion.Insert == nil || *completion.Insert != "~/Pro" {
+		t.Fatalf("insert = %v", completion.Insert)
 	}
 	host.mu.Lock()
 	host.scripts = nil
@@ -715,5 +784,25 @@ func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
 				t.Errorf("managed clone:\n%s\ngit clone --no-checkout:\n%s", got, want)
 			}
 		})
+	}
+}
+
+// Windows does not keep one spelling of a profile: USERPROFILE may say
+// `JÖRG` where the directory lists `Jörg`. A bare `~` still answers `~/`, and
+// the sibling `Jörg.WINBOX` is still not below home.
+func TestAWindowsHomeFoldsWhateverTheCaseOfItsProfile(t *testing.T) {
+	config := windowsWinboxConfig()
+	target := config.Targets["winbox"].(core.TargetTemplateSshBare)
+	// A resolved home is cached per host, so this case names its own.
+	target.SSH.Host = "win-upper.test"
+	config.Targets["winbox"] = target
+	controller := worktreeTestsController(config)
+	host := newWindowsGitHost()
+	host.profile = `C:\Users\JÖRG`
+
+	completion, err := controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, "~", core.CompletionKindDirectories, host)
+	requireNoError(t, err)
+	if want := []string{"~/"}; !slices.Equal(completion.Candidates, want) {
+		t.Fatalf("candidates = %q, want %q", completion.Candidates, want)
 	}
 }

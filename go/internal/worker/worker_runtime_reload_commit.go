@@ -139,50 +139,39 @@ func validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID s
 }
 
 // atomicPrivateWrite replaces path with data through a private (0600)
-// sibling that is synced before the rename, then syncs the directory.
+// sibling, as core.AtomicWriteExisting does. Windows has no directory sync,
+// so there the published file is flushed as well, which persists its new
+// name before anything relies on it.
 func atomicPrivateWrite(path string, data []byte) error {
-	if err := atomicPrivateWriteNoSyncDir(path, data); err != nil {
+	if err := core.AtomicWriteExisting(path, data); err != nil {
 		return err
 	}
-	return core.SyncDirectory(filepath.Dir(path))
-}
-
-// atomicPrivateWriteNoSyncDir is atomicPrivateWrite without the directory
-// sync, for a rename whose durability its caller settles separately.
-func atomicPrivateWriteNoSyncDir(path string, data []byte) error {
-	parent := filepath.Dir(path)
-	id, err := core.NewCommandID("reload-write")
-	if err != nil {
-		return err
+	if runtime.GOOS == "windows" {
+		return syncReloadFile(path, 0o600)
 	}
-	temporary := filepath.Join(parent, id)
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	err = func() error {
-		if _, err := file.Write(data); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-		if err := file.Sync(); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-		if err := file.Close(); err != nil {
-			return err
-		}
-		return os.Rename(temporary, path)
-	}()
-	if err != nil {
-		_ = os.Remove(temporary)
-	}
-	return err
+	return nil
 }
 
 // syncReloadTree syncs every file and directory under path, without
 // following links.
 func syncReloadTree(path string) error {
+	// The Git setup's launchers are hard links to the running worker's
+	// image, which Windows will not open for writing; that image is already
+	// durable, so it is the one file left unflushed.
+	var self fs.FileInfo
+	if runtime.GOOS == "windows" {
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if self, err = os.Stat(executable); err != nil {
+			return err
+		}
+	}
+	return syncReloadTreeExcept(path, self)
+}
+
+func syncReloadTreeExcept(path string, self fs.FileInfo) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -194,37 +183,51 @@ func syncReloadTree(path string) error {
 			return err
 		}
 		for _, entry := range entries {
-			if err := syncReloadTree(filepath.Join(path, entry.Name())); err != nil {
+			if err := syncReloadTreeExcept(filepath.Join(path, entry.Name()), self); err != nil {
 				return err
 			}
 		}
 		return core.SyncDirectory(path)
-	case info.Mode().IsRegular() && runtime.GOOS != "windows":
-		return syncReloadFile(path)
+	case info.Mode().IsRegular() && (self == nil || !os.SameFile(info, self)):
+		return syncReloadFile(path, info.Mode())
 	}
 	return nil
 }
 
-// syncReloadFile is Rust's `File::open(path)?.sync_all()`.
-func syncReloadFile(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
+// syncReloadFile flushes a file's data to disk. Unix fsync needs no write
+// access. Windows' FlushFileBuffers does, so a read-only file is made
+// writable for the flush and given its mode back.
+func syncReloadFile(path string, mode fs.FileMode) error {
+	if runtime.GOOS != "windows" {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return errors.Join(file.Sync(), file.Close())
 	}
-	if err := file.Sync(); err != nil {
-		file.Close() //nolint:errcheck // read-only handle
-		return err
+	readOnly := mode&0o200 == 0
+	if readOnly {
+		if err := os.Chmod(path, mode.Perm()|0o200); err != nil {
+			return err
+		}
 	}
-	return file.Close()
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err == nil {
+		err = errors.Join(file.Sync(), file.Close())
+	}
+	if readOnly {
+		err = errors.Join(err, os.Chmod(path, mode.Perm()))
+	}
+	return err
 }
 
 // commitPendingReload writes the reload's write-ahead record: from here on
 // the reload is committed, and a restarted worker rolls it forward.
 //
 // Everything the record names is durable before it: the candidate tree and
-// its parent, the Git setup tree, and the worker root. The record's own
-// directory sync is left to syncPendingReloadDir, so that the rename is the
-// commit boundary and any failure after it is a failure after commit.
+// its parent, the Git setup tree, and the worker root. The rename is the
+// commit boundary: a failure flushing the record after it is a failure after
+// commit.
 func commitPendingReload(root string, pending *core.PendingInPlaceReload) error {
 	if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
 		return err
@@ -323,38 +326,36 @@ func copyReloadOverlay(source, destination string) error {
 		if err != nil {
 			return err
 		}
-		if err := copyReloadFile(path, target, info.Mode().Perm()); err != nil {
+		if err := copyReloadFile(path, target, info.Mode().Perm()&0o700); err != nil {
 			return err
-		}
-		if runtime.GOOS != "windows" {
-			if err := os.Chmod(target, info.Mode().Perm()&0o700); err != nil {
-				return err
-			}
-			if err := syncReloadFile(target); err != nil {
-				return err
-			}
 		}
 	}
 	return core.SyncDirectory(destination)
 }
 
-// copyReloadFile is Rust's std::fs::copy: the contents and the source's
-// permissions.
+// copyReloadFile copies source's contents to a new private target, gives it
+// mode and then flushes it, all through the one write handle: the mode never
+// depends on the umask, the flush makes the mode durable too, and Windows'
+// FlushFileBuffers checks the handle's write access, not the file's
+// read-only attribute.
 func copyReloadFile(source, target string, mode fs.FileMode) error {
 	input, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
-	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(output, input); err != nil {
-		output.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
+	_, err = io.Copy(output, input)
+	if err == nil {
+		err = output.Chmod(mode)
 	}
-	return output.Close()
+	if err == nil {
+		err = output.Sync()
+	}
+	return errors.Join(err, output.Close())
 }
 
 // applyCommittedReload promotes a committed candidate into the live profile
@@ -386,6 +387,21 @@ func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, ret
 	retired, err := readRetiredLoginRecord(root, pending)
 	if err != nil {
 		return manifest, err
+	}
+	// The write-ahead record must be durable before the live profile changes:
+	// a record found at startup may be one whose publication never flushed.
+	marker := filepath.Join(root, layout.pending)
+	info, err := os.Lstat(marker)
+	if err != nil {
+		return manifest, err
+	}
+	if !info.Mode().IsRegular() {
+		return manifest, fmt.Errorf("reload record %s is not a regular file", marker)
+	}
+	if runtime.GOOS == "windows" {
+		if err := syncReloadFile(marker, info.Mode()); err != nil {
+			return manifest, fmt.Errorf("flush reload record %s: %w", marker, err)
+		}
 	}
 	candidate := filepath.Join(root, layout.candidates, pending.CandidateID)
 	home := manifest.TargetProfileHome
@@ -445,7 +461,10 @@ func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, ret
 				return manifest, err
 			}
 			for _, entry := range entries {
-				if !slices.Contains(protected, entry.Name()) {
+				// Windows names are case-insensitive, as in core.ClearWindowsProfile.
+				if !slices.ContainsFunc(protected, func(name string) bool {
+					return name == entry.Name() || (runtime.GOOS == "windows" && strings.EqualFold(name, entry.Name()))
+				}) {
 					if err := reloadRemove(filepath.Join(path, entry.Name())); err != nil {
 						return manifest, err
 					}
@@ -459,20 +478,18 @@ func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, ret
 	if err := copyReloadOverlay(filepath.Join(candidate, "profile"), home); err != nil {
 		return manifest, err
 	}
-	if runtime.GOOS != "windows" {
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, layout.settings))
-		if err != nil {
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, layout.settings))
+	if err != nil {
+		return manifest, err
+	}
+	startup, err := os.Getwd()
+	if err != nil {
+		return manifest, err
+	}
+	resolveRelativeHarnessHome(&launch, startup)
+	if launch.ProjectMemory != nil {
+		if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
 			return manifest, err
-		}
-		startup, err := os.Getwd()
-		if err != nil {
-			return manifest, err
-		}
-		resolveRelativeHarnessHome(&launch, startup)
-		if launch.ProjectMemory != nil {
-			if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
-				return manifest, err
-			}
 		}
 	}
 	if login := manifest.SharedLogin; login != nil {

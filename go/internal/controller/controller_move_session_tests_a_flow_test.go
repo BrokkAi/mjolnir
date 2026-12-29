@@ -1749,37 +1749,61 @@ func taSubagentRegistrationJSON(childID string, parentID string, createdAt strin
 	return encoded
 }
 
-func TestParkedWindowsSSHChildInPlaceMoveIsRefusedBeforeMutation(t *testing.T) {
+func TestParkedWindowsSSHChildInPlaceMoveIsPreparedButCrossTargetMoveIsRefused(t *testing.T) {
 	if !taInChild(t, "MJ_PARKED_WINDOWS_MOVE_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
 	installIsolatedWriter(t)
 	const id = "0123456789abcdef0123456789abcdef"
 	const parentID = "1123456789abcdef0123456789abcdef"
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
 	config := core.DefaultConfig()
-	config.Targets["windows"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
-	session := store.CheckpointTestSession(id)
-	session.State = core.SessionStateParked
-	session.TargetTemplateID = "windows"
-	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: "workspaces/" + parentID, WorkerID: ctlStr(id)}
-	session.TargetRuntime = nil
-	parent := store.CheckpointTestSession(parentID)
-	parent.State = core.SessionStateRunning
+	config.Targets["windows"] = template
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+	config.Profiles["other"] = loggedInCodexProfile(t, t.TempDir())
+	project := `C:\work\repo`
+	record := func(sessionID string) core.SessionRecord {
+		session := store.CheckpointTestSession(sessionID)
+		session.TargetTemplateID, session.TargetRuntime = "windows", &runtime
+		session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: "workspaces/" + sessionID, WorkerID: ctlStr(sessionID)}
+		session.ProjectDirectory = &project
+		return session
+	}
+	parent, child := record(parentID), record(id)
 	requireNoError(t, store.SaveSession(&parent))
-	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: id, ParentSessionID: parent.ID, TaskName: "child", ProfileID: "codex", RequestKey: "child", InitialPrompt: "work"}
-	requireNoError(t, store.SaveSubagentSession(&session, &relation))
-	state := core.NewStateState()
-	state.Sessions.Insert(id, session)
-	state.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: id, ParentSessionID: parentID, TaskName: "child", ProfileID: "codex",
+		WorkingDirectory: project, RequestKey: "child", CreatedAt: child.CreatedAt, InitialPrompt: "work"}
+	requireNoError(t, store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, false))
+	child.State = core.SessionStateParked
+	requireNoError(t, store.SaveSession(&child))
+	state, err := store.LoadState()
+	requireNoError(t, err)
 	controller := Controller{Config: config, State: state}
+	executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Program == "ssh" && cmd.Args[len(cmd.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+		}
+		t.Fatalf("unexpected Windows command: %+v", cmd)
+		return core.CommandOutput{}, nil
+	}}
 	profile := "other"
-	_, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, core.ProcessExecutor{}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "not yet supported on Windows") {
-		t.Fatalf("parked Windows in-place Move: %v", err)
+	prepared, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, executor, nil, nil)
+	requireNoError(t, err)
+	if !prepared.InPlace {
+		t.Fatalf("a profile switch on the child's own Windows target is not in place: %+v", prepared)
+	}
+	// Moving to another target is not supported where a Windows host is involved.
+	config.Targets["elsewhere"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
+	controller.Config = config
+	elsewhere := "elsewhere"
+	_, err = controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile, TargetTemplateID: &elsewhere}, executor, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "#1795") {
+		t.Fatalf("parked Windows cross-target Move: %v", err)
 	}
 	operation, err := store.LoadMoveOperation(id)
 	if err != nil || operation != nil {
-		t.Fatalf("Move intent after refusal = %+v, %v", operation, err)
+		t.Fatalf("Move intent after preparation = %+v, %v", operation, err)
 	}
 }
 

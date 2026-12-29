@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -34,6 +35,33 @@ func (c *HttpDaemonClient) postDecision(ctx context.Context, sessionID, decision
 		return DecisionResponse{}, err
 	}
 	return HttpPostJSON[DecisionResponse](ctx, c, path, body)
+}
+
+// DecisionArtifact reads the daemon's copy of an image on a Decision Card:
+// its bytes and MIME type.
+func (c *HttpDaemonClient) DecisionArtifact(ctx context.Context, sessionID, decisionID, artifactID string) ([]byte, string, error) {
+	decision, err := encodeSegment(decisionID)
+	if err != nil {
+		return nil, "", err
+	}
+	artifact, err := encodeSegment(artifactID)
+	if err != nil {
+		return nil, "", err
+	}
+	path, err := sessionPath(sessionID, "/decisions/"+decision+"/artifacts/"+artifact)
+	if err != nil {
+		return nil, "", err
+	}
+	response, err := c.GetStream(ctx, path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, response.Header.Get("Content-Type"), nil
 }
 
 // DecisionCardStreamEvent is one line of the Decision Card stream: a card

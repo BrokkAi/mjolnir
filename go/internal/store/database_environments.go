@@ -891,6 +891,83 @@ func orderRetirementWorkers(connection Queryer, ownerID string, workers []Enviro
 	return nil
 }
 
+// ReopenKeptEnvironment gives a stopped session the environment it kept back
+// for Resume. In one transaction it saves session, which must be in Error and
+// otherwise the stopped record as stored (same target, profile and target
+// template), and returns the owned environment bound to it from retiring to
+// active with its worker leases. The caller holds the session's worker
+// permit, which deferred cleanup also needs. A cleanup that ran first cleared
+// the target, reclaimed the environment or rebound the session, and is
+// refused here.
+//
+// grant runs inside the transaction, immediately before it commits, and
+// decides whether the reopen takes effect: false rolls it back and returns a
+// cancellation, so a cancel that wins the race leaves the stopped record
+// and the retiring environment as they were. A nil grant always grants.
+func ReopenKeptEnvironment(session *core.SessionRecord, grant func() bool) error {
+	sessionCopy := *session
+	_, err := submitDatabaseWrite("reopen kept environment", func(connection *Connection) (unitResult, error) {
+		if sessionCopy.State != core.SessionStateError || sessionCopy.Target == nil {
+			return unitResult{}, errors.New("a reopened environment is recorded in Error with its target")
+		}
+		if err := validateSessionRecord(&sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		current, err := loadSessionWith(tx, sessionCopy.ID, configuredSessionsRoot())
+		if err != nil {
+			return unitResult{}, err
+		}
+		if current == nil || current.State != core.SessionStateStopped ||
+			!reflect.DeepEqual(current.Target, sessionCopy.Target) ||
+			current.LastProfile != sessionCopy.LastProfile || current.TargetTemplateID != sessionCopy.TargetTemplateID {
+			return unitResult{}, errors.New("the stopped session changed before Resume reopened its environment")
+		}
+		bound, err := environmentOptionalString(tx, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", sessionCopy.ID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if bound == nil {
+			return unitResult{}, errors.New("session has no environment binding")
+		}
+		environment, err := readEnvironment(tx, *bound)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if environment == nil || environment.OwnerSessionID != sessionCopy.ID || environment.Phase == EnvironmentPhaseReclaimed ||
+			environment.Placement.Target == nil || !environment.Placement.Target.SameResource(sessionCopy.Target) {
+			return unitResult{}, errors.New("the session no longer owns the environment it kept")
+		}
+		// An older daemon could leave a stopped record whose environment
+		// never began retiring; it is already active.
+		if _, err := tx.Exec("UPDATE environments SET phase='active' WHERE environment_id=?1 AND phase='retiring'", environment.ID); err != nil {
+			return unitResult{}, err
+		}
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		after, err := environmentOptionalString(tx, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", sessionCopy.ID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if after == nil || *after != environment.ID {
+			return unitResult{}, errors.New("reopening the kept environment would rebind the session")
+		}
+		if _, err := settleRecipientMailboxWith(tx, sessionCopy.ID, "recipient lost before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
+			return unitResult{}, err
+		}
+		if grant != nil && !grant() {
+			return unitResult{}, core.OperationCancelled("Resume cancelled before it reopened the stopped target")
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 func FinishEnvironmentRetirement(environmentID string) error {
 	_, err := submitDatabaseWrite("finish environment retirement", func(connection *Connection) (struct{}, error) {
 		transaction, err := connection.Begin()

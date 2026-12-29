@@ -87,9 +87,6 @@ func makeCandidateCleanupFixture(t *testing.T, root string) []string {
 
 func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
 	t.Run("invalid reload records full accepted launch failure", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("reload candidate cleanup runs only on Unix")
-		}
 		root := t.TempDir()
 		settings := []byte(fmt.Sprintf(`{"session_id":"018f9dd2-a3b4-7c8d-9000-123456789abc","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":%q,"execution_policy":"configured_approvals"}`, root))
 		digest := sha256.Sum256(settings)
@@ -164,18 +161,16 @@ func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
 		}
 		startup, _ := os.ReadFile(filepath.Join(root, core.FencedWorkerStartupFile))
 		if held && current.State == worker.LaunchAccepted && bytes.Contains(startup, []byte(`"step": "runtime"`)) {
-			if runtime.GOOS != "windows" {
-				for _, index := range []int{0, 1, 3} {
-					for {
-						_, err := os.Stat(candidates[index])
-						if os.IsNotExist(err) {
-							break
-						}
-						if err != nil || time.Now().After(deadline) {
-							t.Fatalf("candidate not removed: %s: %v", candidates[index], err)
-						}
-						time.Sleep(10 * time.Millisecond)
+			for _, index := range []int{0, 1, 3} {
+				for {
+					_, err := os.Stat(candidates[index])
+					if os.IsNotExist(err) {
+						break
 					}
+					if err != nil || time.Now().After(deadline) {
+						t.Fatalf("candidate not removed: %s: %v", candidates[index], err)
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 			if _, err := os.Stat(candidates[2]); err != nil {

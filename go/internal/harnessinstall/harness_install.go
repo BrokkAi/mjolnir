@@ -1612,7 +1612,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	}
 	// The receipt goes in before the rename: a published directory is always
 	// complete, so nothing can observe or collect a half-installed tree.
-	if err := core.AtomicWrite(filepath.Join(staging, core.ManifestFile), body); err != nil {
+	if err := core.AtomicWriteOrdinaryExisting(filepath.Join(staging, core.ManifestFile), body); err != nil {
 		return err
 	}
 	kept = true
@@ -2353,22 +2353,40 @@ func artifactRedirectPolicy() func(*http.Request, []*http.Request) error {
 	}
 }
 
-// EnsureMiseRuntime uses the image's mise or atomically publishes the
-// verified static Linux pin. The install lock serializes workers sharing the
-// same image cache.
+// The default Windows shims need mise-shim.exe beside mise.exe.
+func miseExecutableReady(executable, name string) bool {
+	if !EntrypointIsExecutable(executable) {
+		return false
+	}
+	if name == "mise.exe" {
+		return EntrypointIsExecutable(filepath.Join(filepath.Dir(executable), "mise-shim.exe"))
+	}
+	return true
+}
+
+// EnsureMiseRuntime prefers an existing mise and otherwise installs the verified pin.
 func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (string, error) {
-	if command, ok, err := FindCommandPath("mise", environment); err != nil {
-		return "", err
-	} else if ok {
-		return command, nil
+	name := "mise"
+	if runtime.GOOS == "windows" {
+		// CreateProcess needs the native binary. PATHEXT also admits batch files.
+		name = "mise.exe"
+		path, _ := core.LookupEnvironment(environment, "PATH")
+		for _, dir := range filepath.SplitList(path) {
+			if candidate := filepath.Join(dir, name); dir != "" && miseExecutableReady(candidate, name) {
+				return core.AbsolutePath(candidate)
+			}
+		}
+	} else if command, ok, err := FindCommandPath(name, environment); err != nil || ok {
+		return command, err
 	}
-	if runtime.GOOS != "linux" {
-		return "", fmt.Errorf("mise has no managed runtime for %s", harnessOSName())
-	}
-	artifact, err := PinnedMise(harnessArchName())
+	artifact, err := pinnedMise(harnessOSName(), harnessArchName())
 	if err != nil {
 		return "", err
 	}
+	return installManagedMise(ctx, environment, artifact, name)
+}
+
+func installManagedMise(ctx context.Context, environment map[string]string, artifact MiseArtifact, name string) (string, error) {
 	cacheRoot, err := core.ManagedHarnessCacheRoot(environment)
 	if err != nil {
 		return "", err
@@ -2387,8 +2405,8 @@ func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (stri
 	}
 	defer lock.Drop()
 	install := filepath.Join(root, core.MiseVersion)
-	executable := filepath.Join(install, "mise")
-	if EntrypointIsExecutable(executable) {
+	executable := filepath.Join(install, name)
+	if miseExecutableReady(executable, name) {
 		return executable, nil
 	}
 	staging, err := os.MkdirTemp(root, ".install-")
@@ -2396,9 +2414,29 @@ func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (stri
 		return "", err
 	}
 	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
-	downloaded := filepath.Join(staging, "mise")
+	downloaded := filepath.Join(staging, "download")
 	if err := downloadVerifiedAsync(ctx, artifact.URL, downloaded, artifact.Sha256, environment); err != nil {
 		return "", err
+	}
+	if name == "mise.exe" {
+		if err := extractRuntimeZip(ctx, downloaded, staging, "mise"); err != nil {
+			return "", err
+		}
+		// Publish the pair in one rename so other workers never see half an install.
+		bin := filepath.Join(staging, "mise", "bin")
+		for _, file := range []string{name, "mise-shim.exe"} {
+			if info, err := os.Stat(filepath.Join(bin, file)); err != nil || !info.Mode().IsRegular() {
+				return "", fmt.Errorf("mise archive missing %s", file)
+			}
+		}
+		// An incomplete cache entry cannot be replaced by a directory rename.
+		if err := core.RemoveDirAllChecked(install); err != nil {
+			return "", fmt.Errorf("remove incomplete managed mise: %w", err)
+		}
+		if err := publishRename(ctx, bin, install); err != nil {
+			return "", fmt.Errorf("publish managed mise: %w", err)
+		}
+		return executable, nil
 	}
 	if err := os.Chmod(downloaded, 0o755); err != nil {
 		return "", err

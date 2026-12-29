@@ -1554,28 +1554,15 @@ func testParkedMoveRepair(t *testing.T, scenario string) {
 		return
 	}
 	installIsolatedWriter(t)
-	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
-	defer fixture.Drop()
+	fixture := parkedMoveFixture(t)
 	c := &fixture.Controller
 	const id = core.LatchRelaySession
 	session := c.State.Sessions.GetMut(id)
-
-	name, err := core.ResourceName(id)
-	requireNoError(t, err)
-	c.Config.Targets[session.TargetTemplateID] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
-	session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: name}
-	session.ProjectDirectory = nil
-	c.Config.Bundles[session.BundleID] = store.LocalBundle(fixture.Checkout)
-	requireNoError(t, c.Config.Save())
-	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
-	session.State = core.SessionStateParked
-	session.Checkpoint = nil
-	session.NativeSessionID = ctlStr("source-thread")
 	if scenario == "source-fresh" || scenario == "source-resume" {
 		session.NativeSessionID = nil
 	}
 	if scenario == "source-mirror" {
-		publishVerifiedMirror(t, &fixture, core.SyncWorkerFields{}, "projects/source-thread.jsonl")
+		publishVerifiedMirror(t, fixture, core.SyncWorkerFields{}, "projects/source-thread.jsonl")
 	}
 	requireNoError(t, store.SaveSession(session))
 	op := InPlaceOperation(c, InPlaceDestinationProfile)
@@ -1824,4 +1811,79 @@ func newParkedMoveRepairTarget(t *testing.T, mode string, checkFailure func()) *
 		return core.CommandOutput{}, errors.New("unexpected command: " + cmd.Purpose)
 	}}
 	return repair
+}
+
+func parkedMoveFixture(t *testing.T) *InPlaceFixture {
+	t.Helper()
+	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
+	t.Cleanup(fixture.Drop)
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	session := c.State.Sessions.GetMut(id)
+
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	c.Config.Targets[session.TargetTemplateID] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: name}
+	session.ProjectDirectory = nil
+	c.Config.Bundles[session.BundleID] = store.LocalBundle(fixture.Checkout)
+	requireNoError(t, c.Config.Save())
+	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
+	session.State = core.SessionStateParked
+	session.Checkpoint = nil
+	session.NativeSessionID = ctlStr("source-thread")
+
+	return &fixture
+}
+
+func TestParkedInPlaceMovePreparationChecksWake(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_WAKE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := parkedMoveFixture(t)
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	requireNoError(t, store.SaveSession(c.State.Sessions.GetShared(id)))
+	profile := InPlaceDestinationProfile
+	selection := core.MoveSelection{SessionID: id, ProfileID: &profile}
+	stopped := true
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		switch cmd.Purpose {
+		case "check for Mjolnir Docker session container":
+			if stopped {
+				return dockerListing(t, id), nil
+			}
+			return core.CommandOutput{}, nil
+		case "inspect Mjolnir Docker session container":
+			return recoveryInspect(t, id, id, "exited"), nil
+		default:
+			t.Errorf("unexpected command %s", cmd.Purpose)
+			return core.CommandOutput{}, errors.New(cmd.Purpose)
+		}
+	}}
+	prepare := func() error {
+		_, err := c.PrepareMoveSessionControlled(t.Context(), nil, selection, executor, nil, nil)
+		return err
+	}
+	requireNoError(t, prepare())
+	stopped = false
+	checkMissing := func(wording string) {
+		t.Helper()
+		err := prepare()
+		wake := c.PrepareWake(t.Context(), id, executor).Err
+		if r, ok := core.RefusalOf(err); !ok || r.Kind() != core.RefusalKindPrecondition || !errors.Is(wake, errParkedContainerMissing) || !strings.Contains(wake.Error(), wording) || err.Error() != wake.Error() {
+			t.Errorf("missing container: Move preparation = %v, wake = %v", err, wake)
+		}
+	}
+
+	checkMissing("this session")
+	parent := store.CheckpointTestSession("1123456789abcdef0123456789abcdef")
+	parent.State = core.SessionStateRunning
+	requireNoError(t, store.SaveSession(&parent))
+	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: id, ParentSessionID: parent.ID, TaskName: "child", ProfileID: profile, RequestKey: "child", InitialPrompt: "work"}
+	requireNoError(t, store.SaveSubagentSession(c.State.Sessions.GetShared(id), &relation))
+	c.State.Sessions.Insert(parent.ID, parent)
+	c.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	checkMissing("this sub-agent")
 }

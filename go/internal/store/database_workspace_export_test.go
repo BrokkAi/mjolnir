@@ -89,6 +89,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
  INSERT OR REPLACE INTO activity_read_frontier VALUES(1,10,5,7,1,9);
  INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json) VALUES('decision','a','open',1,9,'choose','[]');
  INSERT OR REPLACE INTO decision_card_sequence VALUES(1,13);
+ INSERT INTO decision_artifacts(artifact_id,decision_id,source_path,status,mime_type,width,height,created_at_ms,bytes) VALUES('image','decision','a.png','ready','image/png',2,3,1,x'89504e47');
  INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES('owner','repo',1,'issue','item','url','2026-12-28T00:00:00Z');
  INSERT INTO github_watch_subscriptions VALUES('owner','repo',1,'a','creator','2026-12-28T00:00:00Z'),('owner','repo',1,'other','watcher','2026-12-28T00:00:00Z');`)
 	schemaTestExec(t, c, "INSERT INTO session_checkpoints VALUES('a',?,lower(hex(zeroblob(32))),'2026-12-28T00:00:00Z',45)", pathToBlob(filepath.Join(t.TempDir(), "external.zip")))
@@ -126,6 +127,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 		"client_session_state WHERE workspace_id='default'",
 		"client_read_frontiers WHERE workspace_id='default'",
 		"decision_cards",
+		"decision_artifacts WHERE artifact_id='image' AND status='ready' AND mime_type='image/png' AND bytes=x'89504e47'",
 		"decision_card_sequence WHERE seq=13",
 		"activity_read_frontier WHERE revision=10 AND high_water_seq=7 AND decision_seq=9",
 		"sqlite_sequence WHERE name='api_events' AND seq=29",
@@ -153,6 +155,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 		"prompt_history_text WHERE prompt_history_text MATCH 'drawn'",
 		"environments",
 		"decision_cards",
+		"decision_artifacts",
 		"client_session_state")
 	assertRows(c, 1, "workspaces WHERE workspace_id='default'",
 		"workspace_layouts WHERE workspace_id='default' AND layout='layout'",

@@ -238,7 +238,7 @@ func TestLiveSyncInventoryWritesAndStalledPartialReply(t *testing.T) {
 }
 
 func TestLiveSyncLegacyObservation(t *testing.T) {
-	for _, version := range []uint32{104, 133} {
+	for _, version := range []uint32{104, 133, core.RelayWorkerLogReportsProtocol} {
 		for _, mode := range []string{"healthy", "failed", "timeout", "cancel", "partial", "after hello", "status failure", "upload", "missing"} {
 			t.Run(fmt.Sprintf("%d/%s", version, mode), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {

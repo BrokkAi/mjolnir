@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -217,6 +218,9 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	}
 	t.Setenv("MY_KEY", "")
 	config := core.DefaultConfig()
+	signedIn.Models = []string{"restricted-model"}
+	windowsOnly.Models = []string{"available-model"}
+	proxy.Models = []string{"available-model"}
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-signed-in": signedIn, "codex-proxy": proxy}
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
@@ -239,7 +243,7 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
 			model := "available-model"
-			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}, {Value: "restricted-model", Name: "restricted-model"}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
 		}
 	})
 	catalog.SyncNow(t.Context(), &config)
@@ -264,6 +268,27 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 		if got, err := selectAt(profile, "pos", &moved.ID); err != nil || got != profile {
 			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
+	}
+	// Save without reloading either the controller or catalog.
+	runtime.profileCatalog.Set(catalog)
+	config.Targets["win"] = config.Targets["pos"]
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, TargetTemplateID: "win", ProfileID: "codex-windows", Provider: windowsOnly.QuotaProvider()}
+	if _, err := runtime.startCreateSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), "codex-windows") {
+		t.Errorf("repointed target should reject Windows login before registration: %v", err)
+	}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "restricted-model"}}
+	signedIn.Models = []string{"other-model"}
+	config.Profiles["codex-signed-in"] = signedIn
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	request.Provider = nil
+	request.ProfileID = ""
+	if _, err := runtime.startCreateSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), "restricted-model") {
+		t.Errorf("primary should reject model excluded on disk before registration: %v", err)
 	}
 }
 
@@ -314,7 +339,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		}
 		return session
 	}
-	moved, kept := parked("moved", "other"), parked("kept", "held")
+	moved, kept := parked("moved-session", "other"), parked("kept-session", "held")
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		t.Fatal(err)
@@ -1545,5 +1570,61 @@ func TestFailedLaunchRetryNoticeCommands(t *testing.T) {
 				t.Errorf("missing %q in %q", want, got)
 			}
 		}
+	}
+}
+
+// #1911: a managed parent must spawn a sibling clone from the selected source directory.
+func TestBareOrchestratorInheritsManagedSource(t *testing.T) {
+	for _, mode := range []string{"managed", "legacy", "plain"} {
+		t.Run(mode, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			repo, err := filepath.EvalSymlinks(controller.CommittedRepository(t))
+			resumeMust(t, err)
+			source := filepath.Join(repo, "nested")
+			f := configuredCapacityCommitFixture(t, core.SessionStateRunning, func(config *core.Config, parent *core.SessionRecord) {
+				config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+				config.Targets["bare"] = core.TargetTemplateLocalBare{}
+				parent.TargetTemplateID = "bare"
+				parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
+				runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["bare"])
+				parent.TargetRuntime = &runtime
+				parent.ResourceAllocation = nil
+				if mode == "plain" {
+					parent.ProjectDirectory = ptrTo(t.TempDir())
+					return
+				}
+				parent.ManagedWorktree = controller.ManagedCloneSession(repo, parent.ID).ManagedWorktree
+				parent.ManagedWorktree.SourceProjectDirectory = source
+				if mode == "legacy" {
+					parent.ProjectDirectory = ptrTo(filepath.Join(parent.ManagedWorktree.WorktreeRoot, "nested"))
+					return
+				}
+				id, project, err := mjimport.AcceptDirectory(config.Targets["bare"], source, &core.ProcessExecutor{})
+				resumeMust(t, err)
+				parent.BundleID, parent.Project = id, &project
+			})
+			request := core.SubagentToolRequest{RequestID: "spawn", Action: core.SubagentToolActionSpawnOrchestrator{
+				TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("bare"),
+			}}
+			prepared := store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
+			registered, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, request, &prepared)
+			if mode == "plain" {
+				if err == nil || !strings.Contains(err.Error(), "no cloneable project") {
+					t.Fatalf("expected plain directory refusal, got %v", err)
+				}
+				return
+			}
+			resumeMust(t, err)
+			child, ok := f.state.SessionRecord(registered.Relation.ChildSessionID)
+			if !ok || child.CreateManagedWorktree == nil || !*child.CreateManagedWorktree {
+				t.Fatal("expected a managed clone registration")
+			}
+			// Provisioning may already have replaced the path with a descriptor.
+			if got := core.SourceProjectDirectory(child.RecordCheckout()); got == nil || !core.HostPathEqual(*got, source) {
+				t.Fatalf("child checkout = %#v, want source %q", child.RecordCheckout(), source)
+			}
+		})
 	}
 }
