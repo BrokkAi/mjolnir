@@ -5,8 +5,10 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -214,5 +216,45 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 	release()
 	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err != nil {
 		t.Fatalf("the create's result: %v", err)
+	}
+}
+
+func TestConfigRefreshReusesInstalledConfigUntilContentsChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	write := func(minutes string) {
+		t.Helper()
+		content := fmt.Sprintf("version = %d\n[advanced]\nauto_afk_minutes = %s\n", core.ConfigVersion, minutes)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("3")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache configRefreshSnapshot
+	var installed core.SharedSnapshot[core.Config]
+	load := func() core.Config {
+		t.Helper()
+		config, err := cache.loadConfig(path, installed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+	first := load()
+	installed = core.NewSharedSnapshot(first)
+	cache.installed = installed
+	reused := load()
+	if reflect.ValueOf(reused.Targets).Pointer() != reflect.ValueOf(first.Targets).Pointer() {
+		t.Fatal("unchanged config was parsed again")
+	}
+	write("7")
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got := load().Advanced.AutoAfkMinutes; got != 7 {
+		t.Fatalf("same-size rewrite gave %d minutes", got)
 	}
 }

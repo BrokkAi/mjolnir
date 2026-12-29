@@ -280,3 +280,12 @@ func TestRoutesGiveEachConnectionOneEntryAndOneProbe(t *testing.T) {
 		t.Errorf("the live-only probe does not measure the session's workspace: %s", args)
 	}
 }
+
+func TestCapacityFiltersInactiveSessionsBeforeSorting(t *testing.T) {
+	state := core.NewStateState()
+	state.Sessions.Insert("inactive", core.SessionRecord{ID: "inactive", State: core.SessionStateStopped})
+	state.Sessions.Insert("live", core.SessionRecord{ID: "live", State: core.SessionStateRunning})
+	if got := activeCapacitySessions(&state); len(got) != 1 || got[0].ID != "live" {
+		t.Fatal("unexpected active sessions", got)
+	}
+}

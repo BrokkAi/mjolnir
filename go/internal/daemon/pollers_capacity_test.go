@@ -2622,3 +2622,22 @@ func TestSSHCapacityProbeFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestCapacityPlanIgnoresInactiveSessionChurn(t *testing.T) {
+	before := capacityPlanInputs{state: core.NewStateState()}
+	after := before
+	after.state.Sessions.Insert("inactive", core.SessionRecord{ID: "inactive", State: core.SessionStateStopped})
+	if !before.matches(&after) {
+		t.Fatal("inactive session invalidated capacity plan")
+	}
+	after.active.Insert("live", struct{}{})
+	if before.matches(&after) {
+		t.Fatal("new active session did not invalidate plan")
+	}
+}
+
+// Re-read probe inputs, including mbx's paths, before scheduling a refresh.
+func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capacityProbeSet], statesTx *async.WatchSender[capacityReadings], refreshGeneration *uint64) {
+	var plan capacityPlanInputs
+	plan.refreshProbeTargets(state, targetsTx, statesTx, refreshGeneration)
+}

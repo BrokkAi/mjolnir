@@ -239,13 +239,14 @@ func DeploymentCapacityRoutes(config *core.Config, state *core.StateState, readL
 }
 
 func deploymentCapacity(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error), byRoute bool) []core.DeploymentCapacityTarget {
-	hosts := capacityGroups(config, state.Sessions.Values(), byRoute)
+	active := activeCapacitySessions(state)
+	hosts := capacityGroups(config, slices.Values(active), byRoute)
 	stored := StoredTargets(config)
 	measured := func(targetID string) bool {
 		_, offered := stored.Targets[targetID]
 		return offered
 	}
-	live := liveSessionStorage(state, config)
+	live := liveSessionStorage(state, config, active)
 	hosts = append(hosts, live.uncoveredHosts(hosts, byRoute)...)
 	var routes []storageRoute
 	for index := range hosts {
@@ -304,15 +305,23 @@ type liveSSHSession struct {
 	paths   []string
 }
 
+func activeCapacitySessions(state *core.StateState) []*core.SessionRecord {
+	var active []*core.SessionRecord
+	for session := range state.Sessions.Values() {
+		if session.State.IsActive() {
+			active = append(active, session)
+		}
+	}
+	return active
+}
+
 // liveSessionStorage reads each active session's paths once. A session that
 // has recorded no target yet is still being provisioned.
-func liveSessionStorage(state *core.StateState, config *core.Config) liveStorage {
+func liveSessionStorage(state *core.StateState, config *core.Config, active []*core.SessionRecord) liveStorage {
 	live := liveStorage{local: []string{}, ssh: map[string][]liveSSHSession{}, ec2: map[string][]liveEC2Session{}}
-	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
+	sessions := slices.DeleteFunc(active, func(s *core.SessionRecord) bool { return s.Target == nil })
+	slices.SortFunc(sessions, func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
 	for _, session := range sessions {
-		if !session.State.IsActive() || session.Target == nil {
-			continue
-		}
 		storage, err := state.SessionStorage(session, config)
 		if err != nil {
 			// Every live session has an environment binding; one without
