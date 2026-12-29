@@ -5,8 +5,8 @@
 // An agent that asks for `terminal/create` gets a shell command executed in
 // the worker process — inside the container for containerized targets — with
 // its output streamed into a capped buffer and its exit status reported back.
-// Every terminal owns a process group, so one signal reaches the descendants
-// that inherited its pipes.
+// Each terminal owns its process tree, including descendants that inherit
+// its pipes.
 
 package worker
 
@@ -144,34 +144,14 @@ func (s *sharedTerminalBuffer) read() (string, bool) {
 	return s.buffer.Read()
 }
 
-// terminalProcessGroup is a terminal's process group, killed when the
-// registry entry holding it goes away. Explicit teardown is the normal path;
-// Rust's Drop also covers a connection future dropped mid-flight when the ACP
-// bridge dies. Go has no Drop: every path that forgets an entry calls
-// killIfLive itself. Nothing else in the container would stop these
-// processes.
-type terminalProcessGroup struct {
-	// pid is the group leader, and the target of a group signal.
-	pid  int
-	exit *async.WatchCell[*TerminalExit]
-}
-
-// killIfLive signals the group only while its child has not been reaped:
-// the kernel may already have handed its ID to somebody else.
-func (g *terminalProcessGroup) killIfLive() {
-	if g.exit.Borrow() == nil {
-		killTerminalProcessGroup(g.pid)
-	}
-}
-
 // terminalEntry is one terminal, from before anybody is told about it until
-// the agent releases it. It is starting until its command has a process group,
+// the agent releases it. It is starting until its command has a process tree,
 // and TerminalRegistry.mu decides which of the two a stop finds.
 type terminalEntry struct {
 	// cancelStart ends the start.
 	cancelStart context.CancelFunc
 	// group is nil while the terminal starts.
-	group  *terminalProcessGroup
+	group  userShellTree
 	buffer *sharedTerminalBuffer
 	exit   *async.WatchCell[*TerminalExit]
 	// supervisor ends after the terminal has: once its child is reaped, or
@@ -186,7 +166,9 @@ func (e *terminalEntry) stop() {
 		e.cancelStart()
 		return
 	}
-	e.group.killIfLive()
+	if e.exit.Borrow() == nil {
+		e.group.Kill()
+	}
 }
 
 // errTerminalStopped answers the create request of a terminal that was
@@ -281,7 +263,7 @@ func (r *TerminalRegistry) createAnnounced(ctx context.Context, spawn TerminalSp
 	}
 	entry.supervisor = core.Spawn(func() struct{} {
 		if running, ok := <-started; ok {
-			superviseTerminal(terminalID, running.child, running.stdout, running.stderr, buffer, exit, r.reports)
+			r.superviseTerminal(terminalID, entry, running.child, running.stdout, running.stderr)
 		}
 		return struct{}{}
 	})
@@ -300,15 +282,27 @@ func (r *TerminalRegistry) createAnnounced(ctx context.Context, spawn TerminalSp
 	if err := announce(terminalID); err != nil {
 		return "", err
 	}
-	child, stdout, stderr, err := spawnTerminalShell(starting, ShellLine(spawn.Command, spawn.Args), &spawn)
+	environment := make(map[string]string, len(spawn.Env))
+	for _, pair := range spawn.Env {
+		environment[pair[0]] = pair[1]
+	}
+	core.RemoveHarnessWithheldEnvironment(environment)
+	child, err := terminalCommand(&spawn, environment)
+	if err != nil {
+		return "", err
+	}
+	child.Dir = spawn.Cwd
+	// ACP has no terminal-input method. The shared launcher starts the
+	// tree with null stdin and leaves the output pipes open through Wait.
+	stdout, stderr, group, err := startUserShell(starting, child)
 	if err != nil {
 		if starting.Err() != nil && ctx.Err() == nil {
 			return "", errTerminalStopped
 		}
-		return "", err
+		return "", fmt.Errorf("spawn client terminal: %s: %w", ShellLine(spawn.Command, spawn.Args), err)
 	}
 	r.mu.Lock()
-	entry.group = &terminalProcessGroup{pid: child.Process.Pid, exit: exit}
+	entry.group = group
 	if starting.Err() != nil || r.closed {
 		// It was stopped, or nobody waits for it any more, when its command
 		// could already run. Its supervisor reaps it and reports its end.
@@ -517,15 +511,14 @@ func ShellLine(command string, args []string) string {
 
 // superviseTerminal drains one terminal's pipes into its buffer, reaps the
 // child, publishes the exit, and reports the terminal's close exactly once.
-func superviseTerminal(
+func (r *TerminalRegistry) superviseTerminal(
 	terminalID string,
+	entry *terminalEntry,
 	child *exec.Cmd,
 	stdout io.ReadCloser,
 	stderr io.ReadCloser,
-	buffer *sharedTerminalBuffer,
-	exit *async.WatchCell[*TerminalExit],
-	events *RuntimeEventSender,
 ) {
+	buffer, events := entry.buffer, r.reports
 	// Both pipes drain concurrently: a child that fills either one stops
 	// running until somebody reads it, and a blocked child never exits.
 	var drains sync.WaitGroup
@@ -554,8 +547,12 @@ func superviseTerminal(
 	// Release the waiters before any report: a report waits on a full event
 	// channel, and the agent blocked in `terminal/wait_for_exit` is what
 	// keeps that channel draining.
-	published := status
-	exit.SendReplace(&published)
+	// Serialize closing the Windows job and publishing the exit with stop.
+	// While descendants hold the pipes open, the tree is still stoppable.
+	r.mu.Lock()
+	finishTerminalTree(entry.group)
+	entry.exit.SendReplace(&status)
+	r.mu.Unlock()
 
 	if failedReap != "" {
 		terminalReport(events, failedReap)

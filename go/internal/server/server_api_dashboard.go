@@ -37,6 +37,7 @@ import (
 //	/sessions/text-search => GET session_text_search
 //	/sessions/{session_id}/notifications/dismiss => POST dismiss_notification
 //	/operator/activity => POST record_operator_activity
+//	/sessions/{session_id}/decisions/{decision_id}/artifacts/{artifact_id} => GET decision_artifact
 //	/operator/away => PUT set_operator_away
 //	/terminal-clients/{client_id}/attach => POST attach
 //	/terminal-clients/{client_id}/detach => POST detach
@@ -66,6 +67,7 @@ func dashboardRoutes() *Router {
 		Route(http.MethodPost, "/sessions/{session_id}/notifications/dismiss", dismissNotification).
 		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/respond", respondDecision).
 		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/ask", askDecisionQuestion).
+		Route(http.MethodGet, "/sessions/{session_id}/decisions/{decision_id}/artifacts/{artifact_id}", decisionArtifact).
 		Route(http.MethodPost, "/decision-cards/stream", streamDecisionCards).
 		Route(http.MethodPost, "/activity/read", markActivityRead).
 		Route(http.MethodPost, "/priority/action", priorityAction).
@@ -116,6 +118,9 @@ func dashboardMutation(ctx context.Context, state *serverState, label string, wo
 type DashboardBackend interface {
 	PriorityAction(context.Context, core.PriorityActionRequest) (core.PriorityActionResult, error)
 	AskDecisionQuestion(context.Context, store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error)
+	// DecisionArtifact is the bytes and MIME type of a ready image copy, or
+	// store.ErrDecisionArtifactNotFound.
+	DecisionArtifact(ctx context.Context, sessionID, decisionID, artifactID string) ([]byte, string, error)
 	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	TerminalOperations
 	ProfileProviders(ctx context.Context) (map[string]core.QuotaProvider, error)

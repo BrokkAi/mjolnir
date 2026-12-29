@@ -4923,6 +4923,9 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 	if mode.Offset != nil {
 		arguments = append(arguments, "--offset", strconv.FormatUint(*mode.Offset, 10))
 	}
+	if mode.MaxBytes != 0 {
+		arguments = append(arguments, "--max-bytes", strconv.FormatUint(mode.MaxBytes, 10))
+	}
 	if mode.Limit != nil {
 		arguments = append(arguments, "--limit", strconv.FormatUint(*mode.Limit, 10))
 	}

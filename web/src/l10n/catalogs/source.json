@@ -2257,6 +2257,11 @@
         "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
+    "Copying image…": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Correct the Git start point above.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3581,6 +3586,21 @@
     "Ignored files such as build output, .env, and node_modules are not copied.": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Image could not be copied": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Image could not be copied: %s": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Image ready": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Important": {

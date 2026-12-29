@@ -11,7 +11,7 @@ const card: DecisionCard = {
   decision_id: 'd1', session_id: 's1', status: 'open', created_at_ms: 1, updated_at_ms: 1,
   headline: 'Choose direction', summary: 'The problem', recommendation: '**Choose Alpha**',
   options: [{ id: 'a', label: 'Alpha', recommended: true, consequence: 'Fast' }],
-  evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }],
+  evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }, { type: 'image', path: 'chart.png', label: 'Chart' }],
   context_qa: [{ id: 'q', question: 'Why?', answer: 'Because', citation: 'Source' }],
 };
 const row = liveRow('s1', { title: 'Session one' });
@@ -224,4 +224,32 @@ it('draws a code block language without decoded controls and keeps its code as w
   expect(document.querySelector('pre code')?.textContent).toBe(code);
   fireEvent.click(screen.getAllByRole('button', { name: 'Copy code' })[0]);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(code));
+});
+
+it('shows image titles, captions and the copy status for each referenced artifact', () => {
+  const images: DecisionCard = {
+    ...card,
+    evidence: [
+      { type: 'image', title: 'Results', label: 'Chart', path: 'chart.png', artifact_id: 'chart' },
+      { type: 'image', path: 'C:\\plots\\detail.png', artifact_id: 'detail' },
+      { type: 'image_pair', title: 'Comparison',
+        left: { label: 'Before', path: 'a.png', artifact_id: 'a' },
+        right: { label: 'After', path: 'b.png', artifact_id: 'b' } },
+    ],
+    artifacts: [
+      { artifact_id: 'b', status: 'failed', error: 'File missing' },
+      { artifact_id: 'a', status: 'ready' },
+      { artifact_id: 'chart', status: 'pending' },
+      { artifact_id: 'detail', status: 'failed' },
+    ],
+  };
+  render(<DecisionCardItem card={images} row={row} now={10} />);
+  expect(screen.getByRole('heading', { name: 'Results' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Comparison' })).toBeInTheDocument();
+  for (const [name, status] of [
+    ['Chart', 'Copying image…'], ['detail.png', 'Image could not be copied'],
+    ['Before', 'Image ready'], ['After', 'Image could not be copied: File missing'],
+  ]) {
+    expect(screen.getByText(name).nextElementSibling).toHaveTextContent(status);
+  }
 });
