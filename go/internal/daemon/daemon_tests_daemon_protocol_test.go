@@ -129,27 +129,36 @@ func TestDaemonRecordsDefinitiveMissingWorkspacesWithoutAnAttachedSurface(t *tes
 		t.Fatalf("a surface is attached: %v", *attachments)
 	}
 	state.attachmentsField.Unlock()
-	view := client.ManagedSessionView{
-		Connected:            false,
-		ConnectionGeneration: 0,
-		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "relay proxy disconnected during hello"},
-	}
-	if _, _, found := state.missingTargetRecord(session.ID, &view); found {
-		t.Fatal("an unreachable relay is a transient failure, not a missing target")
-	}
-	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "working directory /missing is gone"}
-	detail, updatedAt, found := state.missingTargetRecord(session.ID, &view)
-	if !found || detail != "working directory /missing is gone" || updatedAt != session.UpdatedAt {
-		t.Fatalf("missing target record = (%q, %q, %v), want the detail and the session's update time", detail, updatedAt, found)
+	if !state.missingTargetEligible(session.ID, session.UpdatedAt) {
+		t.Fatal("a running session without an attached surface should be eligible")
 	}
 	for _, closing := range []core.SessionState{core.SessionStateClosing, core.SessionStateError} {
 		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
 			sessions.GetMut(session.ID).State = closing
 		})
-		if _, _, found := state.missingTargetRecord(session.ID, &view); found {
+		if state.missingTargetEligible(session.ID, session.UpdatedAt) {
 			t.Fatalf("a %v session records a missing target", closing)
 		}
 	}
+}
+
+func (r *RuntimeState) persistMissingTarget(t *testing.T, id, detail, revision string) {
+	t.Helper()
+	r.persistMissingObservation(t, id, sessionruntime.MissingTargetObservation{Detail: detail, ObservedRevision: revision})
+}
+
+func (r *RuntimeState) persistMissingWorkspace(t *testing.T, id, revision string) {
+	t.Helper()
+	r.persistMissingObservation(t, id, sessionruntime.MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: revision})
+}
+
+func (r *RuntimeState) persistMissingObservation(t *testing.T, id string, obs sessionruntime.MissingTargetObservation) {
+	t.Helper()
+	written, finish, err := r.recordMissingTarget(t.Context(), id, obs, func(task func(context.Context)) { task(t.Context()) })
+	if err != nil || !written || finish == nil {
+		t.Fatalf("record missing target %s: written=%v, err=%v", id, written, err)
+	}
+	finish()
 }
 
 // Hard-won: #1444: a committed missing-target write lost its notice when the following reload failed.
@@ -192,7 +201,15 @@ func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
 	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), failFirstReload)
 	const detail = "the worker working directory is missing"
 
-	state.persistMissingTarget(t.Context(), session.ID, detail, session.UpdatedAt)
+	obs := sessionruntime.MissingTargetObservation{Detail: detail, ObservedRevision: session.UpdatedAt}
+	written, finish, err := state.recordMissingTarget(t.Context(), session.ID, obs, func(task func(context.Context)) { task(t.Context()) })
+	if err != nil || !written || finish == nil {
+		t.Fatalf("record missing target: written=%v, err=%v", written, err)
+	}
+	if reloads.Load() != 0 || len(resumeNoticeTexts(state)) != 0 {
+		t.Fatal("controller reload or notice ran before the actor released recovery")
+	}
+	finish()
 
 	stored := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
 		return *owner.controller().State.Sessions.GetShared(session.ID)
@@ -213,6 +230,66 @@ func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
 	}
 	if got := (*notices)[1].notice.Text; got != detail {
 		t.Fatalf("last notice = %q, want %q", got, detail)
+	}
+}
+
+func TestMissingWorkspaceObservationCannotFollowAMove(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	session := runtimeTestSession("moved", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &session)
+	state, _ := resumeStoreRuntimeWithManager(t)
+	observed := session.UpdatedAt
+	if !state.missingTargetEligible(session.ID, observed) {
+		t.Fatal("current placement ineligible")
+	}
+
+	session.UpdatedAt = "2026-09-04T00:00:00Z"
+	session.TargetTemplateID = "destination"
+	resumeSaveSession(t, &session)
+	resumeMust(t, state.ReloadController(t.Context()))
+	if state.missingTargetEligible(session.ID, observed) {
+		t.Fatal("old observation accepted after move")
+	}
+	assertStaleMissingWorkspace(t, state, session.ID, observed)
+	if got := resumeDurableRecord(t, session.ID); got == nil || got.State != core.SessionStateRunning || got.UpdatedAt != session.UpdatedAt || got.LastError != nil {
+		t.Fatalf("old observation changed the moved session: %+v", got)
+	}
+}
+
+func assertStaleMissingWorkspace(t *testing.T, state *RuntimeState, id, revision string) {
+	t.Helper()
+	obs := sessionruntime.MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: revision}
+	written, finish, err := state.recordMissingTarget(t.Context(), id, obs, func(func(context.Context)) { t.Fatal("unexpected followup") })
+	if err != nil || written || finish != nil {
+		t.Fatalf("stale observation: written=%v, followup=%v, err=%v", written, finish != nil, err)
+	}
+}
+
+func TestMissingWorkspaceObservationAfterRename(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	session := runtimeTestSession("renamed", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath: "/isolated/recovery.zip", Sha256: strings.Repeat("a", 64), CreatedAt: session.CreatedAt, EventFrontier: 1,
+	}
+	resumeSaveSession(t, &session)
+	state, _ := resumeStoreRuntimeWithManager(t)
+	const renamed = "2026-09-04T00:00:00Z"
+	resumeMust(t, store.SetSessionTitleOverride(session.ID, "new name", renamed))
+	// A queued write still passes the owner check until reload. SQL must reject it.
+	if !state.missingTargetEligible(session.ID, session.UpdatedAt) {
+		t.Fatal("expected stale controller")
+	}
+	assertStaleMissingWorkspace(t, state, session.ID, session.UpdatedAt)
+	resumeMust(t, state.ReloadController(t.Context()))
+	assertStaleMissingWorkspace(t, state, session.ID, session.UpdatedAt)
+	state.persistMissingWorkspace(t, session.ID, renamed)
+	stored := resumeDurableRecord(t, session.ID)
+	if notices := resumeNoticeTexts(state); stored.State != core.SessionStateError || stored.LastError == nil || len(notices) != 1 || notices[0] != *stored.LastError {
+		t.Fatalf("renamed session = %+v, notices = %q", stored, notices)
 	}
 }
 
@@ -249,7 +326,7 @@ func TestMissingWorkspaceNoticeIsTheRecordedError(t *testing.T) {
 	}
 	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 
-	state.persistMissingWorkspace(t.Context(), session.ID, session.UpdatedAt)
+	state.persistMissingWorkspace(t, session.ID, session.UpdatedAt)
 
 	stored := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
 		return *owner.controller().State.Sessions.GetShared(session.ID)
@@ -284,7 +361,7 @@ func TestMissingWorkspaceOfABorrowedSubagentPointsToItsParentsCheckout(t *testin
 	state, _ := resumeStoreRuntimeWithManager(t)
 	saved := resumeDurableRecord(t, child.ID)
 
-	state.persistMissingWorkspace(t.Context(), child.ID, saved.UpdatedAt)
+	state.persistMissingWorkspace(t, child.ID, saved.UpdatedAt)
 
 	// Error keeps the sub-agent for Resume to repair in place once the
 	// parent's checkout is back.
@@ -316,8 +393,8 @@ func TestMissingWorkspaceKeepsABorrowedSubagentWithoutACopyOfItsOwn(t *testing.T
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
 	state, _ := resumeStoreRuntimeWithManager(t)
 
-	state.persistMissingWorkspace(t.Context(), child.ID, resumeDurableRecord(t, child.ID).UpdatedAt)
-	state.persistMissingWorkspace(t.Context(), parent.ID, resumeDurableRecord(t, parent.ID).UpdatedAt)
+	state.persistMissingWorkspace(t, child.ID, resumeDurableRecord(t, child.ID).UpdatedAt)
+	state.persistMissingWorkspace(t, parent.ID, resumeDurableRecord(t, parent.ID).UpdatedAt)
 
 	stored := resumeDurableRecord(t, child.ID)
 	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, store.WorkspaceBorrowed)

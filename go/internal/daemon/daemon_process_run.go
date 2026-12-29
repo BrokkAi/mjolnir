@@ -686,6 +686,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	managerUpdates := manager.Updates
 	managerControl := manager.Control
 	managerShutdown := manager.Shutdown
+	missingTargetFollowups := async.NewJoinSet[struct{}]()
 	sessionGate := managerControl.SessionGate
 	// Worker upgrades share admission with foreground lifecycle operations.
 	workerUpgrades := WorkerUpgradeCoordinatorSpawn(managerControl, sessionGate)
@@ -733,6 +734,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		epilogue.begin("drain bootstrap startup deliveries").record(&outcome, errorResult(state.cancelAndJoinStartupPrompts(background)))
 		epilogue.begin("join bootstrap startup create recovery").record(&outcome, errorResult(state.joinStartupCreateRecovery(background)))
 		epilogue.begin("shut down bootstrap session manager").record(&outcome, errorResult(managerShutdown.Shutdown(background)))
+		shutdownJoinSet(missingTargetFollowups)
 		return outcome.Err
 	}
 	if err := state.initActivity(metadata.InstanceID, activity); err != nil {
@@ -781,6 +783,21 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			return false, errors.New("daemon stopped before readiness failure could be applied")
 		}
 		return runtime.failUnreadySession(ctx, id, failure)
+	})
+	managerControl.InstallMissingTargetHandler(func(ctx context.Context, id string, obs sessionruntime.MissingTargetObservation) (bool, func(), error) {
+		runtime := failureRuntime.Value()
+		if runtime == nil {
+			return false, nil, errors.New("daemon stopped before missing target could be recorded")
+		}
+		return runtime.recordMissingTarget(ctx, id, obs, func(followup func(context.Context)) {
+			if cancellation.Err() != nil {
+				return
+			}
+			missingTargetFollowups.Spawn(cancellation, func(taskCtx context.Context) struct{} {
+				followup(taskCtx)
+				return struct{}{}
+			})
+		})
 	})
 	guardianClassifier = githubrelevance.NewGuardianClassifier(
 		core.CurrentDataLayout().Root(),
@@ -1541,6 +1558,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 				if completed, joined := clientTasks.TryJoinNext(); joined && completed.Err != nil {
 					slog.Warn("daemon client task failed", "error", completed.Err)
 				}
+			case <-missingTargetFollowups.Ready():
+				if completed, joined := missingTargetFollowups.TryJoinNext(); joined && completed.Err != nil {
+					slog.Error("missing target follow-up failed", "error", completed.Err)
+				}
 			case delivered := <-feedUpdates:
 				feedPending = false
 				progress.phase(servingPhaseSessionUpdate)
@@ -1595,20 +1616,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 							return struct{}{}
 						})
 					}
-				}
-				if detail, observedUpdatedAt, missing := state.missingTargetRecord(update.SessionID, &update.View); missing {
-					sessionID := update.SessionID
-					workspaceMissing := update.View.WorkspaceMissing
-					clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
-						// Shutdown cancels this task. An uncommitted write
-						// is rediscovered from the next daemon's actor.
-						if workspaceMissing {
-							state.persistMissingWorkspace(taskCtx, sessionID, observedUpdatedAt)
-						} else {
-							state.persistMissingTarget(taskCtx, sessionID, detail, observedUpdatedAt)
-						}
-						return struct{}{}
-					})
 				}
 				// Every session's view passes here whether or not anything is
 				// attached, which is exactly what an automatic review needs to
@@ -1754,6 +1761,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		epilogue.begin("join interrupted close recovery").record(&outcome, joinTask(task))
 	}
 	epilogue.begin("shut down controller daemon session manager").record(&outcome, errorResult(managerShutdown.Shutdown(background)))
+	shutdownJoinSet(missingTargetFollowups)
 	epilogue.begin("drain role assignment sync").record(&outcome, errorResult(state.shutdownRoleSync(background)))
 	// All producers, HTTP handlers and the Activity tracker have joined.
 	// Finalize already accepted work before releasing the database writer.

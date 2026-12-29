@@ -65,6 +65,9 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 	}
 	if command.mode == "directory" {
 		present, err := core.DirectoryPresent(command.root)
+		if errors.Is(err, core.ErrPathNotDirectory) {
+			return writeStdout([]byte("not-directory\n"))
+		}
 		if err != nil {
 			return err
 		}

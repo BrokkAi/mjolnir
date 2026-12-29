@@ -2159,7 +2159,7 @@ func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, target
 			return false
 		}
 	}
-	present, err := directoryAvailable(&backend, path, executor)
+	present, err := workerstaging.DirectoryAvailable(&backend, path, executor)
 	return err == nil && !present
 }
 

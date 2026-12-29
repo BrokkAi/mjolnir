@@ -2,6 +2,7 @@ package targets
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,7 +18,7 @@ func TestWindowsDirectoryExistsNativeReportsAFileAsAnError(t *testing.T) {
 	}
 	ops := OperationsFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, nil)
 	for _, path := range []string{file, filepath.Join(file, "below")} {
-		if exists, err := ops.WindowsDirectoryExists(core.ProcessExecutor{}, path); err == nil {
+		if exists, err := ops.WindowsDirectoryExists(core.ProcessExecutor{}, path); exists || !errors.Is(err, core.ErrPathNotDirectory) {
 			t.Errorf("%s: exists=%v, want an error", path, exists)
 		}
 	}

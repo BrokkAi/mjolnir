@@ -36,7 +36,7 @@ func init() {
 
 // recoverWorker is Rust's cfg(test) `recover_worker`.
 func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool) (WorkerRecoveryOutcome, error) {
-	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, true, nil, nil)
+	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, true, nil, nil, nil)
 }
 
 // recoveryShell is the POSIX shell the recovery fixtures run their target
@@ -277,7 +277,7 @@ func TestWindowsRecoveryLeavesWorkspaceCheckToWorker(t *testing.T) {
 		Workspace:           &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetSsh{Destination: "windows.example"}, Directory: `C:\project`},
 	}
 	// The executor cannot reach this synthetic host; a command is a failure.
-	missing, err := workspaceMissing(core.ProcessExecutor{}, &plan)
+	missing, err := workspaceMissing(core.ProcessExecutor{}, &plan, "")
 	if err != nil || missing != nil {
 		t.Fatalf("Windows workspace precheck: %v, %v", missing, err)
 	}

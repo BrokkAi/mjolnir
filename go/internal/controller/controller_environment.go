@@ -1015,29 +1015,6 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 	}
 }
 
-// Directory evidence shared by advisory preflight and the lifecycle decision.
-func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
-	if _, windows := targets.WindowsTargetOf(backend); windows {
-		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).WindowsDirectoryExists(executor, directory)
-	}
-	command := workerstaging.DirectoryPresenceCommand(backend, directory)
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return false, err
-	}
-	if output.Status != 0 {
-		return false, fmt.Errorf("cannot inspect retained directory %s: %s", core.RustDebugString(directory), core.LossyUTF8(output.Stderr))
-	}
-	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
-	case "present":
-		return true, nil
-	case "absent":
-		return false, nil
-	default:
-		return false, fmt.Errorf("unexpected directory presence response %s", core.RustDebugString(value))
-	}
-}
-
 func retainedContainerCheckoutAvailable(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
 	exists, err := targets.RetainedWorkspaceVolumeExists(backend, sessionID, executor)
 	if err != nil {
@@ -1087,7 +1064,7 @@ func retainedContainerCheckoutAvailable(controller *Controller, sessionID string
 	// The set orders its paths component by component, as a BTreeSet<PathBuf>.
 	ordered := slices.SortedFunc(maps.Keys(paths), core.ComparePaths)
 	for _, path := range ordered {
-		found, err := directoryAvailable(&host, path, executor)
+		found, err := workerstaging.DirectoryAvailable(&host, path, executor)
 		if err != nil {
 			unknown = err
 			continue
@@ -1184,7 +1161,7 @@ func resumeCheckoutsPresent(controller *Controller, sessionID string, backend *c
 		return false, err
 	}
 	for _, directory := range directories {
-		available, err := directoryAvailable(backend, directory, executor)
+		available, err := workerstaging.DirectoryAvailable(backend, directory, executor)
 		if err != nil {
 			return false, err
 		}
@@ -1894,7 +1871,7 @@ func (checkout resumeCheckoutEvidence) classify(controller *Controller, sessionI
 	if err != nil {
 		return nil, err
 	}
-	native, err := directoryAvailable(backend, targets.TargetProfileHome(backend, sessionID, &profile), executor)
+	native, err := workerstaging.DirectoryAvailable(backend, targets.TargetProfileHome(backend, sessionID, &profile), executor)
 	if err != nil {
 		return nil, err
 	}
@@ -1972,7 +1949,7 @@ func (c *Controller) missingCheckout(sessionID string, executor core.CommandExec
 	if path == "" {
 		return nil
 	}
-	present, err := directoryAvailable(&backend, path, executor)
+	present, err := workerstaging.DirectoryAvailable(&backend, path, executor)
 	if err != nil {
 		unknown(err)
 		return nil

@@ -449,7 +449,7 @@ func TestSuspendMissingCheckoutProbe(t *testing.T) {
 			}
 			return core.CommandOutput{Stdout: []byte("absent\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}}
-		present, err := directoryAvailable(backend, `C:\work tree`, executor)
+		present, err := workerstaging.DirectoryAvailable(backend, `C:\work tree`, executor)
 		if err != nil || present {
 			t.Fatalf("present=%v, error=%v", present, err)
 		}

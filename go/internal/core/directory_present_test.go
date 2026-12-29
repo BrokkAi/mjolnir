@@ -1,6 +1,8 @@
 package core
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,11 +53,23 @@ func TestDirectoryPresentReportsAbsenceOnlyForAnEmptyPath(t *testing.T) {
 		got := "absent"
 		if err != nil {
 			got = "error"
+			if !errors.Is(err, ErrPathNotDirectory) || errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s: want obstruction without absence, got %v", test.path, err)
+			}
 		} else if present {
 			got = "present"
 		}
 		if got != test.want {
 			t.Errorf("%s: %s (%v), want %s", test.path, got, err, test.want)
+		}
+	}
+}
+
+func TestDirectoryLinkErrorPreservesInspectionFailures(t *testing.T) {
+	for _, cause := range []error{fs.ErrPermission, errors.New("I/O failure")} {
+		err := directoryLinkError("link", cause)
+		if !errors.Is(err, cause) || errors.Is(err, ErrPathNotDirectory) || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("inspection error %v became %v", cause, err)
 		}
 	}
 }

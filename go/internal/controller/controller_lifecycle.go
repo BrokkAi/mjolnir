@@ -3449,7 +3449,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		// Only a worker proved dead, whose own exit record says its
 		// harness could not open the session, is started again here.
 		// Anything else keeps its target and checkpoint untouched.
-		failure := suspensionReopenFailure(probe, connectErr)
+		failure := workerstaging.ReportStartupFailure(sessionID, suspensionReopenFailure(probe, connectErr))
 		if failure == nil && probe != nil && probe.Holder != "" {
 			return false, withLifecycleFailureReason(fmt.Errorf("cannot tell this launch's records from a previous launch's; destroy the session if it cannot be recovered: %w", connectErr), sessiontypes.LifecycleFailureReasonWorkerContact)
 		}

@@ -107,7 +107,7 @@ func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, wo
 }
 
 // WindowsDirectoryExists checks a directory on a Windows target. A POSIX
-// target's directory is checked by the controller's directoryAvailable,
+// target's directory is checked by workerstaging.DirectoryAvailable,
 // whose probe tells an answer from a command that did not run (#2998).
 func (o Operations) WindowsDirectoryExists(executor core.CommandExecutor, directory string) (bool, error) {
 	windows, ok := WindowsTargetOf(o.locator)
@@ -117,11 +117,15 @@ func (o Operations) WindowsDirectoryExists(executor core.CommandExecutor, direct
 	if windows.Local() {
 		return core.DirectoryPresent(directory)
 	}
-	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, directory), "--mode", "directory"})
+	directory = core.TextForSSH(core.SshHostOsWindows, directory)
+	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-probe", "--root", directory, "--mode", "directory"})
 	if err != nil {
 		return false, err
 	}
 	if output.Status != 0 {
+		if output.Status == 1 && legacyWindowsNotDirectory(directory, strings.TrimRight(string(output.Stderr), "\r\n")) {
+			return false, fmt.Errorf("%s is %w", directory, core.ErrPathNotDirectory)
+		}
 		return false, fmt.Errorf("probe directory: %s", output.Stderr)
 	}
 	switch strings.TrimSpace(string(output.Stdout)) {
@@ -129,8 +133,28 @@ func (o Operations) WindowsDirectoryExists(executor core.CommandExecutor, direct
 		return true, nil
 	case "absent":
 		return false, nil
+	case "not-directory":
+		return false, fmt.Errorf("%s is %w", directory, core.ErrPathNotDirectory)
 	default:
 		return false, errors.New("invalid directory probe response")
+	}
+}
+
+// Older probes also printed "leads to no directory" for access and I/O
+// errors. Recognize only a missing target and the exact path they checked.
+func legacyWindowsNotDirectory(directory, message string) bool {
+	for {
+		if message == directory+" is not a directory" {
+			return true
+		}
+		if cause, ok := strings.CutPrefix(message, directory+" leads to no directory: CreateFile "+directory+": "); ok {
+			return cause == "The system cannot find the file specified." || cause == "The system cannot find the path specified."
+		}
+		parent := core.ParentForSSH(core.SshHostOsWindows, directory)
+		if parent == directory {
+			return false
+		}
+		directory = parent
 	}
 }
 

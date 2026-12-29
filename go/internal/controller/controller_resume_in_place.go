@@ -592,7 +592,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		return inPlaceRestorePlan{}, err
 	}
 	if !isLegacy {
-		exists, err := directoryAvailable(&backend, workerRoot, executor)
+		exists, err := workerstaging.DirectoryAvailable(&backend, workerRoot, executor)
 		if err != nil {
 			return inPlaceRestorePlan{}, err
 		}
