@@ -17,7 +17,7 @@ import type { DecisionCard } from '../api/types';
 export type ChildKind = 'reviewer';
 
 export type Route =
-  | { name: 'priority' }
+  | { name: 'priority'; image?: { decisionId: string; artifactId: string; natural: boolean } }
   /** The dashboard of one workspace, or of one parent's children. */
   | { name: 'workspace'; workspaceId?: string; subagentParentId?: string; childKind?: ChildKind }
   | {
@@ -118,6 +118,11 @@ const ROUTE_PATTERNS: [RegExp, (m: string[]) => Route][] = [
   // Routes opened from the Priority screen carry that origin for Back.
   // `#notifications` is the old name of Priority; bookmarks and Web Push URLs
   // still use it, so it parses to the same routes. Only `#priority` is written.
+  // ':' cannot occur in a workspace or session ID.
+  [/^priority\/decision:([^/]+\/[^/]+)\/(fit|100)$/, ([path, zoom]) => {
+    const [decisionId, artifactId] = decodedSegments('/' + path);
+    return { name: 'priority', image: decisionId && artifactId ? { decisionId, artifactId, natural: zoom === '100' } : undefined };
+  }],
   [new RegExp(`^(?:priority|notifications)/(${ID})/(${ID})$`), ([w, s]) => ({ name: 'resume', workspaceId: w, sessionId: s, from: 'priority' })],
   [new RegExp(`^(?:priority|notifications)/(${ID})$`), ([s]) => ({ name: 'conversation', sessionId: s, from: 'priority' })],
   [/^(?:priority|notifications)$/, () => ({ name: 'priority' })],
@@ -125,10 +130,10 @@ const ROUTE_PATTERNS: [RegExp, (m: string[]) => Route][] = [
   [/^quota$/, () => ({ name: 'quota' })],
   [/^usage$/, () => ({ name: 'usage' })],
   // A settings path names keys the user chose, so each segment is URI-encoded.
-  [/^settings((?:\/[^/]*)*)$/, ([rest]) => ({ name: 'settings', path: settingsPath(rest ?? '') })],
+  [/^settings((?:\/[^/]*)*)$/, ([rest]) => ({ name: 'settings', path: decodedSegments(rest ?? '') })],
 ];
 
-function settingsPath(rest: string): string[] {
+function decodedSegments(rest: string): string[] {
   try {
     return rest.split('/').slice(1).map(decodeURIComponent);
   } catch {
@@ -177,7 +182,9 @@ export function routeHash(route: Route): string {
         ? `#priority/${route.sessionId}`
         : `#conversation/${route.sessionId}`;
     case 'priority':
-      return '#priority';
+      return route.image
+        ? `#priority/decision:${encodeURIComponent(route.image.decisionId)}/${encodeURIComponent(route.image.artifactId)}/${route.image.natural ? '100' : 'fit'}`
+        : '#priority';
     case 'targets':
       return '#targets';
     case 'quota':
@@ -355,8 +362,15 @@ export function readSelectedWorkspaceId(): string | null {
   try { return localStorage.getItem('mj.web.selected_workspace'); } catch { return null; }
 }
 
+function priorityTarget(route: Route) {
+  if (route.name !== 'priority') return { pendingDecisionId: null };
+  return route.image ? { priorityTab: 'notifications' as const, pendingDecisionId: route.image.decisionId } : {};
+}
+
+const initialRoute = parseRoute(initialHash());
+
 export const useUiStore = create<UiState>((set, get) => ({
-  route: parseRoute(initialHash()),
+  route: initialRoute,
   implicitRoute: isImplicitRoute(initialHash()),
   theme: readTheme(),
   selectedWorkspaceId: readSelectedWorkspaceId(),
@@ -376,6 +390,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   activeDecisionId: null,
   setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
   pendingDecisionId: null,
+  ...priorityTarget(initialRoute),
   setPendingDecisionId: pendingDecisionId => set({ pendingDecisionId }),
   skippedPriorityIds: [],
   skipPriority: id => set(state => ({
@@ -470,7 +485,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       implicitRoute: false,
       drawerOpen: false,
       ...(changesHash ? { layers: [] } : {}),
-      ...(route.name === 'priority' ? {} : { pendingDecisionId: null }),
+      ...priorityTarget(route),
       ...(route.name === 'settings' ? {} : { settingsReturn: null, pendingSettingsAction: null }),
     });
     if (changesHash) {
@@ -547,7 +562,7 @@ export function syncRouteFromLocation(): void {
     route,
     implicitRoute: implicit,
     drawerOpen: false,
-    ...(route.name === 'priority' ? {} : { pendingDecisionId: null }),
+    ...priorityTarget(route),
     ...(route.name === 'settings' ? {} : { settingsReturn: null, pendingSettingsAction: null }),
   });
 }

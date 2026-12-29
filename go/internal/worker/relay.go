@@ -499,10 +499,9 @@ type DurableRelay struct {
 	// parkQuestionGranted is the park question the writer has just found
 	// askable, set only while that decision submits it.
 	parkQuestionGranted string
-	// parkAnswerCalls are the tool calls that only answer the park question
-	// parkAnswerCallsOf names.
-	parkAnswerCalls   core.ParkToolCalls
-	parkAnswerCallsOf string
+	// The worker remembers observed answer calls even if the journal
+	// later has to replace an oversized update with a warning.
+	parkAnswerCalls core.ParkToolCalls
 	// unfinishedToolRequests counts the session's tool requests that the
 	// daemon has not finished and that have an effect. Their queue owns them
 	// (SubagentEndpoint). Nil while no queue is open. It takes the queue's

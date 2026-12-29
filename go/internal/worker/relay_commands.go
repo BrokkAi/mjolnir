@@ -6,7 +6,6 @@
 package worker
 
 import (
-	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -334,7 +333,7 @@ func (r *DurableRelay) commitWithRetirement(selectors []string, apply func(*core
 					return err
 				}
 			}
-			return r.commitRelayEventBatch(&batch)
+			return r.commitAndSettleBatch(&batch)
 		}
 	}
 	if apply == nil {
@@ -367,48 +366,29 @@ func (r *DurableRelay) CompletePendingParkedMove() error {
 }
 
 func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) error {
-	if r.steeringDeliveryMode.usesAcp() {
-		return nil
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	event := core.DispatchEventBoundaryTurnEnded{ActivePromptID: activePromptID, UsesACP: r.steeringDeliveryMode.usesAcp(), Lease: r.hookLease()}
+	decision := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectBoundarySteer)
+	if decision.Err != nil || decision.Steering == nil {
+		return decision.Err
 	}
-	steering := r.snapshot.Steering
-	if steering == nil || steering.ActivePromptID != activePromptID || !steering.IsSettling() {
-		return nil
-	}
-	operation := *steering
-	dispatch, ok := r.snapshot.Dispatches[operation.CommandID]
-	if !ok {
-		return errors.New("boundary steer command disappeared before its turn ended")
-	}
-	steer, isSteer := dispatch.Command.(core.RelayCommandSteer)
-	if !isSteer || steer.ActivePromptID != operation.ActivePromptID || steer.QueuedPromptID != operation.QueuedPromptID {
-		return errors.New("boundary steer command changed before its turn ended")
-	}
-	if lease := r.hookLease(); lease != nil && lease.Steering != nil &&
-		lease.Steering.CommandID == operation.CommandID &&
-		lease.Steering.ActivePromptID == operation.ActivePromptID &&
-		lease.Steering.QueuedPromptID == operation.QueuedPromptID {
+	if decision.ReturnLease {
 		if err := r.returnMailboxHookLease(core.MailboxHookLeaseReturnReasonTurnEnded); err != nil {
 			return err
 		}
 	}
-	commandID := operation.CommandID
-	state := r.snapshot.Dispatches[commandID].State
-	if state == core.RelayDispatchStateQueued {
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
+	done, start, err := r.snapshot.BoundarySteerCompletion(*decision.Steering)
+	if err != nil {
+		return err
+	}
+	if start {
+		if _, err := r.appendRelayEvent(&done.CommandID, core.RelayObservationCommandStarted{
+			CommandID: done.CommandID, StartedAtMs: core.EpochMillis(),
 		}); err != nil {
 			return err
 		}
-	} else if state != core.RelayDispatchStatePending {
-		return errors.New("boundary steer command is not pending at its turn end")
 	}
-	kind := core.RelayCommandKindSteer
-	_, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandCompleted{
-		Command:   &kind,
-		CommandID: commandID,
-		Outcome:   core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: operation.QueuedPromptID},
-	})
+	_, err = r.appendRelayEvent(&done.CommandID, done)
 	return err
 }
 
@@ -439,8 +419,7 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 		r.snapshot.CheckpointBarrier != nil ||
 		r.snapshot.InPlaceMoveHold != nil ||
 		r.closeRequested() ||
-		r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed ||
+		r.SealedByClose() ||
 		r.turnCancellationPending() ||
 		r.snapshot.CancellingHarnessTurn != nil {
 		return nil
@@ -531,8 +510,7 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 		head := r.snapshot.QueuedPrompts[0]
 		dispatch, dispatched := r.snapshot.Dispatches[head.CommandID]
 		canSteer := false
-		if dispatched && dispatch.State == core.RelayDispatchStateQueued &&
-			r.mailboxCommandCanSteer(head.CommandID, dispatch.Command) {
+		if dispatched && dispatch.State == core.RelayDispatchStateQueued {
 			if prompt, isPrompt := core.RelayCommandPromptBlocks(dispatch.Command); isPrompt {
 				var deliverable bool
 				switch r.steeringDeliveryMode {
@@ -1150,7 +1128,7 @@ func (r *DurableRelay) acceptCommand(commandID string, command core.RelayCommand
 			stage(&batch.after[len(batch.after)-1])
 		}
 		machine := core.DispatchMachineBorrowed(&r.snapshot)
-		settle, err = r.commitCommandBatch(&machine, &batch)
+		settle, err = r.commitRelayEventBatch(&machine, &batch)
 	}
 	if err != nil {
 		if refusal := core.CommandAcceptanceRefusal(err); refusal != nil {
@@ -1188,8 +1166,12 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	if err := r.stageRelayLocalFinish(&batch, commandID); err != nil {
 		return err
 	}
+	return r.commitAndSettleBatch(&batch)
+}
+
+func (r *DurableRelay) commitAndSettleBatch(batch *relayEventBatch) error {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	settle, err := r.commitCommandBatch(&machine, &batch)
+	settle, err := r.commitRelayEventBatch(&machine, batch)
 	if err != nil || settle == nil {
 		return err
 	}
@@ -1338,109 +1320,41 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 		Maximum:              maximum,
 		MaxCheckpointOrdinal: maxCheckpointOrdinal,
 		SteeringUsesAcp:      r.steeringDeliveryMode.usesAcp(),
+		Codex:                r.isCodex(), Leases: r.localMailboxLeases(),
 	})).(core.DispatchEffectClaimable)
 	if !ok {
 		panic("claim selection must return candidates")
 	}
-	claimable := selected.Claims
-	mailboxPromptIndex := slices.IndexFunc(claimable, func(candidate core.DispatchClaimable) bool {
-		dispatch, ok := r.snapshot.Dispatches[candidate.CommandID]
-		return ok && mailboxPromptEligible(dispatch.Command) &&
-			!(r.isCodex() && core.CarriesMailboxWake(candidate.CommandID))
-	})
-	if mailboxPromptIndex >= 0 {
-		commandID := claimable[mailboxPromptIndex].CommandID
-		if _, claimed := r.snapshot.MailboxPromptContexts[commandID]; !claimed {
-			var partition *bool
-			if r.isCodex() {
-				parent := false
-				partition = &parent
-			}
-			if events := r.pendingMailboxPartition(partition); len(events) > 0 {
-				eventKeys := make([]string, 0, len(events))
-				for _, event := range events {
-					eventKeys = append(eventKeys, event.Key)
-				}
-				promptCommandID := commandID
-				if _, err := r.appendRelayEvent(nil, core.RelayObservationMailboxEventsDelivered{
-					EventKeys:       eventKeys,
-					Path:            core.MailboxDeliveryPathPrompt,
-					PromptCommandID: &promptCommandID,
-					Events:          events,
-				}); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	claimed := make([]core.ClaimedRelayCommand, 0, len(claimable))
-	next := &r.snapshot
-	for _, candidate := range claimable {
-		commandID, acceptedOrdinal := candidate.CommandID, candidate.Ordinal
-		var steeringPrompt *core.ClaimedSteeringPrompt
-		if _, steer := next.Dispatches[commandID].Command.(core.RelayCommandSteer); steer && r.steeringDeliveryMode.usesAcp() && len(next.QueuedPrompts) > 0 {
-			queued := next.QueuedPrompts[0]
-			if target, ok := next.Dispatches[queued.CommandID]; ok && r.mailboxCommandCanSteer(queued.CommandID, target.Command) {
-				if prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command); isPrompt {
-					steeringPrompt = &core.ClaimedSteeringPrompt{
-						QueuedCommandID: queued.CommandID,
-						Prompt:          slices.Clone(prompt),
-					}
-				}
-			}
-		}
-		dispatch, ok := next.Dispatches[commandID]
-		if !ok {
-			panic("claimable command disappeared")
-		}
-		var hiddenPromptContext *string
-		if mailboxPromptEligible(dispatch.Command) {
-			var contexts []string
-			if context, ok := next.MailboxPromptContexts[commandID]; ok {
-				contexts = append(contexts, context)
-			}
-			if context, ok := next.FrozenPromptContexts[commandID]; ok {
-				contexts = append(contexts, context)
-			}
-			if len(contexts) > 0 {
-				joined := strings.Join(contexts, "\n\n")
-				hiddenPromptContext = &joined
-			}
-		}
-		claimed = append(claimed, core.ClaimedRelayCommand{
-			CommandID:             commandID,
-			AcceptedOrdinal:       acceptedOrdinal,
-			Command:               r.claimTarget(dispatch.Command),
-			HiddenPromptContext:   hiddenPromptContext,
-			QuotaInterruptedInput: slices.Clone(next.QuotaPromptContexts[commandID]),
-			SteeringPrompt:        steeringPrompt,
-		})
-	}
-	machine = core.DispatchMachineBorrowed(&r.snapshot)
-	effects := core.DispatchStep(&machine, core.DispatchEventClaimReady{Claims: claimed})
-	if len(effects) == 0 {
-		return []core.ClaimedRelayCommand{}, nil
-	}
-	machine = machine.DetachClaim()
-	for _, effect := range effects {
-		persist, ok := effect.(core.DispatchEffectPersist)
-		if !ok {
-			continue
-		}
-		// An in-flight claim is not in the journal, so it is only durable
-		// once the snapshot itself is.
-		err := r.commitSnapshot(*persist.Snapshot)
-		committed := core.DispatchStep(&machine, core.DispatchEventCommitted{Success: err == nil})
-		if err != nil {
+	if selected.Mailbox != nil {
+		if _, err := r.appendRelayEvent(nil, *selected.Mailbox); err != nil {
 			return nil, err
 		}
-		for _, effect := range committed {
-			if send, ok := effect.(core.DispatchEffectSendToHarness); ok {
-				return send.Claims, nil
-			}
-		}
 	}
-	return []core.ClaimedRelayCommand{}, nil
+	claimed := make([]core.ClaimedRelayCommand, 0, len(selected.Claims))
+	for _, candidate := range selected.Claims {
+		claim := r.snapshot.PrepareClaim(candidate, r.steeringDeliveryMode.usesAcp())
+		claim.Command = r.claimTarget(claim.Command)
+		claimed = append(claimed, claim)
+	}
+	return r.commitClaims(claimed)
+}
+
+// Release harness, shell and local lifecycle work only after the
+// in-flight snapshot is durable.
+func (r *DurableRelay) commitClaims(claimed []core.ClaimedRelayCommand) ([]core.ClaimedRelayCommand, error) {
+	if len(claimed) == 0 {
+		return claimed, nil
+	}
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	effects := core.DispatchStep(&machine, core.DispatchEventClaimReady{Claims: claimed})
+	persist := dispatchLastEffect(effects).(core.DispatchEffectPersist)
+	machine = machine.DetachClaim()
+	err := r.commitSnapshot(*persist.Snapshot)
+	committed := core.DispatchStep(&machine, core.DispatchEventCommitted{Success: err == nil})
+	if err != nil {
+		return nil, err
+	}
+	return dispatchLastEffect(committed).(core.DispatchEffectSendToHarness).Claims, nil
 }
 
 // submitAutomaticSteer steers the head of the queue into the running prompt
@@ -1497,59 +1411,55 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 // process-local lease. Like activeHookLease, only an explicit acknowledgement
 // removes the events from the durable pending list.
 func (r *DurableRelay) ClaimPendingMailboxSteer(acpSessionConfigured bool) (*ClaimedMailboxSteer, error) {
-	if r.checkpointOnly || !acpSessionConfigured || r.snapshot.InPlaceMoveHold != nil ||
-		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() || r.closeRequested() ||
-		r.snapshot.ActivePrompt == nil || r.activeMailboxSteer != nil ||
-		r.mailboxSteerBlockedPromptID == r.snapshot.ActivePrompt.CommandID {
+	if !r.snapshot.CanClaimMailboxSteer(core.MailboxSteerPreflight{
+		CheckpointOnly: r.checkpointOnly, AcpConfigured: acpSessionConfigured,
+		SteerLeased: r.activeMailboxSteer != nil, BlockedPromptID: r.mailboxSteerBlockedPromptID,
+	}) {
 		return nil, nil
 	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return nil, err
 	}
-	var steers func(*core.MailboxEvent) bool
-	switch {
-	// DSH takes the entire batch.
-	case r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil:
-	case r.codexSteering() && r.automaticSteerActivePrompt():
-		steers = r.codexSteersMailboxEvent
-	default:
-		return nil, nil
-	}
-	events := r.pendingMailboxEventsWhere(steers)
-	if !slices.ContainsFunc(events, func(e core.MailboxEvent) bool { return e.Wake }) {
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	selected := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventSelectMailboxSteer{
+		Leases:      r.localMailboxLeases(),
+		WholeBatch:  r.acpCanSteerMailboxWake(),
+		Codex:       r.codexSteering() && r.automaticSteerActivePrompt(),
+		CodexParent: r.codexParentSteering(),
+	})).(core.DispatchEffectMailboxSteer)
+	if len(selected.Events) == 0 {
 		return nil, nil
 	}
 	suffix, err := relayRandomHex("mailbox steer lease ID")
 	if err != nil {
 		return nil, err
 	}
-	leaseID, activePromptID := "mailbox-steer-"+suffix, r.snapshot.ActivePrompt.CommandID
-	r.activeMailboxSteer = &activeMailboxSteer{leaseID: leaseID, activePromptID: activePromptID, events: events}
+	leaseID := "mailbox-steer-" + suffix
+	r.activeMailboxSteer = &activeMailboxSteer{
+		leaseID: leaseID, activePromptID: selected.ActivePromptID, events: selected.Events,
+	}
 	return &ClaimedMailboxSteer{
 		LeaseID:        leaseID,
-		ActivePromptID: activePromptID,
-		Prompt:         []acpschema.ContentBlock{relayTextBlock(core.RenderMailboxEvents(events))},
+		ActivePromptID: selected.ActivePromptID,
+		Prompt:         []acpschema.ContentBlock{relayTextBlock(core.RenderMailboxEvents(selected.Events))},
 	}, nil
 }
 
 // AckMailboxSteer commits only the batch ACP injected into the current turn.
 func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, error) {
-	lease := r.activeMailboxSteer
-	if lease == nil || lease.leaseID != leaseID {
-		return false, nil
+	event := core.DispatchEventAckMailboxSteer{LeaseID: leaseID, ActivePromptID: activePromptID}
+	if lease := r.activeMailboxSteer; lease != nil {
+		event.HeldID, event.Events = &lease.leaseID, lease.events
 	}
-	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != activePromptID {
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	ack := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectMailboxAck)
+	if ack.ReleaseStale {
 		r.activeMailboxSteer = nil
+	}
+	if ack.Delivery == nil {
 		return false, nil
 	}
-	events := slices.Clone(lease.events)
-	keys := make([]string, len(events))
-	for i, event := range events {
-		keys[i] = event.Key
-	}
-	_, err := r.appendLeaseAck(nil, core.RelayObservationMailboxEventsDelivered{
-		EventKeys: keys, Path: core.MailboxDeliveryPathSteering, PromptCommandID: &activePromptID, Events: events,
-	}, leaseAckSteer)
+	_, err := r.appendLeaseAck(nil, *ack.Delivery, core.MailboxAckSteer)
 	return err == nil, err
 }
 
@@ -1558,11 +1468,15 @@ func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, er
 // without mutating state.
 func (r *DurableRelay) ReleaseMailboxSteer(leaseID, _ string) error {
 	lease := r.activeMailboxSteer
-	if lease == nil || (leaseID != "" && lease.leaseID != leaseID) {
+	if lease == nil {
+		return nil
+	}
+	release, block := r.snapshot.MailboxSteerRelease(leaseID, lease.leaseID, lease.activePromptID)
+	if !release {
 		return nil
 	}
 	r.activeMailboxSteer = nil
-	if r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == lease.activePromptID {
+	if block {
 		r.mailboxSteerBlockedPromptID = lease.activePromptID
 	}
 	_, _, err := r.promoteNextQueuedCommand()
@@ -1570,14 +1484,9 @@ func (r *DurableRelay) ReleaseMailboxSteer(leaseID, _ string) error {
 }
 
 func (r *DurableRelay) acpCanSteerMailboxWake() bool {
-	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox ||
-		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
-		return false
-	}
-	if r.snapshot.ActivePrompt != nil && r.mailboxSteerBlockedPromptID == r.snapshot.ActivePrompt.CommandID {
-		return false
-	}
-	return r.automaticSteerActivePrompt()
+	return r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox &&
+		r.snapshot.WholeMailboxSteerAllowed(r.mailboxSteerBlockedPromptID) &&
+		r.automaticSteerActivePrompt()
 }
 
 // automaticSteerActivePrompt is whether the relay may steer the running
@@ -1630,76 +1539,37 @@ func (r *DurableRelay) DispatchPreparationLifecycle() error {
 }
 
 func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
-	type lifecycleCommand struct {
-		accepted uint64
-		id       string
-	}
-	var commands []lifecycleCommand
-	for id, dispatch := range r.snapshot.Dispatches {
-		switch dispatch.Command.(type) {
-		case core.RelayCommandBeginCheckpoint, core.RelayCommandClose:
-		default:
-			continue
-		}
-		if dispatch.State != core.RelayDispatchStateQueued && dispatch.State != core.RelayDispatchStatePending {
-			continue
-		}
-		commands = append(commands, lifecycleCommand{accepted: r.snapshot.HandledCommands[id].AcceptedOrdinal, id: id})
-	}
-	slices.SortFunc(commands, func(a, b lifecycleCommand) int {
-		if order := cmp.Compare(a.accepted, b.accepted); order != 0 {
-			return order
-		}
-		return strings.Compare(a.id, b.id)
-	})
-	for _, entry := range commands {
-		id := entry.id
-		command := r.snapshot.Dispatches[id].Command
-		if checkpoint, ok := command.(core.RelayCommandBeginCheckpoint); ok {
-			if r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling() {
-				continue
+	for _, id := range r.snapshot.LocalLifecycleIDs() {
+		machine := core.DispatchMachineBorrowed(&r.snapshot)
+		event := core.DispatchEventLocalLifecycle{CommandID: id}
+		decision := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectLocalLifecycle)
+		if reject := decision.Reject; reject != nil {
+			if _, err := r.RecordCommandRejected(reject.CommandID, reject.Reason, reject.Message); err != nil {
+				return err
 			}
-			if refusal := r.snapshot.CheckpointSteeringRefusal(checkpoint); refusal != "" {
-				if _, err := r.RecordCommandRejected(id, core.OutcomeReasonAdmissionRejected, refusal); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		// Close is sealed by acceptance but executes only after the controller
-		// releases its verified barrier, just like the ordinary coordinator.
-		if r.snapshot.CheckpointBarrier != nil {
 			continue
 		}
-		if r.snapshot.Dispatches[id].State == core.RelayDispatchStateQueued {
+		if decision.Claim == nil {
+			continue
+		}
+		if decision.Start {
 			if _, err := r.appendRelayEvent(&id, core.RelayObservationCommandStarted{
-				CommandID:   id,
-				StartedAtMs: core.EpochMillis(),
+				CommandID: id, StartedAtMs: core.EpochMillis(),
 			}); err != nil {
 				return err
 			}
 		}
-		next := relayStagedSnapshot(&r.snapshot)
-		dispatch, ok := next.Dispatches[id]
-		if !ok {
-			panic("lifecycle command")
-		}
-		dispatch.State = core.RelayDispatchStateInFlight
-		next.Dispatches[id] = dispatch
-		if err := r.commitSnapshot(next); err != nil {
+		claims, err := r.commitClaims([]core.ClaimedRelayCommand{*decision.Claim})
+		if err != nil {
 			return err
 		}
-		switch command.(type) {
-		case core.RelayCommandBeginCheckpoint:
-			if _, err := r.RecordCheckpointReady(id); err != nil {
-				return err
-			}
-		case core.RelayCommandClose:
-			if _, err := r.RecordCommandCompleted(id, core.RelayCommandOutcomeClosed{}); err != nil {
-				return err
-			}
-		case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandApplyQueuedFor, core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor, core.RelayCommandCancelTurnTarget, core.RelayCommandCancelUserShell, core.RelayCommandClearContext, core.RelayCommandClearNotifications, core.RelayCommandClearQueuedPrompts, core.RelayCommandCompleteCheckpoint, core.RelayCommandContinueAuthorizedWork, core.RelayCommandDeliverMailboxEvent, core.RelayCommandDismissQuestion, core.RelayCommandGoalControl, core.RelayCommandHandbackReminder, core.RelayCommandHoldFollowUp, core.RelayCommandInstallPromptContext, core.RelayCommandMailboxWake, core.RelayCommandNotificationsRead, core.RelayCommandParkQuestion, core.RelayCommandPrompt, core.RelayCommandRecordLocalFinish, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordNotice, core.RelayCommandReleaseCheckpoint, core.RelayCommandRemoveQueuedPrompt, core.RelayCommandResolveSteering, core.RelayCommandRestoreExecutionMode, core.RelayCommandResumeAfterQuota, core.RelayCommandRunUserShell, core.RelayCommandSeedAssessmentContext, core.RelayCommandSetConfig, core.RelayCommandSetQuotaRecovery, core.RelayCommandSetReviewOpen, core.RelayCommandSetSessionMode, core.RelayCommandSetSubagentWait, core.RelayCommandSteer:
-			panic("unreachable")
+		if _, checkpoint := claims[0].Command.(core.RelayCommandBeginCheckpoint); checkpoint {
+			_, err = r.RecordCheckpointReady(id)
+		} else {
+			_, err = r.RecordCommandCompleted(id, core.RelayCommandOutcomeClosed{})
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1709,88 +1579,29 @@ func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
 // ACP turns. Run commands honor the caller's concurrency limit; cancellation
 // controls bypass it so a full shell pool can always be stopped.
 func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]core.ClaimedRelayCommand, error) {
-	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
-		maximumRuns = 0
+	event := core.DispatchEventSelectShellStarts{
+		MaximumRuns: maximumRuns, LiveBaseline: r.liveBaselinePending(), CheckpointOnly: r.checkpointOnly,
 	}
-	if r.checkpointOnly || r.snapshot.CheckpointBarrier != nil {
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	selected := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectClaimable).Claims
+	if selected == nil {
 		return nil, nil
 	}
-	barrierOrdinal := uint64(math.MaxUint64)
-	if _, ordinal, ok := r.snapshot.NextQueuedCheckpoint(); ok {
-		barrierOrdinal = ordinal
-	}
-	cancelledShells := map[string]struct{}{}
-	for _, dispatch := range r.snapshot.Dispatches {
-		if cancel, ok := dispatch.Command.(core.RelayCommandCancelUserShell); ok && dispatch.State == core.RelayDispatchStateQueued {
-			cancelledShells[cancel.ShellCommandID] = struct{}{}
-		}
-	}
-	type shellCommand struct {
-		accepted  uint64
-		commandID string
-	}
-	compare := func(a, b shellCommand) int {
-		if order := cmp.Compare(a.accepted, b.accepted); order != 0 {
-			return order
-		}
-		return strings.Compare(a.commandID, b.commandID)
-	}
-	var cancels, runs []shellCommand
-	for commandID, dispatch := range r.snapshot.Dispatches {
-		if dispatch.State != core.RelayDispatchStateQueued {
-			continue
-		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
-		if !ok {
-			continue
-		}
-		switch dispatch.Command.(type) {
-		case core.RelayCommandCancelUserShell:
-			cancels = append(cancels, shellCommand{accepted: handled.AcceptedOrdinal, commandID: commandID})
-		case core.RelayCommandRunUserShell:
-			if _, cancelled := cancelledShells[commandID]; handled.AcceptedOrdinal < barrierOrdinal && !cancelled {
-				runs = append(runs, shellCommand{accepted: handled.AcceptedOrdinal, commandID: commandID})
-			}
-		default:
-		}
-	}
-	slices.SortFunc(cancels, compare)
-	slices.SortFunc(runs, compare)
-	if len(runs) > maximumRuns {
-		runs = runs[:maximumRuns]
-	}
-	selected := append(cancels, runs...)
-	slices.SortFunc(selected, compare)
 	for _, entry := range selected {
-		commandID := entry.commandID
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
+		if _, err := r.appendRelayEvent(&entry.CommandID, core.RelayObservationCommandStarted{
+			CommandID: entry.CommandID, StartedAtMs: core.EpochMillis(),
 		}); err != nil {
 			return nil, err
 		}
 	}
-	next := relayStagedSnapshot(&r.snapshot)
 	claimed := make([]core.ClaimedRelayCommand, 0, len(selected))
 	for _, entry := range selected {
-		dispatch, ok := next.Dispatches[entry.commandID]
-		if !ok {
-			panic("claimed shell command disappeared")
-		}
-		dispatch.State = core.RelayDispatchStateInFlight
-		next.Dispatches[entry.commandID] = dispatch
 		claimed = append(claimed, core.ClaimedRelayCommand{
-			CommandID:       entry.commandID,
-			AcceptedOrdinal: entry.accepted,
-			Command:         dispatch.Command,
+			CommandID: entry.CommandID, AcceptedOrdinal: entry.Ordinal,
+			Command: r.snapshot.Dispatches[entry.CommandID].Command,
 		})
 	}
-	if len(claimed) > 0 {
-		if err := r.commitSnapshot(next); err != nil {
-			return nil, err
-		}
-	}
-	return claimed, nil
+	return r.commitClaims(claimed)
 }
 
 // authenticationRetryIntent is the accepted ordinal and the rejected login
@@ -2045,13 +1856,13 @@ func (r *DurableRelay) recordCommandRejected(commandID string, reason core.Outco
 // RecordCommandInterrupted records an interruption whose message stays as it
 // is for every reader, such as an error's text.
 func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.OutcomeReason, message string) (uint64, error) {
-	return r.recordInterruption(commandID, reason, message, nil)
+	return r.recordInterruption(core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message})
 }
 
 // recordWordedInterruption records an interruption that words says, which each
 // reader words in its own language.
 func (r *DurableRelay) recordWordedInterruption(commandID string, reason core.OutcomeReason, words l10n.Message) (uint64, error) {
-	return r.recordInterruption(commandID, reason, words.English(), &words)
+	return r.recordInterruption(core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: words.English(), Words: &words})
 }
 
 // interruptionDecision is what interrupting a command records against
@@ -2078,8 +1889,9 @@ func interruptionDecision(snapshot *core.RelaySnapshot, event core.DispatchEvent
 	return recorded, nil, nil
 }
 
-func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeReason, message string, words *l10n.Message) (uint64, error) {
-	recorded, terminal, err := interruptionDecision(&r.snapshot, core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message, Words: words})
+func (r *DurableRelay) recordInterruption(event core.DispatchEventInterrupt) (uint64, error) {
+	commandID := event.CommandID
+	recorded, terminal, err := interruptionDecision(&r.snapshot, event)
 	if err != nil {
 		return 0, err
 	}
@@ -2110,7 +1922,7 @@ func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeR
 			return 0, err
 		}
 	}
-	if err := r.settleInterruption(commandID, command, reason, message); err != nil {
+	if err := r.settleInterruption(commandID, command, event.Reason, event.Message); err != nil {
 		return 0, err
 	}
 	return ordinal, nil
@@ -2168,27 +1980,13 @@ func (r *DurableRelay) settleFailedCommand(commandID string, command core.RelayC
 }
 
 func (r *DurableRelay) RecordCheckpointReady(commandID string) (uint64, error) {
-	if err := r.requireInFlight(commandID); err != nil {
-		return 0, err
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	outcome := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventCheckpointReady{CommandID: commandID})).(core.DispatchEffectOutcome)
+	if outcome.Err != nil {
+		return 0, outcome.Err
 	}
-	if r.snapshot.CheckpointBarrier == nil || *r.snapshot.CheckpointBarrier != commandID {
-		return 0, fmt.Errorf("checkpoint barrier %s is not active", commandID)
-	}
-	if r.snapshot.CheckpointReadyThrough != nil {
-		return 0, fmt.Errorf("checkpoint barrier %s is already ready", commandID)
-	}
-	if _, checkpoint := r.snapshot.Dispatches[commandID].Command.(core.RelayCommandBeginCheckpoint); !checkpoint {
-		return 0, fmt.Errorf("command %s is not a checkpoint barrier", commandID)
-	}
-	if r.snapshot.LatestOrdinal == math.MaxUint64 {
-		return 0, errors.New("relay event ordinal exhausted")
-	}
-	through := r.snapshot.LatestOrdinal + 1
 	r.baselineBackgroundWorkAtCut()
-	return r.appendRelayEvent(&commandID, core.RelayObservationCheckpointReady{
-		CommandID: commandID,
-		Through:   through,
-	})
+	return r.appendRelayEvent(&commandID, outcome.Observation)
 }
 
 // CancelCheckpointBarrierOnDisconnect releases checkpoint barriers owned by
@@ -2197,28 +1995,13 @@ func (r *DurableRelay) RecordCheckpointReady(commandID string) (uint64, error) {
 // indefinitely. It returns the ordinal of the event that cancelled the
 // barrier, if one was recorded.
 func (r *DurableRelay) CancelCheckpointBarrierOnDisconnect(commandID string) (uint64, bool, error) {
-	if r.isQuiesced() {
-		return 0, false, nil
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	event := core.DispatchEventControllerDisconnected{CommandID: commandID, Quiesced: r.isQuiesced()}
+	outcome := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectOutcome)
+	if outcome.Err != nil || outcome.Observation == nil {
+		return 0, false, outcome.Err
 	}
-	dispatch, ok := r.snapshot.Dispatches[commandID]
-	if !ok {
-		return 0, false, nil
-	}
-	if _, checkpoint := dispatch.Command.(core.RelayCommandBeginCheckpoint); !checkpoint {
-		return 0, false, nil
-	}
-	switch dispatch.State {
-	case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
-	default:
-		return 0, false, nil
-	}
-	reason := core.OutcomeReasonControllerDisconnected
-	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandInterrupted{
-		Reason:    &reason,
-		CommandID: commandID,
-		Command:   core.RelayCommandKindBeginCheckpoint,
-		Message:   "checkpoint barrier cancelled because its controller disconnected",
-	})
+	ordinal, err := r.appendRelayEvent(&commandID, outcome.Observation)
 	if err != nil {
 		return 0, false, err
 	}
@@ -2229,17 +2012,6 @@ func (r *DurableRelay) CancelCheckpointBarrierOnDisconnect(commandID string) (ui
 		return 0, false, err
 	}
 	return ordinal, true, nil
-}
-
-func (r *DurableRelay) requireInFlight(commandID string) error {
-	dispatch, ok := r.snapshot.Dispatches[commandID]
-	if !ok {
-		return fmt.Errorf("unknown relay command %s", commandID)
-	}
-	if dispatch.State != core.RelayDispatchStateInFlight {
-		return fmt.Errorf("relay command %s is not in flight", commandID)
-	}
-	return nil
 }
 
 func (r *DurableRelay) closeRequested() bool {
@@ -2258,8 +2030,7 @@ func (r *DurableRelay) ClosePending() bool {
 // handoff read under the relay lock: the request handler, to cancel
 // preparation, and the bridge start, to refuse publishing Started.
 func (r *DurableRelay) SealedByClose() bool {
-	return r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed
+	return r.snapshot.SealedByClose()
 }
 
 // UndeliveredCancellationOrClosePending is whether a cancellation is
@@ -2305,32 +2076,28 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return 0, false, err
 	}
-	if promotion.CommandID == nil {
-		if r.mailboxWakeIsAllowed() {
-			var parentOnly *bool
-			if r.isCodex() {
-				if event, found := r.firstUnleasedWakeEvent(); found {
-					parent := event.IsParentMessage()
-					parentOnly = &parent
-				}
-			}
-			if err := r.enqueueMailboxWake(parentOnly); err != nil {
-				return 0, false, err
-			}
-			return r.promoteNextQueuedCommand()
-		}
-		return 0, false, nil
-	}
-	commandID := *promotion.CommandID
-	queuedOrdinal := uint64(math.MaxUint64)
-	if handled, ok := r.snapshot.HandledCommands[commandID]; ok {
-		queuedOrdinal = handled.AcceptedOrdinal
-	}
-	for commandID := range r.snapshot.ActiveUserShells {
-		if handled, ok := r.snapshot.HandledCommands[commandID]; ok && handled.AcceptedOrdinal < queuedOrdinal {
+	machine = core.DispatchMachineBorrowed(&r.snapshot)
+	next := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventResumePromotion{
+		Promotion:   promotion,
+		SteerLeased: r.activeMailboxSteer != nil,
+		HookLeased:  r.activeHookLease != nil,
+		Codex:       r.isCodex(),
+	}))
+	if check, ok := next.(core.DispatchEffectCheckMailboxWake); ok {
+		wake := check.Command(&r.snapshot, r.ActivityFacts())
+		if wake == nil {
 			return 0, false, nil
 		}
+		if err := r.enqueueMailboxWake(*wake); err != nil {
+			return 0, false, err
+		}
+		return r.promoteNextQueuedCommand()
 	}
+	start, ok := next.(core.DispatchEffectQueuePromotion)
+	if !ok {
+		return 0, false, nil
+	}
+	commandID := *start.CommandID
 	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
 		CommandID:   commandID,
 		StartedAtMs: core.EpochMillis(),
@@ -2339,17 +2106,6 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		return 0, false, err
 	}
 	return ordinal, true, nil
-}
-
-func (r *DurableRelay) mailboxWakeIsAllowed() bool {
-	if r.activeMailboxSteer != nil || r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
-		return false
-	}
-	if _, wake := r.firstUnleasedWakeEvent(); !wake {
-		return false
-	}
-	facts := r.ActivityFacts()
-	return core.CanSubmit(&facts) && !r.turnCancellationPending()
 }
 
 func (r *DurableRelay) turnCancellationPending() bool {
@@ -2375,44 +2131,16 @@ func (r *DurableRelay) codexParentSteering() bool {
 		r.mailboxDeliveryMode != nil && *r.mailboxDeliveryMode == core.MailboxDeliveryModeToolBoundary
 }
 
-// codexSteersMailboxEvent is whether a Codex mailbox steer carries event. A
-// steer reaches the agent as user input, so it carries the user's own mail
-// in either delivery mode, even past queued input that cannot steer, and
-// parent messages where codexParentSteering allows and nothing is queued.
-// Peer mail never steers. Only parent messages are reserved for the steer:
-// the hook, the next prompt and a wake still take the user's mail when no
-// steer does, and whichever lease claims an event first owns it.
-func (r *DurableRelay) codexSteersMailboxEvent(event *core.MailboxEvent) bool {
-	return event.IsFromUser() ||
-		(event.IsParentMessage() && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0)
+func (r *DurableRelay) localMailboxLeases() core.LocalMailboxLeases {
+	local := core.LocalMailboxLeases{Hook: r.activeHookLease}
+	if r.activeMailboxSteer != nil {
+		local.Steer = r.activeMailboxSteer.events
+	}
+	return local
 }
 
-func (r *DurableRelay) mailboxCommandCanSteer(id string, _ core.RelayCommand) bool {
-	return !core.CarriesMailboxWake(id)
-}
-
-// pendingMailboxPartition is a copy of the pending mailbox events, only the
-// parent messages (parentPartition true) or only the others (false); nil
-// selects them all.
 func (r *DurableRelay) pendingMailboxPartition(parentPartition *bool) []core.MailboxEvent {
-	if parentPartition == nil {
-		return r.pendingMailboxEventsWhere(nil)
-	}
-	return r.pendingMailboxEventsWhere(func(event *core.MailboxEvent) bool {
-		return event.IsParentMessage() == *parentPartition
-	})
-}
-
-// pendingMailboxEventsWhere is a copy of the unleased pending mailbox events
-// that keep selects; nil selects them all.
-func (r *DurableRelay) pendingMailboxEventsWhere(keep func(*core.MailboxEvent) bool) []core.MailboxEvent {
-	var events []core.MailboxEvent
-	for _, event := range r.unleasedPendingMailboxEvents() {
-		if keep == nil || keep(&event) {
-			events = append(events, core.DeepClone(event))
-		}
-	}
-	return events
+	return r.snapshot.PendingMailboxPartition(r.localMailboxLeases(), parentPartition)
 }
 
 // hookLease is the lease a tool hook holds: the process-local one, or a
@@ -2424,51 +2152,11 @@ func (r *DurableRelay) hookLease() *core.MailboxHookLease {
 	return r.snapshot.MailboxHookLease
 }
 
-// unleasedPendingMailboxEvents are the pending events no lease holds.
-// The result is read-only: with no lease it is the snapshot's own slice.
 func (r *DurableRelay) unleasedPendingMailboxEvents() []core.MailboxEvent {
-	if r.activeMailboxSteer == nil && r.activeHookLease == nil && r.snapshot.MailboxHookLease == nil {
-		return r.snapshot.PendingMailboxEvents
-	}
-	leasedKeys := map[string]struct{}{}
-	if steer := r.activeMailboxSteer; steer != nil {
-		for _, e := range steer.events {
-			leasedKeys[e.Key] = struct{}{}
-		}
-	}
-	for _, lease := range []*core.MailboxHookLease{r.activeHookLease, r.snapshot.MailboxHookLease} {
-		if lease == nil {
-			continue
-		}
-		for _, leased := range lease.Events {
-			leasedKeys[leased.Key] = struct{}{}
-		}
-	}
-	var events []core.MailboxEvent
-	for _, event := range r.snapshot.PendingMailboxEvents {
-		if _, leased := leasedKeys[event.Key]; !leased {
-			events = append(events, event)
-		}
-	}
-	return events
+	return r.snapshot.UnleasedPendingMailboxEvents(r.localMailboxLeases())
 }
 
-// firstUnleasedWakeEvent is the first unleased pending event that wakes the
-// session.
-func (r *DurableRelay) firstUnleasedWakeEvent() (core.MailboxEvent, bool) {
-	for _, event := range r.unleasedPendingMailboxEvents() {
-		if event.Wake {
-			return event, true
-		}
-	}
-	return core.MailboxEvent{}, false
-}
-
-func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
-	events := r.pendingMailboxPartition(parentPartition)
-	if !slices.ContainsFunc(events, func(event core.MailboxEvent) bool { return event.Wake }) {
-		return nil
-	}
+func (r *DurableRelay) enqueueMailboxWake(wake core.RelayCommandMailboxWake) error {
 	suffix, err := relayRandomHex("mailbox wake ID")
 	if err != nil {
 		return err
@@ -2476,7 +2164,7 @@ func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
 	commandID := core.GeneratedPromptMailboxWake.CommandID(suffix)
 	_, err = r.appendRelayEvent(&commandID, core.RelayObservationCommandQueued{
 		CommandID:   commandID,
-		Command:     core.RelayCommandMailboxWake{Events: events},
+		Command:     wake,
 		CreatedAtMs: core.EpochMillis(),
 	})
 	return err
@@ -2488,49 +2176,7 @@ func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSt
 	if hookEvent != "PostToolBatch" || r.steeringDeliveryMode != SteeringDeliveryModeHookPostToolBatch {
 		return core.MailboxHookSteering{}, "", false
 	}
-	operation := r.snapshot.Steering
-	if operation == nil || !operation.IsSettling() {
-		return core.MailboxHookSteering{}, "", false
-	}
-	// A turn being interrupted discards its input; the prompt runs next.
-	if r.turnCancellationPending() {
-		return core.MailboxHookSteering{}, "", false
-	}
-	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != operation.ActivePromptID {
-		return core.MailboxHookSteering{}, "", false
-	}
-	dispatch, ok := r.snapshot.Dispatches[operation.CommandID]
-	if !ok || dispatch.State != core.RelayDispatchStatePending {
-		return core.MailboxHookSteering{}, "", false
-	}
-	steer, isSteer := dispatch.Command.(core.RelayCommandSteer)
-	if !isSteer || steer.ActivePromptID != operation.ActivePromptID || steer.QueuedPromptID != operation.QueuedPromptID {
-		return core.MailboxHookSteering{}, "", false
-	}
-	if len(r.snapshot.QueuedPrompts) == 0 {
-		return core.MailboxHookSteering{}, "", false
-	}
-	queued := r.snapshot.QueuedPrompts[0]
-	if queued.CommandID != operation.QueuedPromptID {
-		return core.MailboxHookSteering{}, "", false
-	}
-	target, ok := r.snapshot.Dispatches[queued.CommandID]
-	if !ok {
-		return core.MailboxHookSteering{}, "", false
-	}
-	prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command)
-	if !isPrompt {
-		return core.MailboxHookSteering{}, "", false
-	}
-	text, ok := core.SteeringTextContext(prompt)
-	if !ok {
-		return core.MailboxHookSteering{}, "", false
-	}
-	return core.MailboxHookSteering{
-		CommandID:      operation.CommandID,
-		ActivePromptID: operation.ActivePromptID,
-		QueuedPromptID: operation.QueuedPromptID,
-	}, text, true
+	return r.snapshot.PendingHookSteering()
 }
 
 // DrainMailbox atomically leases pending mailbox events and eligible Claude
@@ -2542,7 +2188,7 @@ func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSt
 // leaves events for turn-boundary delivery (wake turns and prompt context),
 // so an unresolved or unsafe provider never receives a developer message
 // between a tool call and its output (#1277); the user's own mail can still
-// reach the turn as a steer (codexSteersMailboxEvent). PostToolBatch drains
+// reach the turn as a steer (DispatchEventSelectMailboxSteer). PostToolBatch drains
 // are unaffected.
 func (r *DurableRelay) DrainMailbox(hookEvent string, conversationID *string) (core.RelayResponsePayload, error) {
 	return r.drainMailboxWithInitialSteps(hookEvent, conversationID, nil)
@@ -2572,7 +2218,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 			return nil, err
 		}
 	}
-	if _, wake := r.firstUnleasedWakeEvent(); r.acpCanSteerMailboxWake() && wake {
+	if wake := core.FirstWakingMailboxEvent(r.unleasedPendingMailboxEvents()); r.acpCanSteerMailboxWake() && wake != nil {
 		return empty, nil
 	}
 	if hookEvent == "PostToolUse" &&
@@ -2653,35 +2299,16 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 }
 
 func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, error) {
-	if r.isQuiesced() {
-		return nil, errors.New("relay session is quiescing")
+	event := core.DispatchEventAckMailboxHook{LeaseID: leaseID, Local: r.activeHookLease, Quiesced: r.isQuiesced()}
+	machine := core.DispatchMachineBorrowed(&r.snapshot)
+	ack := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectMailboxAck)
+	if ack.Err != nil {
+		return nil, ack.Err
 	}
-	lease := r.activeHookLease
-	if lease == nil || lease.LeaseID != leaseID {
+	if ack.Delivery == nil {
 		return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: false}, nil
 	}
-	events := slices.Clone(lease.Events)
-	eventKeys := make([]string, 0, len(events))
-	for _, event := range events {
-		eventKeys = append(eventKeys, event.Key)
-	}
-	hookEvent := lease.HookEvent
-	var steering *core.MailboxHookSteering
-	var commandID *string
-	if lease.Steering != nil {
-		copied := *lease.Steering
-		steering = &copied
-		id := copied.CommandID
-		commandID = &id
-	}
-	if _, err := r.appendLeaseAck(commandID, core.RelayObservationMailboxEventsDelivered{
-		EventKeys: eventKeys,
-		Path:      core.MailboxDeliveryPathToolHook,
-		HookEvent: &hookEvent,
-		Events:    events,
-		LeaseID:   nil,
-		Steering:  steering,
-	}, leaseAckHook); err != nil {
+	if _, err := r.appendLeaseAck(ack.CommandID, *ack.Delivery, core.MailboxAckHook); err != nil {
 		return nil, err
 	}
 	return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true}, nil
@@ -2718,11 +2345,11 @@ func (r *DurableRelay) ExpireMailboxHookLeaseAndPromote(nowMs int64) (bool, erro
 
 func (r *DurableRelay) returnMailboxHookLease(reason core.MailboxHookLeaseReturnReason) error {
 	r.activeHookLease = nil
-	lease := r.snapshot.MailboxHookLease
-	if lease == nil {
+	returned := r.snapshot.MailboxHookLeaseReturn(reason)
+	if returned == nil {
 		return nil
 	}
-	_, err := r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseReturned{LeaseID: lease.LeaseID, Reason: reason})
+	_, err := r.appendRelayEvent(nil, *returned)
 	return err
 }
 
@@ -2736,8 +2363,4 @@ func (r *DurableRelay) pendingCheckpointBarrier() bool {
 
 func (r *DurableRelay) pendingCheckpointBarrierOtherThan(commandID *string) bool {
 	return r.snapshot.PendingCheckpointBarrierOtherThan(commandID)
-}
-
-func mailboxPromptEligible(command core.RelayCommand) bool {
-	return core.RelayCommandAcceptsPromptContext(command)
 }
