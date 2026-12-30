@@ -402,7 +402,7 @@ func museSummaryFromRecords(path string, records []checkpoint.MuseRecord) (museS
 		if !ok {
 			continue
 		}
-		if normalized, ok := core.NormalizeSessionTitle(text); ok {
+		if normalized, ok := normalizeNativeTitle(text); ok {
 			promptTitle = normalized
 			break
 		}
@@ -417,7 +417,7 @@ func museSummaryFromRecords(path string, records []checkpoint.MuseRecord) (museS
 		if !ok {
 			continue
 		}
-		if normalized, ok := core.NormalizeSessionTitle(newName); ok {
+		if normalized, ok := normalizeNativeTitle(newName); ok {
 			title = normalized
 		}
 	}

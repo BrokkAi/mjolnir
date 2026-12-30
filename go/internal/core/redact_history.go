@@ -10,11 +10,21 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 )
+
+// SanitizeAndRedactHistory removes terminal escape sequences and draw controls
+// before redacting credentials so escapes cannot split a token across
+// non-token bytes.
+func SanitizeAndRedactHistory(s string) string {
+	return RedactHistorySecrets(SanitizeTerminalText(s))
+}
 
 // RedactHistorySecrets is s with known secret shapes replaced by `[redacted:<kind>]`
 // markers. Rust returns a borrowed Cow when nothing changed; Go returns s
@@ -184,22 +194,52 @@ func IsHistoryCredentialField(name string) bool {
 	return false
 }
 
+// RedactHistoryJSONValue returns a copy of v with every JSON object key and
+// string leaf sanitized and redacted, and every credential field's whole value
+// replaced with "[redacted:credential]". It never writes into its argument.
 func RedactHistoryJSONValue(v any) any {
 	switch t := v.(type) {
 	case string:
-		return RedactHistorySecrets(t)
+		return SanitizeAndRedactHistory(t)
 	case []any:
+		if t == nil {
+			return t
+		}
+		out := make([]any, len(t))
 		for i, x := range t {
-			t[i] = RedactHistoryJSONValue(x)
+			out[i] = RedactHistoryJSONValue(x)
 		}
+		return out
 	case map[string]any:
-		for k, x := range t {
-			if IsHistoryCredentialField(k) {
-				t[k] = "[redacted:credential]"
-			} else {
-				t[k] = RedactHistoryJSONValue(x)
-			}
+		if t == nil {
+			return t
 		}
+		out := make(map[string]any, len(t))
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			cleanKey := SanitizeTerminalText(k)
+			outKey := RedactHistorySecrets(cleanKey)
+			if IsHistoryCredentialField(cleanKey) {
+				out[outKey] = "[redacted:credential]"
+				continue
+			}
+			out[outKey] = RedactHistoryJSONValue(t[k])
+		}
+		return out
+	case jsonvalue.Object:
+		if t == nil {
+			return t
+		}
+		out := make(jsonvalue.Object, len(t))
+		for i, member := range t {
+			cleanKey := SanitizeTerminalText(member.Key)
+			outKey := RedactHistorySecrets(cleanKey)
+			if IsHistoryCredentialField(cleanKey) {
+				out[i] = jsonvalue.Member{Key: outKey, Value: "[redacted:credential]"}
+				continue
+			}
+			out[i] = jsonvalue.Member{Key: outKey, Value: RedactHistoryJSONValue(member.Value)}
+		}
+		return out
 	}
 	return v
 }

@@ -556,8 +556,10 @@ func nativeCandidateFromMetadata(adapter nativeparser.Adapter, sourcePath string
 		unavailableReason = &reason
 	}
 	title := nativeSessionID
-	if metadata.Title != nil && strings.TrimSpace(*metadata.Title) != "" {
-		title = nativeparser.Truncate(nativeparser.Redact(*metadata.Title), 80)
+	if metadata.Title != nil {
+		if candidate := nativeparser.Truncate(nativeparser.Redact(*metadata.Title), 80); candidate != "" {
+			title = candidate
+		}
 	}
 	modifiedAt := info.ModTime()
 	if metadata.UpdatedAt != nil {
@@ -618,4 +620,9 @@ func optionalEntries(path string) ([]os.DirEntry, error) {
 		return nil, fmt.Errorf("read %s: %w", path, importIOError(err))
 	}
 	return entries, nil
+}
+
+func normalizeNativeTitle(title string) (string, bool) {
+	visible := core.StripHiddenPromptContext(core.SanitizeTerminalText(title))
+	return core.NormalizeSessionTitle(core.RedactHistorySecrets(visible))
 }

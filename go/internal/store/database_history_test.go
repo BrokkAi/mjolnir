@@ -142,6 +142,95 @@ func TestHistoryIndexesTheDrawnTextSoRedactionAndSearchSeeWhatAReaderSees(t *tes
 	}
 }
 
+// Hard-won: #2979: native history rows skipped terminal sanitization before secret redaction.
+func TestNativeHistorySanitizesTerminalEscapesBeforeRedactionAndIndexing(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	t.Cleanup(func() { dtOK(t, writer.Shutdown()) })
+	path := DatabasePath()
+
+	secret := "ghp_" + strings.Repeat("C3d4", 9)
+	splitSecret := "\x1b[31m" + secret[:10] + "\x1b[0m" + secret[10:]
+	toolCall := core.TranscriptBodyTool{
+		Call: core.OpaqueToolCallFromValue(json.RawMessage(fmt.Sprintf(`{"toolCallId":"call-1","title":"shell","status":"failed","rawInput":{"command":"echo %s"}}`, strings.ReplaceAll(splitSecret, "\x1b", `\u001b`)))),
+		Presentation: &core.ToolCallPresentation{
+			DetailTrimmed:  true,
+			CommandPreview: new("echo " + splitSecret + " needle"),
+			ErrorSnippet:   new("err " + splitSecret + "\x1b]0;hiddentool\x07"),
+		},
+	}
+	toolRow, err := HistoryItem(&core.TranscriptItem{Body: toolCall})
+	usageMust(t, err)
+	toolRow.Key, toolRow.Position = "2", 3
+
+	source := HistorySource{
+		ID:      NativeHistoryID("codex", "native-escape-test"),
+		Native:  "native-escape-test",
+		Harness: "codex",
+		Tool:    "codex",
+		Title:   "title " + splitSecret + "\x1b]0;hiddentitle\x07",
+		Project: "/tmp/project",
+		Token:   "tok-1",
+		Messages: []HistoryMessage{
+			{Key: "0", Position: 1, Role: "assistant", Text: "token " + splitSecret + " needle\x1b]0;hiddentitle\x07"},
+			{Key: "1", Position: 2, Role: "assistant", Text: "\x1b[0m\u202c"},
+			toolRow,
+		},
+	}
+	usageMust(t, UpsertPolledNativeSession(t.Context(), &source))
+
+	db, err := open(path)
+	usageMust(t, err)
+	defer db.Close()
+
+	var title string
+	usageMust(t, db.QueryRow("SELECT title FROM history_sessions WHERE session_id = ?", source.ID).Scan(&title))
+	if title != "title [redacted:github]" {
+		t.Fatalf("native title = %q, want %q", title, "title [redacted:github]")
+	}
+
+	rows, err := db.Query("SELECT item_key, text FROM history_messages WHERE session_id = ? ORDER BY sort_pos", source.ID)
+	usageMust(t, err)
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var key, text string
+		usageMust(t, rows.Scan(&key, &text))
+		got[key] = text
+	}
+	usageMust(t, rows.Err())
+	if len(got) != 2 {
+		t.Fatalf("indexed rows = %q, want 2 (blank escape-only row omitted)", got)
+	}
+	if got["0"] != "token [redacted:github] needle" {
+		t.Fatalf("native message = %q, want %q", got["0"], "token [redacted:github] needle")
+	}
+	if strings.Contains(got["2"], secret[:10]) || strings.Contains(got["2"], "31m") || !strings.Contains(got["2"], "[redacted:github]") {
+		t.Fatalf("native tool text = %q, want sanitized and redacted summary", got["2"])
+	}
+
+	var preview, snippet string
+	usageMust(t, db.QueryRow("SELECT command_preview, error_snippet FROM history_actions WHERE session_id = ?", source.ID).Scan(&preview, &snippet))
+	if preview != "echo [redacted:github] needle" || snippet != "err [redacted:github]" {
+		t.Fatalf("native action preview=%q snippet=%q", preview, snippet)
+	}
+
+	var count int
+	for query, want := range map[string]int{"needle": 2, "hiddentitle": 0, "hiddentool": 0, "31m": 0} {
+		usageMust(t, db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH ?", query).Scan(&count))
+		if count != want {
+			t.Fatalf("search for %q found %d messages, want %d", query, count, want)
+		}
+	}
+
+	// Polling an unchanged native session (including its escape-only blank row) must emit no diff.
+	changes, err := nativeChanges(t.Context(), &source)
+	usageMust(t, err)
+	if changes != "" {
+		t.Fatalf("unchanged native poll emitted diff: %s", changes)
+	}
+}
+
 func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mj.sqlite3")
 	rec := TestSession("session", "project")
