@@ -1290,20 +1290,18 @@ func (k HarnessKind) LaunchOwnedEnvironment() []LaunchOwnedVariable {
 	return nil
 }
 
-// SharesLocalLogin reports whether sessions on this machine can share the
-// profile's own login file through a link instead of each holding a copy.
+// SharesLocalLogin reports whether an earlier release linked the login of a
+// session on this machine to the profile's own file, so a link of this
+// harness's login in a staged home is recognized as one that an earlier
+// release made (LoginCustody).
 //
-// A login that rotates its refresh token on every refresh has one valid copy
-// at a time, so copies refreshed independently make one another stale. Codex
-// is built for one file shared by several processes: it reloads the file
-// before it refreshes and uses a token another process already saved. It
-// saves by writing a temporary file and renaming it over `auth.json`, but it
-// first resolves a symlink and renames onto the link's target, so the link
-// survives (verified at 0.170.0 in
-// `.agents/docs/login-model/codex-auth-behaviour.md`). A harness that renamed
-// over the link itself would leave a regular file behind, which custody then
-// reads as a copy (`login_custody`). Other harnesses are unverified and keep
-// their copies.
+// Earlier releases linked a local Codex session's `auth.json` to the
+// profile's, because Codex rereads the file before it refreshes. That made the
+// Codex in the session a second refresher of the profile's grant. Sessions now
+// hold copies without the refresh token, like every other target (#1874), so
+// nothing links; a session started before that keeps its link until it is
+// staged again, when the link is removed and a copy is written. The sync leaves
+// such a link alone and never writes through it.
 func (k HarnessKind) SharesLocalLogin() bool { return k == HarnessKindCodex }
 
 // CatalogInputPaths are the profile-home-relative files whose contents decide

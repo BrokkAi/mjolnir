@@ -408,3 +408,84 @@ func TestFailedWakeRequiresTypedEvidenceForTheCurrentLogin(t *testing.T) {
 		}
 	}
 }
+
+// A child that failed to wake before the daemon was the only refresher stored
+// the whole-file hash of the Codex login it was refused. The profile still
+// holds that login, so the refusal must stand; a different login is a renewal.
+func TestAStoredWholeFileCodexRefusalStillReadsAsRefusedAfterTheUpgrade(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	home := t.TempDir()
+	write := func(refreshed string) []byte {
+		body, err := core.SerdeJSON(map[string]any{
+			"auth_mode":    "chatgpt",
+			"tokens":       map[string]any{"access_token": "access-" + refreshed, "refresh_token": "refresh-" + refreshed},
+			"last_refresh": refreshed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	refused := write("2026-12-01T00:00:00Z")
+	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "helper", Kind: core.HarnessKindCodex}})
+	profile := config.Profiles["helper"]
+	profile.Home = home
+	config.Profiles["helper"] = profile
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	catalog.SyncNow(t.Context(), &config)
+	storeParentAndChild(t, "child-1")
+	exports := newParkingTestExports(core.SessionStateParked, nil, false)
+	backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: "child-1", view: client.ManagedSessionView{}}), func(string) (core.SessionState, bool) { return core.SessionStateParked, true }, exports)
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.WithRejectedLogins(&sessionruntime.DeliveryRegistry{})
+
+	// What a release before #1874 stored: the hash of the whole file.
+	snapshot := core.CredentialSnapshotOf(core.HarnessKindCodex, refused)
+	stored := core.LoginFingerprintFile{Value: snapshot.Fingerprint}
+	if stored.Value == core.LoginCopyFingerprint(core.HarnessKindCodex, refused) {
+		t.Fatal("the copy fingerprint must differ from the whole-file hash")
+	}
+	refusedAfterWake := func() bool {
+		text, err := (&core.WakeFailure{Kind: core.WakeFailureAuthentication, ProfileID: "helper", StagedLogin: stored}).Encode("login_invalid: 401")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exports.mu.Lock()
+		record := exports.records["child-1"]
+		record.LastError = &text
+		exports.records["child-1"] = record
+		exports.mu.Unlock()
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		_, children, err := backend.notificationChildren(t.Context(), "parent-1", nil)
+		if err != nil || len(children) == 0 {
+			t.Fatalf("children = %#v, %v", children, err)
+		}
+		child := children[0]
+		entry := waitAgentEntry("child-1", child.state, child.output, child.finished, &child.progress, false)
+		markPromptable(entry, child.state, &child.progress, child.record)
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]any
+		if err := json.Unmarshal(encoded, &value); err != nil {
+			t.Fatal(err)
+		}
+		failure, _ := value["failure"].(map[string]any)
+		return failure["kind"] == "login_invalid"
+	}
+	if !refusedAfterWake() {
+		t.Fatal("the login the provider refused was read as renewed")
+	}
+	write("2026-12-02T00:00:00Z")
+	if refusedAfterWake() {
+		t.Fatal("a different login was read as the refused one")
+	}
+}

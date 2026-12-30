@@ -825,7 +825,7 @@ func (p *policy) credentialsChanged() {
 func (p *policy) Quota(update QuotaUpdate) {
 	var checkPreferredExpiry *string
 	switch update := update.(type) {
-	case QuotaUpdateClaudeGrant:
+	case QuotaUpdateGrant:
 		request := update.Request
 		// A result belongs to the exact configured request and refusal
 		// it started with. A newer failure must win over this completion.
@@ -852,7 +852,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			reports := p.reports.Lock()
 			defer p.reports.Unlock()
 			publication, found := (*reports)[request.ProfileID]
-			changed := found && publication.ObserveClaudeGrant(request.ProfileID, update.Check, len(update.RejectedLogins) > 0)
+			changed := found && publication.ObserveGrant(request.ProfileID, update.Check, len(update.RejectedLogins) > 0)
 			if found {
 				(*reports)[request.ProfileID] = publication
 			}
@@ -872,7 +872,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 		if update.LoginChanged {
 			p.state.mailboxWake.wakeUnchecked()
 		}
-		if claudeGrantRequiresSync(update.Check, update.LoginChanged, len(update.RejectedLogins) > 0) {
+		if grantRequiresSync(update.Check, update.LoginChanged, len(update.RejectedLogins) > 0) {
 			p.credentialsChanged()
 			p.credentials.Handle.SyncProfileNow(request.ProfileID, nil)
 			if _, held := p.batch.RejectedLogins[request.ProfileID]; held {
@@ -1028,9 +1028,9 @@ func (p *policy) Tick() {
 	}
 }
 
-func claudeGrantRequiresSync(check accounts.ClaudeGrantCheck, loginChanged bool, hasRejectedLogins bool) bool {
-	_, renewed := check.(accounts.ClaudeGrantCheckRenewed)
-	waiting, isWaiting := check.(accounts.ClaudeGrantCheckWaiting)
+func grantRequiresSync(check accounts.GrantCheck, loginChanged bool, hasRejectedLogins bool) bool {
+	_, renewed := check.(accounts.GrantCheckRenewed)
+	waiting, isWaiting := check.(accounts.GrantCheckWaiting)
 	return renewed || loginChanged || (hasRejectedLogins && isWaiting && waiting.DueAtMs != nil)
 }
 

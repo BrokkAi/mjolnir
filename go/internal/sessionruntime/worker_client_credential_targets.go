@@ -192,8 +192,6 @@ func syncSkipsLoginFileWithResolver(profile *core.HarnessProfile, session *core.
 	}
 	return core.LoginCustody(
 		profile.Kind,
-		core.StagedLoginMayLink,
-		core.TargetKindLocalBare,
 		core.LoginSchemeFromCachedSkip(profile.Kind, schemeSkips),
 		observation,
 		owning,

@@ -463,6 +463,14 @@ in the commit body.
   via `claudeMdExcludes`). Claude Code plan mode prompts for every MCP tool
   lacking `annotations.readOnlyHint` before consulting `--allowedTools`, so
   allow-list entries alone do not suppress plan-mode prompts.
+- Codex: run `python3 tests/e2e/codex_stripped_credentials.py` against the
+  new pin. Sessions hold a login whose `refresh_token` is `""` and rely on
+  Codex rereading a replaced `auth.json` within its access-token window and
+  never writing a login with an empty refresh token (#1874). Also check
+  that the pinned Codex still rejects a missing or `null` `refresh_token` key,
+  which is why the copy keeps the key, and that the daemon's renewal lead
+  (`codexMinimumRefreshMargin` in `go/internal/core/credentials_refresh_machine.go`)
+  still exceeds Codex's access-token refresh window plus one sync tick.
 - Antigravity: run `python3 tests/e2e/antigravity_owned_mcp_grants.py`
   against the new pin. Sessions trust Mjolnir's MCP servers through agy's
   undocumented project grant file; the script checks that agy still reads it

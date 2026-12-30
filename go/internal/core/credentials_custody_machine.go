@@ -112,10 +112,6 @@ type LinkObservation interface {
 	isLinkObservation()
 }
 
-// LinkObservationToBeStaged: nothing is staged yet; custody says what
-// staging should make.
-type LinkObservationToBeStaged struct{}
-
 // LinkObservationAbsent: the login file is not there.
 type LinkObservationAbsent struct{}
 
@@ -126,35 +122,22 @@ type LinkObservationRegular struct{}
 // nil when the probe could only say that it is a link.
 type LinkObservationLink struct{ PointsAt *string }
 
-func (LinkObservationToBeStaged) isLinkObservation() {}
-func (LinkObservationAbsent) isLinkObservation()     {}
-func (LinkObservationRegular) isLinkObservation()    {}
-func (LinkObservationLink) isLinkObservation()       {}
-
-// TargetKind is the kind of target a session runs on, as far as linking
-// goes.
-type TargetKind int
-
-const (
-	// TargetKindLocalBare: a worker on this machine, outside any container.
-	TargetKindLocalBare TargetKind = iota
-	// TargetKindOther: every other target: containers, SSH, EC2.
-	TargetKindOther
-)
+func (LinkObservationAbsent) isLinkObservation()  {}
+func (LinkObservationRegular) isLinkObservation() {}
+func (LinkObservationLink) isLinkObservation()    {}
 
 // LoginCustody is custody of a session's login.
 //
 // A link on disk is a fact whatever the profile's scheme says today, so it is
-// judged first; a session an earlier release staged with a copy keeps
-// CustodyCopy until it is staged again. Staging asks with
-// LinkObservationToBeStaged: only a worker on this machine, for a harness
-// that can share its login (SharesLocalLogin), links, and only where a staged
-// login may be a link (loginMayLink, StagedLoginMayLink). owningProfileFile
-// is the file a link must point at to be the profile's.
+// judged first: an earlier release linked a local Codex session's login to the
+// profile's own file (SharesLocalLogin), and such a session keeps
+// CustodyLinkedToProfile until it is staged again, when the link is replaced by
+// a copy. Nothing is staged as a link now: every session holds a copy, which
+// for a harness whose copies omit the refresh token (CopiesOmitRefreshToken)
+// is stripped, so no session can spend the profile's grant (#1874).
+// owningProfileFile is the file a link must point at to be the profile's.
 func LoginCustody(
 	kind HarnessKind,
-	loginMayLink bool,
-	target TargetKind,
 	scheme LoginScheme,
 	link LinkObservation,
 	owningProfileFile string,
@@ -171,10 +154,6 @@ func LoginCustody(
 	case LoginSchemeNoFile:
 		return CustodyNotALogin
 	case LoginSchemeNativeFile:
-		_, toBeStaged := link.(LinkObservationToBeStaged)
-		if toBeStaged && loginMayLink && target == TargetKindLocalBare && kind.SharesLocalLogin() {
-			return CustodyLinkedToProfile
-		}
 		return CustodyCopy
 	}
 	panic("unclassified login scheme")
@@ -190,7 +169,7 @@ func custodySamePath(a, b string) bool {
 // staged home: tells whether the profile signs in with a login file at all.
 // Callers that hold no link observation ask this.
 func CopiedLoginCustody(kind HarnessKind, scheme LoginScheme) Custody {
-	return LoginCustody(kind, false, TargetKindOther, scheme, LinkObservationRegular{}, "")
+	return LoginCustody(kind, scheme, LinkObservationRegular{}, "")
 }
 
 // StopPath is every way a session's staged home leaves service.

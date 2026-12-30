@@ -2874,7 +2874,8 @@ func (p *ProfileLogin) fingerprint(target *core.CredentialSyncTarget) *string {
 	if !login.Credential.Present {
 		return nil
 	}
-	fingerprint := login.Credential.Fingerprint
+	// What the session will hold, which is what its worker reports back.
+	fingerprint := core.LoginCopyFingerprint(target.Harness, login.Bytes)
 	return &fingerprint
 }
 
@@ -3751,7 +3752,9 @@ func reconcileCredentialsObserved(ctx context.Context, relay *RelayClient, targe
 							"session_id", target.SessionID, "profile_id", target.ProfileID)
 					}
 					if end.Unchanged {
-						held := current
+						// The login the session holds, which is the one
+						// the profile's login yields for it.
+						held := desired
 						return &held, nil
 					}
 					return nil, nil
@@ -3863,7 +3866,7 @@ func loginInstallMismatch(owner *ProfileLogin, target *core.CredentialSyncTarget
 					requestedFingerprint = &value
 				}
 			} else {
-				value := core.CredentialFingerprint(requested)
+				value := core.LoginCopyFingerprint(target.Harness, requested)
 				requestedFingerprint = &value
 			}
 			if requestedFingerprint != nil && *requestedFingerprint == *fingerprint {

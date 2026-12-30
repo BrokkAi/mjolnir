@@ -215,54 +215,26 @@ func AppendStagedInstructions(harness core.HarnessKind, destination string, text
 	return nil
 }
 
-// SharedLogin is a profile's own login file that a worker on this machine
-// links to instead of copying (see core.HarnessKind.SharesLocalLogin).
-type SharedLogin struct {
-	// Name is where the login file sits in a staged home.
-	Name string
-	// File is the profile's login file the staged home links to.
-	File string
-}
-
-// SharedProfileLogin is the login file a worker for profile on backend
-// shares with the profile, or nil when the worker keeps its own copy: on
-// every other target, for a harness that cannot share one, and for a
-// profile that signs in some other way than the harness's login file.
-func SharedProfileLogin(profile *core.HarnessProfile, backend *core.TargetsTargetLocator) *SharedLogin {
-	// A relative link would resolve against the worker's home, not the
-	// directory the profile home is relative to; without an absolute path
-	// the worker keeps a copy.
-	file, err := core.AbsolutePath(profile.AuthenticationMarker())
-	if err != nil {
-		return nil
-	}
-	target := core.TargetKindOther
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		target = core.TargetKindLocalBare
-	}
-	if core.LoginCustody(
-		profile.Kind,
-		core.StagedLoginMayLink,
-		target,
-		core.LoginSchemeOf(profile.AuthScheme()),
-		core.LinkObservationToBeStaged{},
-		file,
-	) != core.CustodyLinkedToProfile {
-		return nil
-	}
-	return &SharedLogin{Name: profile.Kind.CredentialFileName(), File: file}
-}
-
-// InstallLocalProfileStage copies a staged home into a home on this machine,
-// then links the login file when the worker shares the profile's own.
+// InstallLocalProfileStage copies a staged home into a home on this machine.
 //
-// A link an earlier install left is removed before copying, whether or not
-// this install shares the login: copying a file through it would write the
-// stage over the profile's login.
-func InstallLocalProfileStage(stage string, home string, sharedLogin *SharedLogin) error {
+// A link an earlier install left is removed before copying: an earlier
+// release linked a local Codex session's login to the profile's own, and
+// copying the stripped stage through that link would write it over the
+// profile's login and its refresh token. The login's own name is checked
+// whatever the stage holds: a stage without a login (the profile had none
+// when it was staged) would otherwise leave the link in a reused home, for a
+// later login at the profile's path to reactivate.
+func InstallLocalProfileStage(stage string, home string) error {
 	entries, err := os.ReadDir(stage)
 	if err != nil {
 		return rustIOError(err)
+	}
+	for _, kind := range core.HarnessKindAll {
+		if kind.SharesLocalLogin() {
+			if err := removeLink(filepath.Join(home, kind.CredentialFileName())); err != nil {
+				return err
+			}
+		}
 	}
 	for _, entry := range entries {
 		destination := filepath.Join(home, entry.Name())
@@ -273,34 +245,21 @@ func InstallLocalProfileStage(stage string, home string, sharedLogin *SharedLogi
 			return err
 		}
 	}
-	if sharedLogin != nil {
-		return LinkSharedLogin(home, sharedLogin)
-	}
 	return nil
 }
 
-// LinkSharedLogin replaces the login file in home with a link to the
-// profile's own.
-func LinkSharedLogin(home string, login *SharedLogin) error {
-	link := filepath.Join(home, login.Name)
-	if err := installRemoveFile(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove staged login copy %s: %w", link, rustIOError(err))
-	}
-	// Only Unix machines run local workers (`HOST_RUNS_WORKERS`).
-	var linked error
-	if runtime.GOOS == "windows" {
-		linked = errors.New("linking a staged login needs a Unix file system")
-	} else if err := os.Symlink(login.File, link); err != nil {
-		linked = rustIOError(err)
-	}
-	if linked != nil {
-		return fmt.Errorf("link %s to the profile login %s: %w", link, login.File, linked)
-	}
-	return nil
-}
-
+// removeLink unlinks a link at path. Nothing there is nothing to remove; any
+// other failure to look is reported, because copying over what could not be
+// inspected may write through a link.
 func removeLink(path string) error {
-	if info, err := os.Lstat(path); err == nil && core.ModeIsLink(info.Mode()) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s before installing over it: %w", path, rustIOError(err))
+	}
+	if core.ModeIsLink(info.Mode()) {
 		if err := installRemoveFile(path); err != nil {
 			return fmt.Errorf("remove the earlier link %s: %w", path, rustIOError(err))
 		}
@@ -1249,7 +1208,6 @@ type StagedWorkerProfile struct {
 	Launch      string // Empty for a profile refresh, which leaves live settings in place.
 	Ownership   string
 	Profile     string
-	SharedLogin *SharedLogin
 	SharedPaths []string
 }
 
@@ -1289,7 +1247,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			if err := core.CreateOwnerOnlyDirectory(profileHome); err != nil {
 				return fmt.Errorf("create isolated local profile: %w", rustIOError(err))
 			}
-			if err := InstallLocalProfileStage(profileStage, profileHome, staged.SharedLogin); err != nil {
+			if err := InstallLocalProfileStage(profileStage, profileHome); err != nil {
 				return err
 			}
 		}
@@ -1571,8 +1529,7 @@ func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths 
 
 // InstallReloadCandidate stages a reload candidate under
 // the live worker's candidate layout, through the same transfer
-// paths as a worker's own files, with no login links in the private overlay,
-// then uploads its manifest. Live files are not touched.
+// paths as a worker's own files, then uploads its manifest. Live files are not touched.
 func InstallReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, candidateID string, manifest string, staged StagedWorkerProfile) error {
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
@@ -1582,12 +1539,11 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 		return err
 	}
 	root := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
-	// Reuse the exact transfer paths, with no login links in the private overlay.
+	// Reuse the exact transfer paths.
 	if err := installWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
 		Launch:      staged.Launch,
 		Ownership:   staged.Ownership,
 		Profile:     staged.Profile,
-		SharedLogin: nil,
 		SharedPaths: staged.SharedPaths,
 	}, layout.Settings); err != nil {
 		return err

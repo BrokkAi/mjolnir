@@ -327,9 +327,15 @@ func (e *rmEnv) bytes(grant rmGrant) []byte {
 		}
 		document = map[string]any{"claudeAiOauth": oauth}
 	case HarnessKindCodex:
+		// A copy without the grant keeps the key, empty: Codex rejects a
+		// login whose `refresh_token` is missing.
+		codexRefresh := ""
+		if grant.refresh {
+			codexRefresh = refresh
+		}
 		document = map[string]any{
 			"auth_mode":    "chatgpt",
-			"tokens":       map[string]any{"access_token": access, "refresh_token": refresh},
+			"tokens":       map[string]any{"access_token": access, "refresh_token": codexRefresh},
 			"last_refresh": rfc3339(freshness),
 		}
 	case HarnessKindKimi:
@@ -1025,6 +1031,17 @@ func rmSwitch(kind HarnessKind, mutant rmMutant) rmLogin {
 		b.passes = 3
 		b.logins = 1
 	})
+}
+
+// rmLegacySwitch: rmSwitch for a copy staged before the daemon became the only
+// refresher, which still holds the refresh token and so can be refreshed in
+// the session until the sync replaces it. Shows what a stripped harness's
+// copies no longer do: win a race against the person's login (the commit-lock
+// mutants).
+func rmLegacySwitch(kind HarnessKind, mutant rmMutant) rmLogin {
+	model := rmSwitch(kind, mutant)
+	model.init = []rmInit{{canon: modelSome(rmOld), copy: modelSome(rmOld)}}
+	return model
 }
 
 // rmAdoption: a session copy that holds a grant newer than the host's, and a
@@ -3018,6 +3035,10 @@ func TestLoginRefreshMachineWithAFaultOffIsRefused(t *testing.T) {
 
 var rmKinds = [4]HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi, HarnessKindMuse}
 
+// rmStrippedKinds are the harnesses whose session copies hold no refresh
+// token (HarnessKind.CopiesOmitRefreshToken).
+var rmStrippedKinds = [2]HarnessKind{HarnessKindClaude, HarnessKindCodex}
+
 func TestLoginRefreshMachineRefreshScenario(t *testing.T) {
 	t.Parallel()
 	for _, kind := range rmKinds {
@@ -3153,8 +3174,11 @@ func TestLoginRefreshMachineHandoffScenario(t *testing.T) {
 
 func TestLoginRefreshMachineDisabledScenario(t *testing.T) {
 	t.Parallel()
-	// Only Claude's copies cannot refresh: the others renew through the copy.
-	rmCheckScenario(t, "disabled", rmDisabled(HarnessKindClaude, rmMutantNone), nil)
+	// Only Claude's and Codex's copies cannot refresh: the others renew
+	// through the copy.
+	for _, kind := range rmStrippedKinds {
+		rmCheckScenario(t, "disabled", rmDisabled(kind, rmMutantNone), nil)
+	}
 }
 
 func TestLoginRefreshMachineAdoptionScenario(t *testing.T) {
@@ -3164,11 +3188,14 @@ func TestLoginRefreshMachineAdoptionScenario(t *testing.T) {
 	}
 }
 
-// Claude's copies carry no refresh token, so only the daemon spends it. The
-// other harnesses' copies do (#1824, known defect below).
+// Claude's and Codex's copies carry no refresh token (#1490, #1874), so only
+// the daemon spends it. The other harnesses' copies do (#1824, known defect
+// below).
 func TestLoginRefreshMachineCopiesScenario(t *testing.T) {
 	t.Parallel()
-	rmCheckScenario(t, "copies", rmCopies(HarnessKindClaude, rmMutantNone), nil)
+	for _, kind := range rmStrippedKinds {
+		rmCheckScenario(t, "copies", rmCopies(kind, rmMutantNone), nil)
+	}
 	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindMuse} {
 		rmCheckScenario(t, "copies", rmCopies(kind, rmMutantNone), []string{"refresh_token_spent_once"})
 	}
@@ -3178,8 +3205,10 @@ func TestLoginRefreshMachineCopiesScenario(t *testing.T) {
 // back over the new login.
 func TestLoginRefreshMachineSwitchScenario(t *testing.T) {
 	t.Parallel()
-	rmCheckScenario(t, "switch", rmSwitch(HarnessKindClaude, rmMutantNone), nil)
-	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
+	for _, kind := range rmStrippedKinds {
+		rmCheckScenario(t, "switch", rmSwitch(kind, rmMutantNone), nil)
+	}
+	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindMuse} {
 		rmCheckScenario(t, "switch", rmSwitch(kind, rmMutantNone), rmKnownDefectProperties)
 	}
 }
@@ -3206,19 +3235,24 @@ func rmMutants() []rmMutantCase {
 	}
 	return []rmMutantCase{
 		{rmMutantCopiesKeepRefreshToken, "refresh_token_spent_once", kind(HarnessKindClaude, rmCopies)},
+		{rmMutantCopiesKeepRefreshToken, "refresh_token_spent_once", kind(HarnessKindCodex, rmCopies)},
 		{rmMutantNoRereadUnderLock, "refresh_token_spent_once", kind(HarnessKindClaude, rmRefreshScenario)},
 		{rmMutantNoRereadUnderLock, "refresh_token_spent_once", kind(HarnessKindKimi, rmRefreshScenario)},
 		{rmMutantLockKeyedByAlias, "refresh_token_spent_once", kind(HarnessKindClaude, rmRefreshScenario)},
 		{rmMutantLockKeyedByAlias, "refresh_token_spent_once", kind(HarnessKindMuse, rmRefreshScenario)},
-		{rmMutantInstallWithoutReread, "older_copy_never_replaces_newer", local(HarnessKindCodex, rmSwitch)},
-		{rmMutantAdoptsOlderCopy, "canonical_never_regresses", local(HarnessKindCodex, rmSwitch)},
+		{rmMutantInstallWithoutReread, "older_copy_never_replaces_newer", local(HarnessKindCodex, rmLegacySwitch)},
+		{rmMutantAdoptsOlderCopy, "canonical_never_regresses", local(HarnessKindCodex, rmLegacySwitch)},
 		{rmMutantCanonicalAdoptsStrippedCopy, "stripped_copy_never_replaces_canonical", kind(HarnessKindClaude, rmAdoption)},
+		{rmMutantCanonicalAdoptsStrippedCopy, "stripped_copy_never_replaces_canonical", kind(HarnessKindCodex, rmAdoption)},
 		{rmMutantCanonicalNeverAdoptsCopies, "live_grant_reaches_canonical", kind(HarnessKindClaude, rmAdoption)},
+		{rmMutantCanonicalNeverAdoptsCopies, "live_grant_reaches_canonical", kind(HarnessKindCodex, rmAdoption)},
 		{rmMutantCanonicalNeverAdoptsCopies, "live_grant_reaches_canonical", kind(HarnessKindKimi, rmAdoption)},
 		{rmMutantRenewalIgnoresAdmission, "handoff_does_not_cancel_an_exchange", kind(HarnessKindClaude, rmHandoff)},
 		{rmMutantExchangeDeadline, "spent_grant_is_never_abandoned", kind(HarnessKindClaude, rmRefreshScenario)},
 		{rmMutantNoRenewerForLiveCopies, "live_stripped_copy_has_a_renewer", kind(HarnessKindClaude, rmDisabled)},
+		{rmMutantNoRenewerForLiveCopies, "live_stripped_copy_has_a_renewer", kind(HarnessKindCodex, rmDisabled)},
 		{rmMutantNoRenewerForLiveCopies, "login_is_renewed_or_reported", kind(HarnessKindClaude, rmDisabled)},
+		{rmMutantNoRenewerForLiveCopies, "login_is_renewed_or_reported", kind(HarnessKindCodex, rmDisabled)},
 		{rmMutantRenewalDropsSchedule, "login_is_renewed_or_reported", kind(HarnessKindClaude, rmSchedule)},
 		{rmMutantDueRuleNeverFires, "login_is_renewed_or_reported", kind(HarnessKindClaude, rmRefreshScenario)},
 		{rmMutantStaleClock, "reuse_never_hands_back_a_due_login", kind(HarnessKindClaude, rmRefreshScenario)},
@@ -3233,8 +3267,8 @@ func rmMutants() []rmMutantCase {
 		{rmMutantNoticeSurvivesLogin, "sign_in_notice_matches_the_login", kind(HarnessKindClaude, rmRefusal)},
 		{rmMutantDeferralReportedAsSignIn, "sign_in_only_after_the_provider_refused", kind(HarnessKindClaude, rmHandoff)},
 		{rmMutantCommitLockAcrossIo, "commit_lock_is_never_held_across_io", local(HarnessKindCodex, rmOutsider)},
-		{rmMutantCommitLockBeforeQueue, "commit_lock_is_never_held_across_io", local(HarnessKindCodex, rmSwitch)},
-		{rmMutantFlushInsideCommitLock, "commit_lock_is_never_held_across_io", local(HarnessKindCodex, rmSwitch)},
+		{rmMutantCommitLockBeforeQueue, "commit_lock_is_never_held_across_io", local(HarnessKindCodex, rmLegacySwitch)},
+		{rmMutantFlushInsideCommitLock, "commit_lock_is_never_held_across_io", local(HarnessKindCodex, rmLegacySwitch)},
 	}
 }
 
@@ -3267,14 +3301,16 @@ func TestLoginRefreshMachineMutants(t *testing.T) {
 
 // -- known defects -------------------------------------------------------------
 
-// Where a session's copy holds the refresh token (every harness but Claude),
-// the copy's harness and the daemon both spend one single-use token. Known
-// defect #1824; the daemon cannot strip the other harnesses' copies until it
-// is verified that they run from a copy without one.
+// Where a session's copy holds the refresh token (every harness but Claude and
+// Codex), the copy's harness and the daemon both spend one single-use token.
+// Known defect #1824; the daemon cannot strip the other harnesses' copies until
+// it is verified that they run from a copy without one (#1874).
 func TestLoginRefreshMachineKnownDefectCopiesSpendTheRefreshTokenTwice(t *testing.T) {
 	t.Parallel()
-	rmRun(t, rmCopies(HarnessKindClaude, rmMutantNone)).AssertNoDiscovery(t, "refresh_token_spent_once")
-	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
+	for _, kind := range rmStrippedKinds {
+		rmRun(t, rmCopies(kind, rmMutantNone)).AssertNoDiscovery(t, "refresh_token_spent_once")
+	}
+	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "copies", rmCopies(kind, rmMutantNone), "refresh_token_spent_once")
 	}
 }
@@ -3285,9 +3321,11 @@ func TestLoginRefreshMachineKnownDefectCopiesSpendTheRefreshTokenTwice(t *testin
 // Known defect #1830.
 func TestLoginRefreshMachineKnownDefectAnAccountSwitchIsUndoneByARefreshedCopy(t *testing.T) {
 	t.Parallel()
-	rmRun(t, rmSwitch(HarnessKindClaude, rmMutantNone)).
-		AssertNoDiscovery(t, "canonical_stays_on_the_signed_in_account")
-	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
+	for _, kind := range rmStrippedKinds {
+		rmRun(t, rmSwitch(kind, rmMutantNone)).
+			AssertNoDiscovery(t, "canonical_stays_on_the_signed_in_account")
+	}
+	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "switch", rmSwitch(kind, rmMutantNone), "canonical_stays_on_the_signed_in_account")
 	}
 }
@@ -3425,18 +3463,18 @@ func TestLoginRefreshMachineCommitLockHeldAcrossIoLosesAGrant(t *testing.T) {
 }
 
 // Codex renews a login whose `last_refresh` is older than eight days, a day
-// before the daemon does, so the person's CLI and the session's harness can
-// begin an exchange the daemon does not yet want, and the daemon can begin
-// its own while that one is in flight. With the daemon's rule for the harness
-// the clock has no such point, and the ordering is never explored.
+// before the daemon does, so the person's CLI can begin an exchange the daemon
+// does not yet want, and the daemon can begin its own while that one is in
+// flight. With the daemon's rule for the harness the clock has no such point,
+// and the ordering is never explored. A session's copy holds no refresh token
+// (#1874), so only the person's CLI is such a refresher.
 func TestLoginRefreshMachineCodexRenewsBeforeTheDaemon(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []func(HarnessKind, rmMutant) rmLogin{rmOutsider, rmCopies} {
-		model := scenario(HarnessKindCodex, rmMutantNone)
-		rmFinds(t, "codex", model, "native_exchange_in_flight_when_daemon_spends")
-		model.env.nativeRule = model.env.rule
-		rmRun(t, model).AssertNoDiscovery(t, "native_exchange_in_flight_when_daemon_spends")
-	}
+	model := rmOutsider(HarnessKindCodex, rmMutantNone)
+	rmFinds(t, "codex", model, "native_exchange_in_flight_when_daemon_spends")
+	model.env.nativeRule = model.env.rule
+	rmRun(t, model).AssertNoDiscovery(t, "native_exchange_in_flight_when_daemon_spends")
+	rmRun(t, rmCopies(HarnessKindCodex, rmMutantNone)).AssertNoDiscovery(t, "native_exchange_in_flight_when_daemon_spends")
 }
 
 // -- coverage of the catalogue -----------------------------------------------

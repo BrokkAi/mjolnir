@@ -2252,7 +2252,8 @@ if "%[1]s" == "ses-initial":
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(live, retired[0].Bytes) {
+	// The live copy omits the refresh token the receipt keeps for the daemon.
+	if !bytes.Equal(live, core.CredentialCopyForHarness(core.HarnessKindCodex, retired[0].Bytes)) {
 		t.Fatalf("live login %s, retired %s", live, retired[0].Bytes)
 	}
 	applied <- reloadOutcome{}

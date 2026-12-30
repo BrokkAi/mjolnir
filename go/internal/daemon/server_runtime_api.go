@@ -2323,8 +2323,21 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 			if err != nil {
 				return nil, false, err
 			}
+			// Evidence stored by an earlier release names a stripped harness's
+			// login by its whole file. The same login is not a renewal.
+			var whole core.LoginFingerprint
+			if _, file := evidence.StagedLogin.(core.LoginFingerprintFile); file && evidence.StagedLogin != current {
+				if whole, err = a.currentChildProfileLoginBy(ctx, record, evidence.ProfileID, core.LoginFingerprintReadFileWhole); err != nil {
+					return nil, false, err
+				}
+			}
 			rejected := a.rejectedLogins.Lock()
 			verdict := rejected.WakeVerdict(evidence.StagedLogin, current)
+			if whole != nil {
+				if _, refused := rejected.WakeVerdict(evidence.StagedLogin, whole).(core.LoginFailureVerdictRefused); refused {
+					verdict = core.LoginFailureVerdictRefused{}
+				}
+			}
 			a.rejectedLogins.Unlock()
 			return childStateFromLoginVerdict(evidence.ProfileID, verdict, detail), true, nil
 		}
@@ -2404,6 +2417,10 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 // child in record, whose host decides how the profile signs in there. A child
 // without a record is read by this machine's rules.
 func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, record *core.SessionRecord, profileID string) (core.LoginFingerprint, error) {
+	return a.currentChildProfileLoginBy(ctx, record, profileID, core.LoginFingerprintReadFile)
+}
+
+func (a *ApiBackend) currentChildProfileLoginBy(ctx context.Context, record *core.SessionRecord, profileID string, read func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
 		return nil, nil
@@ -2416,7 +2433,7 @@ func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, record *core.
 	if record != nil {
 		target = record.HostOS(&config)
 	}
-	current, err := currentProfileLogin(ctx, &profile, target)
+	current, err := currentProfileLoginBy(ctx, &profile, target, read)
 	if err != nil {
 		slog.Warn("failed to read the child's current profile login", "profile_id", profileID, "error", err)
 		return nil, nil

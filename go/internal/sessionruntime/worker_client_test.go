@@ -1753,6 +1753,22 @@ func codexLogin(t *testing.T, refreshed string) []byte {
 	return encoded
 }
 
+// codexGrantLogin is codexLogin as a profile holds it, with the refresh token
+// a stripped copy omits. A session that still holds one is a copy staged
+// before the daemon was the only refresher.
+func codexGrantLogin(t *testing.T, refreshed string) []byte {
+	t.Helper()
+	encoded, err := core.SerdeJSON(map[string]any{
+		"auth_mode":    "chatgpt",
+		"tokens":       map[string]any{"access_token": "access-" + refreshed, "refresh_token": "refresh-" + refreshed},
+		"last_refresh": refreshed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
 // codexSyncTarget is a sync target for one session of the Codex profile in
 // home, whose worker is credentialRelay holding a login refreshed at
 // sessionRefreshed. A file the sync pushes lands at received.
@@ -2609,10 +2625,13 @@ func TestAPullAndAPushInOnePassLeaveEverySessionOnTheNewestLogin(t *testing.T) {
 	oldest, middle, newest := "2026-09-25T20:00:00.000Z", "2026-09-25T21:00:00.000Z", "2026-09-25T22:00:00.000Z"
 	// Canonical holds the middle login. One session is behind it and one is
 	// ahead of it, the one that is behind listed first.
-	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, middle)))
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexGrantLogin(t, middle)))
 	behindFile, aheadFile := filepath.Join(scratch, "behind"), filepath.Join(scratch, "ahead")
-	mustWrite(t, behindFile, string(codexLogin(t, oldest)))
-	mustWrite(t, aheadFile, string(codexLogin(t, newest)))
+	// The session that is behind holds a stripped copy; the one that is ahead
+	// still holds a full copy from before the daemon was the only refresher,
+	// the only kind a pull adopts.
+	mustWrite(t, behindFile, string(core.CredentialCopyForHarness(core.HarnessKindCodex, codexGrantLogin(t, oldest))))
+	mustWrite(t, aheadFile, string(codexGrantLogin(t, newest)))
 	syncTargets := []core.CredentialSyncTarget{
 		codexSyncTarget(t, home, "behind", oldest, behindFile),
 		codexSyncTarget(t, home, "ahead", newest, aheadFile),
@@ -2629,13 +2648,13 @@ func TestAPullAndAPushInOnePassLeaveEverySessionOnTheNewestLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireEqual(t, codexLogin(t, newest), canonical, "the ahead session's login became canonical")
+	requireEqual(t, codexGrantLogin(t, newest), canonical, "the ahead session's login became canonical")
 	for _, file := range []string{behindFile, aheadFile} {
 		held, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireEqual(t, codexLogin(t, newest), held, file)
+		requireEqual(t, core.CredentialCopyForHarness(core.HarnessKindCodex, codexGrantLogin(t, newest)), held, file)
 	}
 }
 
@@ -2695,10 +2714,10 @@ func TestACleanLaterPassReplacesTheFailureAnEarlierOneReported(t *testing.T) {
 	scratch := t.TempDir()
 	newest := "2026-09-25T22:00:00.000Z"
 	old := "2026-09-25T20:00:00.000Z"
-	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, old)))
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexGrantLogin(t, old)))
 	flakyFile, pullerFile := filepath.Join(scratch, "flaky"), filepath.Join(scratch, "puller")
-	mustWrite(t, flakyFile, string(codexLogin(t, newest)))
-	mustWrite(t, pullerFile, string(codexLogin(t, newest)))
+	mustWrite(t, flakyFile, string(core.CredentialCopyForHarness(core.HarnessKindCodex, codexGrantLogin(t, newest))))
+	mustWrite(t, pullerFile, string(codexGrantLogin(t, newest)))
 	// The first session's worker refuses its first connection, so the first
 	// pass fails it; the second session pulls, which runs a second pass, and
 	// that pass finds the first session fine and in agreement.
@@ -2728,7 +2747,8 @@ func TestACleanLaterPassReplacesTheFailureAnEarlierOneReported(t *testing.T) {
 	if pullerOutcome.Failure != nil {
 		t.Fatalf("%s", *pullerOutcome.Failure)
 	}
-	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionPulled}, pullerOutcome.Actions, "puller actions")
+	// The puller's full copy is adopted, then replaced by a stripped one.
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionPulled, core.CredentialSyncActionPushed}, pullerOutcome.Actions, "puller actions")
 }
 
 // claudeLogin is a Claude login as the sync sees it. A copy without refresh is
@@ -2996,9 +3016,9 @@ func TestCredentialSyncReconcilesNewerDestinationsBeforeReportingAuthRecovery(t 
 			}
 			return otherValue
 		}
-		mustWrite(t, canonical, string(codexLogin(t, pick(worker, old))))
-		mustWrite(t, readFrom, string(codexLogin(t, pick(old, worker))))
-		mustWrite(t, latestFile, string(codexLogin(t, latest)))
+		mustWrite(t, canonical, string(codexGrantLogin(t, pick(worker, old))))
+		mustWrite(t, readFrom, string(codexGrantLogin(t, pick(old, worker))))
+		mustWrite(t, latestFile, string(codexGrantLogin(t, latest)))
 		target := codexSyncTarget(t, home, "login-race", pick(old, worker), readFrom)
 		target.Spec.Args = append(target.Spec.Args,
 			"",
@@ -3014,7 +3034,11 @@ func TestCredentialSyncReconcilesNewerDestinationsBeforeReportingAuthRecovery(t 
 			if err != nil {
 				t.Fatal(err)
 			}
-			requireEqual(t, codexLogin(t, latest), held, file)
+			want := codexGrantLogin(t, latest)
+			if file == readFrom {
+				want = core.CredentialCopyForHarness(core.HarnessKindCodex, want)
+			}
+			requireEqual(t, want, held, file)
 		}
 		var outcome *core.CredentialSyncOutcome
 		for index := range outcomes {
@@ -3025,11 +3049,12 @@ func TestCredentialSyncReconcilesNewerDestinationsBeforeReportingAuthRecovery(t 
 		if outcome == nil || outcome.Failure != nil {
 			t.Fatalf("%#v", outcomes)
 		}
-		expected := core.CredentialSyncActionPushed
+		expected := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
 		if pushRace {
-			expected = core.CredentialSyncActionPulled
+			// The worker's full copy is adopted, then replaced by a stripped one.
+			expected = []core.CredentialSyncAction{core.CredentialSyncActionPulled, core.CredentialSyncActionPushed}
 		}
-		requireEqual(t, []core.CredentialSyncAction{expected}, outcome.Actions, fmt.Sprintf("%#v", outcomes))
+		requireEqual(t, expected, outcome.Actions, fmt.Sprintf("%#v", outcomes))
 		result := core.CredentialSyncResult{
 			ProfileID: "codex",
 			Trigger: &core.CredentialSyncCause{

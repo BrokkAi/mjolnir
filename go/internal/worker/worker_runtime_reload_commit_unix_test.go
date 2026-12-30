@@ -289,7 +289,7 @@ func TestReloadCommitPrecommitFailureCannotPinAnOldGrantForRetry(t *testing.T) {
 	}
 	reloadCommitWrite(t, filepath.Join(root, "ownership.json"),
 		`{"version":3,"session_id":"session","profile_id":"source","bundle_id":"bundle","target_template_id":"target"}`)
-	reloadCommitWrite(t, filepath.Join(home, "auth.json"), `{"last_refresh":"2026-11-24T00:00:00Z"}`)
+	reloadCommitWrite(t, filepath.Join(home, "auth.json"), `{"last_refresh":"2026-11-24T00:00:00Z","tokens":{"refresh_token":"grant"}}`)
 	candidate := filepath.Join(root, "reload-candidates/candidate")
 	saved := filepath.Join(root, "saved-candidate")
 	if err := os.Rename(candidate, saved); err != nil {
@@ -311,7 +311,7 @@ func TestReloadCommitPrecommitFailureCannotPinAnOldGrantForRetry(t *testing.T) {
 	if err := os.Rename(saved, candidate); err != nil {
 		t.Fatal(err)
 	}
-	refreshed := `{"last_refresh":"2026-11-25T00:00:00Z"}`
+	refreshed := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"grant"}}`
 	reloadCommitWrite(t, filepath.Join(home, "auth.json"), refreshed)
 	if err := commitPendingReload(root, &pending); err != nil {
 		t.Fatal(err)
@@ -348,8 +348,8 @@ func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *test
 		pending := reloadCommitFixture(t, root)
 		candidate := filepath.Join(root, "reload-candidates/candidate")
 		home := filepath.Join(root, "home")
-		fresh := `{"last_refresh":"2026-11-25T00:00:00Z"}`
-		stale := `{"last_refresh":"2026-11-24T00:00:00Z"}`
+		fresh := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"grant"}}`
+		stale := `{"last_refresh":"2026-11-24T00:00:00Z","tokens":{"refresh_token":"grant"}}`
 		reloadCommitWrite(t, filepath.Join(home, "auth.json"), fresh)
 		reloadCommitWrite(t, filepath.Join(candidate, "profile/auth.json"), stale)
 		source := map[string]any{"version": 3, "session_id": "session", "profile_id": "source",
@@ -438,7 +438,13 @@ func TestReloadCommitRetiredRotationsWinTiesButAStrictlyNewerCandidateWins(t *te
 		if _, err := applyCommittedReload(root, &pending); err != nil {
 			t.Fatal(err)
 		}
-		if got := reloadCommitRead(t, filepath.Join(root, "home/auth.json")); got != c.expected {
+		// A restored retired login is a copy: it omits the refresh token the
+		// receipt carries. A candidate is staged already stripped.
+		expected := c.expected
+		if expected == c.retired {
+			expected = string(core.CredentialCopyForHarness(core.HarnessKindCodex, []byte(c.retired)))
+		}
+		if got := reloadCommitRead(t, filepath.Join(root, "home/auth.json")); got != expected {
 			t.Fatalf("retired %s, candidate %s: live %s", c.retired, c.candidate, got)
 		}
 	}
@@ -818,8 +824,8 @@ func TestCutoverResumesAfterMovingLegacyCandidate(t *testing.T) {
 func TestReloadCommitPreWalRecaptureReplacesOrRemovesStaleReceipts(t *testing.T) {
 	for _, removeLogin := range []bool{false, true} {
 		root := t.TempDir()
-		old := `{"last_refresh":"2026-11-24T00:00:00Z"}`
-		fresh := `{"last_refresh":"2026-11-25T00:00:00Z"}`
+		old := `{"last_refresh":"2026-11-24T00:00:00Z","tokens":{"refresh_token":"grant"}}`
+		fresh := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"grant"}}`
 		pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex, []byte(old), []byte(fresh))
 		if err := captureRetiredLogin(root, &pending); err != nil {
 			t.Fatal(err)
@@ -906,8 +912,12 @@ func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
 		for _, shared := range []bool{false, true} {
 			root := t.TempDir()
 			login := []byte(`{"last_refresh":"2026-11-25T00:00:00Z","refresh_token":"retired"}`)
-			if kind == core.HarnessKindClaude {
+			switch kind {
+			case core.HarnessKindCodex:
+				login = []byte(`{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"retired"}}`)
+			case core.HarnessKindClaude:
 				login = []byte(`{"claudeAiOauth":{"refreshToken":"retired","expiresAt":1795564800000}}`)
+			default:
 			}
 			pending := reloadCommitCopiedFixture(t, root, kind, login, nil)
 			relative, _ := core.CopiedLoginRelativePath(kind)

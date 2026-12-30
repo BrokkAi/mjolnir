@@ -1504,7 +1504,6 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 		Launch:      launch,
 		Ownership:   launch,
 		Profile:     stage,
-		SharedLogin: nil,
 		SharedPaths: []string{},
 	}); err != nil {
 		t.Fatal(err)

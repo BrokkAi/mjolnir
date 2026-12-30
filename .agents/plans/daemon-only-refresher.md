@@ -20,9 +20,9 @@ This is already true for Claude (#1490, `tests/e2e/claude_stripped_credentials.p
 
 - [x] (2026-12-08) Read-only research by three child agents: Codex 0.170.0 behaviour with a refresh-token-less `auth.json` (source read at `rust-v0.170.0`), a map of Mjolnir's strip, renewal and delivery paths, and a first look at the other harnesses. Findings summarized below; full reports were in the session's report directories.
 - [x] (2026-12-08) Plan written.
-- [ ] Decision D3 (local linked Codex) confirmed by the operator.
-- [ ] M1 Codex: end-to-end check `tests/e2e/codex_stripped_credentials.py` written and passing against the pinned Codex.
-- [ ] M1 Codex: production change (per-harness strip, policy flip, local custody per D3, models), reviewed and landed.
+- [x] (2026-12-30) Decision D3 (local linked Codex) confirmed by the operator.
+- [x] (2026-12-30) M1 Codex: end-to-end check `tests/e2e/codex_stripped_credentials.py` written and passing on Linux against the pinned Codex 0.177.1 and `@brokkai/codex-acp` 1.16.0 (macOS not yet run).
+- [x] (2026-12-30) M1 Codex: production change written (per-harness strip, policy flip, one identity for stripped copies, daemon renewal for disabled or held profiles, local custody per D3, models), awaiting review and landing.
 - [ ] M2 Kimi Code: pinned-build check, then production change.
 - [ ] M3 Muse: pinned-build check, then production change.
 - [ ] M4 Grok and Antigravity: pinned-build checks, daemon refreshers, then production change.
@@ -39,6 +39,8 @@ This is already true for Claude (#1490, `tests/e2e/claude_stripped_credentials.p
   Evidence: `storage.rs:274-296`, `features/src/lib.rs:2431`.
 - Observation: the daemon already renews Codex, Kimi and Muse logins, but not Grok's or Antigravity's, which have no `refresh_rule` and refresh only inside the harness. Stripping those two without a daemon refresher would leave nobody able to refresh.
   Evidence: `mj-core/src/credentials/refresh_machine.rs:159-193`; Codex renewal through a Codex app-server request, `mj-accounts/src/quota.rs:851-881,1285-1310`; Kimi over HTTP, `quota.rs:1331-1356,1464-1593`; Muse over HTTP, `mj-accounts/src/muse_usage.rs:333-440`.
+- Observation: once Codex copies are stripped, two facts the plan did not expect surfaced in M1. Codex's daemon renewal rides on the usage probe of an enabled profile, so a disabled profile, or one held by a usage rate limit, was never renewed while live sessions depended on it; the grant refresher (`RefreshCodexGrant`) now renews it. And the daemon and the worker computed a different identity for the same copy (the daemon hashed the profile's file, the worker hashed its stripped file), which left every delivery pending and misread a strip as a renewal; every non-Claude harness now uses `LoginCopyFingerprint`, the identity of the copy the session holds.
+  Evidence: `go/internal/accounts/codex_grant.go`, `core.LoginCopyFingerprint`, `TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor`.
 - Observation: OpenCode imports its staged login into its own credential database at launch, so a running OpenCode likely never rereads a replaced file. It needs delivery through that database, not a file replacement.
   Evidence: `mj-worker-staging/src/worker_binary/harness.rs:327-331`; the existing push path `stored_logins_push` in `mj-session-runtime/src/worker_client/credential_sync.rs`.
 - Observation: Kimi's public repository is the right product at the wrong version (1.52.0 against the 2.6.3 pin). It suggests Kimi accepts a login without a refresh token and rereads its file before refreshing and every 60 s, but that is not proof at the pin.
@@ -52,9 +54,9 @@ This is already true for Claude (#1490, `tests/e2e/claude_stripped_credentials.p
 - Decision D2: the strip is per harness, owned by one function. `credential_copy_for_harness` (`mj-core/src/credentials.rs`) gains one branch per harness that produces that harness's valid no-refresh form (Codex: `"refresh_token": ""`, key kept), and `credential_holds_refresh_token` recognizes each harness's no-refresh form as holding no grant. `copies_omit_refresh_token` flips for a harness only in the same change that adds its branch and passes its pinned-build check.
   Rationale: today both functions assume Claude's JSON layout, so flipping the policy alone would strip nothing for another harness (`credentials.rs:336-376`). Codex shows the forms differ: Claude's deletion would make Codex fail to start.
   Date/Author: 2026-12-08, parent.
-- Decision D3 (proposed, awaiting the operator): local bare Codex sessions stop linking `auth.json` to the profile's file and get stripped copies like every other target.
+- Decision D3 (approved 2026-12-30, operator): local bare Codex sessions stop linking `auth.json` to the profile's file and get stripped copies like every other target.
   Rationale: today the link makes the Codex inside a local session a second refresher of the canonical file, coordinated only by Codex's own 5 s commit lock, which is the known lost-update limit #1839. With stripped copies, Codex rereads the daemon's delivered file inside its 5-minute window (confirmed above), so the link is no longer needed. Removing it leaves one custody mode, a copy, for every target, and removes #1839. Cost: a local session sees a renewed token up to one sync tick (at most 60 s) later instead of at once, well inside the daemon's lead.
-  Date/Author: 2026-12-08, parent; pending operator approval.
+  Date/Author: 2026-12-08, parent; approved 2026-12-30, operator. Sessions an earlier release linked are recognized, never written through, and become regular stripped copies at their next restage.
 - Decision D4: a harness whose pinned build fails its check keeps master's behaviour (copies with the refresh token, and master's park-only harvest) as a stated limit recorded in its own issue. No new harvest, receipt or adopt-later machinery is built for it.
   Rationale: the operator's rule rules out bringing copies back; an exception must be justified by a failed check at the pin, not designed in advance.
   Date/Author: 2026-12-08, parent.

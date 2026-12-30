@@ -386,10 +386,10 @@ func TestInstalledDigestMatchesBytesOnLinuxAndDarwinWithQuotedPaths(t *testing.T
 	}
 }
 
-// Installing links the login file to the profile's own, and installing
-// again over that link, with or without sharing, never writes the stage's
-// copy through it into the profile's login.
-func TestInstallingALocalStageLinksTheLoginAndNeverWritesThroughAnEarlierLink(t *testing.T) {
+// A login file an earlier release linked to the profile's own is replaced by
+// the stage's copy on install, and the copy is never written through the link
+// into the profile's login.
+func TestInstallingALocalStageReplacesAnEarlierLoginLinkWithoutWritingThroughIt(t *testing.T) {
 	profile := t.TempDir()
 	profileLogin := filepath.Join(profile, "auth.json")
 	writeFixture(t, profileLogin, []byte("profile login"))
@@ -398,31 +398,49 @@ func TestInstallingALocalStageLinksTheLoginAndNeverWritesThroughAnEarlierLink(t 
 	writeFixture(t, filepath.Join(stage, "config.toml"), []byte("staged config"))
 	home := filepath.Join(t.TempDir(), "profile")
 	makeFixtureDir(t, home)
-	login := SharedLogin{Name: "auth.json", File: profileLogin}
+	installed := filepath.Join(home, "auth.json")
+	if err := os.Symlink(profileLogin, installed); err != nil {
+		t.Fatal(err)
+	}
 
 	for range 2 {
-		if err := InstallLocalProfileStage(stage, home, &login); err != nil {
+		if err := InstallLocalProfileStage(stage, home); err != nil {
 			t.Fatal(err)
 		}
-		if target, err := os.Readlink(filepath.Join(home, "auth.json")); err != nil || target != profileLogin {
-			t.Fatalf("%s %v", target, err)
+		if info, err := os.Lstat(installed); err != nil || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("the install kept the link: %v", err)
 		}
-		if readFixture(t, profileLogin) != "profile login" {
-			t.Fatal("the stage wrote through the link")
+		if readFixture(t, installed) != "staged copy" || readFixture(t, profileLogin) != "profile login" {
+			t.Fatal("the install wrote through the link")
 		}
 		if readFixture(t, filepath.Join(home, "config.toml")) != "staged config" {
 			t.Fatal("the configuration was not installed")
 		}
 	}
+}
 
-	if err := InstallLocalProfileStage(stage, home, nil); err != nil {
+// A stage that holds no login (the profile had none when it was staged) still
+// removes a login link an earlier release left in a reused home, or a login
+// the profile gains later would be shared through it again.
+func TestInstallingALocalStageWithoutALoginStillRemovesAnEarlierLoginLink(t *testing.T) {
+	profileLogin := filepath.Join(t.TempDir(), "auth.json")
+	writeFixture(t, profileLogin, []byte("profile login"))
+	stage := t.TempDir()
+	writeFixture(t, filepath.Join(stage, "config.toml"), []byte("staged config"))
+	home := filepath.Join(t.TempDir(), "profile")
+	makeFixtureDir(t, home)
+	installed := filepath.Join(home, "auth.json")
+	if err := os.Symlink(profileLogin, installed); err != nil {
 		t.Fatal(err)
 	}
-	installed := filepath.Join(home, "auth.json")
-	if info, err := os.Lstat(installed); err != nil || info.Mode()&os.ModeSymlink != 0 {
-		t.Fatal("the unshared install kept the link")
+
+	if err := InstallLocalProfileStage(stage, home); err != nil {
+		t.Fatal(err)
 	}
-	if readFixture(t, installed) != "staged copy" || readFixture(t, profileLogin) != "profile login" {
-		t.Fatal("the unshared install wrote through the link")
+	if _, err := os.Lstat(installed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the earlier link stayed: %v", err)
+	}
+	if readFixture(t, profileLogin) != "profile login" {
+		t.Fatal("the profile's login changed")
 	}
 }

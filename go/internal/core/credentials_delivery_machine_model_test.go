@@ -87,18 +87,18 @@ func ldGenOf(token string) uint8 {
 	return uint8(g)
 }
 
-type ldClaudeLogin struct {
-	claude bool
-	login  ldLogin
+type ldKindLogin struct {
+	kind  HarnessKind
+	login ldLogin
 }
 
-type ldClaudeSnap struct {
-	claude bool
-	snap   ldSnap
+type ldKindSnap struct {
+	kind HarnessKind
+	snap ldSnap
 }
 
-type ldClaudeFingerprint struct {
-	claude      bool
+type ldKindFingerprint struct {
+	kind        HarnessKind
 	fingerprint string
 }
 
@@ -112,7 +112,7 @@ var (
 // without the refresh token is what production's own stripping makes of the
 // full one. Memoised: the model asks for the same few logins at every step.
 func ldBytes(kind HarnessKind, login ldLogin) []byte {
-	key := ldClaudeLogin{kind == HarnessKindClaude, login}
+	key := ldKindLogin{kind, login}
 	if cached, found := ldBytesCache.Load(key); found {
 		return cached.([]byte)
 	}
@@ -123,13 +123,14 @@ func ldBytes(kind HarnessKind, login ldLogin) []byte {
 
 func ldLoginBytes(kind HarnessKind, login ldLogin) []byte {
 	var document map[string]any
-	if kind == HarnessKindClaude {
+	switch kind {
+	case HarnessKindClaude:
 		document = map[string]any{"claudeAiOauth": map[string]any{
 			"accessToken":  fmt.Sprintf("a%d", login.g),
 			"refreshToken": fmt.Sprintf("r%d", login.g),
 			"expiresAt":    int64(login.g) * 10_000,
 		}}
-	} else {
+	case HarnessKindCodex:
 		document = map[string]any{
 			"tokens": map[string]any{
 				"access_token":  fmt.Sprintf("a%d", login.g),
@@ -137,6 +138,15 @@ func ldLoginBytes(kind HarnessKind, login ldLogin) []byte {
 			},
 			"last_refresh": ldRFC3339(int64(login.g) * 1000),
 		}
+	case HarnessKindKimi:
+		// The stand-in for a harness whose copies keep the refresh token.
+		document = map[string]any{
+			"access_token":  fmt.Sprintf("a%d", login.g),
+			"refresh_token": fmt.Sprintf("r%d", login.g),
+			"expires_at":    int64(login.g),
+		}
+	default:
+		panic("a modelled harness")
 	}
 	full, err := json.Marshal(document)
 	if err != nil {
@@ -149,7 +159,7 @@ func ldLoginBytes(kind HarnessKind, login ldLogin) []byte {
 }
 
 func ldSnapshot(kind HarnessKind, snap ldSnap) CredentialSnapshot {
-	key := ldClaudeSnap{kind == HarnessKindClaude, snap}
+	key := ldKindSnap{kind, snap}
 	if cached, found := ldSnapshotCache.Load(key); found {
 		return cached.(CredentialSnapshot)
 	}
@@ -167,7 +177,7 @@ func ldLoginOf(kind HarnessKind, snap *CredentialSnapshot) ldSnap {
 	if !snap.Present {
 		return ldSnap{}
 	}
-	key := ldClaudeFingerprint{kind == HarnessKindClaude, snap.Fingerprint}
+	key := ldKindFingerprint{kind, snap.Fingerprint}
 	if cached, found := ldLoginOfCache.Load(key); found {
 		return cached.(ldSnap)
 	}
@@ -194,8 +204,9 @@ func ldDesired(kind HarnessKind, canon ldSnap) ldSnap {
 	return modelSome(ldLogin{g: canon.v.g, refresh: !kind.CopiesOmitRefreshToken()})
 }
 
-// ldFp is the access-token identity a login is judged by: Claude's token
-// hash, the whole file for others.
+// ldFp is the identity a login is judged by: Claude's token hash, the file a
+// session holds for it for the others (LoginCopyFingerprint), which is the
+// whole file where copies keep the refresh token.
 func ldFp(kind HarnessKind, snap ldSnap) string {
 	if !snap.ok {
 		return ""
@@ -203,7 +214,7 @@ func ldFp(kind HarnessKind, snap ldSnap) string {
 	if kind == HarnessKindClaude {
 		return ldTok(snap.v.g)
 	}
-	return ldSnapshot(kind, snap).Fingerprint
+	return ldSnapshot(kind, ldDesired(kind, snap)).Fingerprint
 }
 
 type ldMutant int
@@ -1067,7 +1078,7 @@ func ldConfigure(mutant ldMutant) ldDelivery {
 // the daemon pulls it back and fans it out.
 func ldPull(mutant ldMutant) ldDelivery {
 	full := modelSome(ldFull(1))
-	return ldScenario(mutant, HarnessKindCodex, 2, full, [ldS]ldSnap{full, full}, func(b *ldBudget) {
+	return ldScenario(mutant, HarnessKindKimi, 2, full, [ldS]ldSnap{full, full}, func(b *ldBudget) {
 		b.refresh = 1
 	}).onlyFirstFaulty()
 }
@@ -1081,7 +1092,7 @@ func ldLegacyClaude(mutant ldMutant) ldDelivery {
 // renewed login.
 func ldRace(mutant ldMutant) ldDelivery {
 	full := modelSome(ldFull(1))
-	return ldScenario(mutant, HarnessKindCodex, 1, full, [ldS]ldSnap{full, {}}, func(b *ldBudget) {
+	return ldScenario(mutant, HarnessKindKimi, 1, full, [ldS]ldSnap{full, {}}, func(b *ldBudget) {
 		b.refresh = 1
 		b.renew = 1
 	})
@@ -1584,7 +1595,7 @@ func (m ldDelivery) waitHeld(kind ldVerdictKind) bool {
 // stripping asks as a harness whose copies keep the refresh token.
 func (m ldDelivery) desiredKind() HarnessKind {
 	if m.mutant == ldMutantDesiredKeepsRefreshToken {
-		return HarnessKindCodex
+		return HarnessKindKimi
 	}
 	return m.kind
 }
@@ -1644,7 +1655,7 @@ func (m ldDelivery) step(job *ldJob, input ldStepInput) LoginStep {
 	case ldStepAdopted:
 		if m.mutant == ldMutantPulledAfterAdoption {
 			// Apply the adoption rule for a harness that keeps its refresh token.
-			view.Kind = HarnessKindCodex
+			view.Kind = HarnessKindKimi
 		}
 		incoming := ldSnapshot(kind, modelSome(input.incoming))
 		retained := ldSnapshot(kind, input.retained)
@@ -3802,7 +3813,7 @@ func (m ldDelivery) Properties() []ldProperty {
 		}),
 		ldReachable("a_legacy_claude_copy_is_adopted_and_stripped", func(s ldState) bool {
 			initial := m.held[0]
-			return m.kind == HarnessKindClaude && initial.ok && initial.v.refresh &&
+			return m.kind.CopiesOmitRefreshToken() && initial.ok && initial.v.refresh &&
 				s.canon == initial && s.workers[0].held == ldStripped(initial.v.g)
 		}),
 		ldReachable("a_pulled_login_is_adopted", func(s ldState) bool {
@@ -4097,6 +4108,66 @@ func TestLoginDeliveryMachineRefusalScenario(t *testing.T) {
 func TestLoginDeliveryMachineLegacyClaudeScenario(t *testing.T) {
 	t.Parallel()
 	ldCheckScenario(t, "legacy_claude", ldLegacyClaude)
+}
+
+// ldOn is scenario for another harness whose copies omit the refresh token.
+// The scenarios that deliver a login, and settle what the worker reports of
+// it, do not depend on whose harness it is; the ones about a failed turn's
+// retry do (Claude's worker owes one, IntentFacts.Claude), and are not run
+// for another.
+func ldOn(kind HarnessKind, scenario ldScenarioFn) ldScenarioFn {
+	return func(mutant ldMutant) ldDelivery {
+		model := scenario(mutant)
+		model.kind = kind
+		return model
+	}
+}
+
+// ldDeliveryScenarios are the scenarios of a delivery that must hold for every
+// harness whose copies omit the refresh token (#1874): a stripped copy and
+// its profile are one login, a delivery the worker acknowledges settles, a
+// rejected install is remembered, a legacy copy that still holds the grant is
+// converged and a stripped copy never gains one.
+var ldDeliveryScenarios = []struct {
+	name     string
+	scenario ldScenarioFn
+}{
+	{"renewal", ldRenewal},
+	{"fanout", ldFanout},
+	{"return_unreadable", ldReturnUnreadable},
+	{"mismatch", ldMismatch},
+	{"returning_rejection", ldReturningRejection},
+	{"returning_in_flight", ldReturningInFlight},
+	{"lagging", ldLagging},
+	{"legacy_claude", ldLegacyClaude},
+}
+
+func TestLoginDeliveryMachineCodexIsCheckedAsAStrippedHarness(t *testing.T) {
+	t.Parallel()
+	for _, row := range ldDeliveryScenarios {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ldCheckScenario(t, row.name, ldOn(HarnessKindCodex, row.scenario))
+		})
+	}
+	// The stripping rules are the production ones: a policy that keeps the
+	// grant in a Codex copy, or an adoption that is not followed by the
+	// stripped push, is found on Codex as it is on Claude.
+	for _, mutant := range []ldMutant{ldMutantDesiredKeepsRefreshToken, ldMutantPulledAfterAdoption} {
+		for _, row := range ldMutants {
+			if row.mutant != mutant {
+				continue
+			}
+			t.Run(fmt.Sprintf("%v", mutant), func(t *testing.T) {
+				t.Parallel()
+				res := ldOn(HarnessKindCodex, ldScenarioNamed(row.scenario))(mutant).system().
+					Explore(modelcheck.Options{StopOnProperty: row.property})
+				if _, found := res.Violation(row.property); !found {
+					t.Fatalf("%v did not violate %s on Codex", mutant, row.property)
+				}
+			})
+		}
+	}
 }
 
 func TestLoginDeliveryMachinePullScenario(t *testing.T) {

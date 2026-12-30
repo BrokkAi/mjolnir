@@ -41,7 +41,7 @@ const (
 	// InstallPolicyCanonical is the profile's own login: only a strictly
 	// newer copy replaces it, and a copy without a refresh token never
 	// replaces one that has it, because that would drop the grant the daemon
-	// alone refreshes. Where copies omit the refresh token (Claude), only a
+	// alone refreshes. Where copies omit the refresh token (Claude, Codex), only a
 	// copy holding one replaces it at all, so a host without a login (after a
 	// logout) is not handed a stripped session copy nothing can renew.
 	InstallPolicyCanonical InstallPolicy = iota
@@ -88,7 +88,7 @@ func replaces(
 			(!kind.CopiesOmitRefreshToken() && !CredentialHoldsRefreshToken(kind, currentBytes))
 	}
 	return policy == InstallPolicySessionCopy &&
-		kind == HarnessKindClaude &&
+		kind.CopiesOmitRefreshToken() &&
 		!CredentialHoldsRefreshToken(kind, incomingBytes) &&
 		current.Present &&
 		current.FreshnessEpochMs != nil &&
@@ -132,6 +132,19 @@ const ClaudeGrantRefreshLead = 4 * time.Hour
 // a Codex login sitting at. A token with a long life gets a proportionally
 // wider margin, because the poll interval buys nothing once the whole life is
 // short.
+//
+// The daemon is the only refresher of a Codex login: session copies hold an
+// empty refresh token (CopiesOmitRefreshToken), and Codex rereads auth.json
+// inside its own five-minute window before expiry
+// (`CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES = 5`, codex-rs 0.170.0
+// manager.rs) instead of spending anything. A renewal must therefore reach
+// every copy before that window opens. The lead is never below 60 minutes;
+// the renewal itself waits for at most one quota poll or grant refresher
+// recheck (accounts.QuotaRefreshInterval, 10 minutes; the poll renews an
+// enabled Codex login, the refresher one that is disabled or held by a usage
+// limit) and the delivery for at most one credential sync tick (SyncInterval,
+// 60 seconds). That leaves at least 60 - 10 - 1 = 49 minutes of valid token in
+// every copy when it is replaced, ten times the five-minute window.
 const codexMinimumRefreshMargin = 60 * time.Minute
 
 // kimiMinimumRefreshMargin: Kimi refreshes when half its life or five
@@ -473,9 +486,9 @@ func RenewalWake(state RenewalState, nowMs int64, recheck, minimum time.Duration
 }
 
 // NeedsGrantTask: whether a profile needs the daemon's own grant-renewal
-// task. Session copies of a Claude login hold no refresh token, so the grant
-// must stay renewed while any such copy lives, whether or not the profile is
-// enabled.
+// task. Session copies of a Claude or Codex login hold no refresh token, so
+// the grant must stay renewed while any such copy lives, whether or not the
+// profile is enabled.
 func NeedsGrantTask(kind HarnessKind, enabled, liveCopy bool) bool {
 	return kind.CopiesOmitRefreshToken() && (enabled || liveCopy)
 }

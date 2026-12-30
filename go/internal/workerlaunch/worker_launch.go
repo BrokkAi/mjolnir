@@ -541,7 +541,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err := profile.EnsureStagedInstructionsDeliverable(session.LastProfile, profileStage); err != nil {
 		return fail(err)
 	}
-	sharedLogin := workerstaging.SharedProfileLogin(&profile, backend)
 	if candidate {
 		// In-place Move reuses the running environment's mbx binary/config/shims.
 		// Phase B's link_build_cache_configuration links the destination XDG config after commit.
@@ -555,12 +554,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			ClearPaths:        clearPaths,
 			ProtectedPaths:    protectedPaths,
 			ClearGithubToken:  session.NoGithubCredentials,
-		}
-		if sharedLogin != nil {
-			manifest.SharedLogin = &core.ReloadSharedLogin{
-				RelativeMarker: sharedLogin.Name,
-				SourcePath:     sharedLogin.File,
-			}
 		}
 		manifestPath := filepath.Join(staging, "manifest.json")
 		manifestBody, err := core.SerdeJSONPretty(manifest)
@@ -581,7 +574,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				Launch:      launchPath,
 				Ownership:   ownershipPath,
 				Profile:     profileStage,
-				SharedLogin: nil,
 				SharedPaths: sharedPaths,
 			},
 		); err != nil {
@@ -605,10 +597,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 	}
 	if refresh {
-		// A shared symlink stays live across boot. Only a copied login
-		// identifies the credentials staged for this specific launch.
-		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS())))).HoldsPullableCopy() &&
-			sharedLogin == nil {
+		// Only a copied login identifies the credentials staged for this
+		// specific launch.
+		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS())))).HoldsPullableCopy() {
 			stagedProfile.Login, err = core.LoginFingerprintReadFile(
 				profile.Kind,
 				core.HarnessAuthenticationMarker(profile.Kind, profileStage),
@@ -655,7 +646,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			Launch:      launchPath,
 			Ownership:   ownershipPath,
 			Profile:     profileStage,
-			SharedLogin: sharedLogin,
 			SharedPaths: sharedPaths,
 		},
 		layout,

@@ -511,12 +511,25 @@ const (
 	cuProviderInlineKey
 )
 
+// cuTarget is where a session runs, as far as its login's observation goes: a
+// local target is read from here, a remote one through its probe.
+type cuTarget int
+
+const (
+	cuTargetLocalBare cuTarget = iota
+	cuTargetOther
+)
+
 type custodian struct {
-	mutant   cuMutant
-	kind     HarnessKind
-	target   TargetKind
-	write    cuWrite
-	provider cuProvider
+	mutant cuMutant
+	kind   HarnessKind
+	target cuTarget
+	// legacyCandidateLink: the reload candidate a Move staged is one the
+	// previous release prepared, whose manifest links the login to the
+	// profile's. Nothing stages a link now (#1874).
+	legacyCandidateLink bool
+	write               cuWrite
+	provider            cuProvider
 	// harvestEverywhere: the harvest table: production's, or the proposed
 	// fix (every path).
 	harvestEverywhere bool
@@ -651,7 +664,7 @@ func cuBaseState() cuState {
 	}
 }
 
-func cuNew(mutant cuMutant, init cuState, kind HarnessKind, target TargetKind) custodian {
+func cuNew(mutant cuMutant, init cuState, kind HarnessKind, target cuTarget) custodian {
 	return custodian{
 		mutant: mutant,
 		kind:   kind,
@@ -673,7 +686,7 @@ func cuStopScenario(mutant cuMutant) custodian {
 	init.budget.refresh = 1
 	init.budget.syncs = 1
 	init.budget.stops = 1
-	model := cuNew(mutant, init, HarnessKindKimi, TargetKindOther)
+	model := cuNew(mutant, init, HarnessKindKimi, cuTargetOther)
 	model.sync = true
 	model.paths = nil
 	for _, path := range StopPathAll {
@@ -720,7 +733,7 @@ func cuLinkScenario(mutant cuMutant) custodian {
 	init.budget.refresh = 1
 	init.budget.syncs = 2
 	init.budget.stops = 1
-	model := cuNew(mutant, init, HarnessKindCodex, TargetKindLocalBare)
+	model := cuNew(mutant, init, HarnessKindCodex, cuTargetLocalBare)
 	model.sync = true
 	model.paths = []StopPath{StopPathClose}
 	model.write = cuWritePlainRename
@@ -737,7 +750,7 @@ func cuLinkStale(mutant cuMutant) custodian {
 	model.init.observed = modelSome(cuCopyLogin(cuA, 1))
 	model.init.budget.refresh = 0
 	model.init.budget.stops = 0
-	model.target = TargetKindOther
+	model.target = cuTargetOther
 	model.paths = nil
 	return model
 }
@@ -757,7 +770,7 @@ func cuScheme(mutant cuMutant) custodian {
 	init.home = modelSome(cuHome{login: cuCopyLogin(cuA, 2), ownership: cuA})
 	init.hw = [2]uint8{2, 1}
 	init.budget.syncs = 1
-	model := cuNew(mutant, init, HarnessKindCodex, TargetKindOther)
+	model := cuNew(mutant, init, HarnessKindCodex, cuTargetOther)
 	model.sync = true
 	model.provider = cuProviderInlineKey
 	return model
@@ -773,7 +786,7 @@ func cuReloadSwitch(mutant cuMutant) custodian {
 	init.budget.moves = 1
 	init.budget.drains = 1
 	init.budget.syncs = 1
-	model := cuNew(mutant, init, HarnessKindKimi, TargetKindOther)
+	model := cuNew(mutant, init, HarnessKindKimi, cuTargetOther)
 	model.reload = true
 	model.drain = true
 	model.sync = true
@@ -787,12 +800,13 @@ func cuReloadBusy(mutant cuMutant) custodian {
 	return model
 }
 
-// cuReloadLink: the same Move for a harness whose login is a link on this
-// machine.
+// cuReloadLink: the same Move for a session whose login is a link an earlier
+// release made on this machine, with the candidate that release prepared.
 func cuReloadLink(mutant cuMutant) custodian {
 	model := cuReloadSwitch(mutant)
 	model.kind = HarnessKindCodex
-	model.target = TargetKindLocalBare
+	model.target = cuTargetLocalBare
+	model.legacyCandidateLink = true
 	model.init.home = modelSome(cuHome{login: cuLinkLogin(cuA), ownership: cuA})
 	model.init.hw = [2]uint8{1, 2}
 	model.init.pgen = [2]uint8{1, 2}
@@ -820,12 +834,14 @@ func cuReloadSameStale(mutant cuMutant) custodian {
 	return model
 }
 
-// cuReloadLinkSame: a reload to the same profile for a harness that links on
-// this machine, from a copy an earlier release staged.
+// cuReloadLinkSame: a reload to the same profile, from a copy, with the
+// candidate an earlier release prepared for a harness that linked on this
+// machine.
 func cuReloadLinkSame(mutant cuMutant) custodian {
 	model := cuReloadSame(mutant)
 	model.kind = HarnessKindCodex
-	model.target = TargetKindLocalBare
+	model.target = cuTargetLocalBare
+	model.legacyCandidateLink = true
 	model.init.budget.syncs = 0
 	return model
 }
@@ -894,7 +910,7 @@ func cuDrainScenario(mutant cuMutant) custodian {
 	init.worker.receipts[1] = modelSome(cuReceipt{owner: cuB, rot: 5, foreign: true})
 	init.budget.drains = 2
 	init.budget.moves = 1
-	model := cuNew(mutant, init, HarnessKindKimi, TargetKindOther)
+	model := cuNew(mutant, init, HarnessKindKimi, cuTargetOther)
 	model.drain = true
 	return model
 }
@@ -904,7 +920,7 @@ func cuEligibility(mutant cuMutant) custodian {
 	init := cuBaseState()
 	init.home = modelOpt[cuHome]{}
 	init.budget.picks = 1
-	model := cuNew(mutant, init, HarnessKindCodex, TargetKindOther)
+	model := cuNew(mutant, init, HarnessKindCodex, cuTargetOther)
 	model.pick = true
 	return model
 }
@@ -973,7 +989,8 @@ func (m custodian) custody(state *cuState) Custody {
 	var observation LinkObservation
 	switch m.mutant {
 	case cuMutantCustodyIgnoresObservation:
-		observation = LinkObservationToBeStaged{}
+		// Whatever the file is, it is taken for the link an earlier release made.
+		observation = LinkObservationLink{PointsAt: nil}
 	case cuMutantStaleObservationOverrides:
 		if _, isLink := probed.(LinkObservationLink); isLink {
 			observation = probed
@@ -982,13 +999,13 @@ func (m custodian) custody(state *cuState) Custody {
 		}
 	default:
 		switch m.target {
-		case TargetKindLocalBare:
+		case cuTargetLocalBare:
 			observation = fresh
-		case TargetKindOther:
+		case cuTargetOther:
 			observation = probed
 		}
 	}
-	return LoginCustody(m.kind, true, m.target, scheme, observation, owning)
+	return LoginCustody(m.kind, scheme, observation, owning)
 }
 
 // trueCustody is what the home really is, whatever the daemon believes.
@@ -997,7 +1014,7 @@ func (m custodian) trueCustody(state *cuState) Custody {
 		return CustodyNotALogin
 	}
 	return LoginCustody(
-		m.kind, true, m.target, m.trueScheme(),
+		m.kind, m.trueScheme(),
 		cuObserve(state.home.v.login), cuProfileFile(state.sess))
 }
 
@@ -1275,14 +1292,9 @@ func (m custodian) finishStop(s *cuState) {
 		s.worker.writer = false
 	case StopPathPark, StopPathWorkerReplacement, StopPathInPlaceMove:
 		cuSet(&s.witness, cuWRestaged)
-		custody := LoginCustody(
-			m.kind, true, m.target, LoginSchemeNativeFile,
-			LinkObservationToBeStaged{}, cuProfileFile(s.sess))
-		login := cuCopyLogin(s.sess, s.pgen[s.sess])
-		if custody == CustodyLinkedToProfile {
-			login = cuLinkLogin(s.sess)
-		}
-		s.home = modelSome(cuHome{login: login, ownership: s.sess})
+		// Staging writes a copy over whatever the home held, a link an earlier
+		// release made included.
+		s.home = modelSome(cuHome{login: cuCopyLogin(s.sess, s.pgen[s.sess]), ownership: s.sess})
 		s.worker.alive = true
 		s.worker.writer = true
 	}
@@ -1833,10 +1845,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		s.budget.moves--
 		s.mv = modelSome(cuMvCapturing)
 		s.dest = m.init.dest
-		link := LoginCustody(
-			m.kind, true, m.target, LoginSchemeNativeFile,
-			LinkObservationToBeStaged{}, cuProfileFile(s.dest)) == CustodyLinkedToProfile
-		s.worker.candidate = modelSome(cuCandidate{dest: s.dest, rot: s.pgen[s.dest], link: link})
+		s.worker.candidate = modelSome(cuCandidate{dest: s.dest, rot: s.pgen[s.dest], link: m.legacyCandidateLink})
 		s.rows[cuMoveID] = modelSome(s.sess)
 		if m.mutant == cuMutantStageBeforeAdmission && s.home.ok {
 			// The destination's login is written into the live home.

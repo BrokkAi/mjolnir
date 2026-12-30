@@ -236,7 +236,7 @@ func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLau
 	// Grant renewal is its own task: a slow lock, harness preparation or
 	// `claude auth login` must not hold up a probe, and a usage hold must
 	// not hold up a renewal.
-	spawnClaudeGrantRefresher(
+	spawnGrantRefresher(
 		profilesTx.Subscribe(),
 		accounts.QuotaRefreshInterval,
 		grantRenewal{launcher: launcher, gate: core.UpgradeGate()},
@@ -511,7 +511,7 @@ func waitForQuotaRetry(ctx context.Context, profiles *async.WatchReceiver[QuotaR
 // The least a profile's renewal task waits after a check. A grant whose
 // login is already due again after a renewal would otherwise renew in a
 // loop. This is a back-off, not a limit: the due time otherwise decides.
-const claudeGrantMinimumWait time.Duration = 5 * time.Second
+const grantMinimumWait time.Duration = 5 * time.Second
 
 // What a grant renewal runs, and the handoff gate it takes admission from.
 type grantRenewal struct {
@@ -519,15 +519,16 @@ type grantRenewal struct {
 	gate     *core.Gate
 }
 
-// Keep every Claude profile's grant renewed (#1490): the daemon is the only
-// refresher, because session copies hold no refresh token. This task is the
+// Keep every Claude and Codex profile's grant renewed (#1490, #1874): the
+// daemon is the only refresher, because session copies hold no refresh
+// token. This task is the
 // one owner of that decision. It follows the same batches as the quota
 // poller (`profiles` and `grants`) and runs one task per profile request, so
 // a slow renewal never delays another profile's. `recheck` is how long a task
 // sleeps at most, so a login file replaced behind its back is seen within one
 // interval. Task failures are logged.
-func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
-	goLogged("the Claude grant refresher", func() {
+func spawnGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
+	goLogged("the grant refresher", func() {
 		ctx := context.Background()
 		defer batches.Close()
 		tasks := async.NewJoinSet[struct{}]()
@@ -544,7 +545,7 @@ func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], 
 				renewing := batches.Clone()
 				handle := tasks.Spawn(ctx, func(ctx context.Context) struct{} {
 					defer renewing.Close()
-					renewClaudeGrantWhenDue(ctx, request, renewing, recheck, renewal, updates)
+					renewGrantWhenDue(ctx, request, renewing, recheck, renewal, updates)
 					return struct{}{}
 				})
 				running[handle.ID()] = request
@@ -559,7 +560,7 @@ func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], 
 					if joined.Err != nil {
 						// A panicked task stays listed, so it is not restarted
 						// in a loop; its request changing replaces it.
-						slog.Error("a Claude grant renewal task failed; it is not restarted until its profile changes", "error", joined.Err)
+						slog.Error("a grant renewal task failed; it is not restarted until its profile changes", "error", joined.Err)
 					} else {
 						// The task saw its request leave or change.
 						delete(running, joined.ID)
@@ -576,20 +577,28 @@ func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], 
 			}
 			if joined.Err != nil {
 				if errors.Is(joined.Err, async.ErrAborted) || errors.Is(joined.Err, context.Canceled) {
-					slog.Debug("a Claude grant renewal task failed", "error", joined.Err)
+					slog.Debug("a grant renewal task failed", "error", joined.Err)
 				} else {
-					slog.Error("a Claude grant renewal task failed", "error", joined.Err)
+					slog.Error("a grant renewal task failed", "error", joined.Err)
 				}
 			}
 		}
 	})
 }
 
+// refreshGrant is one renewal check: the harness's own owner of the decision.
+func refreshGrant(ctx context.Context, request *accounts.QuotaRefreshRequest, nowMs int64, renewal grantRenewal, rejectedLogins map[string]struct{}) accounts.GrantCheck {
+	if request.Harness == core.HarnessKindCodex {
+		return accounts.RefreshCodexGrant(ctx, request, renewal.gate)
+	}
+	return accounts.RefreshClaudeGrant(ctx, request, nowMs, renewal.launcher, renewal.gate, rejectedLogins)
+}
+
 // One profile's renewal loop. Each wake reads the login file again through
-// [`mj_controller::quota::refresh_claude_grant`], remembering its previous due
+// refreshGrant, remembering its previous due
 // time to detect a login changed by another process. It ends when the profile
 // leaves the batch or is configured differently.
-func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshRequest, batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
+func renewGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshRequest, batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
 	var previousDueAtMs *int64
 	// failing is the cause of the renewal failure last reported. A failure
 	// is reported when its cause changes and its recovery once, because the
@@ -611,30 +620,30 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 			return
 		}
 		nowMs := core.EpochMillis()
-		check := accounts.RefreshClaudeGrant(ctx, &request, nowMs, renewal.launcher, renewal.gate, rejectedLogins)
+		check := refreshGrant(ctx, &request, nowMs, renewal, rejectedLogins)
 		switch check := check.(type) {
-		case accounts.ClaudeGrantCheckFailed:
+		case accounts.GrantCheckFailed:
 			level := slog.LevelWarn
 			if failing != nil && *failing == check.Cause {
 				level = slog.LevelDebug
 			}
-			slog.Log(ctx, level, "could not renew the Claude login",
-				"profile_id", request.ProfileID, "cause", check.Cause, "error", check.Detail)
+			slog.Log(ctx, level, "could not renew the login; checking again after the next interval",
+				"profile_id", request.ProfileID, "harness", request.Harness.ID(), "cause", check.Cause, "error", check.Detail)
 			cause := check.Cause
 			failing = &cause
-		case accounts.ClaudeGrantCheckWaiting, accounts.ClaudeGrantCheckRenewed:
+		case accounts.GrantCheckWaiting, accounts.GrantCheckRenewed:
 			if failing != nil {
-				slog.Info("the Claude login renews again", "profile_id", request.ProfileID)
+				slog.Info("the login renews again", "profile_id", request.ProfileID, "harness", request.Harness.ID())
 				failing = nil
 			}
-		case accounts.ClaudeGrantCheckDeferred, accounts.ClaudeGrantCheckNotApplicable:
+		case accounts.GrantCheckDeferred, accounts.GrantCheckNotApplicable:
 		}
 		var dueAtMs *int64
 		renewed := false
 		switch check := check.(type) {
-		case accounts.ClaudeGrantCheckWaiting:
+		case accounts.GrantCheckWaiting:
 			dueAtMs = check.DueAtMs
-		case accounts.ClaudeGrantCheckRenewed:
+		case accounts.GrantCheckRenewed:
 			dueAtMs = check.DueAtMs
 			renewed = true
 		default:
@@ -643,10 +652,10 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 		if dueAtMs != nil {
 			previousDueAtMs = dueAtMs
 		}
-		_, notApplicable := check.(accounts.ClaudeGrantCheckNotApplicable)
-		_, deferred := check.(accounts.ClaudeGrantCheckDeferred)
+		_, notApplicable := check.(accounts.GrantCheckNotApplicable)
+		_, deferred := check.(accounts.GrantCheckDeferred)
 		if updates != nil && !notApplicable && !deferred && (len(rejectedLogins) > 0 || loginChanged || renewed) {
-			update := QuotaUpdateClaudeGrant{
+			update := QuotaUpdateGrant{
 				Request:        request,
 				Check:          check,
 				LoginChanged:   loginChanged,
@@ -661,11 +670,11 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 		// deferral or a failed renewal: look again after one interval.
 		var state core.RenewalState
 		switch check := check.(type) {
-		case accounts.ClaudeGrantCheckNotApplicable:
+		case accounts.GrantCheckNotApplicable:
 			state = core.RenewalStateNotApplicable{}
-		case accounts.ClaudeGrantCheckWaiting:
+		case accounts.GrantCheckWaiting:
 			state = renewalStateOf(check.DueAtMs)
-		case accounts.ClaudeGrantCheckRenewed:
+		case accounts.GrantCheckRenewed:
 			state = renewalStateOf(check.DueAtMs)
 		default:
 			state = core.RenewalStateUnscheduled{}
@@ -673,7 +682,7 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 		// The check may have waited for a lock and run an exchange: the wait is
 		// measured from now, not from when the check began.
 		var wait *time.Duration
-		if duration, scheduled := core.RenewalWake(state, core.EpochMillis(), recheck, claudeGrantMinimumWait); scheduled {
+		if duration, scheduled := core.RenewalWake(state, core.EpochMillis(), recheck, grantMinimumWait); scheduled {
 			wait = &duration
 		}
 		var sleep <-chan time.Time

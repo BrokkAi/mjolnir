@@ -112,9 +112,10 @@ func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credential
 	}
 }
 
-// currentProfileLogin is the login a session on target copies from profile,
-// as its store holds it now; nil when such a session uses no copied login.
-func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) (core.LoginFingerprint, error) {
+// currentProfileLoginBy is the login a session on target copies from profile,
+// as its store holds it now; nil when such a session uses no copied login. A
+// file login is named by nameFile.
+func currentProfileLoginBy(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs, nameFile func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
 	kind := profile.Kind
 	if kind == core.HarnessKindClaude {
 		// A plain read (also for the Keychain): only the sync pass reads under
@@ -139,7 +140,7 @@ func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile, targ
 		if !core.CopiedLoginCustody(kind, core.LoginSchemeOf(scheme)).HoldsPullableCopy() {
 			return reading{}
 		}
-		login, err := core.LoginFingerprintReadFile(kind, file.Marker)
+		login, err := nameFile(kind, file.Marker)
 		return reading{login: login, err: err}
 	}).Join(ctx)
 	if err != nil {

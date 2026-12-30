@@ -386,14 +386,14 @@ func TestCredentialSyncCoversEveryHarnessOnThisMachineAsInAContainer(t *testing.
 	}
 }
 
-// A local Codex session whose login file links to the profile's own has no
-// copy to reconcile, so the sync leaves its login file alone. A push would be
+// A local Codex session whose login file an earlier release linked to the
+// profile's own has no copy to reconcile until its next restage, so the sync leaves its login file alone. A push would be
 // refused at the link, and a pull could replace a login another Codex process
 // just refreshed. A session staged with a copy is still reconciled, and a
 // harness that cannot share its login keeps its sync whatever its file is.
 func TestCredentialSyncSkipsALocalLoginFileLinkedToTheProfile(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("a Windows session never links its login: LinkSharedLogin refuses there")
+		t.Skip("a Windows session never had a linked login, and the fixture needs a symlink")
 	}
 	directory := t.TempDir()
 	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude} {

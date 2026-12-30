@@ -960,19 +960,15 @@ func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) 
 			continue
 		}
 		requireNoError(t, workerstaging.StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), launch.HarnessHome))
-		// #1490: a staged Claude login never carries the refresh token the
+		// #1490, #1874: a staged login never carries the refresh token the
 		// daemon alone may spend; the profile's own file keeps it.
 		if kind.CopiesOmitRefreshToken() {
 			contents, err := os.ReadFile(endpoint)
 			requireNoError(t, err)
-			var staged map[string]map[string]any
-			requireNoError(t, json.Unmarshal(contents, &staged))
-			if _, has := staged["claudeAiOauth"]["refreshToken"]; has {
-				t.Fatalf("%v: the staged login carries a refresh token", kind)
+			if core.CredentialHoldsRefreshToken(kind, contents) {
+				t.Fatalf("%v: the staged login carries a refresh token: %s", kind, contents)
 			}
-			if staged["claudeAiOauth"]["accessToken"] != "access-1" {
-				t.Fatalf("%v: staged login = %v", kind, staged)
-			}
+			requireFileText(t, endpoint, string(core.CredentialCopyForHarness(kind, workerstaging.LoginBytes(kind, 1))))
 			requireFileText(t, canonical, string(workerstaging.LoginBytes(kind, 1)))
 		}
 

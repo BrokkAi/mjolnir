@@ -204,9 +204,12 @@ func LoginStepOf(view *LoginView, reply LoginReply) LoginStep {
 					canonical.Present &&
 					session.Present &&
 					session.Fingerprint == desired.Fingerprint,
+				// Undated copies that differ and cannot be ordered. The copy
+				// the session should hold is the desired one, so a session
+				// holding exactly it agrees with the profile.
 				Unordered: canonical.Present &&
 					session.Present &&
-					canonical.Fingerprint != session.Fingerprint &&
+					desired.Fingerprint != session.Fingerprint &&
 					canonical.FreshnessEpochMs == nil &&
 					session.FreshnessEpochMs == nil,
 			}}

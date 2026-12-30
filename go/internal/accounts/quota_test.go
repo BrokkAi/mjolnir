@@ -295,8 +295,13 @@ func TestACodexRefreshMarginIsAnHourOrATenthOfTheTokenLife(t *testing.T) {
 	now := int64(1_800_000_000_000)
 	at := func(value int64) *int64 { return &value }
 	due := func(expiry, refreshed *int64) bool {
-		facts := codexGrantFacts(expiry, refreshed)
+		facts := codexGrantFacts(expiry, refreshed, true)
 		return codexLoginNeedsRefresh(&facts, now)
+	}
+	// A login with no refresh token is never exchanged, however near its expiry.
+	noGrant := codexGrantFacts(at(now+hour/2), at(now-hour/2), false)
+	if codexLoginNeedsRefresh(&noGrant, now) {
+		t.Fatal("a login without a refresh token is refreshed")
 	}
 	// A short-lived token: the flat hour decides.
 	if !due(at(now+hour/2), at(now-hour/2)) {

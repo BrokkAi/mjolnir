@@ -291,22 +291,21 @@ func ObserveLocalStagedLogin(session *core.SessionRecord, harness core.HarnessKi
 }
 
 // SessionSharesProfileLogin is whether a local session's login file is a
-// link, which install makes for a harness that can share one (see
-// core.HarnessKind.SharesLocalLogin). The credential sync has nothing to
-// reconcile for such a session: both sides are one file. The answer is the
-// one core.LoginCustody gives; owningProfileFile is the file a link must
-// point at to be the profile's (a link elsewhere is also left to the sync,
-// which never writes through one).
+// link, which an earlier release made for a local Codex session (see
+// core.HarnessKind.SharesLocalLogin); staging no longer makes one. The
+// credential sync has nothing to reconcile for such a session: both sides are
+// one file. The answer is the one core.LoginCustody gives; owningProfileFile
+// is the file a link must point at to be the profile's (a link elsewhere is
+// also left to the sync, which never writes through one).
 //
-// The file itself is checked rather than the harness, so a session an earlier
-// release staged with a copy keeps its sync until it is staged again.
+// The file itself is checked rather than the harness, so a session staged
+// with a copy keeps its sync, and one an earlier release linked loses the link
+// when it is staged again.
 func SessionSharesProfileLogin(session *core.SessionRecord, harness core.HarnessKind, owningProfileFile string) bool {
 	// The link is a fact on disk whatever the profile's scheme says, so the
 	// scheme given here only decides what a session without a link holds.
 	return core.LoginCustody(
 		harness,
-		core.StagedLoginMayLink,
-		core.TargetKindLocalBare,
 		core.LoginSchemeNativeFile,
 		ObserveLocalStagedLogin(session, harness),
 		owningProfileFile,

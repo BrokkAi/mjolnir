@@ -296,7 +296,7 @@ func retiredLoginReceipt() core.RetiredLoginSnapshot {
 		Harness:           core.HarnessKindCodex,
 		StoreID:           "store",
 		LoginRelativePath: "auth.json",
-		Bytes:             []byte(`{"last_refresh":"2026-11-25T00:00:00Z"}`),
+		Bytes:             []byte(`{"tokens":{"refresh_token":"grant"},"last_refresh":"2026-11-25T00:00:00Z"}`),
 	}
 }
 
@@ -333,7 +333,7 @@ func TestCredentialSyncAuthorizesEveryReceiptIdentityFieldBeforeAdoption(t *test
 	if err := os.Mkdir(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := []byte(`{"last_refresh":"2026-11-24T00:00:00Z"}`)
+	old := []byte(`{"tokens":{"refresh_token":"grant"},"last_refresh":"2026-11-24T00:00:00Z"}`)
 	path := filepath.Join(root, "receipts.json")
 	login := retiredLoginReceipt()
 	authority := newRetiredLoginAuthority(core.NewHarnessProfile(core.HarnessKindCodex, home), false, authorize(login))
@@ -455,7 +455,7 @@ func TestCredentialSyncStaleAckRetainsReplacedReceiptAndAuthority(t *testing.T) 
 	path := filepath.Join(root, "receipts.json")
 	original := retiredLoginReceipt()
 	login := original
-	login.Bytes = []byte(`{"last_refresh":"2026-11-26T00:00:00Z"}`)
+	login.Bytes = []byte(`{"tokens":{"refresh_token":"grant"},"last_refresh":"2026-11-26T00:00:00Z"}`)
 	writeReceipts(t, path, original)
 	writeReceipts(t, filepath.Join(root, "receipts.json.replace-on-ack"), login)
 	authority := newRetiredLoginAuthority(core.NewHarnessProfile(core.HarnessKindCodex, root), false, authorize(login))
@@ -492,7 +492,7 @@ func TestCredentialSyncFullRefreshesOwnerAfterRetiredAdoptionBeforePush(t *testi
 	if err := os.Mkdir(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := []byte(`{"last_refresh":"2026-11-24T00:00:00Z"}`)
+	old := []byte(`{"tokens":{"refresh_token":"grant"},"last_refresh":"2026-11-24T00:00:00Z"}`)
 	if err := os.WriteFile(filepath.Join(home, "auth.json"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,8 @@ func TestCredentialSyncFullRefreshesOwnerAfterRetiredAdoptionBeforePush(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireEqual(t, login.Bytes, worker, "the worker's login")
+	// The session's copy omits the refresh token the profile adopted.
+	requireEqual(t, core.CredentialCopyForHarness(core.HarnessKindCodex, login.Bytes), worker, "the worker's login")
 	held, err := owner.forTarget(&target)
 	if err != nil {
 		t.Fatal(err)
@@ -548,6 +549,7 @@ func TestCredentialSyncRetiredBacklogAdoptsLaterPagesDespiteAnEarlierFailure(t *
 		t.Fatal(err)
 	}
 	bytes, err := core.SerdeJSON(map[string]any{
+		"tokens":       map[string]any{"refresh_token": "grant"},
 		"last_refresh": "2026-11-25T00:00:00Z",
 		"padding":      string(slices.Repeat([]byte("x"), 800000)),
 	})
@@ -644,7 +646,7 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 		var body map[string]any
 		switch kind {
 		case core.HarnessKindCodex:
-			body = map[string]any{"last_refresh": "2026-11-25T00:00:00Z"}
+			body = map[string]any{"tokens": map[string]any{"refresh_token": "grant"}, "last_refresh": "2026-11-25T00:00:00Z"}
 		case core.HarnessKindKimi:
 			body = map[string]any{"expires_at": int64(1795564800)}
 		case core.HarnessKindGrok:
@@ -1542,5 +1544,61 @@ func TestCanonicalSkillsCacheRetainsLiveSources(t *testing.T) {
 	cache.collect(&target) // A late pass must not repopulate the cache.
 	if len(cache.snapshots) != 0 {
 		t.Fatal("retained inactive source")
+	}
+}
+
+// A Codex session holds its profile's login without the refresh token. The
+// pass's expected identity and the one the worker publishes for that copy
+// must be the same, or the delivery stays pending although the session holds
+// exactly what was sent; the profile's own file, still holding the grant,
+// is not what the worker holds.
+func TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	scratch := t.TempDir()
+	canonical := codexGrantLogin(t, "2026-09-25T21:00:00.000Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), canonical, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	received := filepath.Join(scratch, "held")
+	// The session starts behind the profile, so the pass pushes.
+	target := codexSyncTarget(t, home, "child", "2026-09-25T20:00:00.000Z", received)
+	reconcileProfile(ctx, []core.CredentialSyncTarget{target}, nil)
+	snapshot, copied, err := core.ReadCredentialFile(core.HarnessKindCodex, received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if core.CredentialHoldsRefreshToken(core.HarnessKindCodex, copied) {
+		t.Fatalf("the session was sent a refresh token: %s", copied)
+	}
+
+	registry := &DeliveryRegistry{}
+	profile := NewProfileLogin(nil, registry)
+	profile.Refresh(ctx, nil, &target, false)
+	expected := profile.fingerprint(&target)
+	if expected == nil || *expected != snapshot.Fingerprint {
+		t.Fatalf("the pass expects %v, the worker holds %s", expected, snapshot.Fingerprint)
+	}
+	state := func() core.LoginDeliveryState {
+		registry.Mu.Lock()
+		defer registry.Mu.Unlock()
+		return registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
+	}
+	publish := func(held string) {
+		registry.Mu.Lock()
+		defer registry.Mu.Unlock()
+		publication := core.NewWorkerPublication(&held, nil, 1)
+		registry.Logins.ObserveWorker(target.ProfileID, target.SessionID, &publication)
+	}
+	pass := consumeTargets(registry, target).PassTargetOf(&target)
+	profile.beginDelivery(nil, pass)
+	// The worker holds the profile's own file, an older install.
+	publish(core.CredentialFingerprint(canonical))
+	if _, pending := state().(core.LoginDeliveryStatePending); !pending {
+		t.Fatalf("the full file is not the stripped copy: %#v", state())
+	}
+	publish(snapshot.Fingerprint)
+	if _, settled := state().(core.LoginDeliveryStateConcluded); !settled {
+		t.Fatalf("the stripped copy the pass sent: %#v", state())
 	}
 }

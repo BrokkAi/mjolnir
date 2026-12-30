@@ -1,0 +1,143 @@
+//go:build unix
+
+package accounts
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// codexGrantLauncher is the app-server stand-in fakeCodexAppServer installed.
+func codexGrantLauncher(directory string) CodexLauncher {
+	return codexLauncherProgram(filepath.Join(
+		core.ManagedHarnessInstallDir(managedCodexCacheRoot(directory), core.HarnessKindCodex),
+		core.CodexCLIEntrypoint))
+}
+
+// A profile that is disabled or held by a usage limit is never probed, yet
+// its session copies hold no refresh token, so the grant check alone must
+// rotate its login before the lead runs out, and ask for nothing else.
+func TestTheCodexGrantCheckRotatesADueLoginWithoutAUsageProbeAndLeavesACurrentOneAlone(t *testing.T) {
+	directory := t.TempDir()
+	// Ten minutes left on a one-hour token: inside the one-hour margin.
+	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+read_and_log() {
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+}
+read_and_log
+printf '%s\n' '{"id":1,"result":{}}'
+read_and_log
+read_and_log
+printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"next"},"last_refresh":"2099-01-01T00:00:00Z"}' > "$CODEX_AUTH_FILE"
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+`)
+	request := codexQuotaRequest(directory, environment)
+	launcher := codexGrantLauncher(directory)
+
+	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher); !isRenewed(check) {
+		t.Fatalf("a due login: %#v", check)
+	}
+	if got := codexStarts(log); got != 1 {
+		t.Fatalf("%d app-server starts", got)
+	}
+	for _, message := range codexRequestLog(t, log) {
+		if codexMessage(message, "/method") == "account/rateLimits/read" {
+			t.Fatal("a grant check read the usage windows")
+		}
+	}
+	// The rotation is now current: the next check starts nothing.
+	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher); !isWaiting(check) {
+		t.Fatalf("a current login: %#v", check)
+	}
+	if got := codexStarts(log); got != 1 {
+		t.Fatalf("a current login started the app-server: %d starts", got)
+	}
+}
+
+// The provider's refusal of a grant is recorded, so the check does not spend
+// the same refresh token again until the login file changes.
+func TestTheCodexGrantCheckDoesNotRetryARefusedRefreshTokenUntilTheLoginChanges(t *testing.T) {
+	directory := t.TempDir()
+	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+echo "ERROR codex_login::auth::manager: Failed to refresh token: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again." >&2
+printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"refresh failed"}}'
+`)
+	request := codexQuotaRequest(directory, environment)
+	launcher := codexGrantLauncher(directory)
+
+	// The second check prepares no program for the refused login: a launcher
+	// that cannot be prepared still reports the refusal.
+	unpreparable := codexLauncherProgram("\xff")
+	for attempt, launcher := range []CodexLauncher{launcher, unpreparable} {
+		check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher)
+		if failed, ok := check.(GrantCheckFailed); !ok || failed.Cause != "refused" {
+			t.Fatalf("attempt %d: %#v", attempt, check)
+		}
+		if got := codexStarts(log); got != 1 {
+			t.Fatalf("attempt %d: %d app-server starts, want 1", attempt, got)
+		}
+	}
+	replaceRefreshToken(t, filepath.Join(directory, "auth.json"), "refresh")
+	if _, ok := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher).(GrantCheckFailed); !ok {
+		t.Fatal("a replaced login is tried again, and refused again")
+	}
+	if got := codexStarts(log); got != 2 {
+		t.Fatalf("a replaced login: %d app-server starts, want 2", got)
+	}
+}
+
+// A refresh token is spent before the new login is saved, so a check whose
+// context is cancelled once the exchange has begun still lets it finish.
+func TestACancelledCodexGrantCheckLetsAStartedExchangeFinish(t *testing.T) {
+	directory := t.TempDir()
+	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+: > "$CODEX_USAGE_TEST_LOG.exchanging"
+while [ ! -e "$CODEX_USAGE_TEST_LOG.cancelled" ]; do /bin/sleep 0.05; done
+printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"next"},"last_refresh":"2099-01-01T00:00:00Z"}' > "$CODEX_AUTH_FILE"
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+`)
+	request := codexQuotaRequest(directory, environment)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan GrantCheck, 1)
+	go func() { result <- refreshCodexGrant(ctx, &request, core.NewGate(), codexGrantLauncher(directory)) }()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(log + ".exchanging"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the exchange never began")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := os.WriteFile(log+".cancelled", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if check := <-result; !isRenewed(check) {
+		t.Fatalf("a cancelled check cut the exchange short: %#v", check)
+	}
+}
+
+func isRenewed(check GrantCheck) bool { _, ok := check.(GrantCheckRenewed); return ok }
+func isWaiting(check GrantCheck) bool { _, ok := check.(GrantCheckWaiting); return ok }

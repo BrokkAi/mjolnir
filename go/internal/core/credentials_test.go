@@ -728,10 +728,13 @@ func TestARefusedLoginIsKnownUntilTheLoginFileChanges(t *testing.T) {
 			Outcomes:  outcomes,
 		}
 	}
-	matched, _, err := ReadCredentialFile(HarnessKindCodex, marker)
+	// What the sync reports as unchanged is the copy the session holds, which
+	// for Codex is the profile's login without its refresh token (#1874).
+	profileSnapshot, profileBytes, err := ReadCredentialFile(HarnessKindCodex, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, matched := DesiredLogin(HarnessKindCodex, &profileSnapshot, profileBytes)
 	reached := func(actions []CredentialSyncAction, failure *string) []CredentialSyncOutcome {
 		unchanged := matched
 		return []CredentialSyncOutcome{{
@@ -1008,13 +1011,197 @@ func TestAClaudeHarnessCopyOmitsTheRefreshTokenAndNothingElse(t *testing.T) {
 	if string(CredentialCopyForHarness(HarnessKindClaude, ended)) != string(ended) {
 		t.Fatal("an ended login is unchanged")
 	}
-	// Other harnesses and unreadable documents keep their bytes.
-	codex := codexCredentials(t, "2026-01-01T00:00:00Z")
-	if string(CredentialCopyForHarness(HarnessKindCodex, codex)) != string(codex) {
-		t.Fatal("Codex is unchanged")
+	// Harnesses whose copies keep the refresh token, and unreadable
+	// documents, keep their bytes.
+	kimi := kimiCredentials(t, 1_000)
+	if string(CredentialCopyForHarness(HarnessKindKimi, kimi)) != string(kimi) {
+		t.Fatal("Kimi is unchanged")
 	}
 	if string(CredentialCopyForHarness(HarnessKindClaude, []byte("synthetic credentials"))) != "synthetic credentials" {
 		t.Fatal("an unreadable document is unchanged")
+	}
+}
+
+// codexLogin is a Codex ChatGPT login whose refresh token is refresh, or
+// whose `refresh_token` member is absent when refresh is nil.
+func codexLogin(t *testing.T, lastRefresh string, refresh *string) []byte {
+	parsed, err := jsonvalue.Parse(codexCredentials(t, lastRefresh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := parsed.(jsonvalue.Object)
+	member, _ := document.Get("tokens")
+	tokens := member.(jsonvalue.Object)
+	if refresh != nil {
+		tokens.Set("refresh_token", *refresh)
+	} else {
+		tokens.SwapDelete("refresh_token")
+	}
+	document.Set("tokens", tokens)
+	encoded, err := jsonvalue.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// #1874: Codex 0.170.0 fails to parse an auth.json whose `refresh_token` is
+// missing or null and accepts an empty one, so the copy keeps the key. Claude's
+// strip, which deletes the key, would stop Codex from starting.
+func TestACodexHarnessCopyEmptiesTheRefreshTokenAndKeepsTheKey(t *testing.T) {
+	host := codexLogin(t, "2026-01-01T00:00:00Z", credentialsString("host-refresh"))
+	copied := CredentialCopyForHarness(HarnessKindCodex, host)
+	want := string(codexLogin(t, "2026-01-01T00:00:00Z", credentialsString("")))
+	if string(copied) != want {
+		t.Fatalf("copy\n got %s\nwant %s", copied, want)
+	}
+	if !CredentialHoldsRefreshToken(HarnessKindCodex, host) || CredentialHoldsRefreshToken(HarnessKindCodex, copied) {
+		t.Fatal("the host holds a grant and the copy holds none")
+	}
+	if string(CredentialCopyForHarness(HarnessKindCodex, copied)) != string(copied) {
+		t.Fatal("stripping a copy again changes nothing")
+	}
+	// A login that has no grant to remove is returned as it is: a missing
+	// key and null are not rewritten into the empty string, and an API-key
+	// login has no `tokens` at all.
+	for name, document := range map[string]string{
+		"missing key": string(codexLogin(t, "2026-01-01T00:00:00Z", nil)),
+		"null":        `{"auth_mode":"chatgpt","tokens":{"access_token":"a","refresh_token":null,"id_token":"i"},"last_refresh":"2026-01-01T00:00:00Z"}`,
+		"api key":     `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-synthetic"}`,
+		"no tokens":   `{"auth_mode":"chatgpt","tokens":null}`,
+		"not json":    "synthetic credentials",
+	} {
+		if got := CredentialCopyForHarness(HarnessKindCodex, []byte(document)); string(got) != document {
+			t.Fatalf("%s: copy %s", name, got)
+		}
+		if CredentialHoldsRefreshToken(HarnessKindCodex, []byte(document)) {
+			t.Fatalf("%s holds no grant", name)
+		}
+	}
+	for _, kind := range []HarnessKind{HarnessKindClaude, HarnessKindCodex} {
+		if !kind.CopiesOmitRefreshToken() {
+			t.Fatalf("%v: copies keep the grant", kind)
+		}
+	}
+}
+
+// #1874: what makes the stripped Codex copy and its profile the same login for
+// the failed-turn verdicts. The worker reports the copy's identity, the daemon
+// the profile's, and a wake compares the two.
+func TestAStrippedCodexCopyHasTheIdentityOfItsProfile(t *testing.T) {
+	directory := t.TempDir()
+	host := filepath.Join(directory, "host", "auth.json")
+	session := filepath.Join(directory, "session", "auth.json")
+	full := codexLogin(t, "2026-01-01T00:00:00Z", credentialsString("host-refresh"))
+	for path, body := range map[string][]byte{host: full, session: CredentialCopyForHarness(HarnessKindCodex, full)} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile, err := LoginFingerprintReadFile(HarnessKindCodex, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := LoginFingerprintReadFile(HarnessKindCodex, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile == nil || profile != copied {
+		t.Fatalf("profile %v, copy %v", profile, copied)
+	}
+	renewed := codexLogin(t, "2026-01-02T00:00:00Z", credentialsString("host-refresh-2"))
+	if err := os.WriteFile(host, renewed, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := LoginFingerprintReadFile(HarnessKindCodex, host); after == copied {
+		t.Fatal("a renewed login is another login")
+	}
+}
+
+// #1874: the same install rules as Claude's for a harness whose copies omit the
+// refresh token: a copy never takes the profile's login unless it holds its own
+// grant, and a copy staged before the rule is replaced at the same
+// `last_refresh`.
+func TestCodexInstallsNeverDropTheHostsRefreshTokenAndConvergeCopies(t *testing.T) {
+	ctx := context.Background()
+	directory := t.TempDir()
+	host := filepath.Join(directory, "host", "auth.json")
+	session := filepath.Join(directory, "session", "auth.json")
+	signedOut := filepath.Join(directory, "signed-out", "auth.json")
+	for _, path := range []string{host, session, signedOut} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	install := func(path string, bytes []byte, session bool) bool {
+		t.Helper()
+		var outcome CredentialInstall
+		var err error
+		if session {
+			outcome, err = InstallSessionCredentials(ctx, HarnessKindCodex, path, bytes)
+		} else {
+			outcome, err = InstallCredentialsIfNewer(ctx, HarnessKindCodex, path, bytes)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outcome.Installed
+	}
+	const earlier, later = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+	withToken := codexLogin(t, earlier, credentialsString("host-refresh"))
+	stripped := CredentialCopyForHarness(HarnessKindCodex, withToken)
+	if err := os.WriteFile(host, withToken, 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	// A later copy without a grant does not replace the host's login; one
+	// that carries its own does. A host without a login is not handed a
+	// stripped copy nothing can renew.
+	laterStripped := codexLogin(t, later, credentialsString(""))
+	if install(host, laterStripped, false) || read(host) != string(withToken) {
+		t.Fatal("a stripped copy replaced the host")
+	}
+	if install(signedOut, laterStripped, false) {
+		t.Fatal("a stripped copy signed a host in")
+	}
+	if _, err := os.Stat(signedOut); err == nil {
+		t.Fatal("nothing was written")
+	}
+	own := codexLogin(t, later, credentialsString("session-refresh"))
+	if !install(host, own, false) {
+		t.Fatal("a later login of its own replaces the host")
+	}
+
+	// A copy staged with the host's grant, at the same `last_refresh`, is
+	// replaced by the stripped copy under the session rule only.
+	if err := os.WriteFile(session, withToken, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if install(session, stripped, false) {
+		t.Fatal("the canonical rule does not strip a copy")
+	}
+	if !install(session, stripped, true) || read(session) != string(stripped) {
+		t.Fatal("the session rule strips a copy")
+	}
+	// An older delivery never replaces a copy that was refreshed later.
+	if err := os.WriteFile(session, own, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for _, incoming := range [][]byte{stripped, withToken} {
+		if install(session, incoming, true) || read(session) != string(own) {
+			t.Fatal("an older delivery replaced a later copy")
+		}
 	}
 }
 
@@ -1551,5 +1738,35 @@ func TestATokenAtItsSizeLimitReadsBackFromItsStoredFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An undated login cannot be ordered against another, which is reported so a
+// person can look. A session that holds exactly the copy it should hold for
+// the profile's login is not such a case: the copy differs from the profile's
+// file only by the refresh token it omits.
+func TestAStrippedCopyOfAnUndatedLoginIsInSyncNotUnordered(t *testing.T) {
+	profile := []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"a","refresh_token":"host"}}`)
+	other := []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"b","refresh_token":""}}`)
+	canonical := CredentialSnapshotOf(HarnessKindCodex, profile)
+	_, desired := DesiredLogin(HarnessKindCodex, &canonical, profile)
+	for _, c := range []struct {
+		name      string
+		held      []byte
+		unordered bool
+	}{
+		{"the copy it should hold", CredentialCopyForHarness(HarnessKindCodex, profile), false},
+		{"another undated login", other, true},
+	} {
+		session := CredentialSnapshotOf(HarnessKindCodex, c.held)
+		step := LoginStepOf(&LoginView{Kind: HarnessKindCodex, Canonical: &canonical, Desired: &desired, Session: &session, Unchanged: true}, LoginReplyObserved{})
+		done, ok := step.(LoginStepDone)
+		if !ok {
+			t.Fatalf("%s: %#v", c.name, step)
+		}
+		inSync, ok := done.End.(LoginEndInSync)
+		if !ok || inSync.Unordered != c.unordered {
+			t.Fatalf("%s: %#v", c.name, done.End)
+		}
 	}
 }

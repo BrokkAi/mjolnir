@@ -46,9 +46,9 @@ type QuotaRefreshBatch struct {
 //sumtype:decl
 type QuotaUpdate interface{ isQuotaUpdate() }
 
-type QuotaUpdateClaudeGrant struct {
+type QuotaUpdateGrant struct {
 	Request        accounts.QuotaRefreshRequest
-	Check          accounts.ClaudeGrantCheck
+	Check          accounts.GrantCheck
 	LoginChanged   bool
 	RejectedLogins map[string]struct{}
 }
@@ -65,10 +65,10 @@ type QuotaUpdateFinished struct {
 	Generation uint64
 }
 
-func (QuotaUpdateClaudeGrant) isQuotaUpdate() {}
-func (QuotaUpdateRefreshing) isQuotaUpdate()  {}
-func (QuotaUpdateReport) isQuotaUpdate()      {}
-func (QuotaUpdateFinished) isQuotaUpdate()    {}
+func (QuotaUpdateGrant) isQuotaUpdate()      {}
+func (QuotaUpdateRefreshing) isQuotaUpdate() {}
+func (QuotaUpdateReport) isQuotaUpdate()     {}
+func (QuotaUpdateFinished) isQuotaUpdate()   {}
 
 type WorkerPollTarget = sessiontypes.RelaySessionTarget
 

@@ -584,19 +584,34 @@ func CredentialExpiry(kind HarnessKind, bytes []byte) (int64, bool) {
 // Without the key, Claude Code never refreshes or writes the file and
 // rereads a replaced one by modification time.
 //
+// Codex does the same inside its five-minute window, under a lock that covers
+// only its own home. With an empty refresh token it never writes `auth.json`:
+// it rereads a replaced file and adopts it, and a refresh it does attempt
+// posts the empty token, which spends nothing (#1874).
+//
 // The same on every host. Where the host's own login lives is
 // HarnessKind.LoginStore's business (on macOS it is the Keychain, which the
 // sync reads and the refresher renews); the copies are files either way.
+//
+// CredentialCopyForHarness and CredentialHoldsRefreshToken give each of these
+// harnesses its own form of a copy without the grant.
 func (kind HarnessKind) CopiesOmitRefreshToken() bool {
-	return kind == HarnessKindClaude
+	return kind == HarnessKindClaude || kind == HarnessKindCodex
 }
 
-// CredentialCopyForHarness is the bytes of a Claude credential copy without
-// `claudeAiOauth.refreshToken`. The key is removed, never set to `""`, which
-// Claude Code reads as "login ended"; an existing `""` is left alone. Callers
-// decide whether a copy is stripped (HarnessKind.CopiesOmitRefreshToken).
-// Other harnesses, and a document that is not Claude's JSON shape, are
-// returned unchanged.
+// CredentialCopyForHarness is the bytes of a credential copy without the
+// refresh token, in the form the harness accepts. Callers decide whether a
+// copy is stripped (HarnessKind.CopiesOmitRefreshToken).
+//
+//   - Claude: `claudeAiOauth.refreshToken` is removed, never set to `""`,
+//     which Claude Code reads as "login ended".
+//   - Codex: `tokens.refresh_token` becomes `""` and keeps its place. Codex
+//     0.170.0 rejects a missing key or `null`, and accepts `""`, which it
+//     writes itself for tokens supplied from outside.
+//
+// A login without a grant (an ended login, an API-key login), another
+// harness, and a document that is not the harness's JSON shape are returned
+// unchanged.
 func CredentialCopyForHarness(kind HarnessKind, bytes []byte) []byte {
 	if !CredentialHoldsRefreshToken(kind, bytes) {
 		return bytes
@@ -609,17 +624,33 @@ func CredentialCopyForHarness(kind HarnessKind, bytes []byte) []byte {
 	if !ok {
 		return bytes
 	}
-	member, ok := document.Get("claudeAiOauth")
-	if !ok {
+	switch kind {
+	case HarnessKindClaude:
+		member, ok := document.Get("claudeAiOauth")
+		if !ok {
+			return bytes
+		}
+		oauth, ok := member.(jsonvalue.Object)
+		if !ok {
+			return bytes
+		}
+		// serde_json's Map::remove with preserve_order is a swap remove.
+		oauth.SwapDelete("refreshToken")
+		document.Set("claudeAiOauth", oauth)
+	case HarnessKindCodex:
+		member, ok := document.Get("tokens")
+		if !ok {
+			return bytes
+		}
+		tokens, ok := member.(jsonvalue.Object)
+		if !ok {
+			return bytes
+		}
+		tokens.Set("refresh_token", "")
+		document.Set("tokens", tokens)
+	default:
 		return bytes
 	}
-	oauth, ok := member.(jsonvalue.Object)
-	if !ok {
-		return bytes
-	}
-	// serde_json's Map::remove with preserve_order is a swap remove.
-	oauth.SwapDelete("refreshToken")
-	document.Set("claudeAiOauth", oauth)
 	stripped, err := jsonvalue.Marshal(document)
 	if err != nil {
 		return bytes
@@ -627,18 +658,26 @@ func CredentialCopyForHarness(kind HarnessKind, bytes []byte) []byte {
 	return stripped
 }
 
-// CredentialHoldsRefreshToken is whether a Claude credential carries a
-// refresh token its holder could spend. An empty string is the "login ended"
-// marker, not a token. Other harnesses report none here.
+// CredentialHoldsRefreshToken is whether a credential carries a refresh token
+// its holder could spend: Claude's `claudeAiOauth.refreshToken`, Codex's
+// `tokens.refresh_token`. An empty string is the "login ended" marker for
+// Claude and the stripped form for Codex, not a token. Other harnesses report
+// none here.
 func CredentialHoldsRefreshToken(kind HarnessKind, bytes []byte) bool {
-	if kind != HarnessKindClaude {
+	var pointer string
+	switch kind {
+	case HarnessKindClaude:
+		pointer = "/claudeAiOauth/refreshToken"
+	case HarnessKindCodex:
+		pointer = "/tokens/refresh_token"
+	default:
 		return false
 	}
 	json, err := jsonvalue.Parse(bytes)
 	if err != nil {
 		return false
 	}
-	token, ok := jvString(jvPointer(json, "/claudeAiOauth/refreshToken"))
+	token, ok := jvString(jvPointer(json, pointer))
 	return ok && token != ""
 }
 
@@ -1998,6 +2037,16 @@ func UnmarshalLoginFingerprint(data []byte) (LoginFingerprint, error) {
 	return nil, errors.New("invalid type: expected enum LoginFingerprint")
 }
 
+// LoginCopyFingerprint is the fingerprint of the login file a session holds
+// for the profile login bytes: of the copy CredentialCopyForHarness makes, which
+// is the file itself where copies keep the refresh token. A worker reports the
+// fingerprint of the file it holds, so the daemon and a staged home name a
+// login by this fingerprint and a profile's login and the stripped copy of it
+// are the same login (#1874). Claude is named by its access token instead.
+func LoginCopyFingerprint(kind HarnessKind, bytes []byte) string {
+	return CredentialFingerprint(CredentialCopyForHarness(kind, bytes))
+}
+
 // LoginFingerprintReadFile is the identity of the login at marker, or nil
 // when there is none.
 func LoginFingerprintReadFile(kind HarnessKind, marker string) (LoginFingerprint, error) {
@@ -2014,6 +2063,23 @@ func LoginFingerprintReadFile(kind HarnessKind, marker string) (LoginFingerprint
 			return nil, nil
 		}
 		return LoginFingerprintAccessToken{Value: token}, nil
+	}
+	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, bytes)}, nil
+}
+
+// LoginFingerprintReadFileWhole is the identity LoginFingerprintReadFile gave
+// a non-Claude login before copies were stripped: the hash of the whole file.
+// A wake failure stored by an earlier release names the login it was staged
+// with this way, and the same login is still the profile's when its whole
+// file hashes to it. Where copies keep the refresh token it is the identity
+// LoginFingerprintReadFile gives.
+func LoginFingerprintReadFileWhole(kind HarnessKind, marker string) (LoginFingerprint, error) {
+	if kind == HarnessKindClaude {
+		return LoginFingerprintReadFile(kind, marker)
+	}
+	snapshot, _, err := ReadCredentialFile(kind, marker)
+	if err != nil || !snapshot.Present {
+		return nil, err
 	}
 	return LoginFingerprintFile{Value: snapshot.Fingerprint}, nil
 }

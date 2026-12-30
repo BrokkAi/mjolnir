@@ -1479,9 +1479,9 @@ func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	p.syncGrantOnlyProfiles()
 	refusedGrant := func(request accounts.QuotaRefreshRequest) *string {
 		p.batch.RejectedLogins = map[string]map[string]struct{}{"x": {"refused": {}}}
-		p.Quota(QuotaUpdateClaudeGrant{
+		p.Quota(QuotaUpdateGrant{
 			Request:        request,
-			Check:          accounts.ClaudeGrantCheckFailed{Cause: "refused"},
+			Check:          accounts.GrantCheckFailed{Cause: "refused"},
 			RejectedLogins: map[string]struct{}{"refused": {}},
 		})
 		return p.quotasTx.Borrow()["x"].LoginError
@@ -1533,9 +1533,9 @@ func TestAStaleGrantRenewalKeepsTheRefusalOfTheDeliveredLogin(t *testing.T) {
 	refused := map[string]struct{}{"delivered-access-token": {}}
 	p.batch.RejectedLogins = map[string]map[string]struct{}{"x": maps.Clone(refused)}
 	due := core.EpochMillis() + 3_600_000
-	p.Quota(QuotaUpdateClaudeGrant{
+	p.Quota(QuotaUpdateGrant{
 		Request:        requestA,
-		Check:          accounts.ClaudeGrantCheckWaiting{DueAtMs: &due},
+		Check:          accounts.GrantCheckWaiting{DueAtMs: &due},
 		RejectedLogins: maps.Clone(refused),
 	})
 	if _, held := p.batch.RejectedLogins["x"]; !held {
@@ -1545,9 +1545,9 @@ func TestAStaleGrantRenewalKeepsTheRefusalOfTheDeliveredLogin(t *testing.T) {
 	if len(p.batch.Grants) != 1 || sameQuotaRequest(p.batch.Grants[0], requestA) {
 		t.Fatal("the scan does not list the edited request")
 	}
-	p.Quota(QuotaUpdateClaudeGrant{
+	p.Quota(QuotaUpdateGrant{
 		Request:        p.batch.Grants[0],
-		Check:          accounts.ClaudeGrantCheckRenewed{DueAtMs: &due},
+		Check:          accounts.GrantCheckRenewed{DueAtMs: &due},
 		RejectedLogins: maps.Clone(refused),
 	})
 	if _, held := p.batch.RejectedLogins["x"]; held {

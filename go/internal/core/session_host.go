@@ -8,11 +8,6 @@ import (
 	"runtime"
 )
 
-// StagedLoginMayLink is whether a local bare session's staged login may be a
-// link to the profile's own login file rather than a copy. Windows copies: a
-// symbolic link there needs Developer Mode or an elevated token.
-const StagedLoginMayLink = runtime.GOOS != "windows"
-
 // sessionHost is where a session's worker runs, as far as its host's
 // operating system goes.
 type sessionHost int

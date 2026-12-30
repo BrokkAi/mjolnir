@@ -354,14 +354,14 @@ type QuotaReportPublication struct {
 	LastGood *wiretypes.ProfileQuota
 }
 
-func (p *QuotaReportPublication) ObserveClaudeGrant(profileID string, check ClaudeGrantCheck, rejected bool) bool {
+func (p *QuotaReportPublication) ObserveGrant(profileID string, check GrantCheck, rejected bool) bool {
 	var loginError *string
 	if rejected {
 		failed := false
 		switch check := check.(type) {
-		case ClaudeGrantCheckFailed:
+		case GrantCheckFailed:
 			failed = true
-		case ClaudeGrantCheckWaiting:
+		case GrantCheckWaiting:
 			failed = check.DueAtMs == nil
 		default:
 		}
@@ -635,56 +635,56 @@ type quotaDisplay string
 
 func (d quotaDisplay) String() string { return string(d) }
 
-// ClaudeGrantCheck is what the daemon's early Claude grant refresh decided
-// for one profile.
+// GrantCheck is what the daemon's early grant refresh (Claude or Codex)
+// decided for one profile.
 //
 //sumtype:decl
-type ClaudeGrantCheck interface {
-	isClaudeGrantCheck()
+type GrantCheck interface {
+	isGrantCheck()
 }
 
-// ClaudeGrantCheckNotApplicable: not a profile whose grant the daemon renews
-// (another harness, or one that does not sign in with the harness's own
-// login).
-type ClaudeGrantCheckNotApplicable struct{}
+// GrantCheckNotApplicable: not a profile whose grant the daemon renews
+// (a harness whose copies keep their refresh token, or a profile that does
+// not sign in with the harness's own login).
+type GrantCheckNotApplicable struct{}
 
-// ClaudeGrantCheckWaiting: nothing to do now. DueAtMs is when the grant
+// GrantCheckWaiting: nothing to do now. DueAtMs is when the grant
 // needs renewing, from the login as it is now (after a renewal, the new
 // one). Nil when the login is missing, holds no refresh token, or states no
 // expiry.
-type ClaudeGrantCheckWaiting struct{ DueAtMs *int64 }
+type GrantCheckWaiting struct{ DueAtMs *int64 }
 
-// ClaudeGrantCheckDeferred: a handoff is draining admission; the next daemon
+// GrantCheckDeferred: a handoff is draining admission; the next daemon
 // checks the login.
-type ClaudeGrantCheckDeferred struct{}
+type GrantCheckDeferred struct{}
 
-// ClaudeGrantCheckRenewed: a replacement is ready for immediate credential
+// GrantCheckRenewed: a replacement is ready for immediate credential
 // delivery.
-type ClaudeGrantCheckRenewed struct{ DueAtMs *int64 }
+type GrantCheckRenewed struct{ DueAtMs *int64 }
 
-// ClaudeGrantCheckFailed: the refresh failed. The renewal loop reports it
+// GrantCheckFailed: the refresh failed. The renewal loop reports it
 // once per change of Cause, so a login that keeps failing is not logged on
 // every attempt.
-type ClaudeGrantCheckFailed struct {
+type GrantCheckFailed struct {
 	// Cause is which step failed: "login_source", "refresh" or "refused".
 	Cause string
 	// Detail is the failure as it is logged.
 	Detail string
 }
 
-func (ClaudeGrantCheckNotApplicable) isClaudeGrantCheck() {}
-func (ClaudeGrantCheckWaiting) isClaudeGrantCheck()       {}
-func (ClaudeGrantCheckDeferred) isClaudeGrantCheck()      {}
-func (ClaudeGrantCheckRenewed) isClaudeGrantCheck()       {}
-func (ClaudeGrantCheckFailed) isClaudeGrantCheck()        {}
+func (GrantCheckNotApplicable) isGrantCheck() {}
+func (GrantCheckWaiting) isGrantCheck()       {}
+func (GrantCheckDeferred) isGrantCheck()      {}
+func (GrantCheckRenewed) isGrantCheck()       {}
+func (GrantCheckFailed) isGrantCheck()        {}
 
 // RefreshClaudeGrant renews a Claude profile's grant ahead of its expiry
 // (#1490). The daemon is the only refresher: session copies carry no refresh
 // token. This is the decision's one owner and runs apart from the usage
 // probe, so a 429 hold on the usage API never postpones it.
-func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs int64, launcher ClaudeLauncher, gate *core.Gate, rejectedLogins map[string]struct{}) ClaudeGrantCheck {
+func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs int64, launcher ClaudeLauncher, gate *core.Gate, rejectedLogins map[string]struct{}) GrantCheck {
 	if request.Harness != core.HarnessKindClaude || !request.AuthScheme.UsesNativeLoginFile() {
-		return ClaudeGrantCheckNotApplicable{}
+		return GrantCheckNotApplicable{}
 	}
 	environment := maps.Clone(request.Environment)
 	if environment == nil {
@@ -699,7 +699,7 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 			"profile_id", quotaDisplay(request.ProfileID),
 			"error", quotaDisplay(err.Error()),
 		)
-		return ClaudeGrantCheckFailed{Cause: "login_source", Detail: "could not find the Claude login: " + err.Error()}
+		return GrantCheckFailed{Cause: "login_source", Detail: "could not find the Claude login: " + err.Error()}
 	}
 	// No deadline and no cancellation: a started login exchange runs to its
 	// own end (see runClaudeRefresh).
@@ -713,14 +713,14 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 			"profile_id", quotaDisplay(request.ProfileID),
 			"error", quotaDisplay(err.Error()),
 		)
-		return ClaudeGrantCheckFailed{Cause: "refresh", Detail: "could not refresh the Claude login: " + err.Error()}
+		return GrantCheckFailed{Cause: "refresh", Detail: "could not refresh the Claude login: " + err.Error()}
 	}
 	switch refresh := refresh.(type) {
 	case GrantRefreshNotRefreshable:
-		return ClaudeGrantCheckWaiting{}
+		return GrantCheckWaiting{}
 	case GrantRefreshDeferred:
 		// Due, but a handoff is waiting: the next daemon decides again.
-		return ClaudeGrantCheckDeferred{}
+		return GrantCheckDeferred{}
 	case GrantRefreshRefused:
 		// The provider refused this login's refresh token: it is not sent
 		// again until the stored login changes. Nothing is published from it;
@@ -729,10 +729,10 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 			"profile_id", quotaDisplay(request.ProfileID),
 			"refusal", quotaDisplay(refresh.Kind.describe()),
 		)
-		return ClaudeGrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
+		return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
 	case GrantRefreshCurrent:
 		dueAt := refresh.DueAtMs
-		return ClaudeGrantCheckWaiting{DueAtMs: &dueAt}
+		return GrantCheckWaiting{DueAtMs: &dueAt}
 	case GrantRefreshRenewed:
 		expires := "None"
 		var dueAt *int64
@@ -747,7 +747,7 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 			"refreshed_by_this_daemon", refresh.ByThisCall,
 		)
 		// The credential sync pushes the renewed login to sessions.
-		return ClaudeGrantCheckRenewed{DueAtMs: dueAt}
+		return GrantCheckRenewed{DueAtMs: dueAt}
 	}
 	panic(fmt.Sprintf("unknown grant refresh %T", refresh))
 }
@@ -1244,13 +1244,16 @@ func readCodexGrant(marker string) (core.GrantFacts, error) {
 		refreshed = &value
 	}
 	token, _ := jvStr(jvPointer(document, "tokens", "refresh_token"))
-	facts := codexGrantFacts(expiry, refreshed)
+	facts := codexGrantFacts(expiry, refreshed, core.CredentialHoldsRefreshToken(core.HarnessKindCodex, body))
 	facts.RefreshFingerprint = refreshFingerprint(token)
 	return facts, nil
 }
 
-func codexGrantFacts(expiry, refreshed *int64) core.GrantFacts {
-	facts := core.GrantFacts{Refreshable: true, ExpiresAtMs: expiry, AccessPresent: true}
+// codexGrantFacts: a login is refreshable only while it holds a refresh token.
+// One with externally supplied tokens (`"refresh_token": ""`) expires and is
+// replaced from outside; an exchange for it would only fail.
+func codexGrantFacts(expiry, refreshed *int64, refreshable bool) core.GrantFacts {
+	facts := core.GrantFacts{Refreshable: refreshable, ExpiresAtMs: expiry, AccessPresent: true}
 	if expiry != nil && refreshed != nil {
 		lifetime := core.SaturatingSubInt64(*expiry, *refreshed)
 		facts.LifetimeMs = &lifetime

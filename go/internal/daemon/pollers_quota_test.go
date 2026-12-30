@@ -135,7 +135,7 @@ func nextQuotaUpdate(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) Quo
 		if !ok {
 			t.Fatal("an update arrives")
 		}
-		if _, grant := update.(QuotaUpdateClaudeGrant); !grant {
+		if _, grant := update.(QuotaUpdateGrant); !grant {
 			return update
 		}
 	}
@@ -153,7 +153,7 @@ func assertQuotaQuiet(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) {
 			}
 			return
 		}
-		if _, grant := update.(QuotaUpdateClaudeGrant); !grant {
+		if _, grant := update.(QuotaUpdateGrant); !grant {
 			t.Fatalf("expected no probe, got %+v", update)
 		}
 	}
@@ -685,9 +685,9 @@ func recvGrantUpdate(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) Quo
 	return update
 }
 
-func requireGrant(t *testing.T, update QuotaUpdate) QuotaUpdateClaudeGrant {
+func requireGrant(t *testing.T, update QuotaUpdate) QuotaUpdateGrant {
 	t.Helper()
-	grant, ok := update.(QuotaUpdateClaudeGrant)
+	grant, ok := update.(QuotaUpdateGrant)
 	if !ok {
 		t.Fatalf("%+v", update)
 	}
@@ -701,14 +701,14 @@ func TestAnotherDaemonsClaudeLoginChangeIsForwardedToPolicy(t *testing.T) {
 	batches, receiver := async.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
 	sender, updates := async.NewMpsc[QuotaUpdate](4)
 	loop := core.Spawn(func() struct{} {
-		renewClaudeGrantWhenDue(context.Background(), request, receiver, accounts.QuotaRefreshInterval, openGateRenewal(directory), &sender)
+		renewGrantWhenDue(context.Background(), request, receiver, accounts.QuotaRefreshInterval, openGateRenewal(directory), &sender)
 		return struct{}{}
 	})
 
 	// The login starts due, so the loop's first check renews it. That update
 	// proves the loop has observed its baseline before the file changes.
 	first := requireGrant(t, recvGrantUpdate(t, updates))
-	if _, renewed := first.Check.(accounts.ClaudeGrantCheckRenewed); !renewed || first.LoginChanged {
+	if _, renewed := first.Check.(accounts.GrantCheckRenewed); !renewed || first.LoginChanged {
 		t.Fatalf("%+v", first)
 	}
 	expiresAtMs := core.EpochMillis() + 9*oneHourMs
@@ -718,7 +718,7 @@ func TestAnotherDaemonsClaudeLoginChangeIsForwardedToPolicy(t *testing.T) {
 	batches.SendModify(func(*QuotaRefreshBatch) {})
 
 	update := requireGrant(t, recvGrantUpdate(t, updates))
-	waiting, isWaiting := update.Check.(accounts.ClaudeGrantCheckWaiting)
+	waiting, isWaiting := update.Check.(accounts.GrantCheckWaiting)
 	if !isWaiting || waiting.DueAtMs == nil || !update.LoginChanged {
 		t.Fatalf("%+v", update)
 	}
@@ -728,11 +728,11 @@ func TestAnotherDaemonsClaudeLoginChangeIsForwardedToPolicy(t *testing.T) {
 	}
 }
 
-// grantRefresherFixture starts spawnClaudeGrantRefresher over a batch and
+// grantRefresherFixture starts spawnGrantRefresher over a batch and
 // ends it with the test.
 func spawnGrantRefresherForTest(t *testing.T, batches *async.WatchSender[QuotaRefreshBatch], receiver *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
 	t.Helper()
-	spawnClaudeGrantRefresher(receiver, recheck, renewal, updates)
+	spawnGrantRefresher(receiver, recheck, renewal, updates)
 	t.Cleanup(batches.Close)
 }
 
@@ -781,8 +781,8 @@ func TestARefusedUnexpiredClaudeLoginWakesBothDaemonsAndIsExchangedOnce(t *testi
 	for _, updates := range results {
 		update := requireGrant(t, recvGrantUpdate(t, updates))
 		switch check := update.Check.(type) {
-		case accounts.ClaudeGrantCheckRenewed:
-		case accounts.ClaudeGrantCheckWaiting:
+		case accounts.GrantCheckRenewed:
+		case accounts.GrantCheckWaiting:
 			if check.DueAtMs == nil {
 				t.Fatalf("%+v", update)
 			}
@@ -807,7 +807,7 @@ func TestARefusedUnexpiredClaudeLoginWakesBothDaemonsAndIsExchangedOnce(t *testi
 	batches.SendModify(func(*QuotaRefreshBatch) {})
 	for _, updates := range results {
 		update := requireGrant(t, recvGrantUpdate(t, updates))
-		waiting, isWaiting := update.Check.(accounts.ClaudeGrantCheckWaiting)
+		waiting, isWaiting := update.Check.(accounts.GrantCheckWaiting)
 		if !isWaiting || waiting.DueAtMs == nil {
 			t.Fatalf("%+v", update)
 		}
@@ -892,7 +892,7 @@ func TestAClaudeRenewalThatHitAServerErrorIsRetried(t *testing.T) {
 	}
 	var warnings []string
 	for _, text := range log.AtOrAbove(slog.LevelWarn) {
-		if strings.Contains(text, "could not renew the Claude login") {
+		if strings.Contains(text, "could not renew the login") {
 			warnings = append(warnings, text)
 		}
 	}
@@ -921,11 +921,11 @@ func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *test
 	sender, updates := async.NewMpsc[QuotaUpdate](32)
 	spawnGrantRefresherForTest(t, batches, receiver, accounts.QuotaRefreshInterval, openGateRenewal(directory), &sender)
 	check := requireGrant(t, recvGrantUpdate(t, updates)).Check
-	if _, failed := check.(accounts.ClaudeGrantCheckFailed); !failed {
+	if _, failed := check.(accounts.GrantCheckFailed); !failed {
 		t.Fatalf("check = %+v, want failed", check)
 	}
 	publication := accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity()}
-	if !publication.ObserveClaudeGrant("claude1", check, true) {
+	if !publication.ObserveGrant("claude1", check, true) {
 		t.Fatal("a failed renewal changes the publication")
 	}
 	if report := publication.EffectiveReport("claude1"); report == nil || report.Error == nil {
@@ -943,7 +943,7 @@ func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *test
 		withRejectedLogins(batch, "claude1", rejected, "older-access-token")
 	})
 	update := requireGrant(t, recvGrantUpdate(t, updates))
-	if _, failed := update.Check.(accounts.ClaudeGrantCheckFailed); !failed {
+	if _, failed := update.Check.(accounts.GrantCheckFailed); !failed {
 		t.Fatalf("%+v", update)
 	}
 	replacement, err := os.ReadFile(credentials)
@@ -951,10 +951,10 @@ func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *test
 	requireNoError(t, os.WriteFile(credentials, []byte(strings.ReplaceAll(string(replacement), "access-1", "manual-login")), 0o666))
 	batches.SendModify(func(*QuotaRefreshBatch) {})
 	check = requireGrant(t, recvGrantUpdate(t, updates)).Check
-	if waiting, isWaiting := check.(accounts.ClaudeGrantCheckWaiting); !isWaiting || waiting.DueAtMs == nil {
+	if waiting, isWaiting := check.(accounts.GrantCheckWaiting); !isWaiting || waiting.DueAtMs == nil {
 		t.Fatalf("check = %+v", check)
 	}
-	if !publication.ObserveClaudeGrant("claude1", check, true) {
+	if !publication.ObserveGrant("claude1", check, true) {
 		t.Fatal("a delivered replacement changes the publication")
 	}
 	if report := publication.EffectiveReport("claude1"); report == nil || report.Error != nil {
@@ -1052,7 +1052,7 @@ printf '{"claudeAiOauth":{"accessToken":"access-2","refreshToken":"refresh-2","e
 	launcher := quotaFakeClaude(directory)
 	gate := core.UpgradeGate()
 	callerContext, abort := context.WithCancel(context.Background())
-	caller := core.Spawn(func() accounts.ClaudeGrantCheck {
+	caller := core.Spawn(func() accounts.GrantCheck {
 		return accounts.RefreshClaudeGrant(callerContext, &request, core.EpochMillis(), launcher, gate, map[string]struct{}{})
 	})
 	deadline := time.Now().Add(20 * time.Second)
