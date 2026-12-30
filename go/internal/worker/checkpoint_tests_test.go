@@ -602,6 +602,11 @@ func TestCheckoutRecoveryOfAMissingLinkedRootReplacesTheRegistrationsOfItsNested
 			modules := filepath.Join(deepAdmin, "modules")
 			if name == "submodules" {
 				checkpointTestsMust(t, os.Mkdir(modules, 0o755))
+				// The error resolves the path, and Windows' temporary
+				// directory can have a short (8.3) name.
+				resolved, err := core.Canonicalize(modules)
+				checkpointTestsMust(t, err)
+				modules = resolved
 			}
 			stage := filepath.Join(worktrees, ".mj-resume-"+checkpointTestsSession+"-operation")
 			staged := filepath.Join(stage, checkpointTestsSession)
