@@ -483,9 +483,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					return none, prep.Request
 				}
 				if live {
-					// Live observation may settle a Move and clear queued
-					// prompts. It must never be replayed.
-					prep = LifecycleWorker{}
+					// Observation precedes any yield: a healthy live worker
+					// reconnects with no preparation. Only a full replacement
+					// request may follow it (see repairExistingEnvironment).
+					prep.Request = nil
 				}
 				settledReload = true
 				changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
@@ -536,9 +537,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			var worker retainedWorker = retainedWorkerMissing{}
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
-				// Live observation may settle a Move and clear queued prompts
-				// before reporting harness failure. It must never be replayed.
-				prep = LifecycleWorker{}
+				// Observation precedes any yield: a healthy live worker
+				// reconnects with no preparation. Only a full replacement
+				// request may follow it (see repairExistingEnvironment).
+				prep.Request = nil
 				worker = retainedWorkerLive{}
 			}
 			return c.repairExistingEnvironment(ctx, sessionID, worker, resume, executor, prep, accountHolds)

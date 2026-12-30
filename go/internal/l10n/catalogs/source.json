@@ -29600,7 +29600,7 @@
     },
     "refusing destructive recovery: --confirm must exactly match the session ID": {
       "in": [
-        "internal/controller/controller_recovery_scan.go"
+        "internal/core/state.go"
       ]
     },
     "refusing to replace a newer daemon with this client: %s": {

@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -17,7 +16,7 @@ type RepositoriesOperations interface {
 	NewSessionRemoteRepairs(ctx context.Context, request client.NewSessionRemoteRepairsRequest) ([]core.LocalRemoteRepair, error)
 	RepairRepositoryRemotes(ctx context.Context, request client.RepairRepositoryRemotesRequest) error
 	SessionProjectSource(ctx context.Context, request client.SessionProjectSourceRequest) (core.ProjectSourceIdentity, error)
-	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error)
+	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.OrphanScan, error)
 	DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error)
 	ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error)
 	ReplaceResumeRepositoryOrigin(ctx context.Context, request client.ReplaceResumeRepositoryOriginRequest, shutdown context.Context) (core.ResumeRepositorySourcePreflight, error)
@@ -118,7 +117,7 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 		return nil, err
 	}
 	recordRequestSession(ctx, request.SessionID)
-	if err := controller.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
+	if err := core.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	if state.upgradeGate.IsDraining() {

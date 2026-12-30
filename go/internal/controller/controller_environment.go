@@ -745,7 +745,14 @@ func retireOwnedEnvironmentWithLoss(ctx context.Context, environment store.Envir
 		if err != nil {
 			return "", false, err
 		}
-		if release := buildcache.BuildStateReleaseForEnvironment(sessionID, placement, &target, config); release != nil {
+		if release := buildcache.BuildStateReleaseForEnvironment(sessionID, &buildcache.WorkspacePlacement{
+			ProjectDirectory:   placement.ProjectDirectory,
+			ManagedWorktree:    placement.ManagedWorktree,
+			ContainerWorkspace: placement.ContainerWorkspace,
+			BuildCache:         placement.BuildCache,
+			Repositories:       placement.Repositories,
+			BundleID:           placement.BundleID,
+		}, &target, config); release != nil {
 			if err := releaseBuildState(executor, sessionID, placement, config, release); err != nil {
 				return "", false, err
 			}
