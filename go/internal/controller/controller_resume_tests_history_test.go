@@ -338,6 +338,12 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 	directory := t.TempDir()
 	sessionID := "0123456789abcdef0123456789abcdef"
 	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	// A root without a worker executable is dead on a Windows client, which
+	// then asks nothing.
+	workerRoot := filepath.Join(directory, "workers", sessionID)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	requireNoError(t, os.WriteFile(targets.WindowsTarget{}.WorkerBinary(workerRoot), nil, 0o700))
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
 	session.NativeSessionID = nil
 	requireNoError(t, store.SaveSession(&session))
 	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
