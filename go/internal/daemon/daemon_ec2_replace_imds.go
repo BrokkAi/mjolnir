@@ -122,7 +122,9 @@ func (s *ec2ReplacementService) expireUnclaimedPreprovisionNotice(op string) boo
 		return false
 	}
 	row, err := store.LoadEc2HostReplacementForOperation(op)
-	if err != nil || (row != nil && row.Phase == core.Ec2ReplacementPhasePreprovisioning) {
+	// A replacement paused before fencing claimed this notice and still flushes
+	// for it. The row says so before finishPreprovisionNotice settles the claim.
+	if err != nil || (row != nil && (row.Phase == core.Ec2ReplacementPhasePreprovisioning || row.PausedBeforeFencing())) {
 		return false
 	}
 	s.mu.Lock()

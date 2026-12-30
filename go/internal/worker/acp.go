@@ -1621,7 +1621,8 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		tail, err := readStderrTail(stderr)
 		stderrDone <- stderrTail{tail: tail, err: err}
 	}()
-	transport := NewByteStreams(stdin, skipStdoutPreamble(stdout))
+	output := &endedReader{ReadCloser: skipStdoutPreamble(stdout), ended: make(chan struct{})}
+	transport := NewByteStreams(stdin, output)
 
 	terminals, err := NewTerminalRegistry(events)
 	if err != nil {
@@ -1654,6 +1655,17 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		restart, result = outcome.restart, outcome.err
 		driveDone = nil
 	case <-child.exited:
+		// The bridge can answer a request and exit at once. What it wrote is
+		// still in the pipe then, so the connection reads it to the end before
+		// the driver is stopped. A process that outlived the bridge can hold
+		// the pipe open; it gets no longer than any other bridge shutdown.
+		timer := time.NewTimer(supervisorShutdownWait)
+		select {
+		case <-output.ended:
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
 	}
 	// Biased as Rust's select: shutdown, then the driver's result, then the
 	// child's exit.
@@ -2095,6 +2107,23 @@ func (r preambleReader) Close() error {
 		_ = closer.Close()
 	}
 	return err
+}
+
+// endedReader closes ended once a read finds the end of the output. The
+// connection handles each frame before it reads the next, so by then every
+// complete frame the bridge wrote has been handled.
+type endedReader struct {
+	io.ReadCloser
+	once  sync.Once
+	ended chan struct{}
+}
+
+func (r *endedReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil {
+		r.once.Do(func() { close(r.ended) })
+	}
+	return n, err
 }
 
 // skipStdoutPreamble passes a bridge's stdout through to the ACP transport,

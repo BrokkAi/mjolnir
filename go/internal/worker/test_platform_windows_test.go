@@ -58,43 +58,31 @@ func testKillProcess(pid int) error {
 	return windows.TerminateProcess(process, 1)
 }
 
-// testUnixStreamPair is tokio's UnixStream::pair: two connected Unix stream
-// sockets. Windows has AF_UNIX stream sockets but no socketpair, so one end
-// is accepted from a listener that is gone once they are connected.
-func testUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+// testStreamConn is one end of a local stream, as core's local sockets make
+// it on this platform.
+type testStreamConn = net.TCPConn
+
+// testUnixStreamPair is two connected local streams: a loopback TCP pair, as
+// core's Windows sockets are. Windows' own AF_UNIX sockets are no stand-in: a
+// read that starts just as the peer closes can wait forever (6 of 18,700
+// closes on a CI runner, and none of 20,600 over TCP).
+func testUnixStreamPair(t *testing.T) (*testStreamConn, *testStreamConn) {
 	t.Helper()
-	// A socket's path is limited to 108 bytes; a test's own temporary
-	// directory can be longer.
-	directory, err := os.MkdirTemp("", "mjsp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(directory)
-	address := &net.UnixAddr{Name: filepath.Join(directory, "s"), Net: "unix"}
-	listener, err := net.ListenUnix("unix", address)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	type accepted struct {
-		conn *net.UnixConn
-		err  error
-	}
-	accepts := make(chan accepted, 1)
-	go func() {
-		conn, err := listener.AcceptUnix()
-		accepts <- accepted{conn, err}
-	}()
-	dialed, err := net.DialUnix("unix", nil, address)
+	dialed, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := <-accepts
-	if server.err != nil {
+	server, err := listener.AcceptTCP()
+	if err != nil {
 		dialed.Close()
-		t.Fatal(server.err)
+		t.Fatal(err)
 	}
-	return server.conn, dialed
+	return server, dialed
 }
 
 // testLinkWorkerImage hard-links this test's own executable at path. Windows

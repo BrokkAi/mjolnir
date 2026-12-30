@@ -36,7 +36,7 @@ import (
 )
 
 // runtimeUnixStreamPair is tokio's UnixStream::pair.
-func runtimeUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+func runtimeUnixStreamPair(t *testing.T) (*testStreamConn, *testStreamConn) {
 	t.Helper()
 	return testUnixStreamPair(t)
 }
@@ -102,7 +102,7 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 1)
 	var tasks []*core.JoinHandle[error]
-	var clients []*net.UnixConn
+	var clients []*testStreamConn
 	var readers []*bufio.Reader
 	for range 2 {
 		server, client := runtimeUnixStreamPair(t)
@@ -1328,7 +1328,7 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 	relay := NewRelayCell(durable)
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 1)
-	connect := func() (*net.UnixConn, *bufio.Reader, *core.JoinHandle[error]) {
+	connect := func() (*testStreamConn, *bufio.Reader, *core.JoinHandle[error]) {
 		server, client := runtimeUnixStreamPair(t)
 		task := core.Spawn(func() error {
 			return serveClientWithMemory(context.Background(), server, relay, wake,
@@ -1610,7 +1610,7 @@ func TestInPlaceMoveRetiredListingSerializesWithAckOnAnotherConnection(t *testin
 	credentials := newSharedCredentials(credentialEndpointResult{err: errors.New("no login")})
 	relay := preparationTestRelay(t, root)
 	type connection struct {
-		client  *net.UnixConn
+		client  *testStreamConn
 		reader  *bufio.Reader
 		handler *core.JoinHandle[error]
 	}
@@ -3110,7 +3110,7 @@ func TestADaemonReturnWakeIsJournaledOnceWhenBothQueuesResume(t *testing.T) {
 
 // waitForChangeConnection serves one connection with a default runtime and
 // builds a change wait at the relay's current state.
-func waitForChangeConnection(t *testing.T, name string) (*core.JoinHandle[error], *net.UnixConn, core.RelayRequestEnvelope) {
+func waitForChangeConnection(t *testing.T, name string) (*core.JoinHandle[error], *testStreamConn, core.RelayRequestEnvelope) {
 	t.Helper()
 	durable, err := openRelay(t, t.TempDir(), name, "1.0.0")
 	if err != nil {
