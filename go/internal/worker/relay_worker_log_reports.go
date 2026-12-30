@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -16,6 +17,11 @@ import (
 
 // workerLogIOHook runs before each report read and removal in tests.
 var workerLogIOHook atomic.Pointer[func()]
+
+// workerLogRemoval lets one request at a time remove a report, so exactly one
+// is told it did: Windows reports success to every caller whose deletion of a
+// file overlaps another's.
+var workerLogRemoval sync.Mutex
 
 // Worker log I/O is optional, so the worker's exit never waits for it: a
 // stalled read or removal is abandoned when the connection or worker stops.
@@ -53,7 +59,9 @@ func workerLogReports(ctx context.Context, root string, envelope core.RelayRespo
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
+		workerLogRemoval.Lock()
 		err := dir.RemoveRegularFile(id + ".json")
+		workerLogRemoval.Unlock()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("could not retire worker log report, will retry on attachment", "error", err)
 		}
