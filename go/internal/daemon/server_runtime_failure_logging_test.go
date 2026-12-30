@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func (e controllerAnswerExports) SetContainerSettings(context.Context, string, core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
@@ -175,4 +177,99 @@ func captureFailureEventsAt(t *testing.T, level slog.Level) (*lifecycleLogBuffer
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	return &logs, func() []telemetry.Event { mu.Lock(); defer mu.Unlock(); return slices.Clone(events) }
+}
+
+func checkViewerPanicLog(t *testing.T, log string, events []telemetry.Event, frame, ref string) {
+	t.Helper()
+	want := 1
+	if ref != "" {
+		want++
+		if !strings.Contains(log, "reference="+ref) {
+			t.Errorf("missing failure reference %q in %s", ref, log)
+		}
+	}
+	if strings.Count(log, "level=ERROR") != want || strings.Count(log, "stack=") != 1 ||
+		!strings.Contains(log, frame) || len(events) != 1 {
+		t.Fatalf("want one panic stack and event, got %s and %d events", log, len(events))
+	}
+}
+
+func TestJoinViewerTaskPanic(t *testing.T) {
+	logs, events := captureFailureEvents(t)
+	_, err := core.SpawnBlocking(func() int { panic("viewer failure") }).Join(t.Context())
+	wrapped := fmt.Errorf("viewer: %w", err)
+	if _, outer := joinViewerTask(async.Result[int]{Err: wrapped}); outer == nil {
+		t.Fatal("panicked task succeeded")
+	}
+	checkViewerPanicLog(t, logs.String(), events(), "TestJoinViewerTaskPanic", "")
+
+	// The "task panicked: " prefix alone does not mean the error was logged.
+	if _, outer := joinViewerTask(async.Result[int]{Err: errors.New(err.Error())}); outer == nil ||
+		!strings.Contains(logs.String(), "viewer request task failed") || len(events()) != 2 {
+		t.Fatalf("ordinary failure: %v, log %s, events %d", outer, logs.String(), len(events()))
+	}
+}
+
+type panicResumeExports struct{ listingExports }
+
+func (panicResumeExports) ResumeWithoutRestore(string, *string, string, *wiretypes.RuntimeProjection) (*core.SessionRecord, error) {
+	panic("resume failure")
+}
+
+func TestPreflightResumePanic(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	backend := ApiBackend{exports: panicResumeExports{}, preflightSlots: async.NewSemaphore(1)}
+	logs, events := captureFailureEvents(t)
+	got, err := backend.PreflightResume(t.Context(), "session", nil, "local-bare")
+	failure, ok := got.Err.(server.PreflightFailureController)
+	if err != nil || !got.Failed || !ok || !strings.Contains(failure.Message, "resume failure") || strings.Contains(failure.Message, "goroutine") {
+		t.Fatalf("resume preflight: %#v, %v", got, err)
+	}
+	checkViewerPanicLog(t, logs.String(), events(), "ResumeWithoutRestore", "")
+}
+
+func TestSetContainerSettingsPanic(t *testing.T) {
+	logs, events := captureFailureEvents(t)
+	_, err := core.SpawnBlocking(func() int { panic("settings failure") }).Join(t.Context())
+	backend := ApiBackend{exports: controllerAnswerExports{err: err}}
+	got, outer := backend.SetContainerSettings(t.Context(), "session", nil, nil)
+	if outer != nil || !got.Failed {
+		t.Fatalf("settings answer = %#v, %v", got, outer)
+	}
+	ref := checkViewerActionFailure(t, got.Err, nil)
+	checkViewerPanicLog(t, logs.String(), events(), "TestSetContainerSettingsPanic", ref)
+}
+
+func TestSpawnPhoneActionPanic(t *testing.T) {
+	logs, events := captureFailureEvents(t)
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	defer answer.Drop()
+	done := async.NewUnbounded[phoneActionDone]()
+	action := server.ControllerActionResume{SessionID: "session"}
+	control := phoneActionControlForAction(action)
+	control.lifecycle = nil // trigger runPhoneAction's lifecycle invariant
+	spawnPhoneAction(t.Context(), phoneActionSpawn{
+		action: action, control: control, actionID: 71, sessionID: &action.SessionID,
+		admissionReply: reply, done: done,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	if _, err := answer.Recv(ctx); !errors.Is(err, async.ErrChannelClosed) {
+		t.Fatalf("expected dropped admission reply, got %v", err)
+	}
+	result, ok := done.Recv(ctx)
+	if !ok || result.failure == nil {
+		t.Fatalf("missing failed completion: %#v", result)
+	}
+	result.failure.log(result.actionID, result.sessionID)
+	ref := checkViewerActionFailure(t, result.failure.outcome(actionReference(result.actionID)), nil)
+	if got := result.failure.conversationNotice(phoneNoticeAnswer, result.actionID).English(); got != "Answer failed: see daemon log reference "+ref {
+		t.Fatalf("notice = %q", got)
+	}
+	checkViewerPanicLog(t, logs.String(), events(), "runPhoneAction", ref)
+	if !strings.Contains(logs.String(), "session_id=session") || !strings.Contains(logs.String(), "phone action task failed") {
+		t.Fatalf("missing phone action context: %s", logs.String())
+	}
 }

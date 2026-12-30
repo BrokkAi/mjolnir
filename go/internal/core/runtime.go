@@ -19,7 +19,6 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -499,9 +498,7 @@ func (h *JoinHandle[T]) run(work func() T) {
 			if failure, ok := recovered.(joinError); ok {
 				h.err = failure.err
 			} else {
-				panicked := async.CapturePanic(recovered)
-				slog.Error("a task panicked", "panic", panicked.Error(), "stack", panicked.Stack)
-				h.err = fmt.Errorf("task panicked: %v", panicked)
+				h.err = async.PanicAsError(recovered)
 			}
 		}
 	}()

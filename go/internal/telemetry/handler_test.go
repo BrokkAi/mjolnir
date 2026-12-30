@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -70,6 +71,31 @@ func TestHandlerPrivacy(t *testing.T) {
 		if !strings.Contains(output.String(), message) {
 			t.Fatalf("inner lost %s", message)
 		}
+	}
+}
+
+func TestHandlerReportsTaskPanicOnlyAtRecovery(t *testing.T) {
+	var output bytes.Buffer
+	var events []Event
+	h := NewHandler(slog.NewTextHandler(&output, nil), func(e Event) {
+		events = append(events, e)
+	}, core.BuildIdentity{}, "daemon")
+	previous := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	reported := async.PanicAsError("task failed")
+	if len(events) != 1 || !strings.Contains(events[0].Message, "async.PanicAsError") {
+		t.Fatalf("want one event at recovery, got %+v", events)
+	}
+	wrapped := fmt.Errorf("action failed: %w", reported)
+	slog.Error("action failed", "reference", "action-7", "error", wrapped)
+	if len(events) != 1 || !strings.Contains(output.String(), "reference=action-7") {
+		t.Fatalf("want local action reference without another event, got %d events and %s", len(events), output.String())
+	}
+	slog.Error("cleanup failed", "error", errors.Join(wrapped, syscall.ENOSPC))
+	if len(events) != 2 || !slices.Contains(events[1].Contexts.Mj.ErrorClasses, "ENOSPC") {
+		t.Fatalf("missing independent cleanup failure: %+v", events)
 	}
 }
 

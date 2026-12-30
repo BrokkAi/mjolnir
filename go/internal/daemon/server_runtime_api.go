@@ -5372,9 +5372,16 @@ func viewerActivity(label string) (*core.UpgradeWork, error) {
 	return work, nil
 }
 
+// Joining adds no context to a panic already logged with its stack. Routes
+// that add a reference or operation still log it locally. The telemetry
+// handler recognizes the panic and sends just the original event.
+func shouldLogViewerTaskFailure(err error) bool {
+	return server.IsOperationalFailure(err) && !async.IsReportedTaskPanic(err)
+}
+
 func joinViewerTask[T any](result async.Result[T]) (T, error) {
 	if result.Err != nil {
-		if server.IsOperationalFailure(result.Err) {
+		if shouldLogViewerTaskFailure(result.Err) {
 			slog.Error("viewer request task failed", "error", result.Err)
 		}
 		var zero T
@@ -5747,7 +5754,7 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 			return preflightResult{}, reason
 		}
 		if err != nil {
-			if server.IsOperationalFailure(err) {
+			if shouldLogViewerTaskFailure(err) {
 				slog.Error("phone preflight task failed", "error", err)
 			}
 			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("preflight task failed: %v", err)}), nil
@@ -5810,7 +5817,7 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 			// The caller went away; nobody reads the answer.
 			return resumePreflightResult{}, err
 		}
-		if server.IsOperationalFailure(err) {
+		if shouldLogViewerTaskFailure(err) {
 			slog.Error("phone resume preflight task failed", "error", err)
 		}
 		return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("resume preflight task failed: %v", err)}), nil
@@ -5841,7 +5848,7 @@ func (a *ApiBackend) CompletePath(ctx context.Context, host core.CompletionHost,
 		return server.InnerOk[core.PathCompletion, string](completion)
 	})
 	if err != nil {
-		if server.IsOperationalFailure(err) {
+		if shouldLogViewerTaskFailure(err) {
 			slog.Error("phone path completion task failed", "error", err)
 		}
 		return server.InnerErr[core.PathCompletion, string](fmt.Sprintf("path completion task failed: %v", err)), nil

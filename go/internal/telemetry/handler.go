@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -91,6 +92,12 @@ func (h *Handler) Handle(ctx context.Context, record slog.Record) error {
 		}
 		if v.Kind() == slog.KindAny {
 			if e, ok := v.Any().(error); ok && e != nil {
+				// A caller can add a local reference to the panic. The
+				// stack-bearing record already supplied the event.
+				if async.IsReportedTaskPanic(e) {
+					skip = true
+					return
+				}
 				classifyError(e, classes)
 			}
 		}

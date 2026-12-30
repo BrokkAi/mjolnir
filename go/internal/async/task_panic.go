@@ -40,7 +40,32 @@ func CapturePanic(recovered any) *TaskPanic {
 func PanicAsError(recovered any) error {
 	panicked := CapturePanic(recovered)
 	slog.Error("a task panicked", "panic", panicked.Error(), "stack", panicked.Stack)
-	return fmt.Errorf("task panicked: %v", panicked)
+	return reportedTaskPanic{text: fmt.Sprintf("task panicked: %v", panicked)}
+}
+
+type reportedTaskPanic struct{ text string }
+
+func (p reportedTaskPanic) Error() string { return p.text }
+
+// IsReportedTaskPanic reports whether err consists entirely of task panics
+// already logged by PanicAsError.
+func IsReportedTaskPanic(err error) bool {
+	switch e := err.(type) {
+	case reportedTaskPanic:
+		return true
+	case interface{ Unwrap() error }:
+		return IsReportedTaskPanic(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if !IsReportedTaskPanic(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	default:
+		return false
+	}
 }
 
 // Error is the panic's value alone. The stack belongs in the log, not in text
