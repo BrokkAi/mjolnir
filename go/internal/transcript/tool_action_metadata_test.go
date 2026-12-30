@@ -284,22 +284,50 @@ func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) 
 	}{
 		{"shell split secret", map[string]any{"command": "echo " + strings.Repeat("x", 240) + " " + splitSecret}, "echo [redacted:credential]"},
 		{"argv split secret", map[string]any{"cmd": []string{"echo", strings.Repeat("x", 240), splitSecret}}, "echo [redacted:credential]"},
+		{"argv colored filename and OSC", map[string]any{"cmd": []string{"ls", "\x1b[31mfile\x1b[0m", "\x1b]0;hidden\x07x"}}, "ls file x"},
+		{"argv escaped flag", map[string]any{"cmd": []string{"bash", "-c", "deploy", "--tok\x1b[31men", " leading space"}}, "bash [redacted:credential]"},
 		{"path split secret", map[string]any{"path": "/tmp/" + strings.Repeat("x", 240) + "/" + splitSecret}, ""},
 	} {
 		call := &unstable.ToolCall{RawInput: actionJSON(t, tc.input)}
 		got := ToolCommandPreview(call)
-		if got == nil || strings.Contains(*got, "sk-abcdef") || strings.Contains(*got, "[31m") || strings.ContainsRune(*got, '\x1b') {
+		if got == nil || strings.Contains(*got, "sk-abcdef") || strings.Contains(*got, "[31m") || strings.Contains(*got, "hidden") || strings.ContainsRune(*got, '\x1b') {
 			t.Fatalf("%s preview = %v", tc.name, stringValue(got))
 		}
 		if tc.want != "" && *got != tc.want {
 			t.Fatalf("%s preview = %q, want %q", tc.name, *got, tc.want)
 		}
 	}
+	if got := ToolCommandPreview(&unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": []string{"\x1b[31m\x1b[0m", "arg"}})}); got != nil {
+		t.Fatalf("escape-only argv[0] preview = %q, want nil", *got)
+	}
 	if got, ok := ToolErrorSnippet(`{"message":"` + strings.Repeat("x", 108) + ` ` + secret + `"}`); !ok || strings.Contains(got, "sk-abcdef") {
 		t.Fatalf("snippet = %q, %v", got, ok)
 	}
 	if got, ok := ToolErrorSnippet(strings.Repeat("x", 108) + " " + splitSecret); !ok || strings.Contains(got, "sk-abcdef") || strings.Contains(got, "[31m") {
 		t.Fatalf("split snippet = %q, %v", got, ok)
+	}
+	for _, raw := range []string{"\x1b]0;t\nhidden\x07 rest", "\x1b]0;t\r\nhidden\x07 rest"} {
+		got, ok := ToolErrorSnippet(raw)
+		want, wantOK := ToolErrorSnippet(core.SanitizeTerminalText(raw))
+		if !ok || !wantOK || got != want {
+			t.Fatalf("multiline OSC %q: got (%q,%v), want (%q,%v)", raw, got, ok, want, wantOK)
+		}
+	}
+	if got, ok := ToolErrorSnippet("curl --password \"alpha beta\ngamma\""); !ok || got != "curl [redacted:credential]" {
+		t.Fatalf("multiline quoted credential = %q, %v", got, ok)
+	}
+	if got, ok := ToolErrorSnippet("\x1b[31m{\"message\":\"unwrapped\"}\x1b[0m"); !ok || got != "unwrapped" {
+		t.Fatalf("CSI-wrapped JSON = %q, %v", got, ok)
+	}
+	if got, ok := ToolErrorSnippet("first\rsecond"); !ok || got != "first" {
+		t.Fatalf("lone CR = %q, %v", got, ok)
+	}
+	params := string(core.HistorySpawnParams(actionJSON(t, map[string]any{
+		"pass\x1b[31mword": "opaque-secret",
+		"instructions":     "use " + splitSecret,
+	})))
+	if strings.Contains(params, "opaque-secret") || strings.Contains(params, "sk-abcdef") || strings.Contains(params, "[31m") || !strings.Contains(params, `"password":"[redacted:credential]"`) {
+		t.Fatalf("HistorySpawnParams leaked escaped key or secret: %s", params)
 	}
 }
 

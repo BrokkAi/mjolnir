@@ -193,11 +193,11 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 			a.Status = "failed"
 		}
 		m.Role, m.Action = "tool", a
-		a.Preview = sanitizeAndRedactHistory(a.Preview)
-		a.Snippet = sanitizeAndRedactHistory(a.Snippet)
+		a.Preview = core.SanitizeAndRedactHistory(a.Preview)
+		a.Snippet = core.SanitizeAndRedactHistory(a.Snippet)
 		summary := map[string]any{
-			"toolCallId": sanitizeAndRedactHistory(string(call.ToolCallID)),
-			"name":       sanitizeAndRedactHistory(strings.TrimSpace(name + " " + a.Preview)),
+			"toolCallId": core.SanitizeAndRedactHistory(string(call.ToolCallID)),
+			"name":       core.SanitizeAndRedactHistory(strings.TrimSpace(name + " " + a.Preview)),
 			"status":     a.Status,
 		}
 		if a.Exit != nil {
@@ -215,10 +215,6 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 	return m, nil
 }
 
-func sanitizeAndRedactHistory(s string) string {
-	return core.RedactHistorySecrets(core.SanitizeTerminalText(s))
-}
-
 func removeHistoryItem(q Queryer, id, key string) error {
 	_, err := q.Exec("DELETE FROM history_messages WHERE session_id=? AND item_key=?", id, key)
 	return err
@@ -227,12 +223,12 @@ func removeHistoryItem(q Queryer, id, key string) error {
 // Compare native messages in the same form that reaches SQLite.
 func storedMessage(m HistoryMessage) HistoryMessage {
 	if m.Action == nil || m.Action.StableID == "" {
-		m.Text = sanitizeAndRedactHistory(m.Text)
+		m.Text = core.SanitizeAndRedactHistory(m.Text)
 	}
 	if m.Action != nil {
 		a := *m.Action
-		a.Preview = sanitizeAndRedactHistory(a.Preview)
-		a.Snippet = sanitizeAndRedactHistory(a.Snippet)
+		a.Preview = core.SanitizeAndRedactHistory(a.Preview)
+		a.Snippet = core.SanitizeAndRedactHistory(a.Snippet)
 		if a.Signal != nil && *a.Signal == "" {
 			a.Signal = nil
 		}

@@ -234,6 +234,7 @@ func safeToolDiagnostic(text string, parsed any) string {
 // its whole collapsed text; unstructured output keeps its first
 // non-blank line. false when the output has no non-blank text.
 func ToolErrorSnippet(output string) (string, bool) {
+	output = core.SanitizeTerminalText(output)
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return "", false
@@ -255,6 +256,12 @@ func ToolErrorSnippet(output string) (string, bool) {
 			}
 			return OneLine(safeToolDiagnostic(trimmed, value), toolErrorJSONMaxRunes), true
 		}
+	}
+	// Plain text may carry a multi-line quoted credential value (such as
+	// --password "alpha\nbeta"); redact the complete text before taking its
+	// first line while leaving clipped JSON for safeToolDiagnostic.
+	if strings.IndexByte(`[{"`, trimmed[0]) < 0 {
+		output = core.RedactHistorySecrets(output)
 	}
 	for _, line := range rustLines(output) {
 		line = safeToolDiagnostic(line, nil)
@@ -1062,6 +1069,21 @@ func commandPreview(source toolSummarySource) string {
 		if sensitive := argv.sensitivePreview(); sensitive != "" {
 			return sensitive
 		}
+		words := make([]string, len(argv.words))
+		for i, arg := range argv.words {
+			if strings.IndexByte(arg, 0) >= 0 {
+				return "" // NUL cannot occur in argv.
+			}
+			words[i] = core.SanitizeTerminalText(arg)
+		}
+		if words[0] == "" {
+			return ""
+		}
+		argv.words = words
+		if sensitive := argv.sensitivePreview(); sensitive != "" {
+			return sensitive
+		}
+		source = argv
 	}
 	var preview string
 	switch display := displaySource(source).(type) {
@@ -1076,7 +1098,7 @@ func commandPreview(source toolSummarySource) string {
 			}
 			words[i] = quoted
 		}
-		preview = core.SanitizeTerminalText(strings.Join(words, " "))
+		preview = strings.Join(words, " ")
 	}
 	if masked, sensitive := redactCommand(preview); sensitive {
 		var name string
@@ -1125,7 +1147,7 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 		if preview == "" && prior != nil && prior.CommandPreview != nil {
 			preview = *prior.CommandPreview
 		}
-		preview = core.RedactHistorySecrets(core.SanitizeTerminalText(preview))
+		preview = core.SanitizeAndRedactHistory(preview)
 	}
 	preview = OneLine(preview, commandPreviewLimit)
 	if preview == "" {

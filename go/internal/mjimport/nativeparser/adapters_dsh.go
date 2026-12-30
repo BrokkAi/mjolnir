@@ -266,17 +266,16 @@ func (b *dshBridgeMessages) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 				continue
 			}
 			raw, _ := jsStr(jsPath(call, "function", "arguments"))
-			redacted := Redact(raw)
-			args, ok := jsParse(redacted)
-			if !ok {
-				args = redacted
-			}
-			if name == "write_file" || name == "edit_file" {
-				if value, ok := jsParse(raw); ok {
-					if edited, ok := jsStr(jsIndex(value, "path")); ok {
+			var args any
+			if parsed, ok := jsParse(raw); ok {
+				if name == "write_file" || name == "edit_file" {
+					if edited, ok := jsStr(jsIndex(parsed, "path")); ok {
 						b.rawPaths = append(b.rawPaths, edited)
 					}
 				}
+				args = redactJSONStrings(parsed)
+			} else {
+				args = Redact(raw)
 			}
 			var id *string
 			if text, ok := jsStr(jsIndex(call, "id")); ok {

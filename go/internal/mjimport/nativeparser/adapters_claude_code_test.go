@@ -405,11 +405,43 @@ func TestCommonTitleAndOutputsSanitizeEscapesBeforeRedactionAndBounds(t *testing
 		})
 	}
 
-	// Tool outputs near the 8 KiB boundary and Codex JSON exceptions past 8 KiB
+	// Tool outputs near the 8 KiB boundary, JSON tool outputs with a 20-char
+	// prefix before an escaped ANSI split, and Codex JSON exceptions past 8 KiB
 	// must sanitize and redact before bounding.
 	bounded := boundedRedactedOutput(strings.Repeat("x", maxToolOutputBytes-10) + " " + splitSecret)
 	if strings.Contains(bounded, secret[:10]) || strings.Contains(bounded, "[31m") || strings.ContainsRune(bounded, '\x1b') {
 		t.Fatalf("bounded output leaked split secret: %q", bounded[max(len(bounded)-64, 0):])
+	}
+	jsonSplit := `{"message":"ghp_` + strings.Repeat("A", 16) + `\u001b[31m` + strings.Repeat("B", 16) + `"}`
+	if got := boundedRedactedOutput(jsonSplit); strings.Contains(got, "AAAA") || strings.Contains(got, "BBBB") || !strings.Contains(got, "[redacted:github]") {
+		t.Fatalf("bounded JSON output leaked split secret: %q", got)
+	}
+	if title := titleFromMessages([]Message{{Role: RoleUser, Text: "\x1b[0m"}, {Role: RoleUser, Text: "real prompt"}}); title != "real prompt" {
+		t.Fatalf("titleFromMessages skipped escape-only prompt = %q", title)
+	}
+	// Muse call IDs keep their raw pairing keys so distinct IDs differing only
+	// by an escape sequence cannot cross-pair reversed results.
+	mustParse := func(obj cdaObject) any {
+		v, ok := jsParse(cdaJSON(t, obj))
+		if !ok {
+			t.Fatal("invalid json")
+		}
+		return v
+	}
+	proj := &museProjection{calls: map[string]bool{}, results: map[string]bool{}}
+	proj.call(mustParse(cdaObject{"id": "a", "name": "first", "args": cdaObject{}}), nil)
+	proj.call(mustParse(cdaObject{"id": "a\x1b[0m", "name": "second", "args": cdaObject{}}), nil)
+	proj.result(mustParse(cdaObject{"call_id": "a\x1b[0m", "text": "for-second", "is_error": true}), nil)
+	proj.result(mustParse(cdaObject{"call_id": "a", "text": "for-first", "is_error": false}), nil)
+	museSession := Session{Messages: proj.messages}
+	FoldToolParts(&museSession)
+	if len(museSession.Messages) != 2 {
+		t.Fatalf("muse folded %d messages, want 2", len(museSession.Messages))
+	}
+	firstSum := museSession.Messages[0].Tool.(*ToolEventSummary).Summary
+	secondSum := museSession.Messages[1].Tool.(*ToolEventSummary).Summary
+	if firstSum.Output == nil || *firstSum.Output != "for-first" || secondSum.Output == nil || *secondSum.Output != "for-second" {
+		t.Fatalf("muse call pairing crossed: first=%+v second=%+v", firstSum, secondSum)
 	}
 	path := filepath.Join(t.TempDir(), "rollout-exc.jsonl")
 	longJSON := `{"message":"failed ` + strings.Repeat("x", 105) + ` ` + secret[:10] + `\u001b[31m` + secret[10:] + `","stack":"` + strings.Repeat("s", maxToolOutputBytes+128) + `"}`

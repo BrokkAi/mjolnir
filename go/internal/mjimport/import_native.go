@@ -621,3 +621,7 @@ func optionalEntries(path string) ([]os.DirEntry, error) {
 	}
 	return entries, nil
 }
+
+func normalizeNativeTitle(title string) (string, bool) {
+	return core.NormalizeSessionTitle(core.SanitizeAndRedactHistory(title))
+}

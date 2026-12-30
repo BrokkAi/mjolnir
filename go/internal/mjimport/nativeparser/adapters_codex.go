@@ -1489,25 +1489,7 @@ func codexParseI64(text string) (int64, bool) {
 	return value, err == nil
 }
 
-func codexRedactJSONStrings(value any) any {
-	switch v := value.(type) {
-	case string:
-		return Redact(v)
-	case []any:
-		out := make([]any, len(v))
-		for i, element := range v {
-			out[i] = codexRedactJSONStrings(element)
-		}
-		return out
-	case jsonvalue.Object:
-		out := make(jsonvalue.Object, len(v))
-		for i, member := range v {
-			out[i] = jsonvalue.Member{Key: member.Key, Value: codexRedactJSONStrings(member.Value)}
-		}
-		return out
-	}
-	return value
-}
+func codexRedactJSONStrings(value any) any { return redactJSONStrings(value) }
 
 // codexIsBoilerplate: Codex wraps instructions and environment dumps in
 // pseudo-XML tags and repeats them in every session. Indexing them buries

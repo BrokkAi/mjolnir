@@ -10,11 +10,19 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
 )
+
+// SanitizeAndRedactHistory removes terminal escape sequences and draw controls
+// before redacting credentials so escapes cannot split a token across
+// non-token bytes.
+func SanitizeAndRedactHistory(s string) string {
+	return RedactHistorySecrets(SanitizeTerminalText(s))
+}
 
 // RedactHistorySecrets is s with known secret shapes replaced by `[redacted:<kind>]`
 // markers. Rust returns a borrowed Cow when nothing changed; Go returns s
@@ -187,19 +195,23 @@ func IsHistoryCredentialField(name string) bool {
 func RedactHistoryJSONValue(v any) any {
 	switch t := v.(type) {
 	case string:
-		return RedactHistorySecrets(t)
+		return SanitizeAndRedactHistory(t)
 	case []any:
 		for i, x := range t {
 			t[i] = RedactHistoryJSONValue(x)
 		}
 	case map[string]any:
-		for k, x := range t {
-			if IsHistoryCredentialField(k) {
-				t[k] = "[redacted:credential]"
-			} else {
-				t[k] = RedactHistoryJSONValue(x)
+		out := make(map[string]any, len(t))
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			cleanKey := SanitizeTerminalText(k)
+			outKey := RedactHistorySecrets(cleanKey)
+			if IsHistoryCredentialField(cleanKey) {
+				out[outKey] = "[redacted:credential]"
+				continue
 			}
+			out[outKey] = RedactHistoryJSONValue(t[k])
 		}
+		return out
 	}
 	return v
 }

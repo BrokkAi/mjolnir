@@ -419,7 +419,7 @@ func codexIndexedSessionsLimited(home string, limit int) ([]LocatedCodexSession,
 		if err != nil {
 			return nil, false, err
 		}
-		normalized, ok := core.NormalizeSessionTitle(title)
+		normalized, ok := normalizeNativeTitle(title)
 		if !ok {
 			normalized = sessionID
 		}
@@ -733,7 +733,7 @@ func codexNativeTitles(home string) (map[string]string, error) {
 			if !hasID || !hasTitle {
 				return
 			}
-			if normalized, ok := core.NormalizeSessionTitle(title); ok {
+			if normalized, ok := normalizeNativeTitle(title); ok {
 				titles[sessionID] = normalized
 			}
 		})

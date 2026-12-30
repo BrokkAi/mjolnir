@@ -45,7 +45,7 @@ func importParent(q Queryer, s *HistorySource, source string) error {
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?13,?14,0))
  ON CONFLICT(session_id) DO UPDATE SET source=excluded.source,root_key=excluded.root_key,source_key=excluded.source_key,change_token=excluded.change_token,
  title=excluded.title,project=excluded.project,started_at_ms=excluded.started_at_ms,ended_at_ms=excluded.ended_at_ms,archived_at_ms=excluded.archived_at_ms
- WHERE history_sessions.source=excluded.source OR (history_sessions.source='legacy_wiki' AND excluded.source='native')`, s.ID, source, s.Tool, s.Harness, s.Root, s.Path, s.Token, s.Native, sanitizeAndRedactHistory(s.Title), s.Project, s.Target, s.Profile, s.Start, s.End, s.Archived)
+ WHERE history_sessions.source=excluded.source OR (history_sessions.source='legacy_wiki' AND excluded.source='native')`, s.ID, source, s.Tool, s.Harness, s.Root, s.Path, s.Token, s.Native, core.SanitizeAndRedactHistory(s.Title), s.Project, s.Target, s.Profile, s.Start, s.End, s.Archived)
 	return err
 }
 
