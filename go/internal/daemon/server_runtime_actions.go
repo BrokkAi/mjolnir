@@ -293,7 +293,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if err != nil {
 			return err
 		}
-		return finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: outcome}, "")
+		return finishPhoneLifecycleMove(outcome, "", nil)
 	case server.ControllerActionOpen:
 		return nil
 	case server.ControllerActionCancelContainerUpgrade:
@@ -466,32 +466,44 @@ type lifecycleLoggedError struct {
 func (e *lifecycleLoggedError) Error() string { return e.err.Error() }
 func (e *lifecycleLoggedError) Unwrap() error { return e.err }
 
-func finishPhoneLifecycle(reply client.LifecycleCompletion, reference string) error {
+func finishPhoneLifecycleResult(reply daemonLifecycleResult) error {
 	switch reply := reply.(type) {
-	case client.LifecycleCompletionDone:
+	case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
 		return nil
-	case client.LifecycleCompletionMoveOutcome:
-		outcome := reply.Outcome
-		switch outcome.Outcome {
-		case "completed", "unchanged", "interrupted", core.MoveContainerResizeDeferred:
-			return nil
-		case "cancelled", "failed":
-			// The daemon keeps detailed diagnostics in its durable
-			// operation record. Only its safe recovery guidance is
-			// copied into the phone action error, where the normal
-			// failed-action path records a visible session error.
-			recovery := "Inspect the session and retry Move or Resume with previous settings."
-			if outcome.Recovery != nil {
-				recovery = *outcome.Recovery
-			}
-			if outcome.Outcome == "cancelled" {
-				return &lifecycleLoggedError{err: core.OperationCancelled("Move cancelled: " + recovery), reference: reference}
-			}
-			return &lifecycleLoggedError{err: errors.New("Move failed: " + recovery), reference: reference}
-		default:
-			return fmt.Errorf("Move returned an unknown outcome: %s", outcome.Outcome)
-		}
+	case daemonLifecycleResultMove:
+		return finishPhoneLifecycleMove(reply.value, reply.loggedReference, reply.viewerRefusal)
+	case daemonLifecycleResultPark:
+		return errors.New("not a session lifecycle operation")
 	default:
 		return errors.New("unexpected lifecycle outcome")
+	}
+}
+
+func finishPhoneLifecycleMove(outcome core.MoveOutcome, loggedReference string, viewerRefusal *core.Refusal) error {
+	switch outcome.Outcome {
+	case "completed", "unchanged", "interrupted", core.MoveContainerResizeDeferred:
+		return nil
+	case "cancelled", "failed":
+		// The daemon keeps detailed diagnostics in its durable
+		// operation record. Only its safe recovery guidance is
+		// copied into the phone action error, where the normal
+		// failed-action path records a visible session error.
+		recovery := "Inspect the session and retry Move or Resume with previous settings."
+		if outcome.Recovery != nil {
+			recovery = *outcome.Recovery
+		}
+		if outcome.Outcome == "cancelled" {
+			return core.OperationCancelled("Move cancelled: " + recovery)
+		}
+		cause := errors.New("Move failed: " + recovery)
+		if loggedReference != "" {
+			return &lifecycleLoggedError{err: cause, reference: loggedReference}
+		}
+		if viewerRefusal != nil {
+			return viewerRefusal.Wrap(cause)
+		}
+		return cause
+	default:
+		return fmt.Errorf("Move returned an unknown outcome: %s", outcome.Outcome)
 	}
 }

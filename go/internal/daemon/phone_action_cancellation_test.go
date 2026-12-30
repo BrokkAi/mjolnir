@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -248,7 +247,7 @@ func TestPhoneActionFailureLogReference(t *testing.T) {
 func TestPhoneActionCancellationDoesNotLogFailure(t *testing.T) {
 	logs := captureLifecycleLogs(t)
 	recovery := "Resume"
-	err := finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: core.MoveOutcome{Outcome: "cancelled", Recovery: &recovery}}, "move-reference")
+	err := finishPhoneLifecycleMove(core.MoveOutcome{Outcome: "cancelled", Recovery: &recovery}, "", nil)
 	if !errors.Is(err, core.ErrOperationCancelled) || err.Error() != "Move cancelled: Resume" {
 		t.Fatalf("Move cancellation = %v", err)
 	}

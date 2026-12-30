@@ -997,6 +997,9 @@ type daemonLifecycleResultDeferredCleanup struct{}
 
 type daemonLifecycleResultMove struct {
 	value core.MoveOutcome
+	// Only a reported ERROR has a reference the viewer can look up.
+	loggedReference string
+	viewerRefusal   *core.Refusal
 }
 
 type daemonLifecycleResultPark struct {

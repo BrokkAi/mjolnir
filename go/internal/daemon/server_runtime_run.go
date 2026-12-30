@@ -1080,11 +1080,11 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			(*admissionReply).Send(accepted)
 			*admissionReply = nil
 		}
-		outcome, err := lifecycle.wait(ctx)
+		outcome, err := lifecycle.waitResult(ctx)
 		if err != nil {
 			return err
 		}
-		return finishPhoneLifecycle(outcome, lifecycle.receipt.OperationID)
+		return finishPhoneLifecycleResult(outcome)
 	}
 	operationController, err := controller.ControllerLoad()
 	if err != nil {

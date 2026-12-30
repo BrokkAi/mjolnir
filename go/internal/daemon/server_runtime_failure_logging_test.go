@@ -155,11 +155,18 @@ func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 
 func captureFailureEvents(t *testing.T) (*lifecycleLogBuffer, func() []telemetry.Event) {
 	t.Helper()
+	return captureFailureEventsAt(t, slog.LevelError)
+}
+
+// captureFailureEventsAt also records the lines below ERROR that level lets
+// through, for tests that show an expected failure was not an ERROR.
+func captureFailureEventsAt(t *testing.T, level slog.Level) (*lifecycleLogBuffer, func() []telemetry.Event) {
+	t.Helper()
 	var logs lifecycleLogBuffer
 	var mu sync.Mutex
 	var events []telemetry.Event
 	previous := slog.Default()
-	inner := slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})
+	inner := slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: level})
 	slog.SetDefault(slog.New(telemetry.NewHandler(inner, func(e telemetry.Event) {
 		mu.Lock()
 		events = append(events, e)

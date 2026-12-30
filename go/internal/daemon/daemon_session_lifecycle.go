@@ -135,9 +135,13 @@ func (s *startedLifecycle) dropDestroyAdmission() {
 	s.destroyAdmission = nil
 }
 
-func (s *startedLifecycle) wait(ctx context.Context) (client.LifecycleCompletion, error) {
+func (s *startedLifecycle) waitResult(ctx context.Context) (daemonLifecycleResult, error) {
 	defer s.dropDestroyAdmission()
-	result, err := runtimeStateWaitLifecycleResult(ctx, s.result)
+	return runtimeStateWaitLifecycleResult(ctx, s.result)
+}
+
+func (s *startedLifecycle) wait(ctx context.Context) (client.LifecycleCompletion, error) {
+	result, err := s.waitResult(ctx)
 	if err != nil {
 		return nil, err
 	}

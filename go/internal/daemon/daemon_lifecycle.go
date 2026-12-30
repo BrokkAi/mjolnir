@@ -1610,36 +1610,11 @@ func (t *lifecycleTask) run() {
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.logError())
 		}
 	}
-	// A Move that yields to daemon exit reports "interrupted" with no error.
-	// An in-place Move interrupted while awaiting reconciliation in ordinary
-	// operation also reports "interrupted"; only the first is logged here.
-	if moved, ok := outcome.Value.(daemonLifecycleResultMove); !handedOff && !outcomeFailed && ok && (moved.value.Outcome == "failed" || moved.value.Outcome == "cancelled" || (moved.value.Outcome == "interrupted" && stopped)) {
-		// The public sentence when the Move has one; otherwise the error
-		// text it stored, so the line says what needs attention. This is
-		// the local log only: the notice uses the public sentence alone,
-		// and telemetry never sends error text.
-		var detail string
-		if moved.value.PublicError != nil {
-			detail = *moved.value.PublicError
-		} else if moved.value.Error != nil {
-			detail = *moved.value.Error
-		}
-		switch {
-		case stopped && !cancelledForFailure:
-			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "error", detail)
-		case cancelledForFailure || (moved.value.Outcome == "failed" && !cancelled):
-			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
-		case moved.value.Outcome == "cancelled":
-			// The outcome keeps only the error's text, not whether it was a
-			// pure cancellation, so every cancelled Move reports its text at
-			// INFO; this local line may carry the raw diagnostic.
-			var text string
-			if moved.value.Error != nil {
-				text = *moved.value.Error
-			}
-			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", text)
-		case cancelled:
-			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
+	if moved, ok := outcome.Value.(daemonLifecycleResultMove); !outcomeFailed && ok {
+		moved = t.reportMoveOutcome(moved, handedOff, stopped, cancelled, cancelledForFailure, cancelCause)
+		// A controller reload failure may have replaced the work's result.
+		if _, stillMove := result.Value.(daemonLifecycleResultMove); result.Err == nil && stillMove {
+			result.Value = moved
 		}
 	}
 	// The retry owner reports the failure once across attempts.
@@ -1768,6 +1743,55 @@ func (t *lifecycleTask) run() {
 		}
 	}
 	state.publishRevision()
+}
+
+// reportMoveOutcome keeps the viewer response with the decision to log a
+// Move failure. The operation ID alone does not imply an ERROR was logged.
+func (t *lifecycleTask) reportMoveOutcome(moved daemonLifecycleResultMove, handedOff, stopped, cancelled, cancelledForFailure bool, cancelCause any) daemonLifecycleResultMove {
+	if handedOff {
+		refusal, _ := server.ExpectedFailureRefusal(server.ApiFailureHandoff())
+		moved.viewerRefusal = &refusal
+		return moved
+	}
+	// A Move that yields to daemon exit reports "interrupted" with no error.
+	// An in-place Move interrupted while awaiting reconciliation in ordinary
+	// operation also reports "interrupted"; only the first is logged here.
+	if moved.value.Outcome != "failed" && moved.value.Outcome != "cancelled" && !(moved.value.Outcome == "interrupted" && stopped) {
+		return moved
+	}
+	sessionID, kind := t.sessionID, t.kind
+	// The public sentence when the Move has one; otherwise the error
+	// text it stored, so the line says what needs attention. This is
+	// the local log only: the notice uses the public sentence alone,
+	// and telemetry never sends error text.
+	var detail string
+	if moved.value.PublicError != nil {
+		detail = *moved.value.PublicError
+	} else if moved.value.Error != nil {
+		detail = *moved.value.Error
+	}
+	switch {
+	case stopped && !cancelledForFailure:
+		refusal := core.RefusalPreconditionf("the server is shutting down")
+		moved.viewerRefusal = &refusal
+		slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "error", detail)
+	case cancelledForFailure || (moved.value.Outcome == "failed" && !cancelled):
+		moved.loggedReference = t.operationReference
+		slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
+	case moved.value.Outcome == "cancelled" || cancelled:
+		refusal := core.RefusalPreconditionf("operation cancelled")
+		moved.viewerRefusal = &refusal
+		// A cancelled Move keeps only the error's text, so include its
+		// raw diagnostic in this local INFO line even for pure cancellation.
+		if moved.value.Outcome == "cancelled" {
+			detail = ""
+			if moved.value.Error != nil {
+				detail = *moved.value.Error
+			}
+		}
+		slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
+	}
+	return moved
 }
 
 // wakeExecutionLease gives the callback sole ownership even if runtime shutdown
