@@ -257,18 +257,28 @@ func ToolErrorSnippet(output string) (string, bool) {
 			return OneLine(safeToolDiagnostic(trimmed, value), toolErrorJSONMaxRunes), true
 		}
 	}
-	// Plain text may carry a multi-line quoted credential value (such as
-	// --password "alpha\nbeta"); redact the complete text before taking its
-	// first line while leaving clipped JSON for safeToolDiagnostic.
-	firstLine, _, _ := strings.Cut(trimmed, "\n")
-	if strings.IndexByte(`[{"`, trimmed[0]) < 0 || !unsafeTruncatedJSON(strings.TrimSpace(firstLine)) {
-		output = core.RedactHistorySecrets(output)
-	}
 	for _, line := range rustLines(output) {
-		line = safeToolDiagnostic(line, nil)
-		if strings.TrimSpace(line) != "" {
-			return OneLine(line, ToolErrorLineMaxRunes), true
+		trimmedLine := strings.TrimSpace(line)
+		if trimmedLine == "" {
+			continue
 		}
+		if strings.IndexByte(`[{"`, trimmedLine[0]) >= 0 {
+			if parsed, err := jsonvalue.Parse([]byte(trimmedLine)); err == nil {
+				return OneLine(safeToolDiagnostic(trimmedLine, parsed), ToolErrorLineMaxRunes), true
+			}
+			if unsafeTruncatedJSON(trimmedLine) {
+				return "[omitted]", true
+			}
+		}
+		// Plain text may carry a multi-line quoted credential value (such as
+		// --password "alpha\nbeta"); redact the complete text before taking its
+		// first non-blank line.
+		for _, redactedLine := range rustLines(core.RedactHistorySecrets(output)) {
+			if strings.TrimSpace(redactedLine) != "" {
+				return OneLine(redactedLine, ToolErrorLineMaxRunes), true
+			}
+		}
+		return "", false
 	}
 	return "", false
 }

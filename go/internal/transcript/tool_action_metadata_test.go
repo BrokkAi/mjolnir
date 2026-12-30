@@ -318,6 +318,20 @@ func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) 
 			t.Fatalf("multiline quoted credential (%q) = %q, %v", prefix, got, ok)
 		}
 	}
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"json string then plain", "\"curl --password \\\"alpha beta\\\"\"\nplain text", `"curl [redacted:credential]"`},
+		{"json string then cr plain", "\n\"curl --password \\\"alpha beta\\\"\"\rplain text", `"curl [redacted:credential]"`},
+		{"json object then plain", "{\"cause\":\"curl --password \\\"alpha beta\\\"\"}\nplain text", `{"cause":"curl [redacted:credential]"}`},
+		{"json array then plain", "[\"curl --password \\\"alpha beta\\\"\"]\nplain text", `["curl [redacted:credential]"]`},
+	} {
+		if got, ok := ToolErrorSnippet(tc.input); !ok || got != tc.want {
+			t.Fatalf("%s = (%q, %v), want (%q, true)", tc.name, got, ok, tc.want)
+		}
+	}
 	if got, ok := ToolErrorSnippet("\x1b[31m{\"message\":\"unwrapped\"}\x1b[0m"); !ok || got != "unwrapped" {
 		t.Fatalf("CSI-wrapped JSON = %q, %v", got, ok)
 	}
