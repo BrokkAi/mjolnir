@@ -416,6 +416,26 @@ func TestCommonTitleAndOutputsSanitizeEscapesBeforeRedactionAndBounds(t *testing
 	if got := boundedRedactedOutput(jsonSplit); strings.Contains(got, "AAAA") || strings.Contains(got, "BBBB") || !strings.Contains(got, "[redacted:github]") {
 		t.Fatalf("bounded JSON output leaked split secret: %q", got)
 	}
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			"minified authorization and opaque access_token",
+			`{"message":"Authorization: Bearer example","access_token":"opaque-secret"}`,
+			`{"message":"[redacted:credential]","access_token":"[redacted:credential]"}`,
+		},
+		{
+			"escaped credential field key",
+			`{"access\u001b[31m_token":"opaque-secret","ok":"keep"}`,
+			`{"access_token":"[redacted:credential]","ok":"keep"}`,
+		},
+	} {
+		if got := boundedRedactedOutput(tc.input); got != tc.want {
+			t.Fatalf("%s = %q, want %q", tc.name, got, tc.want)
+		}
+	}
 	if title := titleFromMessages([]Message{{Role: RoleUser, Text: "\x1b[0m"}, {Role: RoleUser, Text: "real prompt"}}); title != "real prompt" {
 		t.Fatalf("titleFromMessages skipped escape-only prompt = %q", title)
 	}

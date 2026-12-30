@@ -34,7 +34,14 @@ func redactJSONStringsChanged(value any) (any, bool) {
 		out := make(jsonvalue.Object, len(v))
 		changed := false
 		for i, member := range v {
-			key := Redact(member.Key)
+			cleanKey := core.SanitizeTerminalText(member.Key)
+			key := core.RedactHistorySecrets(cleanKey)
+			if core.IsHistoryCredentialField(cleanKey) {
+				alreadyRedacted, ok := member.Value.(string)
+				out[i] = jsonvalue.Member{Key: key, Value: "[redacted:credential]"}
+				changed = changed || key != member.Key || !ok || alreadyRedacted != "[redacted:credential]"
+				continue
+			}
 			next, c := redactJSONStringsChanged(member.Value)
 			out[i] = jsonvalue.Member{Key: key, Value: next}
 			changed = changed || key != member.Key || c
