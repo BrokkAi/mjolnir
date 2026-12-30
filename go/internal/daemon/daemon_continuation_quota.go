@@ -648,8 +648,8 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			protocol = *operational.RelayProtocolVersion
 		}
 		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, core.MovePurposeQuotaRetry); err != nil {
-			refusal, _ := core.RefusalOf(err)
-			appendNotice(&fallback, refusalOrDetail(&refusal, err.Error()))
+			// The refusal is a worded error, which the notice words with it.
+			appendNotice(&fallback, l10n.Msg("%s", err))
 			if child {
 				appendNotice(&fallback, childQuotaFallbackAdvice(childKind))
 			}

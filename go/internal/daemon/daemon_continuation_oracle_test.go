@@ -258,6 +258,20 @@ func TestOracleFallbackPlanningAlwaysUsesOracleAdvice(t *testing.T) {
 			if !strings.HasSuffix(wait.value.Notice, test.advice) || strings.Count(wait.value.Notice, test.advice) != 1 {
 				t.Fatalf("notice = %q, want one suffix %q", wait.value.Notice, test.advice)
 			}
+			if test.name == "old protocol" {
+				// The older worker's refusal crosses the wire in pieces too.
+				raw, err := json.Marshal(wait.value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored core.QuotaRecovery
+				if err := json.Unmarshal(raw, &stored); err != nil {
+					t.Fatal(err)
+				}
+				if french := stored.In(l10n.For("fr")).Notice; !strings.Contains(french, "déplacement automatique pour quota ignoré pour fallback-protocol") || !strings.Contains(french, "l'oracle") {
+					t.Fatalf("French notice = %q", french)
+				}
+			}
 			if *test.options.childKind == core.SubagentKindOracle &&
 				(strings.Contains(wait.value.Notice, "send_message") || strings.Contains(wait.value.Notice, "spawn_worker")) {
 				t.Fatalf("oracle notice names worker recovery: %q", wait.value.Notice)

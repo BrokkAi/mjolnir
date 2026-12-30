@@ -2564,6 +2564,7 @@
       "in": [
         "internal/client/session.go",
         "internal/client/transcript.go",
+        "internal/controller/controller_move_session_in_place.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
         "internal/core/acp.go",
@@ -24843,6 +24844,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "automatic quota Move skipped for %s: this session's worker predates the final activity check for in-place Move (relay protocol %d required). Waiting for quota reset, or run `%s` first.": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
+      ]
+    },
     "automatic recovery attempt %d": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -32446,6 +32452,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "this session's worker predates credential-preserving in-place Move (relay protocol 93). Restart the agent first; that restarts its worker and stops every process it is running. Then move. (Run `%s` or choose Restart agent in the UI.)": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
+      ]
+    },
     "this session's worker predates file attachments; restart the session to attach files": {
       "in": [
         "internal/sessionruntime/worker_client_relay.go"
@@ -32469,6 +32480,11 @@
     "this viewer has no stored identity; unlock again to keep drafts": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "this worker cannot check for new work during Move. Prepare Move again and confirm interruption": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
       ]
     },
     "thought %d": {
