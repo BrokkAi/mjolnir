@@ -10,6 +10,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -241,6 +243,33 @@ func uploadCheckpointSpec(executor core.CommandExecutor, locator *core.TargetsTa
 		return nil
 	}
 	panic(fmt.Sprintf("unknown target locator kind %q", locator.Kind))
+}
+
+// Replace the receipt atomically so a short transfer cannot damage the
+// committed handoff. Windows SSH already uses write-private-file.
+func uploadParentDirectoryReceipt(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, root, name string, body []byte) error {
+	if !isBareBackendLocator(backend) {
+		return fmt.Errorf("parent directory receipts are not written on %s targets", backend.Kind)
+	}
+	if backend.Kind == core.TargetsTargetLocatorLocalBare {
+		return core.AtomicWriteExisting(filepath.Join(root, name), body)
+	}
+	// Like --spec, --path is a quoted command argument. Keep the
+	// home-relative root as-is because a leading ~/ would be literal.
+	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, backend, sessionID, []string{
+		root + "/hel", "worker", "write-private-file",
+		"--path", root + "/" + name, "--size", strconv.Itoa(len(body)),
+	}, "upload parent directory receipt")
+	if err != nil {
+		return err
+	}
+	command = command.WithSensitiveStdin(body)
+	output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	_, err = core.CheckedCommandOutput(&command, output)
+	return err
 }
 
 // uploadWithEngine copies the specification into a local container with the

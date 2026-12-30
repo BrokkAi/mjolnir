@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +49,8 @@ type liveRepairExecutor struct {
 	// The directory tests model a retained boot until stopped and fail the
 	// replacement start after its launch settings have been published.
 	beforeRestore func()
+	// allowStart lets the replacement start succeed under beforeRestore.
+	allowStart bool
 	// workerDead makes every liveness probe report no live boot, as after a
 	// stop that kept the target.
 	workerDead bool
@@ -95,7 +98,9 @@ func (e *liveRepairExecutor) Execute(command *core.CommandSpec) (core.CommandOut
 	if e.beforeRestore != nil {
 		switch command.Purpose {
 		case "start detached Mjolnir worker":
-			return core.CommandOutput{}, errors.New("injected replacement start failure")
+			if !e.allowStart {
+				return core.CommandOutput{}, errors.New("injected replacement start failure")
+			}
 		case relayRestorePurpose:
 			e.beforeRestore()
 		case "probe Mjolnir worker daemon liveness":
@@ -459,6 +464,14 @@ func TestReplayedDirectoryRebindOfAReplacementDeletedAfterAFailedStart(t *testin
 	checkReplayedDirectoryRebind(t, liveHealthy, "again")
 }
 
+func TestReplayedDirectoryRebindRetryAfterRepeatedFailuresBeforePublication(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHealthy, "againRetry")
+}
+
+func TestReplayedDirectoryRebindPlainResumeInTheRecreatedDirectory(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHealthy, "againPlain")
+}
+
 func TestReplayedDirectoryRebindStopFails(t *testing.T) {
 	checkReplayedDirectoryRebind(t, liveHealthy, "stop")
 }
@@ -544,7 +557,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if passes != 2 {
 		t.Fatalf("passes=%d err=%v", passes, err)
 	}
-	if end != "success" && end != "again" {
+	if end == "stop" || end == "cancel" {
 		if restored {
 			t.Fatal("unexpected relay restore")
 		}
@@ -599,28 +612,101 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if entries, err := os.ReadDir(replacement); err != nil || len(entries) != 0 {
 		t.Errorf("the replacement directory was changed: %v, %v", entries, err)
 	}
-	if end != "again" {
+	if end == "success" {
 		return
 	}
-	third := t.TempDir()
+	checkRepeatedDirectoryRebind(t, f, end, replacement, environment, move)
+}
+
+// The first replacement was published but failed to start. Its receipt
+// alone still identifies the conversation to discard from the journal.
+func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, replacement string, environment *store.EnvironmentRecord, firstLaunch *core.ParkedMoveLaunch) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	readReceipt := func() checkpoint.CheckpointRestoreSpec {
+		var spec checkpoint.CheckpointRestoreSpec
+		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
+		return spec
+	}
+	if first := readReceipt(); first.WorkspaceRoot != replacement || !reflect.DeepEqual(first.DirectoryHandoff, firstLaunch) {
+		t.Fatalf("the first rebind's receipt is %q with %+v, its launch was %+v", first.WorkspaceRoot, first.DirectoryHandoff, firstLaunch)
+	}
 	requireNoError(t, os.Remove(replacement))
-	requireNoError(t, store.DeleteSessionResumeIntent(id, f.options.Durable.OperationID))
-	f.options.ProjectDirectory = &third
-	f.options.Durable.OperationID = "resume-again"
-	f.options.Durable.RequestJSON, err = json.Marshal(map[string]string{"project_directory": third})
-	requireNoError(t, err)
-	f.before = tbLoadSession(t)
+	rebind := func(operation, directory string) error {
+		requireNoError(t, store.DeleteSessionResumeIntent(id, f.options.Durable.OperationID))
+		f.options.ProjectDirectory = &directory
+		f.options.Durable.OperationID = operation
+		var err error
+		f.options.Durable.RequestJSON, err = json.Marshal(map[string]string{"project_directory": directory})
+		requireNoError(t, err)
+		f.before = tbLoadSession(t)
+		return f.pass(t, LifecycleWorker{})
+	}
 	f.executor.beforeRestore = func() {}
-	err = f.pass(t, LifecycleWorker{})
-	if err == nil || !strings.Contains(err.Error(), "injected replacement start failure") {
-		t.Fatalf("the second rebind ended with %v", err)
+	if end == "again" {
+		// No failed candidate: rebind straight into C, whose start fails.
+		third := t.TempDir()
+		err := rebind("resume-again", third)
+		if err == nil || !strings.Contains(err.Error(), "injected replacement start failure") {
+			t.Fatalf("the second rebind ended with %v", err)
+		}
+		var retry core.WorkerLaunchConfig
+		requireNoError(t, json.Unmarshal(f.inner.settings, &retry))
+		if move := retry.ParkedMove; retry.Cwd != third || move == nil || move.OperationID != "resume-again" || optionalString(move.DiscardNativeSessionID) != rebindNativeID {
+			t.Fatalf("cwd=%q move=%+v", retry.Cwd, move)
+		}
+		requireRebindDirectory(t, third, environment)
+		return
 	}
-	var retry core.WorkerLaunchConfig
-	requireNoError(t, json.Unmarshal(f.inner.settings, &retry))
-	if move := retry.ParkedMove; retry.Cwd != third || move == nil || move.OperationID != f.options.Durable.OperationID || optionalString(move.DiscardNativeSessionID) != native {
-		t.Fatalf("cwd=%q move=%+v", retry.Cwd, move)
+
+	failed := errors.New("injected restore failure after the receipt upload")
+	for _, attempt := range []struct{ operation, directory string }{{"resume-c1", t.TempDir()}, {"resume-c2", t.TempDir()}} {
+		f.executor.failures = map[string]error{relayRestorePurpose: failed}
+		err := rebind(attempt.operation, attempt.directory)
+		f.executor.failures = nil
+		if !errors.Is(err, failed) {
+			t.Fatalf("%s ended with %v", attempt.operation, err)
+		}
+		requireRebindDirectory(t, replacement, environment)
+		if tbLoadSession(t).NativeSessionID != nil {
+			t.Fatal("an unpublished replacement changed the native ID")
+		}
+		receipt := readReceipt()
+		if receipt.WorkspaceRoot != attempt.directory || receipt.DirectoryHandoff == nil || receipt.DirectoryHandoff.OperationID != attempt.operation ||
+			optionalString(receipt.DirectoryHandoff.DiscardNativeSessionID) != rebindNativeID {
+			t.Fatalf("%s uploaded %q with %+v", attempt.operation, receipt.WorkspaceRoot, receipt.DirectoryHandoff)
+		}
+		if receipt.Previous == nil || receipt.Previous.WorkspaceRoot != replacement || !reflect.DeepEqual(receipt.Previous.DirectoryHandoff, firstLaunch) {
+			t.Fatalf("%s names previous %+v, want %q with %+v", attempt.operation, receipt.Previous, replacement, firstLaunch)
+		}
 	}
-	requireRebindDirectory(t, third, environment)
+	f.executor.allowStart = true
+	wantDirectory := *f.options.ProjectDirectory
+	if end == "againRetry" {
+		requireNoError(t, rebind("resume-c3", wantDirectory))
+	} else {
+		wantDirectory = replacement
+		requireNoError(t, os.Mkdir(replacement, 0o777))
+		requireNoError(t, store.DeleteSessionResumeIntent(id, f.options.Durable.OperationID))
+		f.options.ProjectDirectory = nil
+		f.options.Durable.OperationID = "resume-plain"
+		f.options.Durable.RequestJSON = json.RawMessage(`{}`)
+		f.before = tbLoadSession(t)
+		requireNoError(t, f.pass(t, LifecycleWorker{}))
+	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
+	requireRebindDirectory(t, wantDirectory, environment)
+	if after := tbLoadSession(t); after.State != core.SessionStateRunning || launch.Cwd != wantDirectory || launch.ParkedMove == nil {
+		t.Fatalf("started in %q with %+v, session %v", launch.Cwd, launch.ParkedMove, after.State)
+	}
+	if end == "againPlain" {
+		if !reflect.DeepEqual(launch.ParkedMove, firstLaunch) {
+			t.Errorf("the plain Resume launched %+v, want %+v", launch.ParkedMove, firstLaunch)
+		}
+	} else if launch.ParkedMove.OperationID != "resume-c3" || optionalString(launch.ParkedMove.DiscardNativeSessionID) != rebindNativeID {
+		t.Errorf("the retry launched %+v, want the native conversation discarded", launch.ParkedMove)
+	}
 }
 
 // A held account refuses a live worker's restart before anything is prepared

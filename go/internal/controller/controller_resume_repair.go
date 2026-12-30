@@ -1093,6 +1093,8 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, resume, executor, prep, nil)
 }
 
+const parentRecoverySpecName = "resume-parent-recovery.json"
+
 // Native and relay-only repair publish the same retry input. Upload the
 // spec last so the worker can never see a new request with a stale seed.
 func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, root string, spec checkpoint.CheckpointRestoreSpec, seed *core.RestoredRelaySeed, archive string, sourceID restoreSourceId) error {
@@ -1109,6 +1111,12 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 		body, err := core.SerdeJSON(value)
 		if err != nil {
 			return err
+		}
+		if name == parentRecoverySpecName && (spec.DirectoryHandoff != nil || spec.Previous != nil) {
+			// Windows SSH already uploads through write-private-file.
+			if windows, ok := targets.WindowsTargetOf(backend); !ok || windows.Local() {
+				return uploadParentDirectoryReceipt(executor, backend, sessionID, root, name, body)
+			}
 		}
 		local := filepath.Join(staging, name)
 		if err := os.WriteFile(local, body, mode); err != nil {
@@ -1133,11 +1141,10 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 		}
 	}
 	const seedName = "resume-parent-current-seed.json"
-	const specName = "resume-parent-recovery.json"
 	if err := upload(seedName, seed, 0o666); err != nil {
 		return err
 	}
-	if err := upload(specName, spec, 0o600); err != nil {
+	if err := upload(parentRecoverySpecName, spec, 0o600); err != nil {
 		return err
 	}
 	purpose := "rebuild missing parent relay from durable state"
@@ -1145,7 +1152,7 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 		purpose = "recover missing parent checkpoint state"
 	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, backend, sessionID, []string{
-		root + "/hel", "worker", "restore-checkpoint", "--spec", root + "/" + specName, "--missing-parent", "--relay-seed", root + "/" + seedName,
+		root + "/hel", "worker", "restore-checkpoint", "--spec", root + "/" + parentRecoverySpecName, "--missing-parent", "--relay-seed", root + "/" + seedName,
 	}, purpose)
 	if err != nil {
 		return err
@@ -1218,7 +1225,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		var filename, prefix string
 		switch kind {
 		case "partial":
-			filename, prefix = "resume-parent-recovery.json", "resume-parent-recovery"
+			filename, prefix = parentRecoverySpecName, "resume-parent-recovery"
 		case "checkout-partial":
 			filename, prefix = "resume-checkout-recovery.json", "resume-checkout-recovery"
 		default:
@@ -1255,9 +1262,13 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if err := json.Unmarshal(stored.Stdout, &spec); err != nil {
 				return false, err
 			}
-			if spec.DirectoryHandoff != nil {
+			var handoff *core.ParkedMoveLaunch
+			if session.ProjectDirectory != nil {
+				handoff = spec.DirectoryHandoffFor(restoreTargetPath(backend, *session.ProjectDirectory))
+			}
+			if handoff != nil {
 				words = l10n.Msg("The session resumed in a new directory with a summary of the conversation. No uncommitted edits were restored.")
-				noticeID = "resume-directory-" + spec.DirectoryHandoff.OperationID
+				noticeID = "resume-directory-" + handoff.OperationID
 			} else if !spec.RestoreNative {
 				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			} else {
@@ -2787,15 +2798,13 @@ func parentDirectoryHandoff(session *core.SessionRecord, backend *core.TargetsTa
 	if session.ProjectDirectory == nil {
 		return nil, nil
 	}
-	type parentReceipt struct {
-		WorkspaceRoot    string                 `json:"workspace_root"`
-		DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff"`
-	}
-	receipt, present, err := readWire[parentReceipt](backend, session.ID, root, "resume-parent-recovery.json", executor)
-	if err != nil || !present || receipt.WorkspaceRoot != restoreTargetPath(backend, *session.ProjectDirectory) {
+	// Unlike a worker restore request, a marker need not contain a full spec.
+	type parentReceipt checkpoint.CheckpointRestoreSpec
+	receipt, present, err := readWire[parentReceipt](backend, session.ID, root, parentRecoverySpecName, executor)
+	if err != nil || !present {
 		return nil, err
 	}
-	return receipt.DirectoryHandoff, nil
+	return (*checkpoint.CheckpointRestoreSpec)(&receipt).DirectoryHandoffFor(restoreTargetPath(backend, *session.ProjectDirectory)), nil
 }
 
 func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker, recovery parentRecoveryCopy, restart parentRestartContext, unverified string) (core.MaterializedSession, error) {
@@ -2838,19 +2847,24 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	// Never expose prospective settings to a lifecycle save. In particular
 	// a failed stage or a cancelled preparation must leave the old binding.
 	staging := *c
+	var previous *checkpoint.ParentDirectoryReceipt
 	if resume.replacement != nil {
+		// The store still names the committed workspace until publication.
+		// Retain its exact handoff across any number of failed candidates.
+		handoff, err := parentDirectoryHandoff(session, &backend, root, executor)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 		next := staging.State.Sessions.GetMut(sessionID)
 		applyResumeDirectory(next, resume.replacement)
 		resume.directoryChange.DiscardNativeSessionID = next.NativeSessionID
-		if next.NativeSessionID == nil {
-			// A prior rebind may have cleared the record before the worker
-			// could discard the old conversation from its journal.
-			previous, err := parentDirectoryHandoff(session, &backend, root, executor)
-			if err != nil {
-				return core.MaterializedSession{}, err
+		if handoff != nil {
+			previous = &checkpoint.ParentDirectoryReceipt{
+				WorkspaceRoot:    restoreTargetPath(&backend, *session.ProjectDirectory),
+				DirectoryHandoff: handoff,
 			}
-			if previous != nil {
-				resume.directoryChange.DiscardNativeSessionID = previous.DiscardNativeSessionID
+			if next.NativeSessionID == nil {
+				resume.directoryChange.DiscardNativeSessionID = handoff.DiscardNativeSessionID
 			}
 		}
 		next.NativeSessionID = nil
@@ -2881,6 +2895,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	}
 	spec := checkpoint.CheckpointRestoreSpec{
 		DirectoryHandoff: resume.directoryChange,
+		Previous:         previous,
 		WorkspaceRoot:    restoreTargetPath(&backend, workspace),
 		RelayRoot:        restoreTargetPath(&backend, root),
 		HarnessHome:      restoreTargetPath(&backend, targets.TargetProfileHome(&backend, sessionID, &profile)),
