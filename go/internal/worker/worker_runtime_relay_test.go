@@ -80,7 +80,7 @@ func runtimeRelayCell(t *testing.T, root, relayVersion string) *RelayCell {
 
 // runtimeRelayPair is tokio's UnixStream::pair: two connected Unix stream
 // sockets, closed when the test ends.
-func runtimeRelayPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+func runtimeRelayPair(t *testing.T) (*testStreamConn, *testStreamConn) {
 	t.Helper()
 	first, second := testUnixStreamPair(t)
 	t.Cleanup(func() { first.Close() })
@@ -391,7 +391,7 @@ func incompressibleMemoryText(length int) string {
 
 // projectMemorySocket serves one client connection with endpoint as its
 // project-memory service, returning the client end and the serving task.
-func projectMemorySocket(t *testing.T, relay *RelayCell, endpoint projectMemoryEndpoint) (*net.UnixConn, *core.JoinHandle[error]) {
+func projectMemorySocket(t *testing.T, relay *RelayCell, endpoint projectMemoryEndpoint) (*testStreamConn, *core.JoinHandle[error]) {
 	t.Helper()
 	server, client := runtimeRelayPair(t)
 	wake := runtimeRelayDroppedWake()
@@ -5579,7 +5579,7 @@ func TestClientDisconnectDuringMemoryIoReleasesCheckpointAndRunsQueuedPrompt(t *
 
 // runtimeRelayServeClient serves one connection with no ACP command
 // channel and a wake whose receiver stays alive.
-func runtimeRelayServeClient(t *testing.T, relay *RelayCell) (*net.UnixConn, *core.JoinHandle[error]) {
+func runtimeRelayServeClient(t *testing.T, relay *RelayCell) (*testStreamConn, *core.JoinHandle[error]) {
 	t.Helper()
 	server, client := runtimeRelayPair(t)
 	wake := newDispatchWakeChannel()

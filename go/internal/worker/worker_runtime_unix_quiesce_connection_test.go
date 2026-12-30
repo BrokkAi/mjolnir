@@ -26,7 +26,7 @@ import (
 // quiesceConnection is one served connection of a relay: the client end, the
 // serving task, and what aborts it (Rust: the task's JoinHandle).
 type quiesceConnection struct {
-	client *net.UnixConn
+	client *testStreamConn
 	reader *bufio.Reader
 	task   *core.JoinHandle[error]
 	abort  context.CancelFunc
@@ -41,7 +41,7 @@ func quiesceServe(t *testing.T, relay *RelayCell, runtime connectionRuntime) *qu
 }
 
 // quiesceServeOn serves server, whose peer is client.
-func quiesceServeOn(t *testing.T, relay *RelayCell, runtime connectionRuntime, client, server *net.UnixConn) *quiesceConnection {
+func quiesceServeOn(t *testing.T, relay *RelayCell, runtime connectionRuntime, client, server *testStreamConn) *quiesceConnection {
 	t.Helper()
 	ctx, abort := context.WithCancel(context.Background())
 	task := core.Spawn(func() error {
