@@ -6457,6 +6457,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Check access to your home and mbx cache directories or set `[machines.local.build_cache].tools_directory`, then rerun `%s`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Check origin": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -7686,6 +7691,11 @@
       "in": [
         "internal/tui/priority_cards.go",
         "internal/tui/priority_view.go"
+      ]
+    },
+    "Could not compare native tool cache and mbx cache volumes: %s": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Could not complete the web viewer request: %s": {

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -405,17 +404,20 @@ func buildCacheChecks(config configStatus, reachability *sshReachability, execut
 }
 
 // toolCacheVolumeChecks warns when this machine's native tool caches default
-// to a filesystem other than the one mbx keeps its cache on, and says nothing
-// otherwise. A failure to compare them is not a finding of its own: the host
-// check above reports an mbx it cannot read.
+// to a filesystem other than the one mbx keeps its cache on, or when the two
+// could not be compared, and says nothing otherwise.
 func toolCacheVolumeChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	if config.Err != nil {
 		return []DoctorCheck{}
 	}
 	volumes, err := buildcache.LocalToolCacheVolumes(config.Value, executor)
 	if err != nil {
-		slog.Debug("native tool cache volume not compared with the mbx cache volume", "error", alternate(err))
-		return []DoctorCheck{}
+		return []DoctorCheck{doctorCheckWarning(
+			doctorCheckID("build-cache.tools-volume", core.LocalMachineID),
+			l10n.T("Native tool caches on this machine"),
+			l10n.F("Could not compare native tool cache and mbx cache volumes: %s", alternate(err)),
+			l10n.F("Check access to your home and mbx cache directories or set `[machines.local.build_cache].tools_directory`, then rerun `%s`.", core.MjCommand("doctor")),
+		)}
 	}
 	if volumes == nil {
 		return []DoctorCheck{}

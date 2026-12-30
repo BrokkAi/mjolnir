@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -43,10 +44,13 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 		targets  map[string]core.TargetTemplate
 		machines map[core.MachineID]core.Machine
 		// link points the home's .cache/mjolnir at a directory, when set.
-		link    string
+		link string
+		// blocked makes the home's .cache/mjolnir a regular file.
+		blocked bool
 		answers func(home string) []probeAnswer
-		// warn is whether the volumes differ; probed is whether mbx is asked.
-		warn, probed bool
+		// warn is whether the volumes differ; probed is whether mbx is asked;
+		// fails is whether the comparison is an error.
+		warn, probed, fails bool
 	}{
 		{
 			name: "a missing default directory on the home volume beside mbx elsewhere", targets: localBare,
@@ -57,6 +61,13 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 			name: "a default directory symlinked onto the mbx volume", targets: localBare, link: "/dev",
 			answers: func(string) []probeAnswer { return mbxStore("/dev/mbx-cache") },
 			probed:  true,
+		},
+		{
+			// `mkdir -p` cannot create the default directory under a file, so
+			// the file's filesystem says nothing about where the caches go.
+			name: "a file in the way of the default directory", targets: localBare, blocked: true,
+			answers: func(string) []probeAnswer { return mbxStore("/dev/mbx-cache") },
+			fails:   true,
 		},
 		{
 			name: "mbx on the home volume", targets: localBare,
@@ -98,11 +109,16 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			if err := os.MkdirAll(filepath.Join(home, ".cache"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if tc.link != "" {
-				if err := os.MkdirAll(filepath.Join(home, ".cache"), 0o700); err != nil {
+				if err := os.Symlink(tc.link, filepath.Join(home, ".cache", "mjolnir")); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(tc.link, filepath.Join(home, ".cache", "mjolnir")); err != nil {
+			}
+			if tc.blocked {
+				if err := os.WriteFile(filepath.Join(home, ".cache", "mjolnir"), []byte{}, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -111,6 +127,12 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 			config.Machines = tc.machines
 			probes := newProbeExecutor(tc.answers(home))
 			volumes, err := LocalToolCacheVolumes(&config, probes.executor())
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("reported %+v instead of failing", volumes)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,5 +160,33 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 				t.Fatalf("free space %d is outside the home volume's size", volumes.ToolsFree)
 			}
 		})
+	}
+}
+
+// Btrfs gives each subvolume its own device number, so two subvolumes of one
+// filesystem are told apart only by the filesystem UUID that
+// BTRFS_IOC_FS_INFO writes at offset 16 of its 1024-byte argument.
+func TestBtrfsSubvolumesOfOneFilesystemAreTheSameVolume(t *testing.T) {
+	if size, offset := unsafe.Sizeof(btrfsFSInfoArgs{}), unsafe.Offsetof(btrfsFSInfoArgs{}.fsid); size != 1024 || offset != 16 {
+		t.Fatalf("btrfs_ioctl_fs_info_args is %d bytes with fsid at %d, want 1024 and 16", size, offset)
+	}
+	one, other := [16]byte{1}, [16]byte{2}
+	for _, tc := range []struct {
+		name        string
+		left, right volume
+		same        bool
+	}{
+		{"one device", volume{device: 7}, volume{device: 7}, true},
+		{"subvolumes of one Btrfs filesystem", volume{device: 7, btrfsFSID: &one}, volume{device: 8, btrfsFSID: &one}, true},
+		{"two Btrfs filesystems", volume{device: 7, btrfsFSID: &one}, volume{device: 8, btrfsFSID: &other}, false},
+		{"Btrfs beside another filesystem", volume{device: 7, btrfsFSID: &one}, volume{device: 8}, false},
+		{"two other filesystems", volume{device: 7}, volume{device: 8}, false},
+	} {
+		if got := tc.left.sameFilesystem(tc.right); got != tc.same {
+			t.Errorf("%s: same filesystem %v, want %v", tc.name, got, tc.same)
+		}
+		if got := tc.right.sameFilesystem(tc.left); got != tc.same {
+			t.Errorf("%s, reversed: same filesystem %v, want %v", tc.name, got, tc.same)
+		}
 	}
 }
