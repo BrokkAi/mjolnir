@@ -98,14 +98,14 @@ func TestParentRestartDispatch(t *testing.T) {
 			capture.restoreProjectedMailbox(&prior, parentRestartHandoff)
 			seed, err := checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
-			missing, err := seedParentRestarts(&seed, &prior, 8192)
+			missing, err := seedParentRestarts(&seed, &prior, 8192, nil)
 			requireNoError(t, err)
 			if len(missing) != 0 {
 				t.Fatalf("reported missing input for %v", missing)
 			}
 			before, err := json.Marshal(seed)
 			requireNoError(t, err)
-			missing, err = seedParentRestarts(&seed, &prior, 8192)
+			missing, err = seedParentRestarts(&seed, &prior, 8192, nil)
 			requireNoError(t, err)
 			after, err := json.Marshal(seed)
 			requireNoError(t, err)

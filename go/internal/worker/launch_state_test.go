@@ -1016,6 +1016,77 @@ func TestPublicationPreservesOnlyStartedParkedMove(t *testing.T) {
 	}
 }
 
+func TestPublicationRefusesADistinctMoveWhileOneIsStartedAndAllowsTheSameOne(t *testing.T) {
+	root := t.TempDir()
+	fresh := launchTestSettings(runtimeRelayTestsSessionID)
+	withMove := func(id string) []byte {
+		return []byte(strings.Replace(string(fresh), `"cwd":"/workspace"`, `"cwd":"/workspace","parked_move":{"operation_id":"`+id+`","prompt_context":"resume note"}`, 1))
+	}
+	first := withMove("move-a")
+	var config core.WorkerLaunchConfig
+	if err := json.Unmarshal(first, &config); err != nil || config.ParkedMove == nil {
+		t.Fatalf("initial settings: %v", err)
+	}
+	if result, err := publishFixture(root, 0, "", "worker-owner-first", "build", first); err != nil || result != LaunchPublished {
+		t.Fatalf("publish: %s %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+	owner.Release()
+	if err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept: %s %v", result, err)
+	}
+	relay, err := openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, config.ParkedMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.BeginPendingParkedMove(); err != nil {
+		t.Fatal(err)
+	}
+	relay.Shutdown()
+	record, err = ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(root, core.FencedWorkerSettingsFile)
+	before := runtimeRelayReadFile(t, settings)
+
+	// A distinct pending Move is refused and leaves the started one in place.
+	_, err = publishFixture(root, record.Revision, record.State, "worker-owner-distinct", "build", withMove("move-b"))
+	if err == nil || !strings.Contains(err.Error(), "launch conflicts with unfinished Move move-a") {
+		t.Fatalf("distinct Move: %v", err)
+	}
+	if after := runtimeRelayReadFile(t, settings); string(after) != string(before) {
+		t.Fatalf("a refused publication changed the settings: %s", after)
+	}
+	same, err := ReadLaunchRecord(root)
+	if err != nil || same.Revision != record.Revision || same.OperationID != record.OperationID {
+		t.Fatalf("a refused publication changed the record: %#v, %v", same, err)
+	}
+
+	// The same Move may be published again, as a retry of its own launch.
+	if result, err := publishFixture(root, record.Revision, record.State, "worker-owner-same", "build", first); err != nil || result != LaunchPublished {
+		t.Fatalf("same Move: %s %v", result, err)
+	}
+	next, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{settings, next.BootInputs} {
+		var got core.WorkerLaunchConfig
+		if err := json.Unmarshal(runtimeRelayReadFile(t, path), &got); err != nil || !reflect.DeepEqual(got.ParkedMove, config.ParkedMove) {
+			t.Fatalf("settings %s: %v", path, err)
+		}
+	}
+}
+
 func TestPublicationTakesTheStartedParkedMoveFromThePreviousBootInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

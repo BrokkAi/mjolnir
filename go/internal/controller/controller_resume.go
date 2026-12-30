@@ -760,7 +760,7 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	}
 	if scope == restoreScopeGitOnly {
 		// Resume would end in recoverMissingCheckout; answer as it does.
-		if err := c.missingCheckoutRestoreError(sessionID, &selection); err != nil {
+		if err := c.missingCheckoutRestoreError(sessionID, &selection, c.MissingResumeDirectory(sessionID, targetID, executor)); err != nil {
 			return nil, err
 		}
 	}
@@ -1321,6 +1321,7 @@ type moveDirectTransfer struct {
 // The head of a resume differs a great deal between a fresh environment and an
 // in-place harness swap; from here on the two are the same work.
 type restoreIntoTarget struct {
+	DirectoryChange *core.ParkedMoveLaunch
 	// The destination profile, which decides the harness home inside the target.
 	Profile *core.HarnessProfile
 	Archive *verifiedResumeArchive

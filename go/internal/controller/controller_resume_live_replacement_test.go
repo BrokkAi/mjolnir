@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -42,6 +44,9 @@ type liveRepairExecutor struct {
 	failStop bool
 	// stops are the stop commands run under the permit, as one line each.
 	stops []string
+	// The directory tests model a retained boot until stopped and fail the
+	// replacement start after its launch settings have been published.
+	beforeRestore func()
 }
 
 func (e *liveRepairExecutor) beginPass() {
@@ -70,6 +75,23 @@ func (e *liveRepairExecutor) record(purpose string) {
 
 func (e *liveRepairExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	e.record(command.Purpose)
+	if e.beforeRestore != nil {
+		switch command.Purpose {
+		case "start detached Mjolnir worker":
+			return core.CommandOutput{}, errors.New("injected replacement start failure")
+		case "rebuild missing parent relay from durable state":
+			e.beforeRestore()
+		case "probe Mjolnir worker daemon liveness":
+			e.mutex.Lock()
+			stopped := len(e.stops) > 0 && !e.failStop
+			e.mutex.Unlock()
+			if stopped {
+				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+			}
+		case "probe worker state":
+			return core.CommandOutput{Stdout: []byte(`{"startup":{"launch_id":"old-boot","step":"ready","steps":[]},"exit":null,"pids":[1]}`)}, nil
+		}
+	}
 	if command.Purpose == stopPurpose {
 		e.mutex.Lock()
 		e.stops = append(e.stops, command.Program+" "+strings.Join(command.Args, " "))
@@ -150,6 +172,7 @@ type liveRepairFixture struct {
 	pin string
 	// beforeReplay runs after the preparation, before the replayed pass.
 	beforeReplay func()
+	passContext  context.Context
 }
 
 func newLiveRepairFixture(t *testing.T, kind liveWorkerKind) *liveRepairFixture {
@@ -192,7 +215,11 @@ func newLiveRepairFixture(t *testing.T, kind liveWorkerKind) *liveRepairFixture 
 func (f *liveRepairFixture) pass(t *testing.T, prep LifecycleWorker) error {
 	f.executor.beginPass()
 	defer f.executor.endPass()
-	return store.WorkerTestScopeAsync(t.Context(), core.LatchRelaySession, func(ctx context.Context) error {
+	ctx := t.Context()
+	if f.passContext != nil {
+		ctx = f.passContext
+	}
+	return store.WorkerTestScopeAsync(ctx, core.LatchRelaySession, func(ctx context.Context) error {
 		_, err := f.c.ResumeSessionWithConfirmedLoss(ctx, core.LatchRelaySession, f.before.LastProfile, f.before.TargetTemplateID, f.options, nil, nil, f.executor, func() {}, nil, prep, f.holds)
 		return err
 	})
@@ -389,6 +416,183 @@ func TestResumeOfALiveWorkerWithoutItsNativeDirectoryPreparesItsReplacementFirst
 	requireStoppedWithThePin(t, f)
 }
 
+func TestReplayedDirectoryRebindStopsTheLiveOldBootAndRecoversInTheReplacement(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHealthy, "success")
+}
+
+func TestReplayedDirectoryRebindStopsACheckpointOnlyBoot(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveCheckpointOnly, "success")
+}
+
+func TestReplayedDirectoryRebindStopsABootWhoseHarnessFailed(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHarnessFailed, "success")
+}
+
+func TestReplayedDirectoryRebindStopFails(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHealthy, "stop")
+}
+func TestReplayedDirectoryRebindIdleWaitCancelled(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHealthy, "cancel")
+}
+
+func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string) {
+	t.Helper()
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, kind)
+	const id = core.LatchRelaySession
+	session := f.c.State.Sessions.GetMut(id)
+	native := "native-session"
+	session.NativeSessionID = &native
+	session.Checkpoint = nil
+	relay, err := worker.DurableRelayOpen(f.relayRoot, id, "1.0.0")
+	requireNoError(t, err)
+	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: native, Resumed: true})
+	requireNoError(t, err)
+	_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	requireNoError(t, err)
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID: "prior-prompt", ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestSubmit{CommandID: "prior-prompt", Command: core.RelayCommandPrompt{Prompt: textPrompt("prior transcript marker")}},
+	})
+	claimed, err := relay.ClaimPendingCommands(true)
+	requireNoError(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("prompt not claimed: %+v", response.Body)
+	}
+	_, err = relay.RecordCommandCompleted("prior-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+	requireNoError(t, err)
+	saveParkedRelayHistory(t, relay)
+	relay.Shutdown()
+	history, err := store.LoadMaterializedSession(id)
+	requireNoError(t, err)
+	body, err := json.Marshal(history.Transcript)
+	requireNoError(t, err)
+	if !strings.Contains(string(body), "prior transcript marker") {
+		t.Fatalf("missing prior marker in history %s", body)
+	}
+	requireNoError(t, store.SaveSession(session))
+	if session.ProjectDirectory == nil {
+		t.Fatal("the fixture's session is not attached to a directory")
+	}
+	original, replacement := *session.ProjectDirectory, t.TempDir()
+	requireNoError(t, os.RemoveAll(original))
+	environment, err := store.SessionEnvironment(id)
+	requireNoError(t, err)
+	f.options.ProjectDirectory = &replacement
+	f.options.Durable.RequestJSON, err = json.Marshal(map[string]string{"project_directory": replacement})
+	requireNoError(t, err)
+
+	checkBinding := func(path string) {
+		t.Helper()
+		current, err := store.SessionEnvironment(id)
+		requireNoError(t, err)
+		if current == nil || current.ID != environment.ID || current.Placement.ProjectDirectory == nil || *current.Placement.ProjectDirectory != path {
+			t.Errorf("expected the same environment with directory %q, got %+v", path, current)
+		}
+		if after := tbLoadSession(t); after.ProjectDirectory == nil || *after.ProjectDirectory != path {
+			t.Errorf("expected session directory %q, got %q", path, optionalString(after.ProjectDirectory))
+		}
+	}
+	restored := false
+	f.executor.beforeRestore = func() {
+		checkBinding(original)
+		requireStoppedWithThePin(t, f)
+		var spec checkpoint.CheckpointRestoreSpec
+		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
+		var seed core.RestoredRelaySeed
+		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-current-seed.json")), &seed))
+		if spec.WorkspaceRoot != replacement || spec.RestoreNative || spec.DirectoryHandoff == nil || optionalString(spec.DirectoryHandoff.DiscardNativeSessionID) != native {
+			t.Errorf("unexpected recovery handoff %+v", spec.DirectoryHandoff)
+		}
+		restored = true
+	}
+	f.executor.failStop = end == "stop"
+	waited := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	f.beforeReplay = func() {
+		checkBinding(original)
+		if end == "cancel" {
+			f.passContext = ctx
+			gate := core.UpgradeGate()
+			gate.BeginDraining()
+			go func() {
+				waited <- gate.WaitForResumableWaiterForTest(ctx)
+				cancel()
+			}()
+		}
+	}
+	passes, err := f.run(t)
+	if end == "cancel" {
+		cancel()
+		core.UpgradeGate().ExpireDrainForTest()
+		if passes == 2 {
+			requireNoError(t, <-waited)
+		}
+		f.passContext = nil
+	}
+	if passes != 2 {
+		t.Fatalf("passes=%d err=%v", passes, err)
+	}
+	if end != "success" {
+		if restored {
+			t.Fatal("unexpected relay restore")
+		}
+		if end == "stop" {
+			requireStoppedWithThePin(t, f)
+			if err == nil || !strings.Contains(err.Error(), "stop refused") {
+				t.Fatal(err)
+			}
+		} else if !errors.Is(err, context.Canceled) || len(f.executor.stops) != 0 {
+			t.Fatalf("cancel: %v stops=%v", err, f.executor.stops)
+		}
+		checkBinding(original)
+		requireNoError(t, store.DeleteSessionResumeIntent(id, f.options.Durable.OperationID))
+		f.options.ProjectDirectory = nil
+		f.options.Durable.OperationID = "retry"
+		f.options.Durable.RequestJSON = json.RawMessage(`{}`)
+		f.beforeReplay = nil
+		_, err = f.run(t)
+		if err == nil || !strings.Contains(err.Error(), "--project-directory") {
+			t.Fatalf("fresh Resume: %v", err)
+		}
+		checkBinding(original)
+		return
+	}
+	if !restored {
+		t.Errorf("missing relay restore before launch")
+	}
+	if err == nil || !strings.Contains(err.Error(), "injected replacement start failure") {
+		t.Errorf("resume: %v commands=%v", err, f.executor.passes)
+	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
+	move := launch.ParkedMove
+	if launch.NativeSessionID != nil {
+		t.Fatalf("reused native id %q", *launch.NativeSessionID)
+	}
+	if launch.Cwd != replacement || move == nil || move.OperationID != f.options.Durable.OperationID || optionalString(move.DiscardNativeSessionID) != native {
+		t.Fatalf("cwd=%q move=%+v", launch.Cwd, move)
+	}
+	for _, want := range []string{original, replacement, "prior transcript marker"} {
+		if !strings.Contains(optionalString(move.PromptContext), want) {
+			t.Errorf("missing %q from launch handoff %q", want, optionalString(move.PromptContext))
+		}
+	}
+	row, err := store.LoadSessionResumeIntent(id)
+	requireNoError(t, err)
+	if row == nil || row.Phase != store.SessionResumePhaseCheckoutPublished || row.CheckoutSwapBootID != nil ||
+		string(row.RequestJSON) != string(f.options.Durable.RequestJSON) {
+		t.Errorf("the replay changed the stored row: %+v", row)
+	}
+	checkBinding(replacement)
+	if entries, err := os.ReadDir(replacement); err != nil || len(entries) != 0 {
+		t.Errorf("the replacement directory was changed: %v, %v", entries, err)
+	}
+}
+
 // A held account refuses a live worker's restart before anything is prepared
 // for it: the pass neither yields nor touches the worker.
 func TestResumeOfABrokenLiveWorkerOnAHeldAccountPreparesNothing(t *testing.T) {
@@ -571,5 +775,31 @@ func TestResumeOfALiveWorkerPublishesThePreparedMbxOnceAfterTheStop(t *testing.T
 	}
 	if len(published) != 1 || published[0] < stop {
 		t.Errorf("the prepared mbx must be published once, after the stop at %d: %v in %q", stop, published, last)
+	}
+}
+
+func TestReplayedDirectoryRebindRejectsStalePublication(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveHealthy)
+	const id = core.LatchRelaySession
+	env, err := store.SessionEnvironment(id)
+	requireNoError(t, err)
+	rebound := *f.before
+	original := *rebound.ProjectDirectory
+	replacement := t.TempDir()
+	rebound.ProjectDirectory = &replacement
+	request, err := json.Marshal(map[string]string{"project_directory": replacement})
+	requireNoError(t, err)
+	intent := store.SessionResumeIntent{SessionID: id, OperationID: "current", Phase: store.SessionResumePhaseRepairing, BindingEnvironmentID: env.ID, Origin: store.SessionResumeOriginOrdinary, RequestJSON: request}
+	requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
+	if err := store.PublishSessionResumeRebind(&rebound, "stale", original); !errors.Is(err, store.ErrSessionResumeIntentStale) {
+		t.Fatalf("stale publication: %v", err)
+	}
+	after, err := store.SessionEnvironment(id)
+	requireNoError(t, err)
+	if after.ID != env.ID || optionalString(after.Placement.ProjectDirectory) != original || optionalString(tbLoadSession(t).ProjectDirectory) != original {
+		t.Fatal("stale operation changed the binding")
 	}
 }

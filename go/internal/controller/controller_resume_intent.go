@@ -31,6 +31,10 @@ type resumeRepair struct {
 	// a retained environment. It is nil where nothing selected one: replay,
 	// restart recovery and container upgrade. repairSelection selects then.
 	selection *restoreSelection
+	// replacement is prospective until the old worker stops and the parent
+	// recovery receipt is durable. Retries then read just the launch prefix.
+	replacement     *PreparedDirectoryProject
+	directoryChange *core.ParkedMoveLaunch
 }
 
 // repairSelection is the recovery copy a repair of record restores from: the
@@ -212,9 +216,9 @@ func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLo
 	return unidentifiedParentBoot, nil
 }
 
-// continuePublishedCheckout never selects a recovery source again. Only the
-// boot observed before publication can still need a swap.
-func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID string, resume resumeRepair, before *string, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+// A pending rebind must stop any old boot before publication. After checkout
+// publication only the recorded old boot can still need a swap.
+func (c *Controller) continueCheckoutRepair(ctx context.Context, sessionID string, resume resumeRepair, before *string, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
 	fail := func(err error) (core.MaterializedSession, error) {
 		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
 	}
@@ -226,7 +230,7 @@ func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID st
 	if err != nil {
 		return fail(err)
 	}
-	if boot != "" && (before == nil || boot != *before) {
+	if resume.replacement == nil && boot != "" && (before == nil || boot != *before) {
 		// The new boot is observed before any yield, as in Resume's own live
 		// repair.
 		live := prep

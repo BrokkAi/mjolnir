@@ -313,6 +313,11 @@ type ResumeSessionRequest struct {
 	// or discarded. Defaults to `start`, which is what the terminal's own
 	// resume wizard defaults to.
 	Queue *core.ResumeQueueDisposition `json:"queue" serde:"default"`
+	// ProjectDirectory is an existing directory on the session's own target
+	// to resume an attached session in, when the directory it was attached
+	// to is gone. The daemon accepts it only for a stopped attached session
+	// whose recorded directory is confirmed missing.
+	ProjectDirectory *string `json:"project_directory,omitempty" serde:"default"`
 }
 
 // ResumeSessionResponse is what a resume was accepted as: the settings it

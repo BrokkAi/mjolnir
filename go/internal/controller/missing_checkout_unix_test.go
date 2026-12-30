@@ -4,15 +4,18 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1424,4 +1427,202 @@ func TestSuspendFailedRestartLegacyAdviceHandoff(t *testing.T) {
 	requireErrorContains(t, err, "session profile is missing")
 	lifecycleCRequireDurableState(t, id, core.SessionStateClosing, err.Error())
 	requireClosingRollback(t, id, root, failure.Error())
+}
+
+// replacementResume is a stopped session attached to a directory that was
+// deleted after Suspend (#2429), and a directory holding the user's files to
+// resume it in.
+type replacementResume struct {
+	id, original, replacement string
+	replacementProject        string // PrepareDirectoryProject's reading of the replacement, as JSON
+	binding, userFiles        string // what the record and the replacement hold before Resume
+	ctl                       *Controller
+	failed                    []string // the commands the executor failed, as "program: purpose"
+}
+
+func newReplacementResume(t *testing.T, id string, withProject, keepOriginal, managed bool) *replacementResume {
+	t.Helper()
+	root := t.TempDir()
+	r := &replacementResume{id: id, original: filepath.Join(root, "original"), replacement: filepath.Join(root, "replacement")}
+	for _, dir := range []string{r.original, filepath.Join(r.replacement, "src")} {
+		requireNoError(t, os.MkdirAll(dir, 0o777))
+	}
+	requireNoError(t, os.WriteFile(filepath.Join(r.replacement, "src", "notes.md"), []byte("the user's notes\n"), 0o640))
+	local := core.TargetTemplateLocalBare{}
+	original, err := PrepareDirectoryProject(local, r.original, core.ProcessExecutor{})
+	requireNoError(t, err)
+	replacement, err := PrepareDirectoryProject(local, r.replacement, core.ProcessExecutor{})
+	requireNoError(t, err)
+	encoded, err := core.SerdeJSON(replacement.Project)
+	requireNoError(t, err)
+	r.replacementProject = string(encoded)
+	if !keepOriginal {
+		requireNoError(t, os.RemoveAll(r.original))
+	}
+
+	archives := filepath.Join(os.Getenv("MJ_DATA_DIR"), "archives")
+	requireNoError(t, os.MkdirAll(archives, 0o777))
+	checkpointMetadata := WriteCheckpointGateArchive(archives, id, 7)
+	home := filepath.Join(root, "profile")
+	requireNoError(t, os.MkdirAll(home, 0o777))
+	config := ResumeCompatibilityConfig()
+	config.Profiles["codex"] = loggedInCodexProfile(t, home)
+	config.Bundles["attached-project"] = store.LocalBundle(r.original)
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateStopped
+	session.TargetTemplateID = "local-bare"
+	session.BundleID = "attached-project"
+	session.ProjectDirectory = &r.original
+	session.Checkpoint = &checkpointMetadata
+	if withProject {
+		session.Project = original.Project
+	}
+	if managed {
+		worktree := *ManagedRawSession(core.ManagedWorktreeTargetLocal{}).ManagedWorktree
+		worktree.WorktreeRoot = filepath.Join(worktree.SourceRepository, ".mj", "worktrees", id)
+		worktree.Branch = "mj/" + id
+		session.ManagedWorktree = &worktree
+		session.ProjectDirectory = &worktree.WorktreeRoot
+	}
+	r.ctl = preflightController(config, session)
+	requireNoError(t, store.SaveState(&r.ctl.State))
+	r.binding, r.userFiles = r.recordedBinding(t), r.replacementFiles(t)
+	return r
+}
+
+// recordedBinding is the durable record's directory, project, bundle and state.
+func (r *replacementResume) recordedBinding(t *testing.T) string {
+	t.Helper()
+	record, err := store.LoadSessionRecord(r.id)
+	requireNoError(t, err)
+	project, err := core.SerdeJSON(record.Project)
+	requireNoError(t, err)
+	directory := ""
+	if record.ProjectDirectory != nil {
+		directory = *record.ProjectDirectory
+	}
+	return fmt.Sprintf("%s %q %q %v %s", record.State, directory, record.BundleID, record.Target, project)
+}
+
+// replacementFiles lists the replacement directory's entries, modes and contents.
+func (r *replacementResume) replacementFiles(t *testing.T) string {
+	t.Helper()
+	var listing strings.Builder
+	requireNoError(t, filepath.WalkDir(r.replacement, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data := []byte(nil)
+		if !entry.IsDir() {
+			data, err = os.ReadFile(path)
+		}
+		fmt.Fprintf(&listing, "%s %s %q\n", path, info.Mode(), data)
+		return err
+	}))
+	return listing.String()
+}
+
+// resume asks to resume in directory on target. Every command except Git
+// fails, so Resume ends before it starts a worker; the session is then rolled
+// back. onAccepted runs when Resume acknowledges the request.
+func (r *replacementResume) resume(t *testing.T, target string, directory string, onAccepted func()) error {
+	t.Helper()
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "git" {
+			return core.ProcessExecutor{}.Execute(command)
+		}
+		r.failed = append(r.failed, command.Program+": "+command.Purpose)
+		return core.CommandOutput{Status: 1, Stderr: []byte("stop before the worker starts")}, nil
+	}}
+	return store.WorkerTestScopeAsync(context.Background(), r.id, func(ctx context.Context) error {
+		_, err := r.ctl.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+			ctx, r.id, "codex", target, store.SessionResumeOptions{ProjectDirectory: &directory}, nil, executor, onAccepted)
+		return err
+	})
+}
+
+// A Resume into a replacement directory rebinds the session when it accepts
+// the request. When it then fails before a worker starts, the session returns
+// to the deleted directory and project it had, and the user's files are as
+// they were (#2429).
+func TestFailedResumeInAReplacementDirectoryRestoresTheDeletedOne(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, withProject := range []bool{true, false} {
+		r := newReplacementResume(t, fmt.Sprintf("%032x", i+1), withProject, false, false)
+		wantProject := "null"
+		if withProject {
+			wantProject = r.replacementProject
+		}
+		var accepted bool
+		err := r.resume(t, "local-bare", r.replacement, func() {
+			accepted = true
+			record, err := store.LoadSessionRecord(r.id)
+			requireNoError(t, err)
+			project, err := core.SerdeJSON(record.Project)
+			requireNoError(t, err)
+			if record.ProjectDirectory == nil || *record.ProjectDirectory != r.replacement || string(project) != wantProject || record.BundleID != "attached-project" {
+				t.Errorf("project %v: when accepted the record held %v, %s, bundle %q", withProject, record.ProjectDirectory, project, record.BundleID)
+			}
+		})
+		if err == nil || !accepted {
+			t.Fatalf("project %v: Resume accepted = %v, err = %v; want accepted, then a failure", withProject, accepted, err)
+		}
+		// The only failure is the harness's launch preflight, which runs
+		// before any worker starts.
+		if want := []string{"sh: preflight managed harness Node.js"}; !slices.Equal(r.failed, want) || !strings.Contains(alternateErrorText(err), "stop before the worker starts") {
+			t.Fatalf("project %v: failed commands %q, error %s; want only %q", withProject, r.failed, alternateErrorText(err), want)
+		}
+		if got := r.recordedBinding(t); got != r.binding {
+			t.Errorf("project %v: after the failure the record is %s, want %s", withProject, got, r.binding)
+		}
+		if got := r.replacementFiles(t); got != r.userFiles {
+			t.Errorf("project %v: the replacement directory changed to %s, was %s", withProject, got, r.userFiles)
+		}
+		if _, err := os.Lstat(r.original); !os.IsNotExist(err) {
+			t.Errorf("project %v: the deleted directory exists again: %v", withProject, err)
+		}
+	}
+}
+
+// Resume refuses a replacement it cannot use before it accepts the request,
+// so the session and the user's files stay as they were (#2429).
+func TestResumeRefusesAReplacementDirectoryItCannotUse(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, tc := range []struct {
+		name                  string
+		keepOriginal, managed bool
+		target, directory     string // a directory is relative to the replacement; "" is the replacement itself
+	}{
+		{name: "the original exists", keepOriginal: true},
+		{name: "a managed checkout", managed: true},
+		{name: "another target", target: "ssh-bare"},
+		{name: "a missing directory", directory: "absent"},
+		{name: "a file", directory: "src/notes.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReplacementResume(t, fmt.Sprintf("%032x", i+3), true, tc.keepOriginal, tc.managed)
+			target := cmp.Or(tc.target, "local-bare")
+			var accepted bool
+			err := r.resume(t, target, filepath.Join(r.replacement, tc.directory), func() { accepted = true })
+			if _, refused := core.RefusalOf(err); !refused || accepted {
+				t.Errorf("accepted = %v, err = %v; want a refusal before acceptance", accepted, err)
+			}
+			if got := r.recordedBinding(t); got != r.binding {
+				t.Errorf("the record is %s, want %s", got, r.binding)
+			}
+			if got := r.replacementFiles(t); got != r.userFiles {
+				t.Errorf("the replacement directory changed to %s, was %s", got, r.userFiles)
+			}
+		})
+	}
 }

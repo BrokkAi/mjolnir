@@ -526,7 +526,7 @@ func TestWindowsReplacementSeedsTheProfileFromItsOwnStoreEntry(t *testing.T) {
 	lifecycle := LifecycleWorker{Prepared: p}
 	stage := func() error {
 		return store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
-			_, err := lifecycle.stage(ctx, &c, id, &backend, root, e, workerstaging.WorkerFilePreparationRefreshProfile, workerstaging.LaunchHistoryStored{})
+			_, err := lifecycle.stage(ctx, &c, id, &backend, root, e, workerstaging.WorkerFilePreparationRefreshProfile, workerstaging.LaunchHistoryStored{}, nil)
 			return err
 		})
 	}

@@ -972,6 +972,10 @@ type ResumeSessionRequest struct {
 	ResourceAllocation  core.SessionResourceAllocation      `json:"resource_allocation" serde:"default"`
 	DiscardQueue        bool                                `json:"discard_queue"`
 	RepositoryPreflight *core.ResumeRepositorySourceReceipt `json:"repository_preflight"`
+	// ProjectDirectory is an existing directory on the session's target to
+	// resume an attached session in when its recorded directory is confirmed
+	// missing. Nil for every other Resume.
+	ProjectDirectory *string `json:"project_directory,omitempty"`
 }
 
 func (v ResumeSessionRequest) MarshalJSON() ([]byte, error) {

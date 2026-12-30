@@ -1461,6 +1461,9 @@ type resumeArgs struct {
 	// workspaceID is the workspace to resume into. Defaults to the session's
 	// own.
 	workspaceID *string
+	// projectDirectory is an existing directory on the session's target to
+	// resume in when the directory the session was attached to was deleted.
+	projectDirectory *string
 	// queue is what to do with prompts queued when the session was
 	// suspended.
 	queue *resumeQueueArg
@@ -1477,6 +1480,7 @@ func (args *resumeArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("profile", "Profile to resume on. Defaults to the one the session last ran", storeOptional(&args.profile))
 	meta.option("target", "Target template to provision. Defaults to the session's own", storeOptional(&args.target))
 	meta.option("workspace_id", "Workspace to resume into. Defaults to the session's own", storeOptional(&args.workspaceID))
+	meta.option("project_directory", "Existing directory on the session's target to resume in, when the directory the session was attached to was deleted", storeOptional(&args.projectDirectory), pathValue())
 	meta.option("queue", "What to do with prompts queued when the session was suspended", func(raw string) error {
 		queue := resumeQueueArg(raw)
 		args.queue = &queue
@@ -3557,7 +3561,7 @@ func suspendSessionID(args *suspendArgs) (string, error) {
 // resumeRequest is the request every resume sends with the person's
 // choices.
 func resumeRequest(args *resumeArgs) *server.ResumeSessionRequest {
-	request := &server.ResumeSessionRequest{ProfileID: args.profile, TargetID: args.target, WorkspaceID: args.workspaceID}
+	request := &server.ResumeSessionRequest{ProfileID: args.profile, TargetID: args.target, WorkspaceID: args.workspaceID, ProjectDirectory: args.projectDirectory}
 	if args.queue != nil {
 		disposition := args.queue.disposition()
 		request.Queue = &disposition
@@ -3574,6 +3578,9 @@ func resumeRequest(args *resumeArgs) *server.ResumeSessionRequest {
 func resume(ctx context.Context, args resumeArgs) error {
 	if args.json {
 		speakEnglish()
+	}
+	if args.projectDirectory != nil && !utf8.ValidString(*args.projectDirectory) {
+		return l10n.Errorf("project directory must be valid UTF-8")
 	}
 	if args.history != nil {
 		return resumeWiki(ctx, args, *args.history)
@@ -3632,6 +3639,11 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 	continuation, err := hist.WikiContinuationOf(info.WikiID, info.Tool, info.Path, info.Status == client.WikiSessionStatusMine)
 	if err != nil {
 		return err
+	}
+	// A working directory replaces a deleted one only for a session Mjolnir
+	// still has; a restored or imported session has no directory to replace.
+	if _, resumes := continuation.(hist.WikiContinuationResume); !resumes && args.projectDirectory != nil {
+		return l10n.Errorf("--project-directory applies only to resuming a session Mjolnir still has, and %s is not one. Resume it without --project-directory", wikiID)
 	}
 	switch continuation := continuation.(type) {
 	case hist.WikiContinuationResume:

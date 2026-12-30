@@ -219,6 +219,8 @@ func TestRetainedResumeAcceptsNewerMirrorReceiptWithMissingGitBlob(t *testing.T)
 				answer = "dead"
 			case "probe retained environment directory":
 				answer = directory
+			case "read suspend record resume-parent-recovery.json":
+				return core.CommandOutput{Stdout: targets.AppendSuspendProbe(nil, "resume-parent-recovery.json", []byte("{}"), 0)}, nil
 			case "probe Mjolnir worker root":
 				answer = root
 			}

@@ -415,7 +415,34 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			return false, core.MaterializedSession{}, err
 		}
 	}
+	// Keep the idle reservation and swap admission through stop. The
+	// recovery that follows may yield while staging the replacement.
+	recoverReboundParent := func(swap *core.UpgradeWork) (bool, core.MaterializedSession, error) {
+		if swap == nil {
+			if err := executor.EndResumableWork("stop parent with deleted working directory"); err != nil {
+				return false, core.MaterializedSession{}, err
+			}
+		}
+		if err := c.finishWorkerRestartIntent(ctx, sessionID); err != nil {
+			return false, core.MaterializedSession{}, err
+		}
+		if err := prepared.stopCheckoutParent(executor, root); err != nil {
+			return false, core.MaterializedSession{}, err
+		}
+		swap.Release()
+		result, err := c.recoverMissingParentData(ctx, sessionID, resume.withoutQueueClear(), executor, LifecycleWorker{Prepared: prepared})
+		return true, result, err
+	}
+	// As in repairExistingEnvironment, only a worker known to have no
+	// harness can be replaced without waiting for a native session.
+	if resume.replacement != nil && connection.OperationalState().CheckpointOnly {
+		return recoverReboundParent(nil)
+	}
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness); err != nil {
+		var failed sessiontypes.HarnessPreparationFailure
+		if resume.replacement != nil && errors.As(err, &failed) {
+			return recoverReboundParent(nil)
+		}
 		return false, core.MaterializedSession{}, err
 	}
 	// A drain that lapses without a handoff is not a reason to abandon the
@@ -450,16 +477,11 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			// reservation until the replacement launches durably. Taking
 			// lifecycle admission again here would wait for a drain that
 			// cannot end while the swap is held.
-			intent, err := store.LoadWorkerRestart(sessionID)
-			if err != nil {
-				return false, core.MaterializedSession{}, err
+			if resume.replacement != nil {
+				return recoverReboundParent(swap)
 			}
-			if intent != nil {
-				if session := c.State.Sessions.GetShared(sessionID); session != nil && reflect.DeepEqual(session.Target, intent.Target) {
-					if err := store.FinishWorkerRestart(ctx, sessionID, intent.OperationID); err != nil {
-						return false, core.MaterializedSession{}, err
-					}
-				}
+			if err := c.finishWorkerRestartIntent(ctx, sessionID); err != nil {
+				return false, core.MaterializedSession{}, err
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.

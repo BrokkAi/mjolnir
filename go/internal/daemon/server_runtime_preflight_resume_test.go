@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -169,5 +171,274 @@ func TestLaunchWorkerSourceSeparatesReplacedControllerFromPinIO(t *testing.T) {
 	var pathErr *os.PathError
 	if _, refused := core.RefusalOf(err); refused || !errors.As(err, &pathErr) || pathErr.Path != dir {
 		t.Fatalf("expected a private pin read error, got %v", err)
+	}
+}
+
+const (
+	parkedDirectoryRefusal       = "This session is parked, so it wakes in the directory it already uses. Resume it without choosing another working directory."
+	failedLaunchDirectoryRefusal = "Retry launch uses the session's stored launch request. Retry without choosing another working directory."
+	runningDirectoryRefusal      = "This session is already running in its working directory. Another working directory applies only when a stopped session resumes."
+)
+
+// attachedPreflightFixture is a stopped session attached to directory on the
+// named bare target, with no environment of its own.
+func attachedPreflightFixture(target, directory string) (core.Config, core.StateState, string) {
+	session := controller.RawSessionOn(target, directory)
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	state.Sessions.Insert(session.ID, session)
+	return controller.ResumeCompatibilityConfig(), state, session.ID
+}
+
+// directoryProbeExecutor answers every command with one scripted outcome, as
+// a target does for the directory probe, and records what was asked.
+type directoryProbeExecutor struct {
+	core.ProcessExecutor
+	output   core.CommandOutput
+	err      error
+	purposes []string
+}
+
+func (e *directoryProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	e.purposes = append(e.purposes, cmd.Purpose)
+	return e.output, e.err
+}
+
+func missingDirectoryAnswer(result resumePreflightResult) (server.PreflightResumeMissingDirectory, bool) {
+	if result.Failed {
+		return server.PreflightResumeMissingDirectory{}, false
+	}
+	answer, ok := result.Value.(server.PreflightResumeMissingDirectory)
+	return answer, ok
+}
+
+// The preflight asks for another directory only when an attached session's
+// directory is confirmed gone from its own bare target. A file at the path, a
+// directory that is there, a probe the target could not answer (a refused
+// read, an unreachable host) and sessions that are not attached are not
+// confirmed absence, so each leaves Resume to say what it says today.
+func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	t.Run("local directory", func(t *testing.T) {
+		directory := filepath.Join(t.TempDir(), "work tree")
+		config, state, id := attachedPreflightFixture("local-bare", directory)
+		ask := func() resumePreflightResult {
+			return runResumePreflightWithExecutor(config, state, id, nil, "local-bare", false, core.ProcessExecutor{})
+		}
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if answer, asked := missingDirectoryAnswer(ask()); asked {
+			t.Fatalf("a directory that exists answered %#v", answer)
+		}
+		if err := os.Remove(directory); err != nil {
+			t.Fatal(err)
+		}
+		answer, asked := missingDirectoryAnswer(ask())
+		if want := (server.PreflightResumeMissingDirectory{OriginalDirectory: directory, TargetID: "local-bare"}); !asked || answer != want {
+			t.Fatalf("a confirmed absence answered %#v, want %#v", answer, want)
+		}
+		// The wire form carries the two facts a client needs.
+		encoded, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := map[string]string{}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if wire["kind"] != "missing-directory" || wire["original_directory"] != directory || wire["target_id"] != "local-bare" {
+			t.Fatalf("wire form %s", encoded)
+		}
+		if err := os.WriteFile(directory, []byte("a file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if answer, asked := missingDirectoryAnswer(ask()); asked {
+			t.Fatalf("a file at the path answered %#v", answer)
+		}
+	})
+
+	t.Run("ssh directory", func(t *testing.T) {
+		const directory = "/home/dev/project"
+		for _, tc := range []struct {
+			name    string
+			probe   directoryProbeExecutor
+			missing bool
+		}{
+			{"absent", directoryProbeExecutor{output: core.CommandOutput{Stdout: []byte("absent\n")}}, true},
+			{"present", directoryProbeExecutor{output: core.CommandOutput{Stdout: []byte("present\n")}}, false},
+			{"file at the path", directoryProbeExecutor{output: core.CommandOutput{Stdout: []byte("not-directory\n")}}, false},
+			{"permission denied", directoryProbeExecutor{output: core.CommandOutput{Status: 1, Stderr: []byte("Permission denied")}}, false},
+			{"unreachable host", directoryProbeExecutor{err: os.ErrDeadlineExceeded}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				config, state, id := attachedPreflightFixture("ssh-bare", directory)
+				probe := tc.probe
+				answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe))
+				if asked != tc.missing {
+					t.Fatalf("answered %#v (asked for another directory: %t), want %t", answer, asked, tc.missing)
+				}
+				if asked && (answer.OriginalDirectory != directory || answer.TargetID != "ssh-bare") {
+					t.Fatalf("answered %#v", answer)
+				}
+			})
+		}
+	})
+
+	t.Run("retained ssh host-bare placement", func(t *testing.T) {
+		const directory = "/home/dev/project"
+		absent := directoryProbeExecutor{output: core.CommandOutput{Stdout: []byte("absent\n")}}
+		// A kept environment records the host it ran on. The configured
+		// ssh-bare target still naming that host is the placement the
+		// session keeps; one repointed at another host is not, however
+		// absent the directory looks from there.
+		retained := func(configuredHost string) (core.Config, core.StateState, string) {
+			config, state, id := attachedPreflightFixture("ssh-bare", directory)
+			template := config.Targets["ssh-bare"].(core.TargetTemplateSshBare)
+			runtime := core.TargetRuntimeSettingsFromTemplate(template)
+			runtime.Kind = "ssh-host-bare"
+			session := *state.Sessions.GetShared(id)
+			session.State = core.SessionStateError
+			session.Target = core.TargetLocatorSshHostBare{Host: template.SSH.Host, DataRoot: "/var/lib/mj"}
+			session.TargetRuntime = &runtime
+			state.Sessions.Insert(id, session)
+			template.SSH.Host = configuredHost
+			config.Targets["ssh-bare"] = template
+			return config, state, id
+		}
+		config, state, id := retained("builder")
+		probe := absent
+		answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe))
+		if want := (server.PreflightResumeMissingDirectory{OriginalDirectory: directory, TargetID: "ssh-bare"}); !asked || answer != want {
+			t.Fatalf("the retained host answered %#v, want %#v", answer, want)
+		}
+		config, state, id = retained("other-builder")
+		probe = absent
+		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe)); asked {
+			t.Fatalf("a target repointed at another host answered %#v", answer)
+		}
+	})
+
+	t.Run("borrowed checkout", func(t *testing.T) {
+		// A sub-agent that works in its parent's directory has no directory of
+		// its own to replace, even when the parent's is gone.
+		config, state, parentID := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
+		child := *state.Sessions.GetShared(parentID)
+		child.ID = "0123456789abcdef0123456789abcde1"
+		state.EnvironmentOwners.Insert(child.ID, parentID)
+		state.Sessions.Insert(child.ID, child)
+		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, child.ID, nil, "local-bare", false, core.ProcessExecutor{})); asked {
+			t.Fatalf("a borrowed checkout answered %#v", answer)
+		}
+		// The control: the owner's own directory is gone and is asked for.
+		if _, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, parentID, nil, "local-bare", false, core.ProcessExecutor{})); !asked {
+			t.Fatal("the owner of the missing directory was not asked for another one")
+		}
+	})
+
+	t.Run("sessions that are not attached", func(t *testing.T) {
+		// A managed worktree whose directory is gone from the disk is not an
+		// attached directory the user can replace.
+		config, state, _ := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
+		managed := controller.ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+		state.EnvironmentOwners.Insert(managed.ID, managed.ID)
+		state.Sessions.Insert(managed.ID, managed)
+		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{})); asked {
+			t.Fatalf("a managed worktree answered %#v", answer)
+		}
+	})
+
+	t.Run("another target", func(t *testing.T) {
+		// The directory belongs to the session's own target; asked about
+		// another one, the session is not resumed in place.
+		config, state, id := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
+		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "podman", false, core.ProcessExecutor{})); asked {
+			t.Fatalf("another target answered %#v", answer)
+		}
+	})
+}
+
+// Resume refuses a replacement directory where nothing is restored: a parked
+// wake, the retry of a failed first launch, and a session that is already
+// running. Each refusal is final, because repeating the request cannot help,
+// and each leaves the request that names no directory as it was.
+func TestResumeRefusesAReplacementDirectoryWhereNothingIsRestored(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parked := agreementSession("b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", core.SessionStateParked)
+	failed := agreementSession("b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b2", core.SessionStateError)
+	failed.Target = nil
+	running := agreementSession("b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b3", core.SessionStateRunning)
+	saveAgreementSessions(t, parked, failed, running)
+	f := startAgreementRuntime(t)
+	replacement := filepath.Join(t.TempDir(), "elsewhere")
+
+	for _, tc := range []struct {
+		name    string
+		session core.SessionRecord
+		want    string
+		// resume starts the request: a parked wake and a failed launch refuse
+		// before admission, a running session under it.
+		resume func(client.ResumeSessionRequest) preflightAnswer
+	}{
+		{"parked", parked, parkedDirectoryRefusal, f.resume},
+		{"failed launch", failed, failedLaunchDirectoryRefusal, f.resume},
+		{"running", running, runningDirectoryRefusal, func(request client.ResumeSessionRequest) preflightAnswer {
+			return resumeAnswer(f.state.ResumeSession(t.Context(), request))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.t = t
+			named := request(tc.session, tc.session.LastProfile, tc.session.TargetTemplateID)
+			named.ProjectDirectory = &replacement
+			got := tc.resume(named)
+			wantRefusal(t, "Resume", got, tc.want)
+			if !got.final {
+				t.Errorf("the refusal is not final: %s", got)
+			}
+			// Without a directory the same request is not refused for one.
+			if again := tc.resume(request(tc.session, tc.session.LastProfile, tc.session.TargetTemplateID)); again.words == tc.want {
+				t.Errorf("a request without a directory was refused as %q", again.words)
+			}
+		})
+	}
+}
+
+// A Resume that must run again after a daemon restart reads its request back
+// from the intent row it stored, and the replacement directory is part of it:
+// without it the replay would resume in the directory that is gone. The same
+// request keeps its directory into the options the store applies.
+func TestResumeReplacementDirectoryIsStoredWithTheRequestAndReachesTheStore(t *testing.T) {
+	directory := "/home/dev/moved project"
+	original := resumeRequest("c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", "default", "codex", "local-bare")
+	original.ProjectDirectory = &directory
+	stored, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replayed client.ResumeSessionRequest
+	if err := json.Unmarshal(stored, &replayed); err != nil {
+		t.Fatalf("replay reads %s: %v", stored, err)
+	}
+	if replayed.ProjectDirectory == nil || *replayed.ProjectDirectory != directory {
+		t.Fatalf("replay read %v from %s", replayed.ProjectDirectory, stored)
+	}
+	if options := resumeOptions(replayed, nil, nil); options.ProjectDirectory == nil || *options.ProjectDirectory != directory {
+		t.Fatalf("the store would apply %v", options.ProjectDirectory)
+	}
+	// A request that names none stores none, as older daemons wrote it.
+	plain, err := json.Marshal(resumeRequest("c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", "default", "codex", "local-bare"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(plain, &members); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := members["project_directory"]; present {
+		t.Fatalf("an absent directory was stored: %s", plain)
 	}
 }

@@ -939,7 +939,7 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	history := mustMarshalManifest(t, &checkpoint.Manifest{HistoryOnly: true, Git: core.GitCaptureBorrowed{}})
-	const restore = "The attached directory is missing. Restore it at its original path"
+	const restore = "resume --session "
 	const lost = "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work."
 	for i, tc := range []struct {
 		name, manifest          string
@@ -985,7 +985,12 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 				if !ok || refusal.IsFinal() != tc.managed || refusal.Kind() != core.RefusalKindPrecondition {
 					t.Fatalf("%s: want precondition (final=%t), got %T: %v", what, tc.managed, err, err)
 				}
-				if tc.want != "" {
+				if tc.want == restore {
+					command := core.MjCommand(restore + id + " --project-directory <path>")
+					if !strings.Contains(refusal.Message(), command) {
+						t.Fatalf("%s: want %q, got %v", what, command, err)
+					}
+				} else if tc.want != "" {
 					if refusal.Message() != tc.want {
 						t.Fatalf("%s: want %q, got %v", what, tc.want, err)
 					}
@@ -1004,38 +1009,27 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 				)
 				return err
 			})
-			if !accepted.Load() {
-				t.Fatalf("Resume was not accepted: %v", err)
+			if accepted.Load() != tc.managed {
+				t.Fatalf("Resume accepted=%t, managed=%t: %v", accepted.Load(), tc.managed, err)
 			}
 			check("resume", err)
 		})
 	}
 }
 
-// A Resume that repairs a missing attached checkout runs after it was
-// accepted, so the person reads its answer only through the lifecycle
-// failure. Restoring the directory and resuming again can succeed, so the
-// answer is a non-final refusal worded for the reader (#2969).
+// A missing attached checkout must offer a new directory before accepting
+// repair, whether the saved copy contains Git files or just history.
 func TestResumeOfALostAttachedCheckoutAnswersWhatToRestore(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
 	installIsolatedWriter(t)
 	for i, tc := range []struct {
-		name, english, french string
-		plain                 bool
+		name  string
+		plain bool
 	}{
-		{
-			name:    "plain directory",
-			plain:   true,
-			english: "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory",
-			french:  "Le répertoire attaché est introuvable",
-		},
-		{
-			name:    "Git checkout",
-			english: "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout",
-			french:  "La copie de travail attachée est introuvable",
-		},
+		{"plain directory", true},
+		{"Git checkout", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := strings.Repeat(string("56"[i]), 32)
@@ -1074,14 +1068,15 @@ func TestResumeOfALostAttachedCheckoutAnswersWhatToRestore(t *testing.T) {
 				)
 				return err
 			})
-			if !accepted.Load() {
-				t.Fatalf("Resume was not accepted: %v", err)
+			if accepted.Load() {
+				t.Fatal("accepted before a replacement directory was supplied")
 			}
 			refusal, ok := core.RefusalOf(err)
-			if !ok || refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != tc.english {
-				t.Fatalf("want a non-final precondition refusal %q, got %T: %v", tc.english, err, err)
+			command := core.MjCommand("resume --session " + id + " --project-directory <path>")
+			if !ok || refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(refusal.Message(), command) {
+				t.Fatalf("want a retryable refusal with %q, got %T: %v", command, err, err)
 			}
-			if french := refusal.Words().In(l10n.For("fr")); !strings.HasPrefix(french, tc.french) {
+			if french := refusal.Words().In(l10n.For("fr")); !strings.Contains(french, command) || french == refusal.Message() {
 				t.Fatalf("French: %q", french)
 			}
 		})

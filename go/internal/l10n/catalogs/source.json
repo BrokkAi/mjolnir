@@ -4472,6 +4472,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--project-directory applies only to resuming a session Mjolnir still has, and %s is not one. Resume it without --project-directory": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "--repo values must use OWNER/NAME form": {
       "in": [
         "internal/cli/api_commands.go"
@@ -10075,6 +10080,11 @@
       ]
     },
     "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Existing directory on the session's target to resume in, when the directory the session was attached to was deleted": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -17174,6 +17184,11 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
+    "Retry launch uses the session's stored launch request. Retry without choosing another working directory.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
+      ]
+    },
     "Retry move": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -21503,6 +21518,11 @@
         "internal/daemon/daemon_close.go"
       ]
     },
+    "The session resumed in a new directory with a summary of the conversation. No uncommitted edits were restored.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -21730,7 +21750,7 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.": {
+    "The working directory %s no longer exists. Choose another directory with `%s`, or recreate the original directory (for a Git worktree, run `git worktree add`).": {
       "in": [
         "internal/controller/controller_resume_session.go"
       ]
@@ -22192,6 +22212,11 @@
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
+    "This session is already running in its working directory. Another working directory applies only when a stopped session resumes.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
+      ]
+    },
     "This session is moving. Change its container settings after the Move finishes.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -22218,6 +22243,11 @@
       ]
     },
     "This session is parked, and Resume starts it where it is. Use `%s` to change its profile, target, mounts or size, or change its workspace once it runs.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is parked, so it wakes in the directory it already uses. Resume it without choosing another working directory.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]
@@ -23012,6 +23042,11 @@
     "Use %s to remove the selected session and its owned environment. To look for orphan workers, run `%s`.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Use --project-directory only when the original attached directory is missing and you are resuming on the same bare target.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
       ]
     },
     "Use /goal clear to remove the goal.": {
@@ -29152,6 +29187,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "project_directory must name a directory": {
+      "in": [
+        "internal/server/server_validation.go"
+      ]
+    },
     "prompt failed (ACP auth_required): %s": {
       "in": [
         "internal/worker/acp_drive.go"
@@ -32451,6 +32491,11 @@
     "this session records no %s; name one in the request": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session resumes where it is, so it cannot resume in another directory": {
+      "in": [
+        "internal/server/server_validation.go"
       ]
     },
     "this session works directly in %s on %s; resume it on a bare target there": {

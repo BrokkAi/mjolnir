@@ -10540,6 +10540,125 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 	}
 }
 
+// A resumed session's note is held until the destination opens, then applied
+// ahead of the first prompt that is eligible to start, whether the journal
+// holds only queued prompts, crashed with a prompt in flight, or is a fresh
+// restored seed.
+func TestParkedMoveNoteIsHeldAndAppliedBeforeTheFirstEligiblePrompt(t *testing.T) {
+	const note = "resume note"
+	const attachedContext = "earlier context"
+	parked := &core.ParkedMoveLaunch{OperationID: "resume-move", PromptContext: runtimeRelayString(note)}
+	for _, tc := range []struct {
+		name           string
+		kind           string
+		wantQueued     int
+		wantFirstClaim string
+		wantNextClaim  string
+		wantContext    string
+	}{
+		{"queued journal", "queued", 2, "queued-first", "queued-second", note},
+		// Recovery queues a continuation of the interrupted prompt ahead of the queue.
+		{"active prompt at crash", "crashed", 3, "auto-continue-restart-1-in-flight", "queued-first", attachedContext + "\n\n" + note},
+		{"restored seed", "seed", 2, "queued-first", "queued-second", note},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.kind == "seed" {
+				prompt := func(id, text string) core.CanonicalQueuedPrompt {
+					return core.CanonicalQueuedPrompt{
+						CommandID:  id,
+						Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+						Content:    []json.RawMessage{json.RawMessage(`{"type":"text","text":"` + text + `"}`)},
+						QueuedAtMs: 1,
+					}
+				}
+				runtimeRelayWriteSeed(t, root, core.RestoredRelaySeed{
+					EventFrontier:       7,
+					EventFrontierDigest: strings.Repeat("b", 64),
+					QueuedPrompts:       []core.CanonicalQueuedPrompt{prompt("queued-first", "first queued work"), prompt("queued-second", "second queued work")},
+					AcceptedConfig:      map[string]string{},
+				})
+			} else {
+				source := runtimeRelayOpen(t, root, "1.0.0")
+				runtimeRelaySessionOpened(t, source, "source-thread", false)
+				if tc.kind == "crashed" {
+					runtimeRelayTestsSubmit(t, source, "in-flight", runtimeRelayTestsPrompt("work in flight"))
+					claimed, err := source.ClaimPendingCommands(true)
+					runtimeRelayMust(t, err)
+					if len(claimed) != 1 || claimed[0].CommandID != "in-flight" {
+						t.Fatalf("claimed %#v", claimed)
+					}
+					// An earlier worker could leave a context attached to the
+					// prompt it was running when it died.
+					attached := "in-flight"
+					source.snapshot.PendingPromptContext = &core.PendingPromptContext{Text: attachedContext, AttachedCommandID: &attached}
+					runtimeRelayMust(t, source.persistSnapshot())
+					stored := runtimeRelayStoredSnapshot(t, root)
+					if stored.ActivePrompt == nil || stored.PendingPromptContext == nil || stored.PendingPromptContext.AttachedCommandID == nil {
+						t.Fatalf("crash journal lost the in-flight prompt: active=%#v context=%#v", stored.ActivePrompt, stored.PendingPromptContext)
+					}
+				}
+				runtimeRelayQueue(t, source, "queued-first", "first queued work")
+				runtimeRelayQueue(t, source, "queued-second", "second queued work")
+				source.Shutdown()
+			}
+
+			relay := runtimeRelayOpenParkedMove(t, root, parked)
+			if tc.kind == "crashed" {
+				if relay.snapshot.ActivePrompt != nil {
+					t.Fatalf("recovery kept the active prompt %#v", relay.snapshot.ActivePrompt)
+				}
+				if context := relay.snapshot.PendingPromptContext; context == nil || context.AttachedCommandID != nil || context.Text != attachedContext {
+					t.Fatalf("recovery left context %#v, want %q detached", context, attachedContext)
+				}
+			}
+			// The harness is ready, so only the pending Move can hold the queue.
+			relay.setAcpReady(true)
+			claimed, err := relay.ClaimPendingCommands(true)
+			runtimeRelayMust(t, err)
+			if len(claimed) != 0 {
+				t.Fatalf("a prompt started before the note was applied: %#v", claimed)
+			}
+			if _, ok := runtimeRelayStoredSnapshot(t, root).HandledCommands[core.ParkedMoveAppliedMarker(parked.OperationID)]; ok {
+				t.Fatal("the note was marked applied before the destination opened")
+			}
+			if queued := relay.OperationalState().QueuedPrompts; len(queued) != tc.wantQueued || queued[0].CommandID != tc.wantFirstClaim {
+				t.Fatalf("queued prompts %#v", queued)
+			}
+			runtimeRelayDestinationOpened(t, relay)
+			runtimeRelayMust(t, relay.CompletePendingParkedMove())
+			if _, ok := runtimeRelayStoredSnapshot(t, root).HandledCommands[core.ParkedMoveAppliedMarker(parked.OperationID)]; !ok {
+				t.Fatal("the note was not marked applied once the destination opened")
+			}
+			claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
+			runtimeRelayMust(t, err)
+			if len(claimed) != 1 || claimed[0].CommandID != tc.wantFirstClaim {
+				t.Fatalf("claimed %#v, want %s", claimed, tc.wantFirstClaim)
+			}
+			if !runtimeRelayIs(claimed[0].HiddenPromptContext, tc.wantContext) {
+				t.Fatalf("hidden prompt context %v, want %q", claimed[0].HiddenPromptContext, tc.wantContext)
+			}
+			_, err = relay.RecordCommandCompleted(tc.wantFirstClaim, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			runtimeRelayMust(t, err)
+
+			// Replaying the same Move after its prompt consumed the note must
+			// not install the note again.
+			relay.Shutdown()
+			relay = runtimeRelayOpenParkedMove(t, root, parked)
+			relay.setAcpReady(true)
+			runtimeRelayMust(t, relay.CompletePendingParkedMove())
+			if context := relay.snapshot.PendingPromptContext; context != nil {
+				t.Fatalf("replay installed context %#v", context)
+			}
+			claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
+			runtimeRelayMust(t, err)
+			if len(claimed) != 1 || claimed[0].CommandID != tc.wantNextClaim || claimed[0].HiddenPromptContext != nil {
+				t.Fatalf("replay claimed %#v", claimed)
+			}
+		})
+	}
+}
+
 func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *testing.T) {
 	root := t.TempDir()
 	source := runtimeRelayOpen(t, root, "1.0.0")

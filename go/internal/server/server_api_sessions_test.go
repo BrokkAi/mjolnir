@@ -1179,3 +1179,75 @@ func TestWikiRestoreLocalizesProjectNotice(t *testing.T) {
 		t.Fatalf("unexpected registration fields: %v", registration)
 	}
 }
+
+// A caller names a replacement working directory for a deleted attached
+// directory in the Resume request body, and the controller action carries it
+// as written, spaces included. A request without one carries none.
+func TestResumeForwardsTheReplacementWorkingDirectory(t *testing.T) {
+	headers := map[string]string{"Authorization": apiBearer["Authorization"], "Content-Type": "application/json"}
+	for _, tc := range []struct {
+		name string
+		body string
+		want *string
+	}{
+		{"named", `{"project_directory":"/home/dev/moved project"}`, ptr("/home/dev/moved project")},
+		{"absent", `{}`, nil},
+	} {
+		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), makeStopped)
+		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/resume", headers, tc.body)
+		action := receiveAction(t, server.actions)
+		resume, ok := action.Action.(ControllerActionResume)
+		if !ok {
+			t.Fatalf("%s: action = %#v, want a resume", tc.name, action.Action)
+		}
+		if !reflect.DeepEqual(resume.ProjectDirectory, tc.want) {
+			t.Fatalf("%s: project directory = %v, want %v", tc.name, resume.ProjectDirectory, tc.want)
+		}
+		action.Reply.Send(AcceptedOutcome())
+		server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+			session := firstSession(snapshot)
+			session.Operation = &ViewerOperation{ID: "resume-op", SessionID: session.ID, Kind: ViewerOperationKindResume, StartedAtEpochSeconds: 1, Cancellable: true}
+		})
+		if got := awaitResponse(t, response).Code; got != http.StatusAccepted {
+			t.Fatalf("%s: status = %d, want 202", tc.name, got)
+		}
+	}
+}
+
+// A replacement directory is refused at the door when it can never apply: an
+// empty one, and a Resume that restores nothing (a parked wake or a
+// failed-launch retry). Nothing reaches the daemon.
+func TestResumeRefusesAReplacementWorkingDirectoryThatCannotApply(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
+	headers := map[string]string{"Authorization": apiBearer["Authorization"], "Content-Type": "application/json"}
+	for _, tc := range []struct {
+		name   string
+		adjust func(*ViewerSnapshot)
+		body   string
+	}{
+		{"empty", makeStopped, `{"project_directory":"  "}`},
+		{"parked", func(snapshot *ViewerSnapshot) {
+			session := firstSession(snapshot)
+			session.State = core.SessionStateParked.AsStr()
+			session.Capabilities.Resume = false
+		}, `{"project_directory":"/home/dev/moved"}`},
+		{"failed launch", func(snapshot *ViewerSnapshot) {
+			config, state := sampleConfigState()
+			record := state.Sessions.GetMut("session-1")
+			record.State = core.SessionStateError
+			record.NativeSessionID = nil
+			record.LastError = ptr("worker bootstrap failed")
+			*snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+		}, `{"project_directory":"/home/dev/moved"}`},
+	} {
+		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), tc.adjust)
+		done := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/resume", headers, tc.body)
+		response := promptResponseWithin(t, done, 5*time.Second, tc.name+": the resume was admitted instead of refused")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400: %s", tc.name, response.Code, response.Body.String())
+		}
+		if !noAction(server.actions) {
+			t.Fatalf("%s: a resume reaches the daemon", tc.name)
+		}
+	}
+}

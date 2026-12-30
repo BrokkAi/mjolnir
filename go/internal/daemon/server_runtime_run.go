@@ -1033,6 +1033,7 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			TargetTemplateID: action.TargetID,
 			AdditionalMounts: action.AdditionalMounts,
 			DiscardQueue:     action.Queue == core.ResumeQueueDispositionDiscard,
+			ProjectDirectory: action.ProjectDirectory,
 		}
 		if action.ResourceAllocation != nil {
 			request.ResourceAllocation = *action.ResourceAllocation

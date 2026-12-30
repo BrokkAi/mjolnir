@@ -609,6 +609,9 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
+		if err := validateResumeProjectDirectory(session, typed.ProjectDirectory); err != nil {
+			return err
+		}
 		if err := validateResumeOnto(snapshot, session, typed.ProfileID, typed.TargetID); err != nil {
 			return err
 		}
@@ -924,6 +927,23 @@ func (session *ViewerSession) parkedTopLevel() bool {
 // the web runs none of the checks that depend on the requested placement.
 func (session *ViewerSession) daemonDecidesResume() bool {
 	return session.FailedLaunchRetry || session.parkedTopLevel()
+}
+
+// validateResumeProjectDirectory refuses a replacement working directory the
+// daemon can never use: an empty one, or one for a Resume that restores
+// nothing (a parked wake or a failed-launch retry). The daemon owns every other
+// decision about it, because only it knows whether the session's own directory
+// is confirmed missing.
+func validateResumeProjectDirectory(session *ViewerSession, directory *string) error {
+	switch {
+	case directory == nil:
+		return nil
+	case strings.TrimSpace(*directory) == "":
+		return apiErrorBadRequestf("project_directory must name a directory")
+	case session.daemonDecidesResume():
+		return apiErrorBadRequestf("this session resumes where it is, so it cannot resume in another directory")
+	}
+	return nil
 }
 
 // validateResumeOnto is where the Resume action refuses a restore's profile

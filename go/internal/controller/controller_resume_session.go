@@ -308,6 +308,37 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, err
 		}
 	}
+	// Validate before even a kept-target reopen can acknowledge the request.
+	var replacement *PreparedDirectoryProject
+	var directoryChange *core.ParkedMoveLaunch
+	published := durable.replaying() && durable.intent.Phase == store.SessionResumePhaseCheckoutPublished
+	if options.ProjectDirectory != nil && !published {
+		if transferringWorkspace || options.FromHostReplacement || options.RequireVerifiedMirror || loss != nil {
+			return none, directoryReplacementRefusal()
+		}
+		original := c.MissingResumeDirectory(sessionID, targetID, executor)
+		if original == "" {
+			return none, directoryReplacementRefusal()
+		}
+		destination, _, err := c.ResolveAndClassifyProjectDirectory(targetID, *options.ProjectDirectory, executor)
+		if err != nil {
+			return none, err
+		}
+		replacement, err = PrepareDirectoryProject(c.Config.Targets[targetID], destination, executor)
+		if err != nil {
+			return none, err
+		}
+		var operationID string
+		if durable != nil {
+			operationID = durable.intent.OperationID
+		} else {
+			operationID, err = core.NewSessionID()
+			if err != nil {
+				return none, err
+			}
+		}
+		directoryChange = resumeDirectoryNotice(operationID, original, destination)
+	}
 	// A stopped session whose target keeps a checkout no verified recovery
 	// copy covers (StoppedCheckoutKept) resumes in that target, through the
 	// repair of a failed session that keeps its environment. Any other
@@ -320,6 +351,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, err
 		}
 		if kept {
+			// Reopening acknowledges the request. Offer a choice first.
+			if replacement == nil {
+				if path := c.MissingResumeDirectory(sessionID, targetID, executor); path != "" {
+					return none, missingResumeDirectoryRefusal(sessionID, path, nil)
+				}
+			}
 			if err := c.reopenKeptTarget(&previous, profileID, targetID, executor, durable, options.CommitGrant); err != nil {
 				return none, err
 			}
@@ -364,8 +401,31 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, c.settleRepairFailure(sessionID, executor, errors.New("the kept target changed while Resume reopened it; Resume again"))
 		}
 	}
-	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable}
-	if durable.replaying() && durable.intent.Phase == store.SessionResumePhaseCheckoutPublished {
+	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable, replacement: replacement, directoryChange: directoryChange}
+	parent, _ := condition.(resumeEnvironmentParentDataMissing)
+	liveParent, _ := condition.(resumeEnvironmentLiveWorker)
+	if (parent.partial || liveParent.partial) && previous.ProjectDirectory != nil {
+		// A fresh Resume after a failed start has no original intent. The
+		// receipt belongs to this binding only after the rebind committed.
+		backend, root, err := c.workerPlacement(ctx, sessionID)
+		if err != nil {
+			return none, err
+		}
+		// Earlier interrupted repairs can leave just a marker. Read only
+		// the optional handoff and its binding, not a complete restore spec.
+		type parentReceipt struct {
+			WorkspaceRoot    string                 `json:"workspace_root"`
+			DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff"`
+		}
+		spec, _, err := readWire[parentReceipt](&backend, sessionID, root, "resume-parent-recovery.json", executor)
+		if err != nil {
+			return none, err
+		}
+		if spec.WorkspaceRoot == restoreTargetPath(&backend, *previous.ProjectDirectory) {
+			resume.directoryChange = spec.DirectoryHandoff
+		}
+	}
+	if published {
 		switch environment := condition.(type) {
 		case resumeEnvironmentUnknown:
 			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
@@ -376,9 +436,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err := acceptRepair(); err != nil {
 			return none, err
 		}
-		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, prep, executor, accountHolds)
+		return c.continueCheckoutRepair(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, prep, executor, accountHolds)
 	}
-	if checkout, missing := condition.(resumeEnvironmentCheckoutMissing); missing && durable.replaying() {
+	if replacement != nil {
+		switch condition.(type) {
+		case nil, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown:
+		default:
+			return none, directoryReplacementRefusal()
+		}
+	}
+	if checkout, missing := condition.(resumeEnvironmentCheckoutMissing); missing && durable.replaying() && replacement == nil {
 		ready, err := c.readyCheckoutRecovery(ctx, sessionID, executor)
 		if err != nil {
 			return none, err
@@ -414,11 +481,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		pinnedGeneration = &generation
 	}
 	observation := resumeObservationOf(condition)
-	selection, err := selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
+	scope := observation.restoreScope()
+	if observation == observationMissingCheckout && replacement != nil {
+		// The chosen directory supplies its own files. Only history is restored.
+		scope = restoreScopeNativeHistory
+	}
+	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scope, pinnedGeneration)
 	if err != nil {
 		return none, err
 	}
-	if observation != observationRetained && selection.Mirror != nil && len(selection.Mirror.Manifest().RetainedCheckouts) > 0 {
+	if scope != restoreScopeNativeHistory && selection.Mirror != nil && len(selection.Mirror.Manifest().RetainedCheckouts) > 0 {
 		recoveryOwner := &sourceRecord
 		if moveOperation != nil && moveOperation.RecoverySession != nil {
 			recoveryOwner = moveOperation.RecoverySession
@@ -571,6 +643,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			return *restored, nil
 		case resumeEnvironmentCheckoutMissing:
+			if replacement == nil && !durable.replaying() {
+				if path := c.MissingResumeDirectory(sessionID, targetID, executor); path != "" {
+					return none, c.missingCheckoutRestoreError(sessionID, &selection, path)
+				}
+			}
 			if err := c.ensureRecoveryCopyOwned(selection.Source, sessionID); err != nil {
 				return none, err
 			}
@@ -592,6 +669,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			if err := acceptRepair(); err != nil {
 				return none, err
+			}
+			if replacement != nil {
+				resume.selection = &selection
+				return c.continueCheckoutRepair(ctx, sessionID, resume, nil, prep, executor, accountHolds)
 			}
 			return c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, environment.worker(prep), accountHolds)
 		case resumeEnvironmentUnknown:
@@ -976,18 +1057,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, err
 		}
 	}
-	if plan == client.ResumePlanInPlace && isAttachedCheckout {
-		if projectDirectory, found := checkout.ProjectDirectory(); found {
-			if err := c.validateExistingProjectDirectory(&previous, targetID, projectDirectory, executor); err != nil {
-				if c.resumeDirectoryMissing(&previous, targetID, targetTemplate, projectDirectory, executor) {
-					words := l10n.Msg("The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.", projectDirectory)
-					if selection.Mirror != nil && holdsCopiedGit(selection.Mirror.Manifest()) {
-						words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
-					}
-					return none, core.RefusalPreconditionMsg(words)
-				}
-				return none, fmt.Errorf("raw project is unavailable for resume: %w", err)
+	if replacement == nil && plan == client.ResumePlanInPlace && isAttachedCheckout {
+		if err := c.validateExistingProjectDirectory(&previous, targetID, *previousProjectDirectory, executor); err != nil {
+			if path := c.MissingResumeDirectory(sessionID, targetID, executor); path != "" {
+				return none, missingResumeDirectoryRefusal(sessionID, path, selection.Mirror)
 			}
+			return none, fmt.Errorf("raw project is unavailable for resume: %w", err)
 		}
 	}
 	var conversion resumeConversion
@@ -1126,7 +1201,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	// A checkout Mjolnir did not retire remains the truth for a raw session.
 	// A retired checkout is recreated from the branch and archive below.
-	if managedCheckoutPresent &&
+	if replacement == nil && managedCheckoutPresent &&
 		!(originDelta && plan == client.ResumePlanRawToWorkspace) &&
 		!rawHistoryOnly &&
 		previousProjectDirectory != nil {
@@ -1334,8 +1409,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			record.ManagedWorktree = &worktree
 		}
 	}
-	if isAttachedCheckout && plan == client.ResumePlanInPlace && sourceEnvironment != nil &&
-		sourceEnvironment.Placement.Target != nil && sourceEnvironment.Placement.ManagedWorktree == nil {
+	if replacement != nil {
+		applyResumeDirectory(record, replacement)
+	}
+	if replacement != nil || (isAttachedCheckout && plan == client.ResumePlanInPlace && sourceEnvironment != nil &&
+		sourceEnvironment.Placement.Target != nil && sourceEnvironment.Placement.ManagedWorktree == nil) {
 		// The session already ran in its project directory. Its work is there,
 		// so a commit made since must not move it into a clean managed clone.
 		useProjectDirectory := false
@@ -1755,6 +1833,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				Archive:                   &verifiedArchive,
 				RestoredArchive:           restoredArchive,
 				RestoredArchiveManifest:   restoredArchiveManifest,
+				DirectoryChange:           directoryChange,
 				ResumedProjectDirectory:   resumedProjectDirectory,
 				ResumedContainerWorkspace: resumedContainerWorkspace,
 				RestoreRepositories:       restoreRepositories,
@@ -2260,8 +2339,84 @@ func shouldUploadRestoreArchive(backend *core.TargetsTargetLocator) bool {
 	return backend.Kind != core.TargetsTargetLocatorLocalBare
 }
 
-// Validation also checks Git and the remote connection. Only confirmed
-// absence warrants asking the user to recreate the directory.
+// MissingResumeDirectory returns the original directory only when a direct
+// attachment can be replaced on its own bare target. Probe errors, including
+// an unreachable SSH host, never prove absence.
+func (c *Controller) MissingResumeDirectory(sessionID, targetID string, executor core.CommandExecutor) string {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.TargetTemplateID != targetID ||
+		(session.State != core.SessionStateStopped && !(session.State == core.SessionStateError && session.Target != nil)) {
+		return ""
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	attached, ok := checkout.(core.CheckoutAttached)
+	if err != nil || !ok {
+		return ""
+	}
+	target, err := c.Config.EnsureTargetEnabled(targetID)
+	if err != nil || !core.IsBareProjectTarget(target) {
+		return ""
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+	if err != nil || plan != client.ResumePlanInPlace {
+		return ""
+	}
+	if session.Target != nil {
+		backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+		if err != nil || backend.HostOS() != target.HostOS() || !templateNamesRetainedPlacement(target, session.Target, &backend) {
+			return ""
+		}
+	} else if runtime := session.TargetRuntime; runtime != nil {
+		if runtime.HostOS() != target.HostOS() {
+			return ""
+		}
+		if ssh, remote := target.(core.TargetTemplateSshBare); remote {
+			recorded, ok := runtime.Connection.(core.TargetConnectionSsh)
+			if !ok {
+				return ""
+			}
+			current := core.SshTargetFromSshConnection(&ssh.SSH)
+			prior := core.SshTargetFromSshConnection(&recorded.SSH)
+			if !core.SameSshPlace(&prior, &current) {
+				return ""
+			}
+		}
+	}
+	if !c.resumeDirectoryMissing(session, targetID, target, attached.Path, executor) {
+		return ""
+	}
+	return attached.Path
+}
+
+// The relay applies the launch prefix once, before it promotes queued work.
+// Installing context on the controller connection would be too late.
+func resumeDirectoryNotice(operationID, original, destination string) *core.ParkedMoveLaunch {
+	note := fmt.Sprintf("Your original working directory %q was deleted. This session resumed in %q. Uncommitted edits from the old directory were not restored.", original, destination)
+	return &core.ParkedMoveLaunch{OperationID: operationID, PromptContext: &note}
+}
+
+func directoryReplacementRefusal() error {
+	return core.RefusalPreconditionf("Use --project-directory only when the original attached directory is missing and you are resuming on the same bare target.")
+}
+
+func missingResumeDirectoryRefusal(sessionID, path string, mirror *checkpoint.VerifiedPublishedMirror) error {
+	words := l10n.Msg("The working directory %s no longer exists. Choose another directory with `%s`, or recreate the original directory (for a Git worktree, run `git worktree add`).",
+		path, core.MjCommand("resume --session "+sessionID+" --project-directory <path>"))
+	if mirror != nil && holdsCopiedGit(mirror.Manifest()) {
+		words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
+	}
+	return core.RefusalPreconditionMsg(words)
+}
+
+// Keep the session filed under its original bundle. Only its attached
+// checkout and source snapshot change. Legacy sessions derive identity from the path.
+func applyResumeDirectory(record *core.SessionRecord, replacement *PreparedDirectoryProject) {
+	record.ProjectDirectory = &replacement.Directory
+	if record.Project != nil {
+		record.Project = replacement.Project
+	}
+}
+
 func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, targetID string, target core.TargetTemplate, path string, executor core.CommandExecutor) bool {
 	var backend core.TargetsTargetLocator
 	if locator, ok := previous.Target.(core.TargetLocatorSshHostBare); ok && targetID == previous.TargetTemplateID {

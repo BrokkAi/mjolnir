@@ -176,8 +176,11 @@ func deserializeQueuePolicy(data []byte) (QueueRestorePolicy, error) {
 }
 
 type CheckpointRestoreSpec struct {
-	ArchivePath   string `json:"archive_path"`
-	WorkspaceRoot string `json:"workspace_root"`
+	// A retained parent recovery receipt outlives the Resume intent. Keep
+	// the same launch prefix until the replacement consumes the handoff.
+	DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff,omitempty"`
+	ArchivePath      string                 `json:"archive_path"`
+	WorkspaceRoot    string                 `json:"workspace_root"`
 	// ReportRoot is the target-side root for report files; older controllers
 	// restore beside repositories.
 	ReportRoot *string `json:"report_root,omitempty"`

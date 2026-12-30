@@ -455,6 +455,9 @@ func (r *RuntimeState) parkedForResume(sessionID string, asked func(*core.Sessio
 // A new parked Resume preserves a failed Move's source for retry. Input
 // can still put it back into service and release the old capture (#2353).
 func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord, move *core.MoveOperation, holds controller.AccountHolds) error {
+	if request.ProjectDirectory != nil {
+		return core.RefusalPreconditionf("This session is parked, so it wakes in the directory it already uses. Resume it without choosing another working directory.").Final()
+	}
 	if !keepsPlacement(request, record) {
 		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `%s` to change its profile, target, mounts or size, or change its workspace once it runs.", core.MjCommand("move")).Final()
 	}
@@ -474,6 +477,9 @@ func keepsPlacement(request client.ResumeSessionRequest, record *core.SessionRec
 }
 
 func validateFailedLaunchRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
+	if request.ProjectDirectory != nil {
+		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without choosing another working directory.").Final()
+	}
 	if !keepsPlacement(request, record) ||
 		request.RepositoryPreflight != nil || request.DiscardQueue {
 		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.").Final()
@@ -533,6 +539,7 @@ func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *strin
 		ResourceAllocation:    request.ResourceAllocation,
 		DiscardQueue:          request.DiscardQueue,
 		RebindWorkspaceID:     rebindWorkspaceID,
+		ProjectDirectory:      request.ProjectDirectory,
 	}
 }
 
@@ -811,6 +818,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 			}
 			if route == resumeAlreadyRunning && replay == nil {
+				// A running session already has its directory; a replacement
+				// only stands in for one that was deleted.
+				if request.ProjectDirectory != nil {
+					return nil, core.RefusalPreconditionf("This session is already running in its working directory. Another working directory applies only when a stopped session resumes.").Final()
+				}
 				accept()
 				if fanOut {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {

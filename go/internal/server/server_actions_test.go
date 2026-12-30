@@ -107,6 +107,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		`{"action":"check-availability"}`,
 		`{"action":"refresh-capacity","target_id":"t"}`,
 		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"start","additional_mounts":null,"resource_allocation":null}`,
+		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"start","additional_mounts":null,"resource_allocation":null,"project_directory":"/home/dev/moved project"}`,
 		`{"action":"open","session_id":"s"}`,
 		`{"action":"prompt","session_id":"s","text":"hello"}`,
 		`{"action":"run-shell","session_id":"s","command":"ls"}`,
@@ -200,5 +201,41 @@ func TestLifecycleFailureWordsRefusal(t *testing.T) {
 		if want := "Restart failed: " + tc.want + " Reference 123."; got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+}
+
+// The missing-directory preflight answers with the tag first and the two facts
+// a client needs to ask for another directory, and the Resume request that
+// carries the answer back omits the field when no directory is named.
+func TestResumePreflightMissingDirectoryWireForm(t *testing.T) {
+	want := PreflightResumeMissingDirectory{OriginalDirectory: "/work/gone dir", TargetID: "local-bare"}
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := `{"kind":"missing-directory","original_directory":"/work/gone dir","target_id":"local-bare"}`; string(encoded) != got {
+		t.Fatalf("wrote %s, want %s", encoded, got)
+	}
+	decoded, err := DecodePreflightResume(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, want) {
+		t.Fatalf("read back %#v, want %#v", decoded, want)
+	}
+	if _, err := DecodePreflightResume([]byte(`{"kind":"missing-directory","original_directory":"/x"}`)); err == nil {
+		t.Fatal("an answer without its target was accepted")
+	}
+	none, err := json.Marshal(ResumeSessionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(none), "project_directory") {
+		t.Fatalf("an absent directory was written: %s", none)
+	}
+	named := "/home/dev/moved"
+	request, err := DecodeJSONBody[ResumeSessionRequest]([]byte(`{"project_directory":"/home/dev/moved"}`), true)
+	if err != nil || request.ProjectDirectory == nil || *request.ProjectDirectory != named {
+		t.Fatalf("decoded %+v, %v", request, err)
 	}
 }
