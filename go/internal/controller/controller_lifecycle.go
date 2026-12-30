@@ -3164,27 +3164,14 @@ func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *stor
 	return verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
 }
 
-func (c *Controller) interruptedCleanupFailure(ctx context.Context, session *core.SessionRecord, settled error) error {
-	// Cleanup cannot silently discard work since an older copy.
-	// Offer the same explicit choice as Suspend, using its workspace-recovery check.
-	selection, err := selectRestoreSourceContext(ctx, session, &c.Config, restoreScopeFullRestore, nil)
-	if err != nil {
-		return err
-	}
-	if timestamp := workspaceRecoveryTimestamp(&selection); timestamp != nil {
-		return core.RefusalPreconditionf(
-			"The live checkpoint could not be verified. A verified recovery copy from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.",
-			*timestamp, core.MjCommand("suspend --session "+session.ID+" --without-checkpoint"), core.MjCommand("resume --session "+session.ID),
-		).Final().Wrap(settled)
-	}
-	switch source := selection.Source.(type) {
-	case restoreSourceLegacyArchive:
-		return fmt.Errorf("cleanup cannot verify the live checkpoint; the archive from %s lacks workspace data; %s will remove the session: %w", source.value.CreatedAt, core.MjCommand("destroy"), settled)
-	case restoreSourceMirror:
-		return fmt.Errorf("cleanup cannot verify the live checkpoint; the recovery copy from %s lacks workspace data; %s will remove the session: %w", source.value.PublishedAt, core.MjCommand("destroy"), settled)
-	case restoreSourceNone:
-	}
-	return fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use %s to remove the session: %w", core.MjCommand("destroy"), settled)
+func (c *Controller) interruptedCleanupFailure(sessionID string, settled error) error {
+	// Cleanup cannot silently discard work since an older copy; Suspend owns
+	// copy selection and asks for --yes when no copy can restore the workspace.
+	return core.RefusalPreconditionf(
+		"The live checkpoint could not be verified. Run `%s` to keep the session with the newest copy that still verifies (pass `--yes` if no copy can restore the workspace; later work may not be restored), or `%s` to remove the session.",
+		core.MjCommand("suspend --session "+sessionID+" --without-checkpoint"),
+		core.MjCommand("destroy --session "+sessionID),
+	).Final().Wrap(settled)
 }
 
 // The recovery itself, under the session's worker permit. Nested in
@@ -3282,7 +3269,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		settled := c.verifyPinnedClose(c.State.Sessions.Index(sessionID), intent, current, terminated, executor)
 		if state == core.SessionStateDestroying {
 			if settled != nil {
-				return false, c.interruptedCleanupFailure(ctx, c.State.Sessions.Index(sessionID), settled)
+				return false, c.interruptedCleanupFailure(sessionID, settled)
 			}
 			if current.Generation > generation {
 				generation = current.Generation

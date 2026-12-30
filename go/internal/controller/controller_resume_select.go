@@ -417,9 +417,8 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 		}
 		return restoreSelection{}, failures.refusal()
 	}
-	terminated := false
 	if exactGeneration == nil && scope == restoreScopeFullRestore {
-		terminated, err = sessionRecordedEc2Terminated(session)
+		terminated, err := sessionRecordedEc2Terminated(session)
 		if err != nil {
 			return restoreSelection{}, err
 		}
@@ -437,8 +436,8 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 		if completeA != completeB {
 			return !completeA
 		}
-		// A periodic history-only copy cannot replace the lost workspace.
-		if terminated && completeA && candidates[a].unsealedHistoryOnly() != candidates[b].unsealedHistoryOnly() {
+		// An unsealed history-only copy cannot replace a complete workspace.
+		if scope == restoreScopeFullRestore && completeA && candidates[a].unsealedHistoryOnly() != candidates[b].unsealedHistoryOnly() {
 			return candidates[a].unsealedHistoryOnly()
 		}
 		return candidates[a].time.Compare(candidates[b].time) < 0

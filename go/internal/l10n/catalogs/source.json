@@ -20938,7 +20938,7 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The live checkpoint could not be verified. A verified recovery copy from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.": {
+    "The live checkpoint could not be verified. Run `%s` to keep the session with the newest copy that still verifies (pass `--yes` if no copy can restore the workspace; later work may not be restored), or `%s` to remove the session.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]

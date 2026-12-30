@@ -1165,3 +1165,47 @@ func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {
 		}
 	})
 }
+
+func TestFullRestorePrefersWorkspaceOverUnsealedHistoryOnly(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() { requireNoError(t, writer.Shutdown()) })
+	session := store.CheckpointTestSession(preflightSessionID)
+	config := core.DefaultConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	generation := int64(1)
+	publishTestGeneration(t, session.ID, generation, "history", mustMarshalManifest(t, &checkpoint.Manifest{
+		Files:       MirrorGitParts(session.ID, nil),
+		Trigger:     "test",
+		Git:         core.GitCaptureCaptured{},
+		HistoryOnly: true,
+	}))
+
+	selectSource := func(scope restoreScope, exact *int64) restoreSelection {
+		t.Helper()
+		selected, err := selectRestoreSource(&session, &config, scope, exact)
+		requireNoError(t, err)
+		if len(selected.Failures) != 0 {
+			t.Fatalf("verification failures: %v", selected.Failures)
+		}
+		return selected
+	}
+	requireLegacyArchiveSource(t, selectSource(restoreScopeFullRestore, nil))
+	requireMirrorSource(t, selectSource(restoreScopeNativeHistory, nil))
+	requireMirrorSource(t, selectSource(restoreScopeFullRestore, &generation))
+
+	sealed, err := store.DatabaseWriterExecute(writer.Writer(), "seal test mirror", func(conn *store.Connection) (bool, error) {
+		return store.SealPublishedGeneration(conn, session.ID, generation)
+	})
+	requireNoError(t, err)
+	if !sealed {
+		t.Fatal("mirror was not sealed")
+	}
+	requireMirrorSource(t, selectSource(restoreScopeFullRestore, nil))
+}
