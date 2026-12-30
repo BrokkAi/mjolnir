@@ -300,8 +300,8 @@ func ChildTurnPending(snapshot *core.ManagedSessionSnapshot) bool {
 // goal. Those are what the session does next.
 //
 // How it ended is the harness outcome, except where the turn's own assessment
-// record says otherwise: Jev read the reply as a question for the user, or as
-// a quota stop. A quota recovery recorded for the turn answers `quota_limit`
+// record says otherwise: Jev read the reply as a question for the user (also
+// when the turn's open Decision Card carries it), or as a quota stop. A quota recovery recorded for the turn answers `quota_limit`
 // with its notice, whether or not a resume is scheduled: the resume is a new
 // command.
 func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDecision {
@@ -341,7 +341,10 @@ func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDe
 			notice := recovery.Notice
 			result.Message, result.MessageWords = &notice, recovery.Words
 		}
-	} else if result.Outcome == WaitOutcomeFinished && outcome.RequiresInput(verdict) {
+	} else if result.Outcome == WaitOutcomeFinished && (outcome.RequiresInput(verdict) ||
+		// The turn's open Decision Card carries its question: superseded,
+		// so not a verdict above, but the turn still waits for the user.
+		(o.TurnAssessment != nil && o.TurnAssessment.MatchesCompletion(outcome) && o.TurnAssessment.DecisionCardOpen())) {
 		result.Outcome = WaitOutcomeInputRequired
 		stopReason := core.AwaitingInputStopReason
 		result.StopReason = &stopReason

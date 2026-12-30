@@ -3117,8 +3117,7 @@ func TestGlideDecisionCardQuestion(t *testing.T) {
 			check := func(turn string, suppressed bool) {
 				t.Helper()
 				a := verdictAssessment(t, relay)
-				outcome := core.MaterializedTurnOutcome{CommandID: turn, CompletedOrdinal: a.CompletedOrdinal}
-				if a.Action == nil || *a.Action != core.AssessmentActionAwaitInput || !outcome.RequiresInput(&a) {
+				if a.Action == nil || *a.Action != core.AssessmentActionAwaitInput {
 					t.Fatalf("expected input for %s: %+v", turn, a)
 				}
 				stack := relay.snapshot.NotificationStack.Entries
