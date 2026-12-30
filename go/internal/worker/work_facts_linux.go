@@ -107,6 +107,16 @@ func sessionMarker(pid uint32, wanted []byte) WorkFactsMarker {
 	return WorkFactsMarkerAbsent
 }
 
+func ownExecutablePath() *string {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	// A replaced executable reads back with this suffix.
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	return &exe
+}
+
 // readTable is every process the scan may consider, and the reader for the
 // survivors.
 func readTable(sessionID string) (ProcessTable, error) {

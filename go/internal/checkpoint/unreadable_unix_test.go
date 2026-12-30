@@ -836,6 +836,7 @@ func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) 
 			}
 			snapMustDo(os.MkdirAll(filepath.Dir(worktree), 0o755))
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			worktreePath := snapMust(core.Canonicalize(worktree))
 			if tc.submodule {
 				// Git keeps the worktree's submodule below .git/worktrees/wt.
 				snapGit(worktree, "submodule", "update", "--init")
@@ -891,7 +892,7 @@ func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) 
 				return err
 			}
 			if tc.external || tc.removed {
-				want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktree, root)}
+				want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktreePath, root)}
 				if got := blockers(inventory()); !slices.Equal(got, want) {
 					t.Fatalf("blockers %q, want %q", got, want)
 				}
@@ -962,6 +963,7 @@ func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
 			snapMustDo(os.Mkdir(parent, 0o755))
 			worktree := filepath.Join(parent, "wt")
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			worktreePath := snapMust(core.Canonicalize(worktree))
 			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
 			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
 			locked := parent
@@ -1021,7 +1023,7 @@ func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
 					}
 				}
 			} else {
-				if want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktree, root)}; !slices.Equal(blockers, want) {
+				if want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktreePath, root)}; !slices.Equal(blockers, want) {
 					t.Errorf("blockers %q, want %q", blockers, want)
 				}
 				// Export takes only the worktrees in the checkout, and this one
@@ -1037,7 +1039,7 @@ func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
 				if err != nil {
 					t.Fatalf("live capture: %v", err)
 				}
-				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktree)
+				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktreePath)
 				if slices.Contains(snapshot.Metadata.Notices, omitted) == tc.dangling {
 					t.Errorf("live capture notices %q, want omitted worktree noted unless it is gone", snapshot.Metadata.Notices)
 				}
@@ -1134,6 +1136,7 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 			worktree := filepath.Join(base, tc.worktree)
 			snapMustDo(os.MkdirAll(filepath.Dir(worktree), 0o755))
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			worktreePath := snapMust(core.Canonicalize(worktree))
 			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
 			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
 			gitFile := filepath.Join(worktree, ".git")
@@ -1205,7 +1208,7 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 					}
 				}
 			case tc.external:
-				if want := []string{"unrepresented_git_state " + worktree}; !slices.Equal(blockers, want) {
+				if want := []string{"unrepresented_git_state " + worktreePath}; !slices.Equal(blockers, want) {
 					t.Errorf("blockers %q, want %q", blockers, want)
 				}
 				if err := export(); err != nil {
@@ -1215,7 +1218,7 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("live capture: %v", err)
 				}
-				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktree)
+				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktreePath)
 				if !slices.Contains(snapshot.Metadata.Notices, omitted) {
 					t.Errorf("live capture notices %q, want the omitted worktree noted", snapshot.Metadata.Notices)
 				}
@@ -1904,6 +1907,12 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			stopsScans := tc.stops || tc.head != "" && tc.head != "detached" || !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
+			if !stopsScans && !readable && (tc.locked == "config" || tc.locked == "config.worktree") {
+				// Newer Git (including Apple Git 2.54) opens submodule config
+				// even under --ignore-submodules=all and exits non-zero.
+				probe, probeErr := runGit(fileGit{}, r.checkout, []string{"-c", "core.fsmonitor=false", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}, nil)
+				stopsScans = probeErr != nil || probe.Status != 0
+			}
 			unreadableBlockers := func() ([]string, error) {
 				inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 
@@ -2293,7 +2302,7 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, want := tc.build(t)
-			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			root := snapMust(core.Canonicalize(r.checkout))
 			owners := make(map[string][]string)
 			rootFolder := false
 			for _, folder := range tc.locked {
@@ -2307,7 +2316,7 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 			}
 			for _, folder := range tc.untracked {
 				owners[filepath.Base(folder)] = nil
-				dirty, err := statusDirty(fileGit{}, filepath.Join(r.checkout, filepath.Dir(folder)), submoduleStatus, true, "inspect untracked folder")
+				dirty, err := statusDirty(fileGit{}, filepath.Join(root, filepath.Dir(folder)), submoduleStatus, true, "inspect untracked folder")
 				t.Logf("untracked %s: dirty = %t, err = %v", folder, dirty, err)
 				if !dirty || err != nil {
 					t.Errorf("untracked %s: want dirty without refusal", folder)
@@ -2350,17 +2359,17 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 					}
 				}
 			}
-			_, err := statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			_, err := statusDirty(fileGit{}, root, submoduleStatus, true, "inspect submodules")
 			named("status", err)
 			if rootFolder {
 				arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
-				_, err = statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state")
+				_, err = statusDirty(fileGit{}, root, arguments, false, "inspect tracked state")
 				named("tracked status", err)
 				return
 			}
-			_, err = InspectSubmodules(fileGit{}, r.checkout)
+			_, err = InspectSubmodules(fileGit{}, root)
 			named("submodule inspection", err)
-			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout, CheckoutKey{}))
+			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, root, CheckoutKey{}))
 		})
 	}
 }
@@ -2380,7 +2389,7 @@ func TestTheSubmoduleChecksSkipHiddenPathsWhereGitCannotCompare(t *testing.T) {
 			snapGit(filepath.Join(r.checkout, "a"), "update-index", flag, "secret/file")
 			snapMustDo(os.Chmod(secret, 0))
 			want := []string{"a/nested"}
-			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			root := snapMust(core.Canonicalize(r.checkout))
 			named := func(what string, err error) {
 				t.Helper()
 				if plainGitFailure(err) {
@@ -2395,9 +2404,9 @@ func TestTheSubmoduleChecksSkipHiddenPathsWhereGitCannotCompare(t *testing.T) {
 					t.Errorf("%s: unreadable %v (%v), want %q", what, problem, err, want)
 				}
 			}
-			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			_, err := InspectSubmodules(fileGit{}, root)
 			named("submodule inspection", err)
-			_, err = statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			_, err = statusDirty(fileGit{}, root, submoduleStatus, true, "inspect submodules")
 			named("status", err)
 		})
 	}
@@ -2441,7 +2450,7 @@ func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
 			if !ok {
 				t.Fatalf("dirty = %t, error = %v, want %q named unreadable", dirty, err, want)
 			}
-			if problem, err = problem.from(snapMust(filepath.EvalSymlinks(r.checkout))); err != nil || !slices.Equal(problem.Folders, want) {
+			if problem, err = problem.from(r.checkout); err != nil || !slices.Equal(problem.Folders, want) {
 				t.Errorf("unreadable %v (%v), want %q", problem, err, want)
 			}
 			if !dirty {
@@ -3381,7 +3390,7 @@ func TestStatusPreservesGitFailuresAndRefusesSilentlySkippedSubmodules(t *testin
 			dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "status")
 			problem, refused := errors.AsType[*unreadableCheckoutError](err)
 			if refused {
-				problem = snapMust(problem.from(snapMust(filepath.EvalSymlinks(r.checkout))))
+				problem = snapMust(problem.from(r.checkout))
 			}
 			switch {
 			case tc.want == nil && (refused || err == nil):
