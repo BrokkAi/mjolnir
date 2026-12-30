@@ -183,40 +183,45 @@ func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 	}
 }
 
-// A destroy that meets a close past its commit (#1218) treats it as the
-// teardown it is: it waits, and when the close outlives the wait it reports
-// that instead of cancelling a stop that can no longer be undone.
+// A destroy that meets an operation past its commit, such as a close (#1218),
+// treats it as the teardown it is: it waits, and when the operation outlives
+// the wait it reports that instead of cancelling or interrupting work that
+// can no longer be undone.
 func TestForceDestructionWaitsForACommittedCloseAndNeverCancelsIt(t *testing.T) {
-	isolateTestStore(t)
-	state := testRuntimeState(t)
-	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
-	control := NewLifecycleControl()
-	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
-	defer cancel()
-	// Rust's work is `std::future::pending()`: it ends only when the test's
-	// runtime does.
-	done := make(chan struct{})
-	started := make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	if _, err := state.startOrJoinLifecycleControlled(ctx, "session-1", lifecycleKindSuspend, nil, nil, &control,
-		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-			close(started)
-			<-done
-			return daemonLifecycleResultDone{}, nil
-		}); err != nil {
-		t.Fatal(err)
-	}
-	if !control.GrantCommit() {
-		t.Fatal("the commit was refused")
-	}
-	waitResumeTest(t, started, "the close to start")
+	for _, kind := range []lifecycleKind{lifecycleKindCreate, lifecycleKindSuspend, lifecycleKindMove, lifecycleKindResume, lifecycleKindRestart} {
+		t.Run(kind.logLabel(), func(t *testing.T) {
+			isolateTestStore(t)
+			state := testRuntimeState(t)
+			state.forceDestroyPreemptTimeout = 200 * time.Millisecond
+			control := NewLifecycleControl()
+			ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+			defer cancel()
+			// Rust's work is `std::future::pending()`: it ends only when the test's
+			// runtime does.
+			done := make(chan struct{})
+			started := make(chan struct{})
+			t.Cleanup(func() { close(done) })
+			if _, err := state.startOrJoinLifecycleControlled(ctx, "session-1", kind, nil, nil, &control,
+				func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+					close(started)
+					<-done
+					return daemonLifecycleResultDone{}, nil
+				}); err != nil {
+				t.Fatal(err)
+			}
+			if !control.GrantCommit() {
+				t.Fatal("the commit was refused")
+			}
+			waitResumeTest(t, started, "the operation to start")
 
-	err := state.preemptActiveLifecycle(ctx, "session-1")
-	if err == nil || !strings.Contains(err.Error(), "can no longer be cancelled") {
-		t.Fatalf("preemption error = %v, want one saying the close can no longer be cancelled", err)
-	}
-	if control.Cancelled.Load() {
-		t.Fatal("a committed close was cancelled")
+			err := state.preemptActiveLifecycle(ctx, "session-1")
+			if err == nil || !strings.Contains(err.Error(), "can no longer be cancelled") {
+				t.Fatalf("preemption error = %v, want one saying the operation can no longer be cancelled", err)
+			}
+			if control.Cancelled.Load() || control.commandsInterrupted() {
+				t.Fatal("a committed operation was cancelled or interrupted")
+			}
+		})
 	}
 }
 
@@ -3118,7 +3123,7 @@ case "$1 ${2-}" in
             '{container}-replacement') rm "$MJ_DEFERRED_CLEANUP_TEST_ROOT/replacement-volume"; exit ;;
             *) exit 125 ;;
         esac
-        if test "$MJ_DEFERRED_CLEANUP_TEST_PHASE" != recovery; then
+        if test "$MJ_DEFERRED_CLEANUP_TEST_PHASE" != recovery && ! test -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started"; then
             head -c 131072 /dev/zero >&2
             printf '%s %s\n' "$PPID" "$$" > "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started.pending"
             mv "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started.pending" "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started"
