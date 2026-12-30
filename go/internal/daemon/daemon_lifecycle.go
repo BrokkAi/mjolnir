@@ -844,7 +844,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// Create, deferred cleanup and failed-startup cleanup restart from durable
 	// state, so a handoff interrupts them instead of waiting. Shutdown still
 	// joins them before the store closes.
-	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup
+	resumable := kind.restartsFromDurableRecord()
 	admit := func() (*core.UpgradeWork, error) {
 		switch {
 		case deferrableAdmission != nil:
@@ -1417,12 +1417,11 @@ func (t *lifecycleTask) run() {
 	}) {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
-	// One read of the control: which cancel won, and whether shutdown has
-	// stopped the work's commands.
+	// Read the winning cancellation and any command interruption together.
 	var resumeIntent *string
 	var cancelCause any
 	var recordSuspendCancel func() error
-	var cancelled, cancelledForFailure, shutdownCancel, stopped, deadHostInterrupted bool
+	var cancelled, cancelledForFailure, shutdownCancel, stopped, destroyInterrupted, deadHostInterrupted bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
 			if resumeIntent = active.resumeIntent.Load(); resumeIntent != nil {
@@ -1439,6 +1438,7 @@ func (t *lifecycleTask) run() {
 				recordSuspendCancel = active.suspendCancellation(owner.controller().State.Sessions.GetShared(sessionID))
 			}
 			stopped = active.control.StoppedForShutdown()
+			destroyInterrupted = active.control.commandsInterrupted() && !stopped
 			deadHostInterrupted = active.control.interruptedForDeadHost()
 			if shutdownCancel {
 				cancelled = false
@@ -1513,10 +1513,9 @@ func (t *lifecycleTask) run() {
 			(shutdownCancel && (failure.cancellationOnly || failure.wakeBootPending)))
 	default:
 	}
-	// The replacement owns the retained locator. This is
-	// neither a teardown failure nor a caller refusal.
-	replacementOwnsCleanup := handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup)
-	if replacementOwnsCleanup {
+	// The next owner finishes cleanup from the durable record.
+	nextOwnerHasCleanup := (handedOff || destroyInterrupted) && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup)
+	if nextOwnerHasCleanup {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
 	if handedOff && kind == lifecycleKindArchiveStopped && result.Err != nil {
@@ -1532,8 +1531,8 @@ func (t *lifecycleTask) run() {
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", typedDetailError{reloadError, err})
 		// The caller learns that the daemon's state may be stale. A
 		// cleanup that yielded stays done: its waiters read an error as a
-		// retry this daemon still owns, and the replacement owns it.
-		if result.Err == nil && !replacementOwnsCleanup {
+		// retry this daemon still owns, but the next owner handles it.
+		if result.Err == nil && !nextOwnerHasCleanup {
 			reloadFailure := lifecycleFailureInternal(reloadError)
 			reloadFailure.loggedReference = t.operationReference
 			result = failedLifecycleResult(reloadFailure)
