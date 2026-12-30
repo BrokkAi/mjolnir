@@ -260,7 +260,8 @@ func ToolErrorSnippet(output string) (string, bool) {
 	// Plain text may carry a multi-line quoted credential value (such as
 	// --password "alpha\nbeta"); redact the complete text before taking its
 	// first line while leaving clipped JSON for safeToolDiagnostic.
-	if strings.IndexByte(`[{"`, trimmed[0]) < 0 {
+	firstLine, _, _ := strings.Cut(trimmed, "\n")
+	if strings.IndexByte(`[{"`, trimmed[0]) < 0 || !unsafeTruncatedJSON(strings.TrimSpace(firstLine)) {
 		output = core.RedactHistorySecrets(output)
 	}
 	for _, line := range rustLines(output) {
