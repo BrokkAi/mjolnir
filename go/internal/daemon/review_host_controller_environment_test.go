@@ -7,7 +7,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,7 +111,7 @@ func TestReviewCleanupPreservesStoppedReviewersAndRemovesOtherFinishedReviewers(
 		if !stored.Sessions.ContainsKey(parentID) {
 			t.Fatal("the parent was removed")
 		}
-		database, err := sql.Open("sqlite", store.DatabasePath())
+		database, err := openTestStoreDB("rwc")
 		if err != nil {
 			t.Fatal(err)
 		}

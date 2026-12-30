@@ -10,7 +10,6 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1707,7 +1706,7 @@ func TestFailedWakePublicationRollsBackItsBootIntent(t *testing.T) {
 	skipWhenUnported(t, func() {
 		root := t.TempDir()
 		controller := wakingController(t, root, 0)
-		connection, err := sql.Open("sqlite", store.DatabasePath())
+		connection, err := openTestStoreDB()
 		requireNoError(t, err)
 		defer connection.Close()
 		_, err = connection.Exec(`CREATE TRIGGER reject_wake BEFORE UPDATE OF state ON sessions

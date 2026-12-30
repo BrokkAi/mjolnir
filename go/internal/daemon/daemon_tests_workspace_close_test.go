@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"slices"
 	"strings"
@@ -277,7 +276,7 @@ func TestWorkspaceMutationsRollBackWhenListingFails(t *testing.T) {
 	defer server.Stop(t)
 	api := server.HTTP
 	ctx := t.Context()
-	db, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	db, err := openTestStoreDB("rw")
 	if err != nil {
 		t.Fatal(err)
 	}

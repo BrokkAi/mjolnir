@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -327,7 +326,7 @@ func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState, phon
 	}
 
 	// Fail BeginSessionDestroy before any session teardown.
-	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	raw, err := openTestStoreDB("rw")
 	resumeMust(t, err)
 	defer raw.Close()
 	_, err = raw.Exec(`CREATE TRIGGER reject_test_destroy BEFORE UPDATE OF state ON sessions

@@ -8,7 +8,6 @@ package sessionruntime
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -500,7 +499,7 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	}
 
 	// A storage failure also refuses recovery before touching the target.
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB("rwc")
 	if err != nil {
 		t.Fatal(err)
 	}

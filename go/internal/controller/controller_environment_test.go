@@ -5,7 +5,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1506,7 +1505,7 @@ func TestCleanupPreparedMoveDestinationKeepsRevokedGrantRemoved(t *testing.T) {
 	published, err := store.LoadMoveOperation(owner.ID)
 	requireNoError(t, err)
 	check("writer", published)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	var raw []byte

@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -29,7 +28,7 @@ func TestRecoverMoveCutFailure(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	c, id, op := cleanMoveCaptureFixture(t)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	_, err = db.Exec("CREATE TRIGGER refuse_cut BEFORE INSERT ON session_moves BEGIN SELECT RAISE(ABORT,'cut refused'); END")
@@ -461,7 +460,7 @@ func TestLiveStopRollback(t *testing.T) {
 	const id = core.LatchRelaySession
 	root := c.State.Sessions.Index(id).Target.(core.TargetLocatorLocalBare).WorkerRoot
 	a := store.SessionAdmission(id)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	_, err = db.Exec("CREATE TRIGGER refuse_restore BEFORE UPDATE ON sessions WHEN OLD.state='closing' AND NEW.state IN ('running','error','lost') BEGIN SELECT RAISE(ABORT,'restore refused'); END")

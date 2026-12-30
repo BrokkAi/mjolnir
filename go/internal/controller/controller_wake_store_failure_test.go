@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,7 +67,7 @@ func TestAStoreFailurePreservesTheChildWakeUnlessItsWorkerFailed(t *testing.T) {
 			boot := failedWakeBoot{ID: owner.OperationID()}
 			if wake.workerFailed && !wake.unsaved {
 				t.Run("unreadable intents", func(t *testing.T) {
-					db, err := sql.Open("sqlite", store.DatabasePath())
+					db, err := openTestStoreDB()
 					requireNoError(t, err)
 					defer db.Close()
 					_, err = db.Exec("ALTER TABLE worker_restart_intents RENAME TO hidden_intents")
@@ -88,7 +87,7 @@ func TestAStoreFailurePreservesTheChildWakeUnlessItsWorkerFailed(t *testing.T) {
 				})
 			}
 			if wake.unsaved {
-				db, err := sql.Open("sqlite", store.DatabasePath())
+				db, err := openTestStoreDB()
 				requireNoError(t, err)
 				defer db.Close()
 				defer func() {
@@ -233,7 +232,7 @@ func TestWakeKeepsReadyWorkerPendingWhenActivationFails(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	c := wakingController(t, t.TempDir(), 0)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	// Activation consumes the intent only after the worker is ready.
@@ -270,7 +269,7 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 	id := core.LatchRelaySession
 	backend, root, err := c.workerPlacement(t.Context(), id)
 	requireNoError(t, err)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	unreadable := &store.LocalFailure{Cause: errors.New("disk I/O error")}

@@ -5,7 +5,6 @@
 package controller
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -121,7 +120,7 @@ func TestASubagentOfAnIsolatedSessionSharesItsParentsProjectMemory(t *testing.T)
 	// A previous daemon could have committed registration but crashed before
 	// writing input. Recovery restores the same brief without rewriting a
 	// group that a retry already supplied, even if defaults changed meanwhile.
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	_, err = connection.Exec("DELETE FROM startup_steps WHERE session_id=?1", childID)
 	requireNoError(t, err)
@@ -279,7 +278,7 @@ func TestALaunchDeliversAChildsAssignmentOnlyUntilItsHistoryShowsItStarted(t *te
 		} {
 			assignmentSurvivesALiveCut(t, controller, childID, &backend, promptID, step.name, step.delivered)
 		}
-		connection, err := sql.Open("sqlite", store.DatabasePath())
+		connection, err := openTestStoreDB()
 		requireNoError(t, err)
 		_, err = connection.Exec(fmt.Sprintf(
 			"INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('%[1]s');"+

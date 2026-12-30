@@ -8,7 +8,6 @@ package sessionruntime
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -41,7 +40,7 @@ func TestConnectingToAnAbsentWorkerNeverReadsTheProjection(t *testing.T) {
 	if err := store.SaveMaterializedSession(&empty); err != nil {
 		t.Fatal(err)
 	}
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := openTestStoreDB("rwc")
 	if err != nil {
 		t.Fatal(err)
 	}

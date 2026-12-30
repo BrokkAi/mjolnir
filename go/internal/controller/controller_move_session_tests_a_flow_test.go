@@ -8,7 +8,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1182,7 +1181,7 @@ func taUpdateSubagentRecord(t *testing.T, childID string, record *core.SubagentR
 	t.Helper()
 	encoded, err := core.SerdeJSON(record)
 	requireNoError(t, err)
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	_, err = connection.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", childID, string(encoded))
 	requireNoError(t, err)
