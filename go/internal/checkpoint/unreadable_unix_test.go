@@ -836,6 +836,7 @@ func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) 
 			}
 			snapMustDo(os.MkdirAll(filepath.Dir(worktree), 0o755))
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			worktreePath := snapMust(core.Canonicalize(worktree))
 			if tc.submodule {
 				// Git keeps the worktree's submodule below .git/worktrees/wt.
 				snapGit(worktree, "submodule", "update", "--init")
@@ -891,7 +892,7 @@ func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) 
 				return err
 			}
 			if tc.external || tc.removed {
-				want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktree, root)}
+				want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktreePath, root)}
 				if got := blockers(inventory()); !slices.Equal(got, want) {
 					t.Fatalf("blockers %q, want %q", got, want)
 				}
@@ -962,6 +963,7 @@ func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
 			snapMustDo(os.Mkdir(parent, 0o755))
 			worktree := filepath.Join(parent, "wt")
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			worktreePath := snapMust(core.Canonicalize(worktree))
 			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
 			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
 			locked := parent
@@ -1021,7 +1023,7 @@ func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
 					}
 				}
 			} else {
-				if want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktree, root)}; !slices.Equal(blockers, want) {
+				if want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktreePath, root)}; !slices.Equal(blockers, want) {
 					t.Errorf("blockers %q, want %q", blockers, want)
 				}
 				// Export takes only the worktrees in the checkout, and this one
@@ -1037,7 +1039,7 @@ func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
 				if err != nil {
 					t.Fatalf("live capture: %v", err)
 				}
-				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktree)
+				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktreePath)
 				if slices.Contains(snapshot.Metadata.Notices, omitted) == tc.dangling {
 					t.Errorf("live capture notices %q, want omitted worktree noted unless it is gone", snapshot.Metadata.Notices)
 				}
@@ -1134,6 +1136,7 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 			worktree := filepath.Join(base, tc.worktree)
 			snapMustDo(os.MkdirAll(filepath.Dir(worktree), 0o755))
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			worktreePath := snapMust(core.Canonicalize(worktree))
 			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
 			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
 			gitFile := filepath.Join(worktree, ".git")
@@ -1205,7 +1208,7 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 					}
 				}
 			case tc.external:
-				if want := []string{"unrepresented_git_state " + worktree}; !slices.Equal(blockers, want) {
+				if want := []string{"unrepresented_git_state " + worktreePath}; !slices.Equal(blockers, want) {
 					t.Errorf("blockers %q, want %q", blockers, want)
 				}
 				if err := export(); err != nil {
@@ -1215,7 +1218,7 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("live capture: %v", err)
 				}
-				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktree)
+				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktreePath)
 				if !slices.Contains(snapshot.Metadata.Notices, omitted) {
 					t.Errorf("live capture notices %q, want the omitted worktree noted", snapshot.Metadata.Notices)
 				}
@@ -1904,6 +1907,12 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			stopsScans := tc.stops || tc.head != "" && tc.head != "detached" || !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
+			if !stopsScans && !readable && (tc.locked == "config" || tc.locked == "config.worktree") {
+				// Newer Git (including Apple Git 2.54) opens submodule config
+				// even under --ignore-submodules=all and exits non-zero.
+				probe, probeErr := runGit(fileGit{}, r.checkout, []string{"-c", "core.fsmonitor=false", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}, nil)
+				stopsScans = probeErr != nil || probe.Status != 0
+			}
 			unreadableBlockers := func() ([]string, error) {
 				inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 

@@ -369,6 +369,9 @@ func TestCloneCaptureUnbornBranchBesideTagNamedLikeFullRef(t *testing.T) {
 func TestReadHeadUsesRefBackendCaseSemantics(t *testing.T) {
 	t.Parallel()
 	checkout := newSnapRepo(t).checkout
+	// Rename through a temporary name so case-insensitive filesystems do not
+	// reject renaming main to Main as an existing branch.
+	snapGit(checkout, "branch", "-m", "tmp")
 	snapGit(checkout, "branch", "-m", "Main")
 	snapGit(checkout, "symbolic-ref", "HEAD", "refs/heads/main")
 	// A loose Main resolves as main only on case-insensitive filesystems.

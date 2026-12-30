@@ -3683,6 +3683,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	last := filepath.Join(root.temp, "shared-recursive.git")
 	snapGit(root.temp, "clone", "--shared", "--bare", root.checkout, first)
 	snapGit(root.temp, "clone", "--shared", "--bare", first, last)
+	physicalLast := snapMust(core.Canonicalize(last))
 	snapGit(root.checkout, "remote", "set-url", "origin", last)
 	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
 	if !slices.ContainsFunc(inventory.OriginsRemovedByTeardown, func(origin Scoped[OriginDependency]) bool {
@@ -3704,7 +3705,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 		t.Fatalf("%v", err)
 	}
-	if !strings.Contains(err.Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
+	if !strings.Contains(err.Error(), "git -C "+core.PosixQuote(physicalLast)+" repack -a -d") {
 		t.Fatal(err)
 	}
 	snapGit(root.checkout, "remote", "set-url", "origin", last)
