@@ -287,7 +287,7 @@ func verifyMirrorContents(ctx context.Context, generation *store.SessionMirrorRe
 	}
 	result := &verifiedMirror{VerifiedPublishedMirror: verified, selected: newSelectedMirror(generation, digest)}
 	if !scope.gitOnly() {
-		fields, err := readMirrorWorkerFields(directory, verified.Manifest())
+		fields, err := readMirrorWorkerFields(ctx, directory, verified.Manifest())
 		if err != nil {
 			return nil, err
 		}
@@ -542,7 +542,7 @@ func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, co
 		// Only preflight the repositories the operation will consume.
 		retainRestoreRepositories(session, config, verified.VerifiedPublishedMirror, missing)
 		directory := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
-		git, err = readMirrorGitPreflight(directory, manifest, mirrorPrimary(session, manifest, session.ProjectBundle(config)))
+		git, err = readMirrorGitPreflight(ctx, directory, manifest, mirrorPrimary(session, manifest, session.ProjectBundle(config)))
 		if err != nil {
 			return restoreCandidate{}, err
 		}
@@ -689,7 +689,7 @@ type mirrorGitRepository struct {
 
 // Verify the copy itself before ranking it. Probing the destination requires
 // a chosen host, so carry the checked metadata to that step.
-func readMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, primary string) ([]mirrorGitRepository, error) {
+func readMirrorGitPreflight(ctx context.Context, sessionDir string, manifest *checkpoint.Manifest, primary string) ([]mirrorGitRepository, error) {
 	parts, err := mirrorGitParts(manifest, primary)
 	if err != nil {
 		return nil, err
@@ -716,7 +716,7 @@ func readMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, pr
 		var checkout struct {
 			CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 		}
-		if err := readPublishedMirrorJSON(sessionDir, entry.checkout, &checkout); err != nil {
+		if err := readPublishedMirrorJSON(ctx, sessionDir, entry.checkout, &checkout); err != nil {
 			return nil, err
 		}
 		if checkout.CheckoutSubdirectory != nil {
@@ -724,7 +724,7 @@ func readMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, pr
 				return nil, err
 			}
 		}
-		metadata, err := readMirrorGitMetadata(sessionDir, entry.metadata)
+		metadata, err := readMirrorGitMetadata(ctx, sessionDir, entry.metadata)
 		if err != nil {
 			return nil, err
 		}
@@ -746,7 +746,7 @@ func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest
 	if manifest.PrimaryRepository != nil {
 		primary = *manifest.PrimaryRepository
 	}
-	git, err := readMirrorGitPreflight(sessionDir, manifest, primary)
+	git, err := readMirrorGitPreflight(context.Background(), sessionDir, manifest, primary)
 	if err != nil {
 		return err
 	}
@@ -783,9 +783,9 @@ func validateMirrorOrigins(manifest *checkpoint.Manifest, git []mirrorGitReposit
 	return nil
 }
 
-func readMirrorGitMetadata(sessionDir string, file *checkpoint.ManifestFile) (*core.WorkspaceSnapshotMetadata, error) {
+func readMirrorGitMetadata(ctx context.Context, sessionDir string, file *checkpoint.ManifestFile) (*core.WorkspaceSnapshotMetadata, error) {
 	var metadata core.WorkspaceSnapshotMetadata
-	if err := readPublishedMirrorJSON(sessionDir, file, &metadata); err != nil {
+	if err := readPublishedMirrorJSON(ctx, sessionDir, file, &metadata); err != nil {
 		return nil, err
 	}
 	return &metadata, nil

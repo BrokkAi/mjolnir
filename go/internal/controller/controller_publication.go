@@ -185,7 +185,7 @@ func recoveryEvidence(id string, bundle *core.ProjectBundle, copy restoreCandida
 			if part.metadata == nil || part.checkout == nil {
 				return nil, errors.New("incomplete Git metadata in mirror")
 			}
-			metadata, err := readMirrorGitMetadata(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), part.metadata)
+			metadata, err := readMirrorGitMetadata(context.Background(), core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), part.metadata)
 			if err != nil {
 				return nil, err
 			}
