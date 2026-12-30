@@ -383,7 +383,7 @@ func checkLaunchRecovery(t *testing.T, local bool) {
 		return loaded.RunCreate(ctx, saved.ID, executor, false, true, func() error { panic("unexpected commit") }, func() bool { return false })
 	})
 	// Reaching Podman preflight requires recovering the project from the snapshot.
-	if err == nil || !strings.Contains(err.Error(), "podman --version") {
+	if err == nil || !strings.Contains(err.Error(), "local Podman is not ready") {
 		t.Fatalf("expected Podman preflight failure, got %v", err)
 	}
 }

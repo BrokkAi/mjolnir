@@ -19,8 +19,8 @@ import (
 var workerLogIOHook atomic.Pointer[func()]
 
 // workerLogRemoval lets one request at a time remove a report, so exactly one
-// is told it did: Windows reports success to every caller whose deletion of a
-// file overlaps another's.
+// is told it did: Windows and macOS can report success to both of two callers
+// whose deletions of a file overlap.
 var workerLogRemoval sync.Mutex
 
 // Worker log I/O is optional, so the worker's exit never waits for it: a

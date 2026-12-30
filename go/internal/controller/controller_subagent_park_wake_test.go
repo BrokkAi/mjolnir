@@ -65,6 +65,18 @@ type failedBootJournal struct {
 	nextBootStarts bool
 }
 
+// withoutHostKeychain gives a fake Claude profile an API key, so that on macOS
+// it never consults the host's Claude Keychain.
+func withoutHostKeychain(profile core.HarnessProfile) core.HarnessProfile {
+	resolved := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
+	if resolved == nil {
+		resolved = map[string]string{}
+	}
+	resolved["ANTHROPIC_API_KEY"] = "test-only-key"
+	profile.Environment = core.EnvironmentFromMap(resolved)
+	return profile
+}
+
 // Target command boundaries are controlled; the store and relay journal
 // are real. A detached launch must already have its active record and intent.
 //
@@ -822,14 +834,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	if crossHarness {
 		destination := controller.Config.Profiles["destination"]
 		destination.Kind = core.HarnessKindClaude
-		// The fake destination must never consult a host's Claude Keychain.
-		resolved := maps.Clone(destination.Environment.Resolved(core.ThisMachineOS()))
-		if resolved == nil {
-			resolved = map[string]string{}
-		}
-		resolved["ANTHROPIC_API_KEY"] = "test-only-key"
-		destination.Environment = core.EnvironmentFromMap(resolved)
-		controller.Config.Profiles["destination"] = destination
+		controller.Config.Profiles["destination"] = withoutHostKeychain(destination)
 	}
 	operation := SourceRecoveryOperation(&previous)
 	operation.InPlace = true
