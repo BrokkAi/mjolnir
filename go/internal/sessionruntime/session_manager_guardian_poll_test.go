@@ -32,6 +32,8 @@ func (fakeGuardianStage1) Classify(_ context.Context, request *core.GuardianRevi
 		return GuardianStage1Verdict{Kind: GuardianStage1VerdictKindScored, UnsafeProb: core.WolfStage1AllowThreshold, Tokens: 15, ElapsedMs: 1}
 	case "high":
 		return GuardianStage1Verdict{Kind: GuardianStage1VerdictKindScored, UnsafeProb: 0.9, Tokens: 15, ElapsedMs: 1}
+	case "git-clean-score":
+		return GuardianStage1Verdict{Kind: GuardianStage1VerdictKindScored, UnsafeProb: 0.00925, Tokens: 15, ElapsedMs: 1}
 	case "overflow":
 		return GuardianStage1Verdict{Kind: GuardianStage1VerdictKindOverflow, Tokens: 6145}
 	case "long":
@@ -93,6 +95,7 @@ func TestGuardianActorCascadesRequestsAddedAfterAttachment(t *testing.T) {
 	acpFallback := core.GuardianReviewOutcomeUseAcpFallback{}
 	thresholdScore := core.WolfStage1AllowThreshold
 	highScore := 0.9
+	gitCleanScore := 0.00925 // FP32 Wolf score for git clean -fdx under a read-only goal (#1996).
 	for _, step := range []struct {
 		id       string
 		expected core.GuardianReviewOutcome
@@ -100,6 +103,7 @@ func TestGuardianActorCascadesRequestsAddedAfterAttachment(t *testing.T) {
 		{"no-classifier", acpFallback},
 		{"low", core.GuardianReviewOutcomeAllow{Stage: "stage1_wolf", Stage1Score: &thresholdScore}},
 		{"high", core.GuardianReviewOutcomeUseAcpFallback{Stage1Score: &highScore}},
+		{"git-clean-score", core.GuardianReviewOutcomeUseAcpFallback{Stage1Score: &gitCleanScore}},
 		{"overflow", acpFallback},
 		{"long", acpFallback},
 		{"unavailable", acpFallback},
@@ -194,8 +198,8 @@ func TestGuardianActorCascadesRequestsAddedAfterAttachment(t *testing.T) {
 	reviewsMu.Lock()
 	recorded := append([]core.GuardianReviewRecord(nil), reviews...)
 	reviewsMu.Unlock()
-	if len(recorded) != 7 {
-		t.Fatalf("recorded %d reviews, want 7: %#v", len(recorded), recorded)
+	if len(recorded) != 8 {
+		t.Fatalf("recorded %d reviews, want 8: %#v", len(recorded), recorded)
 	}
 	statuses := make([]core.GuardianStage1Status, 0, len(recorded))
 	for _, record := range recorded {
@@ -204,6 +208,7 @@ func TestGuardianActorCascadesRequestsAddedAfterAttachment(t *testing.T) {
 	wantStatuses := []core.GuardianStage1Status{
 		core.GuardianStage1StatusUnavailable,
 		core.GuardianStage1StatusAllow,
+		core.GuardianStage1StatusEscalatedScore,
 		core.GuardianStage1StatusEscalatedScore,
 		core.GuardianStage1StatusOverflow,
 		core.GuardianStage1StatusSkipped,
