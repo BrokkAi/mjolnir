@@ -62,10 +62,9 @@ func (c *Controller) checkpointSource(id string, moveID *string) (*core.SessionR
 	return source, nil
 }
 
-// PrepareCheckpointWorker pins only the executable. A broken harness is
-// precisely when the session may need a checkpoint-only replacement.
-// A sealed relay or a child with no journal may never need this result.
-func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, executor core.CommandExecutor) *PreparedWorker {
+// PrepareCheckpointWorker pins one executable for both a live upgrade and
+// a checkpoint-only start. A broken harness must not prevent the latter.
+func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, live *core.RelayOperationalState, executor core.CommandExecutor) *PreparedWorker {
 	session, err := c.checkpointSource(id, moveID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
@@ -88,8 +87,17 @@ func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, executor
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
+	prepare := func(p *PreparedWorker, worker workerstaging.WorkerInstall) *PreparedWorker {
+		// Borrower close and rollback to a sealed Move source only need
+		// the pin. The session record can already name the destination.
+		owns, _ := c.State.OwnsEnvironment(id)
+		if p.Err == nil && owns && session == c.State.Sessions.GetShared(id) && (live == nil || !live.CheckpointOnly) {
+			p.launchErr = c.prepareSuspendUpgrade(id, root, moveID != nil, live, p, worker, executor)
+		}
+		return p
+	}
 	if _, windows := targets.WindowsTargetOf(&backend); windows {
-		return prepareWorkerRefresh(&backend, id, executor, false)
+		return prepare(prepareWorkerRefresh(&backend, id, executor, false), nil)
 	}
 	container, err := targets.ParkedContainerOf(&backend, id)
 	if err != nil {
@@ -139,7 +147,36 @@ func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, executor
 		return &PreparedWorker{Err: err}
 	}
 	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, id, worker)
-	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
+	return prepare(&PreparedWorker{Backend: backend, Candidate: candidate, Err: err}, worker)
+}
+
+// Prepare for the strongest possible cut. Only the admitted close can
+// decide to replace a worker, from its live capability and connection.
+func (c *Controller) prepareSuspendUpgrade(id, root string, move bool, live *core.RelayOperationalState, p *PreparedWorker, worker workerstaging.WorkerInstall, executor core.CommandExecutor) error {
+	required, _ := core.SourceCutMachineRequiredProtocol(move, false, true, false)
+	if live == nil {
+		output, err := workerstaging.ProbeInstalledWorkerLiveness(executor, &p.Backend, id, root)
+		if err == nil && workerLivenessIsDead(output) {
+			return nil
+		}
+	} else if version := live.RelayProtocolVersion; version != nil && *version >= required {
+		attempt := originDeltaSuspend{sessionID: id, backend: p.Backend, root: root}
+		if capable, err := attempt.workerCapable(executor); err == nil && capable {
+			return nil
+		}
+	}
+	launch, err := c.currentWorkerLaunchConfig(id, &p.Backend)
+	if err != nil {
+		return err
+	}
+	p.Launch = &launch
+	if worker == nil {
+		worker, err = workerstaging.WorkerInstallForTarget(&p.Backend, executor)
+		if err != nil {
+			return err
+		}
+	}
+	return c.prepareReplacementLaunch(id, p, worker, executor)
 }
 
 // The original preparation belongs to the lifecycle. A rollback or second

@@ -789,7 +789,9 @@ type PreparedWorker struct {
 	// Launch is the configuration Restart prepared for, also when Err is set.
 	// It is nil if it could not be built. Restart prepares again unless it and
 	// Backend are still current.
-	Launch    *core.WorkerLaunchConfig
+	Launch *core.WorkerLaunchConfig
+	// Checkpoint-only starts can use the pin even if a live upgrade cannot.
+	launchErr error
 	Err       error
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary

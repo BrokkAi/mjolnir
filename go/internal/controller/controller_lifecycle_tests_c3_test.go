@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -290,6 +291,9 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 	requireNoError(t, err)
 	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 
+	prepared := controller.PrepareCheckpointWorker(core.LatchRelaySession, nil, nil, olderWorkerBusyLeaseSkipHarnessPrepExecutor{})
+	defer prepared.Close()
+	ctx = WithCheckpointWorker(ctx, core.LatchRelaySession, prepared)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	if os.Getenv(child) == "recovery" {
 		// Handoff during upgrade preparation loses the original idle
@@ -743,4 +747,64 @@ fi
 	)
 
 	return controller, channels, handle
+}
+
+func TestSuspendUpgradeRejectsMissingOrStalePreparationBeforeInterrupt(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = core.LatchRelaySession
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	source := filepath.Join(data, "worker-source")
+	requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o600))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, true)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	project := filepath.Join(data, "project")
+	requireNoError(t, os.MkdirAll(project, 0o700))
+	session := controller.State.Sessions.GetMut(id)
+	session.ProjectDirectory = &project
+	requireNoError(t, store.SaveSession(session))
+
+	check := func(ctx context.Context, cancelled bool, want string) {
+		t.Helper()
+		executor := newRestartCheckpointExecutor()
+		executor.cancelled = func() bool { return cancelled }
+		admission := store.SessionAdmission(id)
+		defer admission.Release()
+		upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, nil, true,
+			func() { t.Error("accepted suspend upgrade without current preparation") })
+		_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, upgrade(ctx)
+		})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("upgrade returned %v, want %q", err, want)
+		}
+		if commands := executor.purposes(); len(commands) != 0 {
+			t.Fatalf("unexpected commands during suspend upgrade: %v", commands)
+		}
+		restart, err := store.LoadWorkerRestart(id)
+		requireNoError(t, err)
+		if restart != nil {
+			t.Fatal("recorded a worker restart")
+		}
+		requireNoError(t, handle.SyncNow(ctx))
+		if prompt := handle.CurrentView().Snapshot.Operational.Get().ActivePrompt; prompt == nil || prompt.CommandID != "seed-running-prompt" {
+			t.Fatalf("running turn interrupted: %+v", prompt)
+		}
+	}
+	const missing = "no replacement prepared for the live worker"
+	check(ctx, true, "cancelled before the worker was replaced")
+	check(ctx, false, missing)
+	check(WithCheckpointWorker(ctx, id, &PreparedWorker{}), false, missing)
+	prepared := preparedRestart(t, ctx, &controller, newRestartCheckpointExecutor()).Prepared
+	prepared.launchErr = errors.New("harness preparation failed")
+	check(WithCheckpointWorker(ctx, id, prepared), false, prepared.launchErr.Error())
+	prepared.Launch.GithubSubscribe = !prepared.Launch.GithubSubscribe
+	check(WithCheckpointWorker(ctx, id, prepared), false, "worker placement or launch settings changed")
 }

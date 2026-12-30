@@ -158,7 +158,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	}
 
 	// The first daemon probes the source, then hands off.
-	firstWorker := controller.PrepareCheckpointWorker(id, &operation.OperationID, core.ProcessExecutor{})
+	firstWorker := controller.PrepareCheckpointWorker(id, &operation.OperationID, nil, core.ProcessExecutor{})
 	defer firstWorker.Close()
 	first := daemon()
 	admission := store.SessionAdmission(id)
@@ -223,7 +223,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		_ = holder.Wait()
 	}()
 
-	secondWorker := controller.PrepareCheckpointWorker(id, &operation.OperationID, core.ProcessExecutor{})
+	secondWorker := controller.PrepareCheckpointWorker(id, &operation.OperationID, nil, core.ProcessExecutor{})
 	defer secondWorker.Close()
 	ctx = WithCheckpointWorker(ctx, id, secondWorker)
 	second := daemon()

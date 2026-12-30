@@ -1564,7 +1564,7 @@ func TestPrepareCheckpointWorkerRefusesStoppingOrUpgradingContainer(t *testing.T
 			}
 			return core.CommandOutput{}, nil
 		}}
-		prepared := c.PrepareCheckpointWorker(sessionID, nil, executor)
+		prepared := c.PrepareCheckpointWorker(sessionID, nil, nil, executor)
 		if len(commands) != 0 {
 			t.Fatalf("missed commands %v, prepared worker = %+v", commands, prepared)
 		}
