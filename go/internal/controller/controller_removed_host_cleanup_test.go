@@ -3,7 +3,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -127,7 +126,7 @@ func refuseWrites(t *testing.T, write string) (allow func()) {
 	t.Helper()
 	exec := func(statement string) {
 		t.Helper()
-		connection, err := sql.Open("sqlite", store.DatabasePath())
+		connection, err := openTestStoreDB()
 		requireNoError(t, err)
 		defer connection.Close()
 		_, err = connection.Exec(statement)
@@ -213,7 +212,7 @@ func TestMoveGrantCleanupKeepsAGrantWhenTerminationCannotBeChecked(t *testing.T)
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"gone.test": false}}
 	session := saveGrants(t, map[string][]string{"gone.test": ec2CleanupArgs("gone")})
 	terminateEc2Operation(t, "gone")
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer connection.Close()
 	_, err = connection.Exec("DROP TABLE ec2_terminated_operations")

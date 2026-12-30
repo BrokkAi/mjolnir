@@ -64,13 +64,17 @@ func relaySealed(t *testing.T, relayRoot string) bool {
 	return execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed
 }
 
+func openTestStoreDB(mode string) (*sql.DB, error) {
+	return sql.Open("sqlite", core.SQLiteFileURI(store.DatabasePath(), "mode="+mode+"&_pragma=busy_timeout(5000)"))
+}
+
 // seedLegacyDetachedDraft is `seed_legacy_detached_draft`: it inserts a row
 // of the legacy `detached_drafts` table, straight into the store's database,
 // as a daemon of an older release left it. sessionID and ownerPID are nil
 // for SQL NULL.
 func seedLegacyDetachedDraft(t *testing.T, workspaceID string, sessionID *string, source string, ownerPID *uint32, text string) {
 	t.Helper()
-	database, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	database, err := openTestStoreDB("rw")
 	if err != nil {
 		t.Fatal(err)
 	}

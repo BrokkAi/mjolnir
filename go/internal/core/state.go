@@ -3590,9 +3590,10 @@ func (r *SessionRecord) HasResumeSource(environmentOwnerID *string) bool {
 	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil) || keptTarget
 }
 
-// LatestRecoveryCopyAtMs is the time of the newest recovery copy, the
-// published mirror generation or the legacy archive, whichever is later;
-// Resume selects the same one.
+// LatestRecoveryCopyAtMs is the time of the newest recorded recovery copy,
+// the published mirror generation or the legacy archive, whichever is
+// later. Full restore can still prefer an older complete archive over a
+// newer history-only or partial mirror that is kept beside it.
 func (r *SessionRecord) LatestRecoveryCopyAtMs() *int64 {
 	var archive *int64
 	if r.Checkpoint != nil {

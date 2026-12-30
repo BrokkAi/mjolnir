@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,24 +158,27 @@ func (launch *PreparedHarnessLaunch) toolCachePrepare(cwd string, environment la
 	if err != nil {
 		return err
 	}
-	if toolCacheHasAny(roots, []string{"go.mod", "go.work"}) {
-		if err := preserveGoSettings(environment); err != nil {
-			return err
-		}
-		toolCacheSetDefault(environment, "GOCACHE", core.Join(shared, "go"))
-		// Go otherwise hashes the absolute package directory, preventing
-		// reuse between worktrees. An explicit -trimpath=false remains
-		// authoritative.
-		flags, _ := environment.get("GOFLAGS")
-		if !slices.ContainsFunc(strings.Fields(flags), func(flag string) bool {
-			return flag == "-trimpath" || strings.HasPrefix(flag, "-trimpath=")
-		}) {
-			if flags != "" {
-				flags += " "
+	// Every checkout shares GOCACHE, since a build script may run Go without
+	// a manifest Mjolnir can see. -trimpath changes what Go builds, so it is
+	// added only to checkouts that are Go projects.
+	goProject := toolCacheHasAny(roots, []string{"go.mod", "go.work"})
+	if !preserveGoSettings(environment, goProject) {
+		toolCacheSetGoDefault(environment, "GOCACHE", core.Join(shared, "go"))
+		if goProject {
+			// Go otherwise hashes the absolute package directory, preventing
+			// reuse between worktrees. An explicit -trimpath=false remains
+			// authoritative.
+			flags, _ := environment.get("GOFLAGS")
+			if !slices.ContainsFunc(strings.Fields(flags), func(flag string) bool {
+				return flag == "-trimpath" || strings.HasPrefix(flag, "-trimpath=")
+			}) {
+				if flags != "" {
+					flags += " "
+				}
+				flags += "-trimpath"
 			}
-			flags += "-trimpath"
+			environment.set("GOFLAGS", flags)
 		}
-		environment.set("GOFLAGS", flags)
 	}
 	if toolCacheHasAny(roots, []string{"turbo.json", "turbo.jsonc"}) {
 		toolCacheSetDefault(environment, "TURBO_CACHE_DIR", core.Join(projectCache, "turbo"))
@@ -522,50 +524,51 @@ export PATH
 unset mj_path mj_path_set mj_rest mj_entry mj_more
 `
 
-func preserveGoSettings(environment launcherEnvironment) error {
-	goCommand, found, err := findBuildTool("go", environment)
-	if err != nil {
-		return err
+// preserveGoSettings copies the GOCACHE and GOFLAGS that `go env -w` saved
+// into environment where the launch did not set them, so the defaults added
+// afterwards do not override them. It reads Go's settings file directly:
+// running go here could enter the checkout or download a toolchain. It
+// reports true when that file's path is relative, which Go resolves in each
+// command's working directory; the caller then sets neither variable.
+func preserveGoSettings(environment launcherEnvironment, goProject bool) (relativeGoEnv bool) {
+	path := buildcache.GoEnvFile(environment)
+	if path != "" && !filepath.IsAbs(path) {
+		return true
 	}
-	if !found {
-		return nil
+	cache, _ := environment.get("GOCACHE")
+	flags, _ := environment.get("GOFLAGS")
+	if cache != "" && (!goProject || flags != "") {
+		return false
 	}
-	// Query outside the checkout and forbid toolchain downloads during worker
-	// preparation. GOENV includes `go env -w` settings, not just shell
-	// exports.
-	command := exec.Command(goCommand, "env", "GOENV")
-	command.Dir = filepath.VolumeName(goCommand) + string(filepath.Separator)
-	childEnvironment := maps.Clone(environment)
-	childEnvironment.set("GOTOOLCHAIN", "local")
-	command.Env = workerRuntimeEnvironmentList(childEnvironment)
-	output, err := core.RunCapturingStdout(command)
-	if err != nil {
-		return err
-	}
-	if !output.Status.Success() {
-		return fmt.Errorf("could not read Go's persistent environment: %s", fromUTF8Lossy(output.Stderr))
-	}
-	if !utf8.Valid(output.Stdout) {
-		return errors.New("Go's persistent environment path is not UTF-8")
-	}
-	path := strings.TrimSpace(string(output.Stdout))
-	if path == "" || path == "off" {
-		return nil
+	if path == "" {
+		return false
 	}
 	text, err := toolCacheReadOptional(path)
 	if err != nil {
-		return err
+		slog.Warn("could not read Go settings; using environment defaults", "error", err)
+		return false
 	}
+	// As in Go, the last line for a name wins, and an empty value clears it.
+	var savedCache, savedFlags string
 	for _, line := range toolCacheLines(text) {
 		name, value, ok := strings.Cut(line, "=")
-		if !ok || (name != "GOFLAGS" && name != "GOCACHE") {
+		if !ok {
 			continue
 		}
-		if _, present := environment.get(name); !present {
-			environment.set(name, value)
+		switch name {
+		case "GOCACHE":
+			savedCache = value
+		case "GOFLAGS":
+			savedFlags = value
 		}
 	}
-	return nil
+	if savedCache != "" {
+		toolCacheSetGoDefault(environment, "GOCACHE", savedCache)
+	}
+	if goProject && savedFlags != "" {
+		toolCacheSetGoDefault(environment, "GOFLAGS", savedFlags)
+	}
+	return false
 }
 
 // toolCacheLines is Rust's str::lines: split on `\n`, each line without its
@@ -597,8 +600,17 @@ func supportsMbxExec(mbx string, environment map[string]string) (bool, error) {
 	return output.Status.Success(), nil
 }
 
+// toolCacheSetDefault sets name unless the launch set it, even to "".
 func toolCacheSetDefault(environment launcherEnvironment, name string, path string) {
 	if _, ok := environment.get(name); !ok {
+		environment.set(name, path)
+	}
+}
+
+// toolCacheSetGoDefault sets a Go variable unless the launch gave it a
+// value. Go treats an empty value as unset, so it is replaced.
+func toolCacheSetGoDefault(environment launcherEnvironment, name string, path string) {
+	if value, _ := environment.get(name); value == "" {
 		environment.set(name, path)
 	}
 }

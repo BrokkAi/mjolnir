@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -363,6 +364,14 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	} {
 		checks = append(checks, sshdCheck("remote", &ssh, newFakeExecutor(response)))
 	}
+
+	// Go's cache on the home volume while mbx keeps its own on a larger one.
+	checks = append(checks, toolCacheVolumeCheck(buildcache.ToolCacheVolumes{
+		ToolsDirectory: "/home/dev/.cache/mjolnir/build",
+		ToolsFree:      3 << 30,
+		MbxDirectory:   "/mnt/fast/mbx-cache",
+		MbxFree:        900 << 30,
+	}))
 
 	foreign := "linux/arm64"
 	if runtime.GOARCH == "arm64" {

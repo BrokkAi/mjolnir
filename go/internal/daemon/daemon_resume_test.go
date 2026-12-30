@@ -1705,7 +1705,7 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 	}
 	// Rebuild daemon-owned state from durable records, with no cascade memory.
 	state = testRuntimeStateLoadingTheStore(t)
-	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	raw, err := openTestStoreDB("rw")
 	resumeMust(t, err)
 	defer raw.Close()
 	_, err = raw.Exec("CREATE TRIGGER reject_test_destroy BEFORE DELETE ON sessions WHEN OLD.session_id = '22222222222222222222222222222222' BEGIN SELECT RAISE(ABORT, 'test root deletion unavailable'); END;")

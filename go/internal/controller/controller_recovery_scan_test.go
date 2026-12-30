@@ -5,7 +5,6 @@ package controller
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1176,7 +1175,7 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 	requireNoError(t, err)
 	body, err := json.Marshal(sealed)
 	requireNoError(t, err)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES ('earlier',?1,?2,'[]','now',?3)", sessionID, string(body), environment.ID)

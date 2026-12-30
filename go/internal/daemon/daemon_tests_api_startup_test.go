@@ -10,7 +10,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -1198,7 +1197,7 @@ func legacySeededBrief(t *testing.T, childState core.SessionState) {
 		SessionID: id, CommandID: entry.CommandID, StepJSON: string(payload), Phase: "pending", GroupID: &group,
 	}}, nil, nil, false))
 
-	db, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	db, err := openTestStoreDB("rw")
 	movesMust(t, err)
 	_, err = db.Exec("UPDATE startup_steps SET phase='rejecting',error='legacy rejection' WHERE command_id=?", entry.CommandID)
 	movesMust(t, db.Close())

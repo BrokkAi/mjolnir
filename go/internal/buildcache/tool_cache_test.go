@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -415,6 +416,59 @@ tools_directory = "/cache"`, ""},
 				if command.Purpose != homePurpose {
 					t.Fatalf("unexpected command: %v", command)
 				}
+			}
+		})
+	}
+}
+
+func TestGoEnvFileFollowsGoForTheCurrentPlatform(t *testing.T) {
+	type testCase struct {
+		name string
+		env  map[string]string
+		want string
+	}
+	abs := t.TempDir()
+	relative := filepath.Join("relative", "dir")
+	// Where each platform takes its user configuration directory from.
+	userConfig := func(directory string) map[string]string { return map[string]string{"HOME": directory} }
+	suffix := []string{".config", "go", "env"}
+	switch runtime.GOOS {
+	case "windows":
+		userConfig = func(directory string) map[string]string { return map[string]string{"APPDATA": directory} }
+		suffix = []string{"go", "env"}
+	case "darwin":
+		suffix = []string{"Library", "Application Support", "go", "env"}
+	}
+	under := func(directory string) string { return filepath.Join(append([]string{directory}, suffix...)...) }
+	withGoenv := func(env map[string]string, value string) map[string]string {
+		env["GOENV"] = value
+		return env
+	}
+	cases := []testCase{
+		{"empty environment", map[string]string{}, ""},
+		{"GOENV absolute", map[string]string{"GOENV": filepath.Join(abs, "env")}, filepath.Join(abs, "env")},
+		{"GOENV relative is returned as is", map[string]string{"GOENV": relative}, relative},
+		{"GOENV off", map[string]string{"GOENV": "off"}, ""},
+		{"GOENV off beats the configuration directory", withGoenv(userConfig(abs), "off"), ""},
+		{"GOENV beats the configuration directory", withGoenv(userConfig(abs), relative), relative},
+		{"empty GOENV falls back", withGoenv(userConfig(abs), ""), under(abs)},
+		{"absolute configuration directory", userConfig(abs), under(abs)},
+		{"relative configuration directory is returned as is", userConfig(relative), under(relative)},
+	}
+	switch runtime.GOOS {
+	case "windows":
+		cases = append(cases, testCase{"HOME is not used", map[string]string{"HOME": abs}, ""})
+	case "darwin":
+		cases = append(cases, testCase{"XDG_CONFIG_HOME is not used", map[string]string{"HOME": abs, "XDG_CONFIG_HOME": filepath.Join(abs, "xdg")}, under(abs)})
+	default:
+		cases = append(cases,
+			testCase{"XDG_CONFIG_HOME beats HOME", map[string]string{"HOME": relative, "XDG_CONFIG_HOME": abs}, filepath.Join(abs, "go", "env")},
+			testCase{"relative XDG_CONFIG_HOME gives no file", map[string]string{"HOME": abs, "XDG_CONFIG_HOME": relative}, ""})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GoEnvFile(tc.env); got != tc.want {
+				t.Errorf("GoEnvFile(%v) = %q, want %q", tc.env, got, tc.want)
 			}
 		})
 	}

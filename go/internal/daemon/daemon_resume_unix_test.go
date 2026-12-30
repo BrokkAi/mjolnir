@@ -306,7 +306,7 @@ func TestRetainedMoveCleanupReportsPrivateCacheFailure(t *testing.T) {
 	// Retain the old environment while binding the session to its destination.
 	body, err := json.Marshal(source)
 	requireNoError(t, err)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB("rwc")
 	requireNoError(t, err)
 	defer db.Close()
 	op := "old-move"

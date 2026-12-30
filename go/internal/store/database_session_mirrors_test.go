@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,6 +51,11 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	}
 	if storedAt.UnixMilli() != published.PublishedAtMs {
 		t.Fatalf("stored %d ms, published %d ms", storedAt.UnixMilli(), published.PublishedAtMs)
+	}
+	// Only the Suspend seal retires the legacy archive; publication keeps it.
+	var archives int
+	if err := connection.QueryRow("SELECT COUNT(*) FROM session_checkpoints WHERE session_id='mirror'").Scan(&archives); err != nil || archives != 1 {
+		t.Fatalf("archives after publication = %d, %v", archives, err)
 	}
 	stale, err := publishWith(connection, "mirror", 1, 3, "stale", MirrorManifestSHA256([]byte("{}")), false)
 	if err != nil {
@@ -424,6 +430,54 @@ func BenchmarkMirrorPublication(b *testing.B) {
 				}
 				b.ReportMetric(float64(written)/float64(b.N), "wal-B/op")
 			})
+		}
+	}
+}
+
+func TestSealRetiresOnlyAnOlderUnmovedArchive(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_ARCHIVE_PRIORITY", "archive-priority", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, id := range []string{"moving", "resolved", "restart", "replaced", "newer", "older"} {
+		s := session(id, "project")
+		s.State = core.SessionStateClosing
+		s.Checkpoint.CreatedAt = "2000-01-01T00:00:00Z"
+		if id == "newer" {
+			s.Checkpoint.CreatedAt = "2100-01-01T00:00:00Z"
+		}
+		dtOK(t, SaveSession(&s))
+		if id == "moving" || id == "resolved" {
+			op := moveTestOperation(&s)
+			if id == "resolved" {
+				op.OperationID = "completed"
+				op.Phase = core.MovePhaseCompleted
+			}
+			dtOK(t, SaveMoveOperation(&op))
+		}
+		if id == "restart" {
+			dtMust(BeginSessionRestart(id, "restart", new(atomic.Bool), true))
+			dtOK(t, RecordSessionRestartCheckpoint(id, "restart", s.Checkpoint.Sha256))
+		}
+		dtMust(PublishGeneration(id, 1, 0, "first", MirrorManifestSHA256([]byte("{}")), false))
+		dtOK(t, RecordSuspendGeneration(id, 1, false))
+		observed := *s.Checkpoint
+		if id == "replaced" {
+			observed.ArchivePath += ".previous"
+		}
+		var committed bool
+		stopped := s
+		stopped.State = core.SessionStateStopped
+		dtOK(t, RecoveryRetirement{Archive: &observed, OnCommit: func(string) { committed = true }}.SaveSelectedClose(&stopped, true, core.CloseKindSuspend))
+		retired := id == "older" || id == "resolved"
+		dtEqual(t, committed, retired)
+		durable := dtMust(ReadDurableSessionRecord(id))
+		if (durable.Checkpoint == nil) != retired {
+			t.Errorf("%s: wrong archive after the seal: %+v", id, durable.Checkpoint)
+		}
+		if id == "moving" {
+			dtEqual(t, dtMust(LoadMoveOperation(id)).Checkpoint, s.Checkpoint)
 		}
 	}
 }
