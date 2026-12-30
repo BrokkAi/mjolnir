@@ -17,6 +17,11 @@ import (
 // workerLogIOHook runs before each report read and removal in tests.
 var workerLogIOHook atomic.Pointer[func()]
 
+// workerLogRemoveSem serializes report removals within this worker. On macOS
+// APFS/XNU, concurrent unlinkat calls on the same regular file can both return
+// nil, which would double-acknowledge a single report.
+var workerLogRemoveSem = make(chan struct{}, 1)
+
 // Worker log I/O is optional, so the worker's exit never waits for it: a
 // stalled read or removal is abandoned when the connection or worker stops.
 // A removal still in the kernel can only unlink a report the daemon already
@@ -49,6 +54,12 @@ func workerLogReports(ctx context.Context, root string, envelope core.RelayRespo
 	remove := func(id string) (bool, error) {
 		if hook := workerLogIOHook.Load(); hook != nil {
 			(*hook)()
+		}
+		select {
+		case workerLogRemoveSem <- struct{}{}:
+			defer func() { <-workerLogRemoveSem }()
+		case <-ctx.Done():
+			return false, ctx.Err()
 		}
 		if err := ctx.Err(); err != nil {
 			return false, err
