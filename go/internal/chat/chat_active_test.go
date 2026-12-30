@@ -3559,7 +3559,7 @@ func (s *delayedNativeSession) SessionPrompts(ctx context.Context) ([]core.Promp
 	}
 }
 
-func (s *delayedNativeSession) ConfigResult(context.Context, string) (*string, bool, error) {
+func (s *delayedNativeSession) ConfigResult(context.Context, string) (*l10n.Message, bool, error) {
 	return nil, true, nil
 }
 

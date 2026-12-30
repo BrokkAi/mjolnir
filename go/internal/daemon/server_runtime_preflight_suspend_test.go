@@ -115,7 +115,7 @@ func TestAControllerAnswerTellsARefusalFromAnOperationThatFailed(t *testing.T) {
 		t.Run(operation.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})))
 			t.Cleanup(func() { slog.SetDefault(previous) })
 			ask := func(ctx context.Context, err error, direct bool) answer {
 				return operation.ask(ctx, &ApiBackend{exports: controllerAnswerExports{err: err}}, direct)
@@ -129,8 +129,8 @@ func TestAControllerAnswerTellsARefusalFromAnOperationThatFailed(t *testing.T) {
 				t.Errorf("the log loses why the operation failed: %q", failed.failure.Message)
 			}
 			logged := logs.String()
-			if strings.Count(logged, "level=WARN") != 1 || !strings.Contains(logged, "operation=\""+operation.name+"\"") || !strings.Contains(logged, "git status failed") {
-				t.Errorf("the failure is not logged once at WARN with its operation and chain: %s", logged)
+			if strings.Count(logged, "level=ERROR") != 1 || !strings.Contains(logged, "operation=\""+operation.name+"\"") || !strings.Contains(logged, "git status failed") {
+				t.Errorf("the failure is not logged once at ERROR with its operation and chain: %s", logged)
 			}
 			logs.Reset()
 
@@ -219,17 +219,17 @@ func (e workspaceUploadExports) WorkspaceSession(context.Context, string) (sessi
 // language and its code, and a session the daemon does not know stays a
 // conflict. Any other failure reaches a browser as one the controller could
 // not complete, and a terminal as itself. Only a failure of the controller is
-// logged at WARN, once, also when it ends after its requester left.
+// logged at ERROR, once, also when it ends after its requester left.
 func TestAWorkspaceUploadAnswersHowItsAdmissionAndSessionFailed(t *testing.T) {
 	logs := &syncBuffer{}
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	requireWarnings := func(t *testing.T, what string, want int, mentions string) {
+	requireErrors := func(t *testing.T, what string, want int, mentions string) {
 		t.Helper()
 		logged := logs.take()
-		if strings.Count(logged, "level=WARN") != want || want > 0 && !strings.Contains(logged, mentions) {
-			t.Errorf("%s logged, want %d WARN naming %q: %s", what, want, mentions, logged)
+		if strings.Count(logged, "level=ERROR") != want || want > 0 && !strings.Contains(logged, mentions) {
+			t.Errorf("%s logged, want %d ERROR naming %q: %s", what, want, mentions, logged)
 		}
 	}
 	const private = "/home/private/project"
@@ -253,7 +253,7 @@ func TestAWorkspaceUploadAnswersHowItsAdmissionAndSessionFailed(t *testing.T) {
 			} else if response := server.ApiFailureFromError(t.Context(), err).IntoResponse(); response.Status != http.StatusServiceUnavailable || response.Header.Get(server.UpgradeHeader) != "pending" || response.Header.Get("Retry-After") != "1" {
 				t.Errorf("a handoff is answered %d without its marks: %v", response.Status, response.Header)
 			}
-			requireWarnings(t, "a handoff", 0, "")
+			requireErrors(t, "a handoff", 0, "")
 
 			result, err := upload(step.exports(refusal), false)
 			failure := server.ApiFailureFromError(t.Context(), err)
@@ -263,18 +263,18 @@ func TestAWorkspaceUploadAnswersHowItsAdmissionAndSessionFailed(t *testing.T) {
 			if french := failure.Words.In(l10n.For("fr")); french != "session inconnue" {
 				t.Errorf("a French reader reads the refusal as %q", french)
 			}
-			requireWarnings(t, "a refusal", 0, "")
+			requireErrors(t, "a refusal", 0, "")
 
 			result, err = upload(step.exports(internal), false)
 			if err != nil || !result.Failed || !strings.Contains(result.Err.Message, private) {
 				t.Errorf("an internal failure reaches a browser as %#v, %v", result, err)
 			}
-			requireWarnings(t, "an internal failure for a browser", 1, `operation="workspace file upload"`)
+			requireErrors(t, "an internal failure for a browser", 1, `operation="workspace file upload"`)
 			if result, err := upload(step.exports(internal), true); result.Failed || !errors.Is(err, internal) {
 				t.Errorf("an internal failure reaches a terminal as %#v, %v", result, err)
 			}
 			// The server logs what a terminal reads, as an internal failure.
-			requireWarnings(t, "an internal failure for a terminal", 0, "")
+			requireErrors(t, "an internal failure for a terminal", 0, "")
 		})
 	}
 
@@ -285,11 +285,11 @@ func TestAWorkspaceUploadAnswersHowItsAdmissionAndSessionFailed(t *testing.T) {
 		t.Fatalf("an upload whose requester left answered %#v, %v", result, err)
 	}
 	var logged string
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logged, "level=WARN") && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logged, "level=ERROR") && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		logged += logs.take()
 	}
-	if strings.Count(logged, "level=WARN") != 1 || !strings.Contains(logged, "after its request ended") || !strings.Contains(logged, "ssh: connect to host") {
-		t.Errorf("a failure after the requester left is not logged once at WARN with its chain: %s", logged)
+	if strings.Count(logged, "level=ERROR") != 1 || !strings.Contains(logged, "after its request ended") || !strings.Contains(logged, "ssh: connect to host") {
+		t.Errorf("a failure after the requester left is not logged once at ERROR with its chain: %s", logged)
 	}
 	result, err := upload(workspaceUploadExports{unknown: true}, false)
 	var refused core.Refusal

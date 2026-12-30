@@ -4009,8 +4009,11 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	for _, result := range p.pending.ConfigResults {
-		if _, err := tx.Exec("INSERT OR REPLACE INTO api_config_results(session_id, command_id, error) VALUES (?1, ?2, ?3)",
-			sessionID, result.ConfigID, result.Value); err != nil {
+		words, err := optionalJSONColumn(result.Words)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT OR REPLACE INTO api_config_results(session_id, command_id, error, words) VALUES (?1, ?2, ?3, ?4)", sessionID, result.ConfigID, result.Value, words); err != nil {
 			return err
 		}
 	}

@@ -68,9 +68,12 @@ type CreateEndFinished struct{}
 // the same launch cannot succeed. Both are read from the same snapshot.
 type CreateEndFailed struct {
 	Message      string
+	Missing      bool // The session record is gone.
 	Final        bool
 	FailedLaunch bool
 }
+
+func (e CreateEndFailed) Error() string { return e.Message }
 
 func (CreateEndUnfinished) isCreateEnd() {}
 func (CreateEndFinished) isCreateEnd()   {}
@@ -99,7 +102,7 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		return nil, err
 	}
 	if record == nil {
-		return CreateEndFailed{Message: fmt.Sprintf("session %s no longer exists", sessionID)}, nil
+		return CreateEndFailed{Message: fmt.Sprintf("session %s no longer exists", sessionID), Missing: true}, nil
 	}
 	// A failed create passes through StartupCleanup (intent settled) on its
 	// way to Error, or to Lost when its host is removed; that is already its

@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -225,7 +226,7 @@ func checkoutReadFailed(ctx context.Context, err error, unread bool) bool {
 	if err == nil {
 		return unread
 	}
-	return ctx.Err() == nil && isOperationalFailure(err)
+	return ctx.Err() == nil && server.IsOperationalFailure(err)
 }
 
 // ObserveFailedCheckoutRead is observeFailedCheckoutRead for the API's

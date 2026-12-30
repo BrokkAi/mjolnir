@@ -1111,7 +1111,7 @@ func validateSetConfig(action ControllerActionSetConfig, snapshot *ViewerSnapsho
 		if parsed, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
 			harness = &parsed
 		}
-		return apiErrorBadRequest(core.MissingConfigSelectorRefusal(harness, action.Key))
+		return apiErrorBadRequestf("%s", core.MissingConfigSelectorRefusal(harness, action.Key))
 	}
 	if !slices.ContainsFunc(options[index].Choices, func(choice ViewerConfigChoice) bool { return choice.Value == action.Value }) {
 		if action.Key == "model" {
@@ -1205,7 +1205,9 @@ func requireListedWorkspace(ctx context.Context, state *serverState, id string) 
 	}
 	workspace, err := state.subagent.Workspace(ctx, id)
 	if err != nil {
-		slog.Warn("workspace lookup failed", "error", err.Error())
+		if IsOperationalFailure(err) {
+			slog.Error("workspace lookup failed", "error", err)
+		}
 		return newApiErrorf(http.StatusInternalServerError, "could not read the workspace list")
 	}
 	if workspace == nil {

@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
 	schema "github.com/BrokkAi/acp-go/schema"
@@ -1145,6 +1146,57 @@ func TestFailedMoveNoticeUsesTheSentenceTheOutcomeCarried(t *testing.T) {
 // A Move's returned prompts are told to the conversation once, whether saving
 // the failed Move or the lifecycle that ran it returned them.
 func TestStartupRefusalNoticeLanguages(t *testing.T) {
+	t.Run("worker", func(t *testing.T) {
+		if !startupPromptTestStore(t) {
+			return
+		}
+		const id, commandID = "session-1", "required-setting"
+		manager := newTestRemoteManager(t, id)
+		state := testRuntimeStateWithManager(t, manager)
+		insertStartingSession(t, state, "")
+		startupTestPublish(t, manager, id, readyStartupView())
+		group := commandID
+		payload, err := core.SerdeJSON(store.StartupStepConfigure{Key: "model", Value: "model-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: id, CommandID: commandID, GroupID: &group, StepJSON: string(payload), Phase: "pending"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps[0].Phase = "delivering"
+		var rejection core.RelayObservationCommandRejected
+		if err := json.Unmarshal([]byte(`{"command_id":"required-setting","command":"set_config","message":"configuration can only be changed while the agent is idle","words":{"format":"configuration can only be changed while the agent is idle"}}`), &rejection); err != nil {
+			t.Fatal(err)
+		}
+		event := core.RelayEvent{Format: core.RelayEventFormatV1, Ordinal: 1, PreviousDigest: core.RelayEventGenesisDigest, Observation: rejection}
+		event.Digest, err = core.RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projected, err := transcript.ProjectRelayEvent(&core.MaterializedSession{AppliedEventDigest: event.PreviousDigest}, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generation, err := store.ReadProjectionGeneration(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ApplyProjectionEvent(id, generation, 1, event.PreviousDigest, event.Digest, &projected.Mutation); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.drainStartupStep(t.Context(), id, "", t.Context(), &steps[0], &startupRetry{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+			l := l10n.For(lang)
+			want := l.T("configuration can only be changed while the agent is idle")
+			got := noticeTextsIn(state, l)
+			if want == rejection.Message || !strings.Contains(strings.Join(got, " "), want) {
+				t.Errorf("%s notices = %q, want translated %q", lang, got, want)
+			}
+		}
+	})
 	t.Run("group", func(t *testing.T) {
 		if !startupPromptTestStore(t) {
 			return

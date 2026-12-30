@@ -744,9 +744,9 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 	dtMust(connection.Exec("INSERT OR REPLACE INTO session_create_intents(session_id, operation_id, remember_launch_choices, created_at) VALUES ('launch', 'create-launch', 0, ?1)", now))
 	dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent("launch", "removed", now, launch.UpdatedAt)), dtPtr(core.SessionStateLost))
 	dtEqual(t, dtMust(HasSessionCreateIntent("launch")), false)
-	dtEqual(t, dtMust(SessionCreateEnd("launch")), CreateEnd(CreateEndFailed{Message: "launch failed\nremoved"}))
+	dtEqual(t, dtMust(SessionCreateEnd("launch")), CreateEnd(CreateEndFailed{Message: "launch failed\nremoved", Missing: false}))
 	// A create whose record is gone left no session behind.
-	dtEqual(t, dtMust(SessionCreateEnd("never-kept")), CreateEnd(CreateEndFailed{Message: "session never-kept no longer exists"}))
+	dtEqual(t, dtMust(SessionCreateEnd("never-kept")), CreateEnd(CreateEndFailed{Message: "session never-kept no longer exists", Missing: true}))
 
 	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
 	dtOK(t, err)

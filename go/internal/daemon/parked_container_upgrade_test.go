@@ -551,7 +551,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 				if !ok || receipt.SessionID != id || receipt.OperationID == "" || receipt.OperationID == prepared.OperationID {
 					t.Fatalf("receipt %+v, completion %#v", receipt, completion)
 				}
-				must(finishPhoneLifecycle(finished))
+				must(finishPhoneLifecycleMove(finished.Outcome, "", nil))
 				result = finished.Outcome
 				if !drain && !missing && !exists("retired") {
 					checkRestartAdmission()

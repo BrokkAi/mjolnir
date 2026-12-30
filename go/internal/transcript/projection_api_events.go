@@ -34,7 +34,7 @@ func apiEventsDerive(current *core.MaterializedSession, index *ProjectionIndex, 
 		}
 	case core.RelayObservationCommandRejected:
 		if observation.Command != core.RelayCommandKindPrompt {
-			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason, nil))
+			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason, observation.Words))
 		}
 	case core.RelayObservationCommandInterrupted:
 		if observation.Command != core.RelayCommandKindPrompt {

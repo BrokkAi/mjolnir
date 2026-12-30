@@ -1727,6 +1727,7 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 		worded := reason.In(l)
 		shown.ReviewUnavailable = &worded
 	}
+	shown.QuotaRecovery = s.QuotaRecovery.In(l)
 	// The notice is the launch error the Move owns (WithPublicFailure), so
 	// the error's words word it. The recovery is copied: s is shared by
 	// every reader.

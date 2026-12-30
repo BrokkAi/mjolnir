@@ -7167,6 +7167,14 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
 			return err
 		}
 	}
+	// Compatible: older readers select error alone. Older writers name their
+	// three columns, so a REPLACE clears stale words. Readers use words only
+	// while their English matches error.
+	if version < configResultWordsRevision {
+		if err := migrateConfigResultWords(connection); err != nil {
+			return err
+		}
+	}
 
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
@@ -8479,6 +8487,30 @@ func migratePriorityRedesign(c *Connection) error {
 	}
 	_, err = tx.Exec(fmt.Sprintf("INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); PRAGMA user_version=%[1]d;", priorityRedesignRevision))
 	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateConfigResultWords adds api_config_results.words unless the store
+// already has it, so a store whose recorded revision was set back still
+// migrates.
+func migrateConfigResultWords(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	has, err := tableHasColumn(tx, "api_config_results", "words")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err = tx.Exec("ALTER TABLE api_config_results ADD COLUMN words TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(fmt.Sprintf("INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); PRAGMA user_version=%[1]d;", configResultWordsRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()

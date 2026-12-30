@@ -3172,7 +3172,7 @@ func projectionConfigRemoved(ids ...string) []core.MaterializedConfigResult {
 	reason := "the queued configuration change was removed"
 	results := []core.MaterializedConfigResult{}
 	for _, id := range ids {
-		results = append(results, core.MaterializedConfigResult{ConfigID: id, Value: &reason})
+		results = append(results, core.MaterializedConfigResult{ConfigID: id, Value: &reason, Words: &queuedConfigurationRemoved})
 	}
 	return results
 }

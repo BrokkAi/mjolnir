@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -292,7 +293,7 @@ func (c parkingScriptedControl) Session(_ context.Context, id string) (client.Se
 	return client.NewSessionHandle(c.session), nil
 }
 func (e *parkingTestExports) DismissStartupStatus(context.Context, string, *string) error { return nil }
-func (s *parkingScriptedSession) ConfigResult(context.Context, string) (*string, bool, error) {
+func (s *parkingScriptedSession) ConfigResult(context.Context, string) (*l10n.Message, bool, error) {
 	return nil, true, nil
 }
 

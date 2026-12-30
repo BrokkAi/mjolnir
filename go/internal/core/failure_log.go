@@ -7,9 +7,18 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
+
+// IsExpectedOperationError recognizes refusals (including handoff), cancelled
+// work and scheduled retries. Keep these out of error logs and telemetry.
+func IsExpectedOperationError(err error) bool {
+	_, refused := RefusalOf(err)
+	return refused || CancellationOnlyError(err) || IsPreparationCancelled(err) ||
+		IsRuntimeShuttingDown(err) || errors.Is(err, async.ErrAborted) || errors.Is(err, ErrRetryScheduled)
+}
 
 // FailureLog reports each distinct failure of one operation once until the
 // operation succeeds. A dead host can alternate between two errors, such as

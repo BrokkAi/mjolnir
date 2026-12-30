@@ -19,7 +19,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -66,18 +65,6 @@ func (e *PurgeUntrackedError) As(target any) bool {
 		return true
 	}
 	return false
-}
-
-// purgeInternalMessage is the message of an internal purge failure, and false
-// for every other error. An error that is not a PurgeUntrackedError is the
-// internal failure ApiBackend.PurgeUntracked makes of it.
-func purgeInternalMessage(err error) (string, bool) {
-	var typed *PurgeUntrackedError
-	if errors.As(err, &typed) {
-		internal, ok := typed.Failure.(server.PurgeUntrackedFailureInternal)
-		return internal.Message, ok
-	}
-	return alternateText(err), true
 }
 
 func purgeFailure(failure server.PurgeUntrackedFailure) error {
@@ -142,18 +129,17 @@ func (r *RuntimeState) purgeUntracked(ctx context.Context, request server.PurgeU
 			return purged{outcome: outcome, err: err}
 		}).Join(ctx)
 		if joinErr != nil {
-			return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureInternal{
-				Message: fmt.Sprintf("purge untracked task failed: %v", joinErr),
-			})
+			return server.PurgeUntrackedResponse{}, fmt.Errorf("purge untracked task failed: %w", joinErr)
 		}
 		if joined.err != nil {
-			reason := errorChainText(joined.err)
 			if single {
-				return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureInternal{Message: reason})
+				return server.PurgeUntrackedResponse{}, joined.err
 			}
-			// Batch failures become report rows; the spawned purge task logs single failures.
-			slog.Warn("purge untracked failed", "session_id", sessionID, "error", reason)
-			sessions = append(sessions, failed(sessionID, reason))
+			// A failed batch row never reaches the API as an error.
+			if server.IsOperationalFailure(joined.err) {
+				slog.Error("purge untracked failed", "session_id", sessionID, "error", joined.err)
+			}
+			sessions = append(sessions, failed(sessionID, errorChainText(joined.err)))
 			continue
 		}
 		if _, aborted := joined.outcome.(controller.PurgeSessionOutcomeAborted); aborted {
@@ -182,10 +168,10 @@ func purgeSessionIDs(ctx context.Context, request *server.PurgeUntrackedRequest)
 		return loaded{state: state, err: err}
 	}).Join(ctx)
 	if joinErr != nil {
-		return nil, purgeFailure(server.PurgeUntrackedFailureInternal{Message: fmt.Sprintf("purge untracked task failed: %v", joinErr)})
+		return nil, fmt.Errorf("purge untracked task failed: %w", joinErr)
 	}
 	if state.err != nil {
-		return nil, purgeFailure(server.PurgeUntrackedFailureInternal{Message: errorChainText(state.err)})
+		return nil, state.err
 	}
 	if !request.All {
 		selected := *request.SessionID

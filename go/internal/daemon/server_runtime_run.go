@@ -709,7 +709,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				// waiting for a reply it can act on. A failure that named
 				// a reason the caller can fix answers with that reason;
 				// every other one answers generically and points at the
-				// log entry below.
+				// log entry for the failure.
 				reference := actionReference(actionID)
 				var outcome server.ActionOutcome
 				if completed.failure == nil {
@@ -736,15 +736,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						}
 					}
 				}
-				if completed.failure != nil {
-					attributes := []any{"action_id", actionID, "reference", reference, "error", completed.failure.detail}
-					if sessionID != nil {
-						attributes = append(attributes, "session_id", *sessionID)
-					}
-					slog.Warn("phone action failed", attributes...)
-				}
 				var recordedError *string
 				if completed.failure != nil {
+					completed.failure.log(actionID, sessionID)
 					detail := completed.failure.detail
 					recordedError = &detail
 				}
@@ -934,7 +928,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 			if admissionReply != nil {
 				admissionReply.Drop()
 			}
-			internal := phoneActionFailureInternal(fmt.Sprintf("phone action task failed: %v", joinErr))
+			internal := phoneActionFailureOf(fmt.Errorf("phone action task failed: %w", joinErr))
 			failure = &internal
 		}
 		var noticeSession string
@@ -996,10 +990,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
 	if control.cancelled.Load() {
-		if admissionReply != nil && *admissionReply != nil {
-			return core.RefusalPreconditionf("operation cancelled")
-		}
-		return errors.New("phone action cancelled")
+		return core.OperationCancelled("phone action cancelled")
 	}
 	// Move admission can probe an uncached host and load the
 	// store. Keep that preparation off the control loop,
@@ -1089,11 +1080,11 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			(*admissionReply).Send(accepted)
 			*admissionReply = nil
 		}
-		outcome, err := lifecycle.wait(ctx)
+		outcome, err := lifecycle.waitResult(ctx)
 		if err != nil {
 			return err
 		}
-		return finishPhoneLifecycle(outcome)
+		return finishPhoneLifecycleResult(outcome)
 	}
 	operationController, err := controller.ControllerLoad()
 	if err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -96,7 +97,7 @@ func (b historyBackend) SessionPrompts(context.Context) ([]core.PromptHistoryEnt
 	}}, nil
 }
 
-func (b historyBackend) ConfigResult(context.Context, string) (*string, bool, error) {
+func (b historyBackend) ConfigResult(context.Context, string) (*l10n.Message, bool, error) {
 	return nil, false, nil
 }
 

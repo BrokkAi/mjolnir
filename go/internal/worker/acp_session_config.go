@@ -160,7 +160,7 @@ func resolveSessionConfigRecovery(
 	// The same rule the equivalent SetConfig command follows. The question
 	// stays pending so the operator can answer it once the turn ends.
 	if !idle && len(chosen) > 0 {
-		return errors.New("configuration can only be changed while the agent is idle"), true, nil
+		return l10n.NewError("configuration can only be changed while the agent is idle"), true, nil
 	}
 	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &request.ElicitationRequest, request.words, response.ActionName(), response, nil); err != nil {
 		return nil, true, err
@@ -238,7 +238,7 @@ func applySessionSelector(
 func resolveSelectorValue(options []schema.SessionConfigOption, harness core.HarnessKind, key, value string) (resolved string, ok bool, err error) {
 	option := core.FindSessionConfigOption(options, key)
 	if option == nil {
-		return "", false, errors.New(core.MissingConfigSelectorRefusal(&harness, key))
+		return "", false, core.MissingConfigSelectorRefusal(&harness, key)
 	}
 	if core.SelectContains(option, value) {
 		return value, true, nil
@@ -269,14 +269,14 @@ func resolveSelectorValue(options []schema.SessionConfigOption, harness core.Har
 }
 
 func unavailableSelectorValue(options []schema.SessionConfigOption, key, value string) error {
-	return fmt.Errorf("%s is not an available %s value; %s",
+	return l10n.NewError("%s is not an available %s value; %s",
 		sessionConfigDebugString(value), key, acceptedValuesSentence(options, key))
 }
 
-func acceptedValuesSentence(options []schema.SessionConfigOption, key string) string {
+func acceptedValuesSentence(options []schema.SessionConfigOption, key string) l10n.Message {
 	choices := core.SessionConfigChoices(options, key)
 	if len(choices) == 0 {
-		return "the agent lists no values"
+		return l10n.Msg("the agent lists no values")
 	}
 	listed := make([]string, 0, len(choices))
 	for _, choice := range choices {
@@ -286,7 +286,7 @@ func acceptedValuesSentence(options []schema.SessionConfigOption, key string) st
 			listed = append(listed, fmt.Sprintf("%s (%s)", sessionConfigDebugString(choice.Value), choice.Name))
 		}
 	}
-	return "choose one of " + strings.Join(listed, ", ")
+	return l10n.Msg("choose one of %s", strings.Join(listed, ", "))
 }
 
 func museImplicitDefault(options []schema.SessionConfigOption, value string) bool {
@@ -312,7 +312,7 @@ func setSessionConfig(
 ) (string, error) {
 	option := core.FindSessionConfigOption(*options, key)
 	if option == nil {
-		return "", &localSelectionRefusal{errors.New(core.MissingConfigSelectorRefusal(&harness, key))}
+		return "", &localSelectionRefusal{core.MissingConfigSelectorRefusal(&harness, key)}
 	}
 	optionID := option.ID
 	// The claim already resolved the Plan selector. A changed catalogue
@@ -332,7 +332,7 @@ func setSessionConfig(
 	if harness.IsPlanSelection(key, value) {
 		// A generic selector may accept a substitute. Entering Plan must
 		// meet the same confirmation rules as restoring it at startup.
-		return selectConfirmed(ctx, connection, sessionID, harness, optionID, "Plan mode", value, options)
+		return selectConfirmed(ctx, connection, sessionID, harness, optionID, l10n.Msg("Plan mode"), value, options)
 	}
 	previous, hasPrevious := selectorCurrentValue(option)
 	sent := value
@@ -341,11 +341,11 @@ func setSessionConfig(
 	}
 	var response schema.SetSessionConfigOptionResponse
 	if err := connection.Call(ctx, schema.SessionSetConfigOptionMethodName, sessionConfigValueRequest(sessionID, optionID, sent), &response); err != nil {
-		err = fmt.Errorf("set session %s to %s: %w", key, value, sessionConfigCallError(err))
+		err = l10n.NewError("set session %s to %s: %s", key, value, sessionConfigCallError(err))
 		// The harness refused a value it was left to resolve: say what it
 		// does accept, as a value refused locally would.
 		if !isResolved {
-			err = fmt.Errorf("%s is not an available %s value; %s: %w",
+			err = l10n.NewError("%s is not an available %s value; %s: %s",
 				sessionConfigDebugString(value), key, acceptedValuesSentence(*options, key), err)
 		}
 		return "", err
@@ -369,7 +369,7 @@ func setSessionConfig(
 		if hasPrevious && strings.TrimSpace(previous) != "" && previous != defaultModelValue {
 			var restored schema.SetSessionConfigOptionResponse
 			if err := connection.Call(ctx, schema.SessionSetConfigOptionMethodName, sessionConfigValueRequest(sessionID, optionID, previous), &restored); err != nil {
-				return "", fmt.Errorf("select %s %s again after the bridge placed %s on its default: %w",
+				return "", l10n.NewError("select %s %s again after the bridge placed %s on its default: %s",
 					key, previous, sessionConfigDebugString(value), sessionConfigCallError(err))
 			}
 			if len(restored.ConfigOptions) > 0 {
@@ -511,7 +511,7 @@ func enforceExecutionMode(
 		optionID := option.ID
 		// Legacy session modes mirror only the Mode selector.
 		mirrorsLegacyModes := option.Category != nil && *option.Category == schema.SessionConfigOptionCategoryMode
-		applied, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, "execution mode", desired, configOptions)
+		applied, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, l10n.Msg("execution mode"), desired, configOptions)
 		if err != nil {
 			return "", err
 		}
@@ -528,7 +528,7 @@ func enforceExecutionMode(
 			SessionID: sessionID,
 			ModeID:    schema.SessionModeId(desired),
 		}, &response); err != nil {
-			return "", fmt.Errorf("select required ACP execution mode %s: %w", desired, sessionConfigCallError(err))
+			return "", l10n.NewError("select required ACP execution mode %s: %s", desired, sessionConfigCallError(err))
 		}
 		// `session/set_mode` answers with an empty result, so the only
 		// acknowledgement this path can check is that the request succeeded.
@@ -537,7 +537,7 @@ func enforceExecutionMode(
 		recordSessionMode(configOptions, legacyModes, desired)
 		return desired, nil
 	}
-	return "", fmt.Errorf("ACP bridge does not expose required execution mode %s", desired)
+	return "", l10n.NewError("ACP bridge does not expose required execution mode %s", desired)
 }
 
 // sessionEnforcement is the ACP enforcement for this launch, based on
@@ -569,10 +569,10 @@ func enforcePolicySetting(
 		return string(option.ID) == key && core.SelectContains(&option, value)
 	})
 	if index < 0 {
-		return fmt.Errorf("ACP bridge does not expose required %s %s", key, value)
+		return l10n.NewError("ACP bridge does not expose required %s %s", key, value)
 	}
 	optionID := (*configOptions)[index].ID
-	_, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, key, value, configOptions)
+	_, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, l10n.Msg("%s", key), value, configOptions)
 	return err
 }
 
@@ -584,14 +584,14 @@ func selectConfirmed(
 	sessionID schema.SessionId,
 	harness core.HarnessKind,
 	optionID schema.SessionConfigId,
-	label string,
+	label l10n.Message,
 	desired string,
 	configOptions *[]schema.SessionConfigOption,
 ) (string, error) {
 	previous := core.ConfigCurrentValue(*configOptions, string(optionID))
 	var response schema.SetSessionConfigOptionResponse
 	if err := connection.Call(ctx, schema.SessionSetConfigOptionMethodName, sessionConfigValueRequest(sessionID, optionID, desired), &response); err != nil {
-		return "", fmt.Errorf("select required ACP %s %s: %w", label, desired, sessionConfigCallError(err))
+		return "", l10n.NewError("select required ACP %s %s: %s", label, desired, sessionConfigCallError(err))
 	}
 	*configOptions = response.ConfigOptions
 	if err := normalizeConfigOptions(harness, configOptions); err != nil {
@@ -611,17 +611,21 @@ func selectConfirmed(
 	if effective != nil && (*effective == desired || (hasSubstitute && *effective == substitute)) {
 		return *effective, nil
 	}
-	reported := "no value"
+	reported := l10n.Msg("no value")
 	if effective != nil {
-		reported = sessionConfigDebugString(*effective)
+		reported = l10n.Msg("%s", sessionConfigDebugString(*effective))
 	}
-	return "", &unconfirmedSelection{fmt.Errorf("the harness acknowledged %s %s but reports %s", label, desired, reported)}
+	return "", &unconfirmedSelection{l10n.NewError("the harness acknowledged %s %s but reports %s", label, desired, reported)}
 }
 
 // localSelectionRefusal means validation stopped the change before any ACP call.
 type localSelectionRefusal struct{ error }
 
+func (r *localSelectionRefusal) Unwrap() error { return r.error }
+
 type unconfirmedSelection struct{ error }
+
+func (r *unconfirmedSelection) Words() l10n.Message { return l10n.Msg("%s", r.error) }
 
 // modeRefusal is the harness's own words when it answered a mode request
 // with an error; ok is false when the failure was not an answer from the
@@ -770,7 +774,7 @@ func reassertExecutionPolicy(
 			((current == nil || *current != desired) && (current == nil || *current != harness.PlanModeID()))
 		if needed && !offered {
 			words := l10n.Msg("%s does not offer the %s mode here", harness.DisplayName(), desired)
-			refused = &ModeRefusal{error: errors.New(words.English()), words: words, unoffered: true}
+			refused = &ModeRefusal{error: l10n.NewError("%s", words), words: words, unoffered: true}
 		} else if needed {
 			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, modeSelector, desired, configOptions, modes); err != nil {
 				text, ok := modeRefusal(err)
@@ -1010,7 +1014,7 @@ func policyPermits(harness core.HarnessKind, enforcement *core.ExecutionEnforcem
 }
 
 // policyOwnedMode is the refusal for a mode change policyPermits turns down.
-var policyOwnedMode = &localSelectionRefusal{errors.New("The target's permission policy sets this setting. Use plan mode to enter or leave Plan.")}
+var policyOwnedMode = &localSelectionRefusal{l10n.NewError("The target's permission policy sets this setting. Use plan mode to enter or leave Plan.")}
 
 // sessionConfigDebugString renders text as Rust's {:?} does for a str.
 func sessionConfigDebugString(text string) string {

@@ -7,7 +7,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -17,17 +16,14 @@ import (
 
 // User-facing refusal when a manual same-target Move targets a worker that
 // predates Relay Protocol 93 (`RELAY_RETIRED_LOGIN_AND_CONTINUITY_PROTOCOL`).
-func PreReleaseWorkerManualRefusal(sessionID string) string {
-	return fmt.Sprintf("this session's worker predates credential-preserving in-place Move (relay protocol 93). Restart the agent first; "+
-		"that restarts its worker and stops every process it is running. Then move. "+
-		"(Run `%s` or choose Restart agent in the UI.)", core.MjCommand("restart --session "+sessionID))
+func PreReleaseWorkerManualRefusal(sessionID string) l10n.Message {
+	return l10n.Msg("this session's worker predates credential-preserving in-place Move (relay protocol 93). Restart the agent first; that restarts its worker and stops every process it is running. Then move. (Run `%s` or choose Restart agent in the UI.)",
+		core.MjCommand("restart --session "+sessionID))
 }
 
 // Unattended reloads need a worker that checks for work at bridge retirement.
-func PreReleaseWorkerQuotaNotice(sessionID string) string {
-	return fmt.Sprintf("automatic quota Move skipped for %s: this session's worker predates "+
-		"the final activity check for in-place Move (relay protocol %d required). "+
-		"Waiting for quota reset, or run `%s` first.",
+func PreReleaseWorkerQuotaNotice(sessionID string) l10n.Message {
+	return l10n.Msg("automatic quota Move skipped for %s: this session's worker predates the final activity check for in-place Move (relay protocol %d required). Waiting for quota reset, or run `%s` first.",
 		sessionID, core.RelayIdleMoveProtocol, core.MjCommand("restart --session "+sessionID))
 }
 
@@ -39,13 +35,13 @@ func DeferredEnvironmentChangeNotice(change string) l10n.Message {
 // Validate that a worker supports the requested in-place Move.
 func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, idleFor core.MovePurpose) error {
 	if idleFor == core.MovePurposeQuotaRetry && workerProtocol < core.RelayIdleMoveProtocol {
-		return errors.New(PreReleaseWorkerQuotaNotice(sessionID))
+		return l10n.NewError("%s", PreReleaseWorkerQuotaNotice(sessionID))
 	}
 	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {
-		return errors.New(PreReleaseWorkerManualRefusal(sessionID))
+		return l10n.NewError("%s", PreReleaseWorkerManualRefusal(sessionID))
 	}
 	if idleFor != "" && workerProtocol < core.RelayIdleMoveProtocol {
-		return errors.New("this worker cannot check for new work during Move. Prepare Move again and confirm interruption")
+		return l10n.NewError("this worker cannot check for new work during Move. Prepare Move again and confirm interruption")
 	}
 	return nil
 }

@@ -879,12 +879,12 @@ func TestRestartMoveSourceMissingCheckoutKeepsCapture(t *testing.T) {
 // offlineMoveSource fails every Podman command with failure.
 type offlineMoveSource struct {
 	core.ProcessExecutor
-	failure string
+	failure error
 }
 
 func (e offlineMoveSource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Program == "podman" {
-		return core.CommandOutput{}, errors.New(e.failure)
+		return core.CommandOutput{}, e.failure
 	}
 	return e.ProcessExecutor.Execute(command)
 }
@@ -894,13 +894,33 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
-	controller, session, prepare := bareMoveFixture(t, dir, offlineMoveSource{failure: "source offline"})
+	executor := &offlineMoveSource{failure: errors.New("source offline")}
+	controller, session, prepare := bareMoveFixture(t, dir, executor)
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	controller.State.Sessions.Insert(session.ID, session)
+	logs := captureSessionLog(t)
 	failed, err := prepare(nil)
 	requireNoError(t, err)
 	if failed.SuspendPreflight != nil || failed.SuspendPreflightFailure == nil || !strings.Contains(failed.SuspendPreflightFailure.Detail, "offline") {
 		t.Fatalf("missing source inventory failure: %+v", failed.SuspendPreflightFailure)
+	}
+	got := logs.text()
+	_, afterLevel, _ := strings.Cut(got, "level=ERROR ")
+	line, _, _ := strings.Cut(afterLevel, "\n")
+	if strings.Count(got, "level=ERROR ") != 1 || !strings.Contains(line, "session_id="+session.ID+" ") || !strings.Contains(line, executor.failure.Error()) {
+		t.Errorf("want one ERROR naming the session and offline cause, got:\n%s", got)
+	}
+	for _, cause := range []error{core.ErrOperationCancelled, core.RefusalPrecondition("source unavailable")} {
+		logs.reset()
+		executor.failure = fmt.Errorf("probe source: %w", cause)
+		failed, err := prepare(nil)
+		requireNoError(t, err)
+		if failed.SuspendPreflightFailure == nil || !strings.Contains(failed.SuspendPreflightFailure.Detail, executor.failure.Error()) {
+			t.Fatalf("expected inventory failure for %v, got %+v", cause, failed.SuspendPreflightFailure)
+		}
+		if got := logs.text(); strings.Contains(got, "level=ERROR ") {
+			t.Errorf("unexpected ERROR for %v:\n%s", cause, got)
+		}
 	}
 	// A local checkout moving from a retired target can be inventoried.
 	session.TargetTemplateID = "retired"
@@ -918,7 +938,7 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 	removed := filepath.Join(dir, "removed")
 	session.ProjectDirectory = &removed
 	controller.State.Sessions.Insert(session.ID, session)
-	logs := captureSessionLog(t)
+	logs.reset()
 	_, err = prepare(nil)
 	refusal, ok := core.RefusalOf(err)
 	trace := core.MjCommand("trace --session " + session.ID)
@@ -950,7 +970,7 @@ func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
 		{"source\x1b]0;owned\x07 offline\r\nnext", refusal + ": source offline next"},
 		{"\x1b[2J\r\n\t", refusal},
 	} {
-		executor.failure = tc.failure
+		executor.failure = errors.New(tc.failure)
 		preparation, err := prepare(nil)
 		requireNoError(t, err)
 		admission := store.SessionAdmission(session.ID)

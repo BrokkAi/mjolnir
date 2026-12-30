@@ -1000,6 +1000,9 @@ type daemonLifecycleResultDeferredCleanup struct{}
 
 type daemonLifecycleResultMove struct {
 	value core.MoveOutcome
+	// Only a reported ERROR has a reference the viewer can look up.
+	loggedReference string
+	viewerRefusal   *core.Refusal
 }
 
 type daemonLifecycleResultPark struct {
@@ -1015,11 +1018,12 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 
 // How one lifecycle operation ended when it failed.
 //
-// The result is broadcast to every waiter, which is why it cannot simply be
-// the `anyhow::Error`: that is not clonable. Keeping the refusal beside the
-// text is what lets a reason written for the caller survive the crossing; a
-// failure rebuilt from a string alone would arrive as an internal fault.
+// Waiters receive the public refusal and reason alongside the diagnostic.
+// Keep the original error private to logging so telemetry can classify it.
 type lifecycleFailure struct {
+	raw                        error
+	loggedReference            string
+	viewerRefusal              *core.Refusal
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
@@ -1077,6 +1081,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 	}
 	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
 	failure := lifecycleFailure{
+		raw:                        errorArg,
 		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
@@ -1106,13 +1111,25 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 	return lifecycleFailure{detail: detail}
 }
 
+// A lifecycle reported below ERROR can give the viewer guidance without
+// changing the error other waiters see or replacing a more specific refusal.
+func (l *lifecycleFailure) refuseViewer(refusal core.Refusal) {
+	if l.refusal == nil {
+		l.viewerRefusal = &refusal
+	}
+}
+
 // Rebuild the error a waiter sees, with the refusal and reason still
 // attached.
 func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason, noPendingSuspension: l.noPendingSuspension}
+	var rebuilt error = &rebuiltLifecycleFailure{
+		detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason,
+		noPendingSuspension: l.noPendingSuspension, raw: l.raw, loggedReference: l.loggedReference,
+		viewerRefusal: l.viewerRefusal,
+	}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
@@ -1129,9 +1146,36 @@ type rebuiltLifecycleFailure struct {
 	refusal             *core.Refusal
 	reason              *sessiontypes.LifecycleFailureReason
 	noPendingSuspension bool
+	raw                 error
+	loggedReference     string
+	viewerRefusal       *core.Refusal
 }
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
+
+// Only the log attribute unwraps the original cause. Waiters already have
+// the whole chain in detail.
+type typedDetailError struct {
+	detail string
+	cause  error
+}
+
+func (e typedDetailError) Error() string { return e.detail }
+func (e typedDetailError) Unwrap() error { return e.cause }
+
+func (l *lifecycleFailure) logError() error {
+	if l.raw == nil {
+		return l
+	}
+	return typedDetailError{l.detail, l.raw}
+}
+
+func (e *rebuiltLifecycleFailure) logError() error {
+	if e.raw == nil {
+		return e
+	}
+	return typedDetailError{e.detail, e.raw}
+}
 
 func (e *rebuiltLifecycleFailure) FailureCause() string {
 	if e.cause == "" {

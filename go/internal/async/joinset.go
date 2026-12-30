@@ -3,8 +3,6 @@ package async
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"sync"
 )
 
@@ -66,9 +64,8 @@ func (s *JoinSet[T]) Spawn(parent context.Context, work func(ctx context.Context
 	go func() {
 		result := JoinResult[T]{ID: id}
 		defer func() {
-			if panicked := CapturePanic(recover()); panicked != nil {
-				slog.Error("a task panicked", "panic", panicked.Error(), "stack", panicked.Stack)
-				result.Err = fmt.Errorf("task panicked: %v", panicked)
+			if recovered := recover(); recovered != nil {
+				result.Err = PanicAsError(recovered)
 			}
 			if result.Err == nil && ctx.Err() != nil {
 				result.Err = ErrAborted

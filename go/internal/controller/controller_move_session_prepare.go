@@ -522,9 +522,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 				return none, rawMoveInspectionFailure(source, err)
 			}
 			failure = &core.SuspendPreflightFailure{Detail: alternateErrorText(err)}
-			slog.Warn("Move preparation could not inventory the source; prepare again before moving",
-				"session_id", source.ID,
-				"error", failure.Detail)
+			if !core.IsExpectedOperationError(err) {
+				slog.Error("Move preparation could not inventory the source; prepare again before moving",
+					"session_id", source.ID, "error", err)
+			}
 		} else {
 			suspendPreflight = &preflight
 			if remoteRaw {

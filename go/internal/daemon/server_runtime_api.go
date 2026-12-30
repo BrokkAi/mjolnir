@@ -5343,7 +5343,9 @@ func refusalReason(stdout, stderr []byte) core.Refusal {
 func (a *ApiBackend) viewerProjection() (wiretypes.RuntimeProjection, error) {
 	projection, found, err := a.exports.RuntimeProjection()
 	if err != nil {
-		slog.Warn("viewer could not read daemon publication", "error", err)
+		if server.IsOperationalFailure(err) {
+			slog.Error("viewer could not read daemon publication", "error", err)
+		}
 		return wiretypes.RuntimeProjection{}, viewerUnavailable()
 	}
 	if !found {
@@ -5370,9 +5372,18 @@ func viewerActivity(label string) (*core.UpgradeWork, error) {
 	return work, nil
 }
 
+// Joining adds no context to a panic already logged with its stack. Routes
+// that add a reference or operation still log it locally. The telemetry
+// handler recognizes the panic and sends just the original event.
+func shouldLogViewerTaskFailure(err error) bool {
+	return server.IsOperationalFailure(err) && !async.IsReportedTaskPanic(err)
+}
+
 func joinViewerTask[T any](result async.Result[T]) (T, error) {
 	if result.Err != nil {
-		slog.Warn("viewer request task failed", "error", result.Err)
+		if shouldLogViewerTaskFailure(result.Err) {
+			slog.Error("viewer request task failed", "error", result.Err)
+		}
 		var zero T
 		return zero, viewerUnavailable()
 	}
@@ -5400,11 +5411,11 @@ func storedViewerWork[T any](ctx context.Context, label string, work func() (T, 
 // refusal it can act on, or that the controller failed. The source
 // interpreter decides which; the detail of a controller failure stays here.
 func bundleFailure(err error) server.BundleFailure {
-	if refusal, ok := core.RefusalOf(err); ok {
+	if refusal, ok := server.ExpectedFailureRefusal(err); ok {
 		slog.Debug("phone bundle creation was refused", "error", err.Error())
 		return server.BundleFailureRefused{Refusal: refusal}
 	}
-	slog.Warn("phone bundle creation failed", "error", err.Error())
+	slog.Error("phone bundle creation failed", "error", err)
 	return server.BundleFailureController{}
 }
 
@@ -5564,6 +5575,18 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 // longer only while a Windows SSH host gets its helper for the first time.
 const projectCreationTimeout = 60 * time.Second
 
+func answerCreateProject(created core.CreatedProject, err error) server.InnerResult[core.CreatedProject, core.Refusal] {
+	if err == nil {
+		return server.InnerOk[core.CreatedProject, core.Refusal](created)
+	}
+	if refusal, ok := server.ExpectedFailureRefusal(err); ok {
+		slog.Debug("project creation was refused", "error", errorChainText(err))
+		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
+	}
+	slog.Error("project creation failed", "error", err)
+	return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
+}
+
 func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (server.InnerResult[core.CreatedProject, core.Refusal], error) {
 	type result = server.InnerResult[core.CreatedProject, core.Refusal]
 	projection, err := a.viewerProjection()
@@ -5572,17 +5595,6 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		return result{}, err
 	}
 	configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
-	answer := func(created core.CreatedProject, err error) result {
-		if err == nil {
-			return server.InnerOk[core.CreatedProject, core.Refusal](created)
-		}
-		if refusal, ok := core.RefusalOf(err); ok {
-			slog.Debug("project creation was refused", "error", errorChainText(err))
-			return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
-		}
-		slog.Warn("project creation failed", "error", err.Error())
-		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
-	}
 	if request.UseExisting && request.TargetID == "" && request.Directory == "" {
 		defer admission.Release()
 		// The lookup is restartable. Its drain watcher must end before a
@@ -5598,7 +5610,7 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		if err != nil && ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
 			return result{}, ctx.Err()
 		}
-		return answer(created, err), nil
+		return answerCreateProject(created, err), nil
 	}
 	// Neither creating a repository nor moving a checkout into place can
 	// be rolled back. Finish both even if the HTTP client disconnects.
@@ -5608,9 +5620,9 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout).WithCancellation(detached)
 		created, err := configured.CreateProjectRepository(request, &executor)
 		if err != nil || created.Directory != nil {
-			return answer(created, err)
+			return answerCreateProject(created, err)
 		}
-		return answer(a.saveProject(detached, created, request.UseExisting, admission))
+		return answerCreateProject(a.saveProject(detached, created, request.UseExisting, admission))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
@@ -5650,8 +5662,8 @@ func newPreflightFailure(err error, direct, projectValidation bool) server.Prefl
 	}
 	if !server.IsCallerFailure(err) {
 		message := errorChainText(err)
-		if !errors.Is(err, core.ErrOperationCancelled) {
-			slog.Warn("new-session preflight could not check the project", "error", message)
+		if server.IsOperationalFailure(err) {
+			slog.Error("new-session preflight could not check the project", "error", err)
 		}
 		return server.PreflightFailureController{Message: message}
 	}
@@ -5742,7 +5754,9 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 			return preflightResult{}, reason
 		}
 		if err != nil {
-			slog.Warn("phone preflight task failed", "error", err)
+			if shouldLogViewerTaskFailure(err) {
+				slog.Error("phone preflight task failed", "error", err)
+			}
 			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("preflight task failed: %v", err)}), nil
 		}
 		return answer, nil
@@ -5803,7 +5817,9 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 			// The caller went away; nobody reads the answer.
 			return resumePreflightResult{}, err
 		}
-		slog.Warn("phone resume preflight task failed", "error", err)
+		if shouldLogViewerTaskFailure(err) {
+			slog.Error("phone resume preflight task failed", "error", err)
+		}
 		return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("resume preflight task failed: %v", err)}), nil
 	}
 	return resume, nil
@@ -5832,7 +5848,9 @@ func (a *ApiBackend) CompletePath(ctx context.Context, host core.CompletionHost,
 		return server.InnerOk[core.PathCompletion, string](completion)
 	})
 	if err != nil {
-		slog.Warn("phone path completion task failed", "error", err)
+		if shouldLogViewerTaskFailure(err) {
+			slog.Error("phone path completion task failed", "error", err)
+		}
 		return server.InnerErr[core.PathCompletion, string](fmt.Sprintf("path completion task failed: %v", err)), nil
 	}
 	return answer, nil
@@ -5900,16 +5918,14 @@ func (a *ApiBackend) MarkConversationRead(ctx context.Context, clientID string, 
 		persisted, err := store.PersistReadReceipt(clientID, record.WorkspaceID, sessionID, through)
 		return async.Result[uint64]{Value: persisted, Err: err}
 	}).Join(ctx)
-	var message string
-	switch {
-	case joinErr != nil:
-		message = fmt.Sprintf("phone read receipt task failed: %v", joinErr)
-	case joined.Err != nil:
-		message = alternateText(joined.Err)
+	if joinErr != nil {
+		joined.Err = fmt.Errorf("phone read receipt task failed: %w", joinErr)
 	}
-	if message != "" {
-		slog.Warn("could not persist a phone read receipt", "error", message)
-		return server.InnerErr[struct{}, string](message), nil
+	if joined.Err != nil {
+		if server.IsOperationalFailure(joined.Err) {
+			slog.Error("could not persist a phone read receipt", "session_id", sessionID, "error", joined.Err)
+		}
+		return server.InnerErr[struct{}, string](alternateText(joined.Err)), nil
 	}
 	return server.InnerOk[struct{}, string](struct{}{}), nil
 }
@@ -6017,10 +6033,10 @@ func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string,
 		}
 		return server.InnerOk[*core.ContainerUpgradePreview, server.ActionOutcome](&preview), nil
 	}
-	if refusal, ok := core.RefusalOf(err); ok {
+	if refusal, ok := server.ExpectedFailureRefusal(err); ok {
 		return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeRefused{Refusal: refusal}), nil
 	}
-	slog.Warn("container settings request failed", "reference", reference, "error", err)
+	slog.Error("container settings request failed", "reference", reference, "error", err)
 	return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeFailed{Reference: reference}), nil
 }
 
@@ -6051,7 +6067,7 @@ func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dry
 // refusal the person can act on, whose words each reader's language words,
 // and when it is a handoff refusal, which keeps its retry marks. Any other
 // failure means the controller could not complete the operation: it is
-// logged once at WARN, and its detail (host paths, Git output, SSH
+// logged once at ERROR, and its detail (host paths, Git output, SSH
 // diagnostics) stays in the log, not in the browser. sessionID is empty when
 // the operation has no session.
 func controllerAnswer[T any](ctx context.Context, value T, err error, direct bool, operation, sessionID string) (server.InnerResult[T, server.PreflightFailureController], error) {
@@ -6062,21 +6078,14 @@ func controllerAnswer[T any](ctx context.Context, value T, err error, direct boo
 		return server.InnerResult[T, server.PreflightFailureController]{}, err
 	}
 	message := errorChainText(err)
-	if isOperationalFailure(err) {
-		attrs := []any{"operation", operation, "error", message}
+	if server.IsOperationalFailure(err) {
+		attrs := []any{"operation", operation, "error", err}
 		if sessionID != "" {
 			attrs = append([]any{"session_id", sessionID}, attrs...)
 		}
-		slog.Warn("the controller could not complete a viewer request", attrs...)
+		slog.Error("the controller could not complete a viewer request", attrs...)
 	}
 	return server.InnerErr[T](server.PreflightFailureController{Message: message}), nil
-}
-
-// isOperationalFailure is whether err is the controller failing, which is
-// worth a WARN: not a refusal the caller can act on, a daemon handoff or a
-// cancellation, which are expected.
-func isOperationalFailure(err error) bool {
-	return !isUpgradeHandoffRefusal(err) && !server.IsCallerFailure(err) && !errors.Is(err, core.ErrOperationCancelled)
 }
 
 // Rust: `SubagentBackend::purge_untracked`.
@@ -6093,17 +6102,6 @@ func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUnt
 	sessionID := request.SessionID
 	joined, joinErr := core.Spawn(func() finished {
 		response, err := exports.PurgeUntracked(context.WithoutCancel(ctx), request, cancelled)
-		if err != nil {
-			// The task that ran the purge owns the log, so the batch and the
-			// single-session paths both report an internal failure once.
-			if message, internal := purgeInternalMessage(err); internal {
-				attrs := []any{"error", message}
-				if sessionID != nil {
-					attrs = append([]any{"session_id", *sessionID}, attrs...)
-				}
-				slog.Warn("purge untracked failed", attrs...)
-			}
-		}
 		return finished{response, err}
 	}).Join(context.WithoutCancel(ctx))
 	cancellation.Drop()
@@ -6113,11 +6111,18 @@ func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUnt
 	if joined.err == nil {
 		return server.InnerOk[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](joined.response), nil
 	}
-	var failure *PurgeUntrackedError
-	if errors.As(joined.err, &failure) {
-		return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](failure.Failure), nil
+	var failure server.PurgeUntrackedFailure = server.PurgeUntrackedFailureInternal{Message: alternateText(joined.err)}
+	if typed, ok := errors.AsType[*PurgeUntrackedError](joined.err); ok {
+		failure = typed.Failure
 	}
-	return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](server.PurgeUntrackedFailureInternal{Message: alternateText(joined.err)}), nil
+	if _, internal := failure.(server.PurgeUntrackedFailureInternal); internal && server.IsOperationalFailure(joined.err) {
+		attrs := []any{"error", joined.err}
+		if sessionID != nil {
+			attrs = append(attrs, "session_id", *sessionID)
+		}
+		slog.Error("purge untracked failed", attrs...)
+	}
+	return server.InnerErr[server.PurgeUntrackedResponse](failure), nil
 }
 
 // Rust: `SubagentBackend::stop_background_task`.
@@ -7079,8 +7084,8 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 			// receives its result reports it, and here that is this waiter. A
 			// panic is already logged by the task.
 			core.Spawn(func() struct{} {
-				if late, err := task.Join(context.Background()); err == nil && late.err != nil && isOperationalFailure(late.err) {
-					slog.Warn("a workspace file upload failed after its request ended", "session_id", sessionID, "error", errorChainText(late.err))
+				if late, err := task.Join(context.Background()); err == nil && late.err != nil && server.IsOperationalFailure(late.err) {
+					slog.Error("a workspace file upload failed after its request ended", "session_id", sessionID, "error", late.err)
 				}
 				return struct{}{}
 			})

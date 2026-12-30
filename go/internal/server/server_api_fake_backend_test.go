@@ -228,7 +228,7 @@ func (s *fakeSession) SessionPrompts(ctx context.Context) ([]core.PromptHistoryE
 }
 
 // ConfigResult is done (accepted) exactly while the view is connected.
-func (s *fakeSession) ConfigResult(ctx context.Context, commandID string) (*string, bool, error) {
+func (s *fakeSession) ConfigResult(ctx context.Context, commandID string) (*l10n.Message, bool, error) {
 	return nil, s.View().Connected, nil
 }
 

@@ -5,11 +5,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +20,35 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+type failedWorkspaceLookup struct {
+	SubagentBackend
+	err error
+}
+
+func (b failedWorkspaceLookup) Workspace(context.Context, string) (*core.WorkspaceRecord, error) {
+	return nil, b.err
+}
+
+func TestViewerWorkspaceLookupKeepsPrivateCauseInErrorLog(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	for _, cause := range []error{context.Canceled, apiErrorFromFailure(ApiFailureHandoff()), apiErrorBadRequestf("unknown workspace")} {
+		state := serverState{subagent: failedWorkspaceLookup{err: cause}}
+		if err := requireListedWorkspace(t.Context(), &state, "missing"); err == nil || logs.Len() != 0 {
+			t.Fatalf("expected %v to fail without an error log, got %v and %q", cause, err, logs.String())
+		}
+	}
+	const path = "/private/store"
+	state := serverState{subagent: failedWorkspaceLookup{err: fmt.Errorf("read %s", path)}}
+	err := requireListedWorkspace(t.Context(), &state, "missing")
+	if err == nil || strings.Contains(err.Error(), path) || strings.Count(logs.String(), path) != 1 {
+		t.Fatalf("workspace lookup returned %v and logged %q", err, logs.String())
+	}
+}
 
 func TestResumeValidatesTheWorkspaceAgainstTheStoreNotThePublishedList(t *testing.T) {
 	if !inIsolatedStore(t, "TestResumeValidatesTheWorkspaceAgainstTheStoreNotThePublishedList") {

@@ -1494,7 +1494,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestRestoreExecutionMode:
 		refusal, err := s.restoreExecutionMode(request.RequestID, nil)
 		if refusal != nil {
-			return nil, false, s.reject(core.OutcomeReasonCommandFailed, request.RequestID, "restore execution mode: "+refusal.Error())
+			return nil, false, s.emit(core.RuntimeRejectionOf(core.OutcomeReasonCommandFailed, request.RequestID, l10n.NewError("restore execution mode: %s", refusal)))
 		}
 		return nil, err != nil, err
 	case CommandRequestSetSessionMode:
@@ -1581,7 +1581,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 func applyPlanControl(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, control core.PlanControl) (string, error) {
 	switch plan := control.(type) {
 	case core.PlanControlSetConfig:
-		return selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options)
+		return selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), l10n.Msg("Plan mode"), plan.Value, options)
 	case core.PlanControlSetSessionMode:
 		return plan.ModeID, applySessionMode(ctx, connection, sessionID, harness, options, modes, plan.ModeID)
 	case core.PlanControlRestoreExecutionMode:
@@ -1716,7 +1716,7 @@ func (s *servedSession) restoreExecutionMode(requestID string, offered *schema.S
 	}
 	value := currentSessionMode(options, modes)
 	if value == nil || *value == s.spec.Harness.PlanModeID() {
-		return errors.New("the policy mode was not reported"), nil
+		return l10n.NewError("the policy mode was not reported"), nil
 	}
 	s.configOptions, s.modes = options, modes
 	if hasWarning {
@@ -1846,8 +1846,9 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 
 func (s *servedSession) rejectSelection(id, key, value string, refusal error, options []schema.SessionConfigOption) error {
 	harness := s.spec.Harness
+	event := core.RuntimeRejectionOf(core.OutcomeReasonCommandFailed, id, refusal)
 	if !harness.IsPlanSelection(key, value) {
-		return s.reject(core.OutcomeReasonCommandFailed, id, refusal.Error())
+		return s.emit(event)
 	}
 	var exit *planRecoveryExit
 	plan := core.AskPlan
@@ -1857,9 +1858,8 @@ func (s *servedSession) rejectSelection(id, key, value string, refusal error, op
 	} else {
 		exit = offeredPlanExit(harness, options, s.modes)
 	}
-	if err := s.emit(core.RuntimeEventCommandRejected{
-		Reason: core.OutcomeReasonCommandFailed, RequestID: id, Message: refusal.Error(), Plan: plan,
-	}); err != nil {
+	event.Plan = plan
+	if err := s.emit(event); err != nil {
 		return err
 	}
 	return s.askPlanRecovery(exit)
@@ -1918,11 +1918,11 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, modeID string) error {
 	advertised := modes != nil && slices.ContainsFunc(modes.AvailableModes, func(mode schema.SessionMode) bool { return string(mode.ID) == modeID })
 	if !advertised && !core.GrokPermitsUnadvertisedPlanMode(harness, modeID) {
-		return &localSelectionRefusal{fmt.Errorf("%s is not an available session mode", sessionConfigDebugString(modeID))}
+		return &localSelectionRefusal{l10n.NewError("%s is not an available session mode", sessionConfigDebugString(modeID))}
 	}
 	// Keep transport errors distinct from RPC refusals during restore.
 	if err := connection.Call(ctx, schema.SessionSetModeMethodName, schema.SetSessionModeRequest{SessionID: sessionID, ModeID: schema.SessionModeId(modeID)}, nil); err != nil {
-		return fmt.Errorf("set session mode to %s: %w", modeID, sessionConfigCallError(err))
+		return l10n.NewError("set session mode to %s: %s", modeID, sessionConfigCallError(err))
 	}
 	recordSessionMode(options, modes, modeID)
 	return nil
@@ -2722,13 +2722,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					id = command.RequestID
 				default:
 				}
-				if err := s.reject(core.OutcomeReasonAdmissionRejected, id,
-					"configuration can only be changed while the agent is idle"); err != nil {
+				if err := s.emit(core.RuntimeRejectionOf(core.OutcomeReasonAdmissionRejected, id, l10n.NewError("configuration can only be changed while the agent is idle"))); err != nil {
 					return nil, true, err
 				}
 			case CommandRequestSetSessionMode:
-				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-					"the session mode can only be changed while the agent is idle"); err != nil {
+				if err := s.emit(core.RuntimeRejectionOf(core.OutcomeReasonAdmissionRejected, command.RequestID, l10n.NewError("the session mode can only be changed while the agent is idle"))); err != nil {
 					return nil, true, err
 				}
 			case CommandRequestResolveElicitation:

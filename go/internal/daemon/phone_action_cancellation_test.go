@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +63,7 @@ func TestPhoneDestroyCancelledAfterAcceptanceDoesNotStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
 	result, ok := done.Recv(ctx)
-	if !ok || result.failure == nil || !strings.Contains(result.failure.detail, "phone action cancelled") {
+	if !ok || result.failure == nil || result.failure.detail != "phone action cancelled" || !errors.Is(result.failure.cause, core.ErrOperationCancelled) {
 		t.Fatalf("cancelled outcome: %+v", result)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
@@ -180,6 +182,7 @@ func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
 				return struct{}{}
 			})
 
+			logs, captured := captureFailureEvents(t)
 			spawn := phoneActionSpawn{action: action, control: phoneActionControlForAction(action), daemonRuntime: state}
 			done := make(chan error, 1)
 			go func() {
@@ -200,6 +203,16 @@ func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
 				if !errors.Is(err, core.ErrOperationCancelled) {
 					t.Fatalf("Resume returned %v, want cancellation", err)
 				}
+				failure := phoneActionFailureOf(err)
+				failure.log(71, &action.SessionID)
+				cancelled := core.RefusalPrecondition("operation cancelled")
+				checkViewerActionFailure(t, failure.outcome(actionReference(71)), &cancelled)
+				if notice := failure.conversationNotice(phoneNoticeCancellation, 71).English(); notice != "Cancellation failed: operation cancelled" {
+					t.Fatalf("cancelled Resume notice = %q", notice)
+				}
+				if events := captured(); logs.String() != "" || len(events) != 0 {
+					t.Fatalf("cancelled Resume logged: %s %+v", logs, events)
+				}
 			case <-time.After(5 * time.Second):
 				finish.SendReplace(&lifecycleResult{Value: daemonLifecycleResultDone{}})
 				t.Fatalf("cancelled Resume still waiting after 5s, returned after %s finished: %v", name, waitForResult(t, done, "Resume"))
@@ -211,5 +224,80 @@ func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
 				t.Fatalf("after cancellation: %s active = %t, receivers = %d", name, active, finish.ReceiverCount())
 			}
 		})
+	}
+}
+
+func TestPhoneActionFailureLogReference(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	session := "published-session"
+	failure := phoneActionFailureOf(errors.New("connection lost"))
+	outcome := failure.outcome(actionReference(71)).(server.ActionOutcomeFailed)
+	failure.log(71, &session)
+	got := logs.String()
+	if strings.Count(got, "phone action failed") != 1 {
+		t.Fatalf("expected one failure log, got %q", got)
+	}
+	for _, field := range []string{"level=ERROR", "action_id=71", "reference=" + outcome.Reference, "session_id=" + session, `error="connection lost"`} {
+		if !strings.Contains(got, field) {
+			t.Errorf("missing %q in %q", field, got)
+		}
+	}
+}
+
+func TestPhoneActionCancellationDoesNotLogFailure(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	recovery := "Resume"
+	err := finishPhoneLifecycleMove(core.MoveOutcome{Outcome: "cancelled", Recovery: &recovery}, "", nil)
+	if !errors.Is(err, core.ErrOperationCancelled) || err.Error() != "Move cancelled: Resume" {
+		t.Fatalf("Move cancellation = %v", err)
+	}
+	move := phoneActionFailureOf(err)
+	move.log(1, nil)
+	for _, cause := range []error{context.Canceled, core.RetryScheduled(errors.New("retrying"))} {
+		failed := lifecycleFailureOf(cause)
+		failed.loggedReference = "lifecycle-reference"
+		phone := phoneActionFailureOf(failed.intoError())
+		phone.log(1, nil)
+	}
+	if strings.Contains(logs.String(), "phone action failed") {
+		t.Fatalf("logged cancellation: %s", logs)
+	}
+}
+
+func TestPhoneActionLogsPermissionFailureDespiteCancellationOrRebuild(t *testing.T) {
+	logs, captured := captureFailureEvents(t)
+	cancelled := phoneActionFailureOf(context.Canceled)
+	cancelled.log(70, nil)
+	if logs.String() != "" || len(captured()) != 0 {
+		t.Fatalf("pure cancellation logged: %s %+v", logs, captured())
+	}
+	rebuilt := lifecycleFailureOf(fs.ErrPermission)
+	for name, cause := range map[string]error{"mixed": errors.Join(context.Canceled, fs.ErrPermission), "unlogged rebuilt": rebuilt.intoError()} {
+		t.Run(name, func(t *testing.T) {
+			logs, captured := captureFailureEvents(t)
+			failure := phoneActionFailureOf(cause)
+			failure.log(71, nil)
+			events := captured()
+			if strings.Count(logs.String(), "level=ERROR") != 1 || !strings.Contains(logs.String(), "reference="+actionReference(71)) || len(events) != 1 || !slices.Contains(events[0].Contexts.Mj.ErrorClasses, "permission") {
+				t.Fatalf("want one phone ERROR and permission event: %s %+v", logs, events)
+			}
+		})
+	}
+}
+
+func TestPhoneActionReusesLifecycleLogReference(t *testing.T) {
+	logs, captured := captureFailureEvents(t)
+	failed := lifecycleFailureOf(fs.ErrPermission)
+	failed.loggedReference = "lifecycle-reference"
+	phone := phoneActionFailureOf(failed.intoError())
+	phone.log(71, nil)
+	if ref := checkViewerActionFailure(t, phone.outcome(actionReference(71)), nil); ref != failed.loggedReference {
+		t.Fatalf("phone reference = %q, want %q", ref, failed.loggedReference)
+	}
+	if notice := phone.conversationNotice(phoneNoticeAnswer, 71).English(); notice != "Answer failed: see daemon log reference "+failed.loggedReference {
+		t.Fatalf("phone notice = %q", notice)
+	}
+	if events := captured(); logs.String() != "" || len(events) != 0 {
+		t.Fatalf("duplicate lifecycle failure: %s %+v", logs, events)
 	}
 }

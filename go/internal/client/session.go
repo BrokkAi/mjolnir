@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -343,7 +344,7 @@ type SessionHandleBackend interface {
 	SessionPrompts(ctx context.Context) ([]core.PromptHistoryEntry, error)
 	// ConfigResult is the outcome of a configuration command: done false
 	// while it is pending; otherwise the rejection, nil for success.
-	ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error)
+	ConfigResult(ctx context.Context, commandID string) (rejection *l10n.Message, done bool, err error)
 
 	CloneBox() SessionHandleBackend
 	SessionID() string
@@ -472,7 +473,7 @@ func (h SessionHandle) SetConfig(ctx context.Context, key, value string) error {
 // ConfigResult is the worker's projected result for configuration command
 // commandID: done is false until one is projected; rejection is then nil when
 // the worker applied it.
-func (h SessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error) {
+func (h SessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *l10n.Message, done bool, err error) {
 	return h.backend.ConfigResult(ctx, commandID)
 }
 
@@ -493,7 +494,7 @@ func (h SessionHandle) applyConfigurationCommand(ctx context.Context, commandID 
 		return 0, err
 	}
 	if rejection != nil {
-		return 0, errors.New(*rejection)
+		return 0, l10n.NewError("%s", *rejection)
 	}
 	return ordinal, nil
 }
@@ -514,7 +515,7 @@ func (e *SessionViewFailed) Error() string {
 // worker's reason when it rejected the value. An error means the answer
 // could not be learned (no result in time, or the connection failed), so the
 // worker may still apply it.
-func (h SessionHandle) AwaitConfigurationResult(ctx context.Context, commandID string, ordinal uint64) (uint64, *string, error) {
+func (h SessionHandle) AwaitConfigurationResult(ctx context.Context, commandID string, ordinal uint64) (uint64, *l10n.Message, error) {
 	wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	timedOut := func(err error) error {
@@ -826,7 +827,7 @@ func (s *replacementTestSession) SessionPrompts(ctx context.Context) ([]core.Pro
 	return []core.PromptHistoryEntry{}, nil
 }
 
-func (s *replacementTestSession) ConfigResult(ctx context.Context, commandID string) (*string, bool, error) {
+func (s *replacementTestSession) ConfigResult(ctx context.Context, commandID string) (*l10n.Message, bool, error) {
 	return nil, false, nil
 }
 

@@ -178,8 +178,8 @@ func resumePreflightFailure(sessionID string, err error) resumePreflightResult {
 		return resumeUnavailable(words)
 	}
 	message := errorChainText(err)
-	if !errors.Is(err, core.ErrOperationCancelled) {
-		slog.Warn("resume preflight could not check the checkout", "session_id", sessionID, "error", message)
+	if server.IsOperationalFailure(err) {
+		slog.Error("resume preflight could not check the checkout", "session_id", sessionID, "error", err)
 	}
 	return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: message})
 }

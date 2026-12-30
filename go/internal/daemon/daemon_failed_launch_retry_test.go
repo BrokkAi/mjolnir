@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"golang.org/x/sys/unix"
 )
@@ -92,6 +93,7 @@ exit 0
 		}
 		return loaded, err
 	}
+	logs := captureLifecycleLogs(t)
 	control := NewLifecycleControl()
 	done := make(chan struct{})
 	var accepted, finished error
@@ -134,7 +136,7 @@ exit 0
 		resumeMust(t, err)
 		steps, err := store.LoadLatestStartupGroup(id)
 		resumeMust(t, err)
-		if record == nil || record.State != core.SessionStateStartupCleanup || record.Target == nil || record.TargetRuntime == nil || record.TargetRuntime.MachineFingerprint != original || len(intents) != 0 || len(steps) != 1 || steps[0].Phase != "failed" {
+		if record == nil || record.State != core.SessionStateStartupCleanup || record.Target == nil || record.TargetRuntime == nil || record.TargetRuntime.MachineFingerprint != original || len(intents) != 0 || len(steps) != 1 || steps[0].Phase != "failed" || steps[0].StepJSON != string(step) {
 			t.Errorf("cleanup lost its original placement or prompt before acceptance: record=%+v intents=%v steps=%v", record, intents, steps)
 		}
 	}
@@ -193,6 +195,18 @@ exit 0
 	if outcome != "success" {
 		if accepted == nil || finished == nil {
 			t.Errorf("cleanup %s: acceptance=%v result=%v", outcome, accepted, finished)
+		}
+		if outcome == "fail" {
+			failure := phoneActionFailureOf(accepted)
+			failure.log(71, &session.ID)
+			got := failure.outcome(actionReference(71))
+			const want = "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically."
+			if refused, ok := got.(server.ActionOutcomeRefused); !ok || refused.Refusal.Message() != want || failure.loggedReference != "" {
+				t.Errorf("want cleanup refusal without reference, got %#v with reference %q", got, failure.loggedReference)
+			}
+			if strings.Contains(logs.String(), "level=ERROR") {
+				t.Errorf("retryable cleanup logged an ERROR:\n%s", logs.String())
+			}
 		}
 		checkPending()
 		requireSSHGatewaySpace(t, state)

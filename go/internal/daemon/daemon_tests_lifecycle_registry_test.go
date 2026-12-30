@@ -433,6 +433,7 @@ func TestMoveJoinsOnlyMatchingSelectionsAndRunsOtherSessionsConcurrently(t *test
 func TestMoveTaskPanicReportsFailureAndReleasesMutationHold(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	logs, events := captureFailureEvents(t)
 	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
 	defer cancel()
 	result, err := state.startOrJoinLifecycleWithKey(ctx, "move-panics", lifecycleKindMove, nil, ptrTo("destination"),
@@ -447,6 +448,16 @@ func TestMoveTaskPanicReportsFailureAndReleasesMutationHold(t *testing.T) {
 	_, outcomeErr := waitLifecycleOutcome(ctx, result)
 	if outcomeErr == nil || !strings.Contains(outcomeErr.Error(), "daemon lifecycle task failed") {
 		t.Fatalf("the panicking Move's result = %v, want a task failure", outcomeErr)
+	}
+	rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](outcomeErr)
+	if !ok || !async.IsReportedTaskPanic(rebuilt.logError()) || errors.Unwrap(rebuilt) != nil {
+		t.Fatalf("want a reported panic visible only to the logger, got %#v", outcomeErr)
+	}
+	log := logs.String()
+	checkViewerPanicLog(t, log, events(), t.Name(), rebuilt.loggedReference)
+	if !strings.HasPrefix(rebuilt.loggedReference, "lifecycle-") ||
+		!strings.Contains(log, `msg="lifecycle operation failed"`) || !strings.Contains(log, outcomeErr.Error()) {
+		t.Fatalf("missing lifecycle failure with reference %q in %s", rebuilt.loggedReference, log)
 	}
 	state.removeCompletedLifecycle(channel)
 	if sessionruntime.MoveOwnsSession("move-panics") {

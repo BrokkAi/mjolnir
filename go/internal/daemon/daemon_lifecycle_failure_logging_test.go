@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -39,10 +42,6 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	previous := slog.Default()
-	logs := &lifecycleLogBuffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
 	tests := []struct {
 		name                   string
 		kind                   lifecycleKind
@@ -63,6 +62,7 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLifecycleLogs(t)
 			id := strings.ReplaceAll(tc.name, " ", "-")
 			session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
 			if err := store.SaveSession(&session); err != nil {
@@ -114,10 +114,32 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.workErr.Error()) {
 				t.Fatalf("caller error = %v, want %v", err, tc.workErr)
 			}
+			rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](err)
+			if !ok {
+				t.Fatalf("expected rebuilt lifecycle failure, got %T", err)
+			}
+			failure := phoneActionFailureOf(err)
+			failure.log(71, &id)
+			outcome := failure.outcome(actionReference(71))
+			wantErrors := 0
+			if tc.wantLevel == "ERROR" {
+				wantErrors = 1
+				if rebuilt.loggedReference == "" || outcome != (server.ActionOutcomeFailed{Reference: rebuilt.loggedReference}) {
+					t.Errorf("lifecycle reference %q, phone outcome %#v", rebuilt.loggedReference, outcome)
+				}
+			} else if _, refused := outcome.(server.ActionOutcomeRefused); !refused || rebuilt.loggedReference != "" || (rebuilt.viewerRefusal == nil && rebuilt.refusal == nil) {
+				t.Errorf("want refusal without reference, got %+v and %#v", rebuilt, outcome)
+			}
+			if got := strings.Count(logs.String(), "level=ERROR"); got != wantErrors {
+				t.Errorf("got %d ERROR lines, want %d:\n%s", got, wantErrors, logs.String())
+			}
 			found := false
 			for _, line := range strings.Split(logs.String(), "\n") {
 				if strings.Contains(line, "session_id="+id) && strings.Contains(line, "msg=\""+tc.wantMessage+"\"") && strings.Contains(line, "level="+tc.wantLevel) {
 					found = true
+					if tc.wantLevel == "ERROR" && !slices.Contains(strings.Fields(line), "reference="+rebuilt.loggedReference) {
+						t.Errorf("missing lifecycle reference %q in %s", rebuilt.loggedReference, line)
+					}
 				}
 				if tc.wantLevel == "DEBUG" && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
 					t.Errorf("unexpected warning or error: %s", line)
@@ -336,48 +358,150 @@ func TestUnpublishedCreatePublicationFailureLogsAtError(t *testing.T) {
 	}
 }
 
+// Only an operational failure gives the viewer a lifecycle ERROR to look up.
 func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	previous := slog.Default()
-	logs := &lifecycleLogBuffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	session := runtimeTestSession("failed-move", core.DefaultWorkspaceID, core.SessionStateRunning)
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatal(err)
-	}
-	state := testRuntimeState(t)
 	message := "move destination failed"
 	raw := "private worker diagnostic"
-	want := core.MoveOutcome{OperationID: "move-op-1", SessionID: session.ID, Outcome: "failed", Error: &raw, PublicError: &message}
-	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-		return daemonLifecycleResultMove{value: want}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := runtimeStateWaitLifecycleResult(t.Context(), result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved, ok := got.(daemonLifecycleResultMove)
-	if !ok || moved.value.Outcome != want.Outcome || moved.value.PublicError == nil || *moved.value.PublicError != message {
-		t.Fatalf("move result = %#v", got)
-	}
-	found := false
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "level=ERROR") && strings.Contains(line, raw) {
-			t.Fatalf("raw worker diagnostic in log: %s", line)
-		}
-		// The public sentence sends users to the Move's operation ID.
-		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, message) && strings.Contains(line, "move_operation_id=move-op-1") {
-			found = true
+	cancel := func(control *LifecycleControl) {
+		if !control.RequestCancel("person cancelled") {
+			t.Error("cancel was refused")
 		}
 	}
-	if !found {
-		t.Fatalf("missing failed Move log:\n%s", logs.String())
+	tests := []struct {
+		name        string
+		outcome     string
+		stop        func(*LifecycleControl)
+		wantLevel   string
+		wantMessage string
+		// wantRefusal is the viewer's sentence; empty means the failure is an
+		// ERROR whose operation ID is the reference.
+		wantRefusal string
+	}{
+		{"operational failure", "failed", nil, "ERROR", "lifecycle operation failed", ""},
+		{"daemon shutdown", "failed", (*LifecycleControl).interrupt, "INFO", "lifecycle operation stopped by daemon exit", "the server is shutting down"},
+		{"person cancel of a failed outcome", "failed", cancel, "INFO", "lifecycle operation cancelled", "operation cancelled"},
+		{"person cancel of a cancelled outcome", "cancelled", cancel, "INFO", "lifecycle operation cancelled", "operation cancelled"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logs, captured := captureFailureEventsAt(t, slog.LevelInfo)
+			session := runtimeTestSession("failed-move-"+strings.ReplaceAll(tc.name, " ", "-"), core.DefaultWorkspaceID, core.SessionStateRunning)
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			state := testRuntimeState(t)
+			want := core.MoveOutcome{OperationID: "move-op-1", SessionID: session.ID, Outcome: tc.outcome, Error: &raw, PublicError: &message}
+			control := phoneActionControlForAction(server.ControllerActionMove{})
+			started, err := state.admitPreparedLifecycle(t.Context(), session.ID, lifecycleKindMove, lifecycleStartRequest("move", nil, control.lifecycle), nil, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				if tc.stop != nil {
+					tc.stop(&control)
+				}
+				return daemonLifecycleResultMove{value: want}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer started.result.Close()
+			got, err := started.waitResult(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved, ok := got.(daemonLifecycleResultMove)
+			if !ok || moved.value.Outcome != want.Outcome || moved.value.PublicError == nil || *moved.value.PublicError != message {
+				t.Fatalf("move result = %#v", got)
+			}
+			failure := phoneActionFailureOf(finishPhoneLifecycleResult(got))
+			if tc.outcome == "failed" && !strings.Contains(failure.detail, "Move failed: ") {
+				t.Fatalf("missing recovery guidance in %q", failure.detail)
+			}
+			failure.log(71, &session.ID)
+			outcome := failure.outcome(actionReference(71))
+			events := captured()
+			wantErrors := 0
+			if tc.wantRefusal == "" {
+				wantErrors = 1
+				reference := started.receipt.OperationID
+				if reference == "" || moved.loggedReference != reference || moved.viewerRefusal != nil {
+					t.Fatalf("reference %q, result %+v", reference, moved)
+				}
+				if outcome != (server.ActionOutcomeFailed{Reference: reference}) {
+					t.Fatalf("Move outcome = %#v, want lifecycle reference %q", outcome, reference)
+				}
+				if len(events) != 1 || events[0].Contexts.Mj.File != "daemon_lifecycle.go" {
+					t.Fatalf("want one lifecycle telemetry event: %+v", events)
+				}
+			} else {
+				refused, isRefused := outcome.(server.ActionOutcomeRefused)
+				if moved.loggedReference != "" || moved.viewerRefusal == nil || !isRefused || refused.Refusal.Message() != tc.wantRefusal {
+					t.Fatalf("want refusal %q without a reference, got %+v and %#v", tc.wantRefusal, moved, outcome)
+				}
+				if len(events) != 0 {
+					t.Fatalf("unexpected telemetry: %+v", events)
+				}
+			}
+			if got := strings.Count(logs.String(), "level=ERROR"); got != wantErrors {
+				t.Fatalf("got %d ERROR lines, want %d:\n%s", got, wantErrors, logs)
+			}
+			found := false
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "level=ERROR") && strings.Contains(line, raw) {
+					t.Fatalf("raw worker diagnostic in log: %s", line)
+				}
+				if strings.Contains(line, "msg=\"phone action failed\"") {
+					t.Fatalf("phone action repeated the lifecycle log: %s", line)
+				}
+				// The public sentence sends users to the Move's operation ID.
+				if strings.Contains(line, "level="+tc.wantLevel) && strings.Contains(line, "msg=\""+tc.wantMessage+"\"") && strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "move_operation_id=move-op-1") {
+					found = true
+					if tc.wantLevel == "ERROR" && (!strings.Contains(line, message) || !slices.Contains(strings.Fields(line), "reference="+moved.loggedReference)) {
+						t.Errorf("failed Move ERROR lacks its sentence or reference %q: %s", moved.loggedReference, line)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("missing %s %q for the Move:\n%s", tc.wantLevel, tc.wantMessage, logs)
+			}
+		})
+	}
+}
+
+// Today a Move hands off with a work error. Exercise the value case
+// directly so it cannot repeat the lifecycle's handoff notice.
+func TestHandedOffMoveRefusesWithoutLoggingOrReference(t *testing.T) {
+	logs, captured := captureFailureEventsAt(t, slog.LevelInfo)
+	raw := "private worker diagnostic"
+	task := &lifecycleTask{sessionID: "handed-off-move", kind: lifecycleKindMove, operationReference: "handoff-reference"}
+	value := daemonLifecycleResultMove{value: core.MoveOutcome{OperationID: "move-op-1", SessionID: task.sessionID, Outcome: "failed", Error: &raw}}
+	moved := task.reportMoveOutcome(value, true, true, false, false, nil)
+	failure := phoneActionFailureOf(finishPhoneLifecycleResult(moved))
+	failure.log(71, &task.sessionID)
+	outcome := failure.outcome(actionReference(71))
+	refused, ok := outcome.(server.ActionOutcomeRefused)
+	code, hasCode := refused.Refusal.Code()
+	if moved.loggedReference != "" || !ok || !hasCode || code != core.HandoffRefusalCode {
+		t.Fatalf("want a handoff refusal without a reference, got %+v and %#v", moved, outcome)
+	}
+	if logs.String() != "" || len(captured()) != 0 {
+		t.Fatalf("handoff logged or reported telemetry: %q %+v", logs, captured())
+	}
+}
+
+// A failed Move with neither a lifecycle reference nor a refusal was not
+// reported by the lifecycle, so the phone action owns the one ERROR.
+func TestUnreportedFailedMoveFallsBackToPhoneError(t *testing.T) {
+	logs, captured := captureFailureEvents(t)
+	session := "unreported-move"
+	failure := phoneActionFailureOf(finishPhoneLifecycleResult(daemonLifecycleResultMove{value: core.MoveOutcome{SessionID: session, Outcome: "failed"}}))
+	failure.log(71, &session)
+	if outcome := failure.outcome(actionReference(71)); outcome != (server.ActionOutcomeFailed{Reference: actionReference(71)}) {
+		t.Fatalf("outcome = %#v, want the phone action's reference", outcome)
+	}
+	events := captured()
+	if strings.Count(logs.String(), "level=ERROR") != 1 || !strings.Contains(logs.String(), "msg=\"phone action failed\"") || !strings.Contains(logs.String(), "reference="+actionReference(71)) || len(events) != 1 {
+		t.Fatalf("want one phone ERROR and event: %s %+v", logs, events)
 	}
 }
 
@@ -1302,5 +1426,41 @@ func TestStartupCleanupRetryIsPacedFromTheEndOfTheAttempt(t *testing.T) {
 	checkCleanupNotices(t, state, session.ID, 0)
 	if attempts := strings.Count(logs.String(), `msg="lifecycle cleanup will retry"`); attempts != 1 {
 		t.Fatalf("attempts within the retry delay = %d, want 1:\n%s", attempts, logs.String())
+	}
+}
+
+func TestPhoneLifecycleFailureBeforeAcceptanceKeepsReferenceAndCause(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	state := testRuntimeState(t)
+	logs, captured := captureFailureEvents(t)
+	prepared, preparation := async.NewWatch[*async.Result[struct{}]](nil)
+	defer prepared.Close()
+	const id = "phone-preparation"
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	started, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindSuspend, lifecycleStartRequest("suspend", nil, nil), preparation, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return nil, fmt.Errorf("open checkout: %w", fs.ErrPermission)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer started.result.Close()
+	_, err = started.accepted(t.Context())
+	if err == nil || errors.Is(err, fs.ErrPermission) || errorChainText(err) != "open checkout: "+fs.ErrPermission.Error() {
+		t.Fatalf("rebuilt failure = %v", err)
+	}
+	failure := phoneActionFailureOf(err)
+	failure.log(71, nil)
+	reference := started.receipt.OperationID
+	if outcome := failure.outcome(actionReference(71)); reference == "" || outcome != (server.ActionOutcomeFailed{Reference: reference}) {
+		t.Fatalf("outcome = %#v, want lifecycle reference %q", outcome, reference)
+	}
+	events := captured()
+	if strings.Count(logs.String(), "level=ERROR") != 1 || !strings.Contains(logs.String(), "reference="+reference) || len(events) != 1 || events[0].Contexts.Mj.File != "daemon_lifecycle.go" || !slices.Contains(events[0].Contexts.Mj.ErrorClasses, "permission") {
+		t.Fatalf("want one lifecycle ERROR and permission event: %s %+v", logs, events)
 	}
 }
