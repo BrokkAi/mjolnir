@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -244,22 +245,41 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 }
 
 // On a network that other containers share, they can connect to the daemon's
-// ports (#2615). Docker's default network is one, and so is every bridge network
-// of Podman. A network that something else made under the same name can be one
-// too. If Docker creates none, the daemon still starts, and the user hears of the
-// shared network only once the container is on it.
-func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
+// ports (#2615, #2715). Docker's default network is one, and so is every bridge
+// network of rootful Podman unless netavark isolates it strictly. A network that
+// something else made under the same name can be one too. Rootless Podman keeps
+// a container in a namespace of its own only if the run asks for one, because
+// containers.conf can put it on a bridge. If no network of its own can be had,
+// the daemon still starts, and the user hears of the shared network only once
+// the container is on it.
+func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 	const network = "mj-instance-network"
 	const inspect = `network inspect --format={{index .Labels "` + containerInstanceLabel + `"}} ` + network
 	const settings = `network inspect --format={{.EnableIPv6}} {{index .Options "com.docker.network.driver.mtu"}} bridge`
 	const create = "network create --label=" + containerInstanceLabel + "=instance "
+	const podmanInfo = "info --format={{json .Host}}"
+	const podmanInspect = `network inspect --format={{index .Labels "` + containerInstanceLabel + `"}} {{index .Options "isolate"}} ` + network
+	const podmanCreate = create + "--opt=isolate=strict " + network
+	const dockerShared, podmanShared = "uses Docker's default network", "uses Podman's default network"
+	// What `podman info` reports of the host: Podman 4.9.3 on Ubuntu 24.04
+	// comes with netavark 1.4.0, and Podman before 4.6 reports no backend
+	// version.
+	podmanHost := func(rootless bool, backend, version string) string {
+		info := `"networkBackend":"` + backend + `"`
+		if version != "" {
+			info += `,"networkBackendInfo":{"backend":"` + backend + `","version":"` + version + `"}`
+		}
+		return `{"security":{"rootless":` + strconv.FormatBool(rootless) + `},` + info + `}`
+	}
 	for name, engine := range map[string]struct {
-		runtime       core.DaemonRuntime
-		label         string // of the network with that name; "" when there is none
-		refuses       string
-		settings      string // of Docker's default network; "" when it has none
-		calls         []string
-		fails, notice bool
+		runtime  core.DaemonRuntime
+		info     string // what `podman info` reports of the host
+		label    string // of the network with that name; "" when there is none
+		refuses  string
+		settings string // of Docker's default network; "" when it has none
+		calls    []string
+		fails    bool
+		notice   string // of the notices; "" when there are none
 	}{
 		"Docker, first container": {
 			runtime: core.DaemonRuntimeDocker, settings: "false 1500",
@@ -285,27 +305,74 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
 			runtime: core.DaemonRuntimeDocker, label: "instance", calls: []string{inspect, "run --network=" + network},
 		},
 		"Docker, address pool in use": {
-			runtime: core.DaemonRuntimeDocker, refuses: "network", notice: true,
+			runtime: core.DaemonRuntimeDocker, refuses: "network", notice: dockerShared,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker, unlabelled network has the name": {
-			runtime: core.DaemonRuntimeDocker, label: " ", refuses: "network", notice: true,
+			runtime: core.DaemonRuntimeDocker, label: " ", refuses: "network", notice: dockerShared,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker, another owner's network has the name": {
-			runtime: core.DaemonRuntimeDocker, label: "other", refuses: "network", notice: true,
+			runtime: core.DaemonRuntimeDocker, label: "other", refuses: "network", notice: dockerShared,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker refuses everything": {
 			runtime: core.DaemonRuntimeDocker, refuses: "network run", fails: true,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
-		"Podman": {runtime: core.DaemonRuntimePodman, calls: []string{"run"}},
+		"rootless Podman": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(true, "netavark", "netavark 1.4.0"),
+			calls: []string{podmanInfo, "run --network=private"},
+		},
+		"rootful Podman, first container": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.0.0"),
+			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=" + network},
+		},
+		"rootful Podman, later container": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.10.3"), label: "instance strict",
+			calls: []string{podmanInfo, podmanInspect, "run --network=" + network},
+		},
+		"rootful Podman, its network has another isolation": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.7.0"), label: "instance true",
+			refuses: "network", notice: podmanShared + ", where other containers can connect to it, because Podman could not create",
+			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=private"},
+		},
+		"rootful Podman, another owner's network has the name": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.7.0"), label: "other strict",
+			refuses: "network", notice: podmanShared + ", where other containers can connect to it, because Podman could not create",
+			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=private"},
+		},
+		"rootful Podman, netavark without strict isolation": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.4.0"),
+			notice: podmanShared + ", where other containers can connect to it, because rootful Podman keeps networks apart only with netavark 1.7 or newer, and this one uses netavark 1.4.0.",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		"rootful Podman, netavark of unknown version": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", ""),
+			notice: "netavark 1.7 or newer, and this one uses netavark.",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		"rootful Podman, CNI": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "cni", "CNI 1.1.2"),
+			notice: "netavark 1.7 or newer, and this one uses CNI 1.1.2.",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		"Podman reports nothing of its host": {
+			runtime: core.DaemonRuntimePodman, info: "{}",
+			notice: "could not tell from `podman info` whether Podman runs rootless: missing security.rootless",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		"Podman cannot report its host": {
+			runtime: core.DaemonRuntimePodman, refuses: "info",
+			notice: "could not tell from `podman info` whether Podman runs rootless: simulated refusal",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
+			t.Setenv("MJ_TEST_INFO", engine.info)
 			t.Setenv("MJ_TEST_LABEL", engine.label)
 			t.Setenv("MJ_TEST_REFUSES", engine.refuses)
 			t.Setenv("MJ_TEST_SETTINGS", engine.settings)
@@ -321,6 +388,10 @@ case "$1 $2" in
     done
     echo "run$joins" >> calls
     case "$MJ_TEST_REFUSES" in *run*) echo 'simulated refusal' >&2; exit 125 ;; esac ;;
+  'info '*)
+    echo "$*" >> calls
+    case "$MJ_TEST_REFUSES" in *info*) echo 'simulated refusal' >&2; exit 125 ;; esac
+    echo "$MJ_TEST_INFO" ;;
   'network inspect')
     echo "$*" >> calls
     case "$*" in
@@ -345,8 +416,8 @@ esac
 			if (err != nil) != engine.fails {
 				t.Fatalf("error = %v, want a failure: %t", err, engine.fails)
 			}
-			if strings.Contains(notices, "uses Docker's default network") != engine.notice {
-				t.Fatalf("notices = %q, want the default network named: %t", notices, engine.notice)
+			if (notices != "") != (engine.notice != "") || !strings.Contains(notices, engine.notice) {
+				t.Fatalf("notices = %q, want %q", notices, engine.notice)
 			}
 			calls, err := os.ReadFile(filepath.Join(root, "calls"))
 			check(t, err)
@@ -388,6 +459,8 @@ func TestAnIdleDockerContainerLeavesTheDefaultNetworkOnceItCan(t *testing.T) {
 		"stopped on its own network": {status: "exited", joined: network, calls: []string{start}},
 		"running on its own network": {status: "running", joined: network},
 		"Podman":                     {runtime: core.DaemonRuntimePodman, status: "exited", calls: []string{start}},
+		// Podman cut open connections when a running container moved (#2715).
+		"Podman, running": {runtime: core.DaemonRuntimePodman, status: "running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
