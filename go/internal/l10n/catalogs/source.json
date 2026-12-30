@@ -13426,6 +13426,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Native history was restored from the recovery copy where it was missing; files are current, existing native files and live children were kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Native session UUID to import": {
       "in": [
         "internal/cli/import.go"

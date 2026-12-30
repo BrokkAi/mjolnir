@@ -1098,6 +1098,40 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 	return nil
 }
 
+// A completed native repair owns its notice even after the copy is replaced.
+// Before source receipts, only legacy archives could supply that history.
+// An empty notice ID falls back to the restored relay seed.
+func completedParentNotice(session *core.SessionRecord, backend *core.TargetsTargetLocator, root, prefix string, executor core.CommandExecutor) (createdAt, noticeID string, err error) {
+	receipt, present, err := readWire[string](backend, session.ID, root, "resume-parent-recovery-source.json", executor)
+	if err != nil {
+		return "", "", err
+	}
+	if !present {
+		if archive := session.Checkpoint; archive != nil {
+			return archive.CreatedAt, prefix + "-" + archive.Sha256, nil
+		}
+		return "", "", nil
+	}
+	if rest, legacy := strings.CutPrefix(receipt, "legacy:"); legacy {
+		if sha, createdAt, ok := strings.Cut(rest, ":"); ok && sha != "" && createdAt != "" {
+			return createdAt, prefix + "-" + sha, nil
+		}
+		return "", recoveryNoticeIDForKey(prefix, receipt), nil
+	}
+	mirror, err := store.LoadPublishedGeneration(session.ID)
+	if err != nil {
+		return "", "", err
+	}
+	// The inventory can supply the date. A completed repair no longer needs
+	// the payloads, and even a missing inventory must not block its notice.
+	if mirror != nil {
+		if _, digest, err := mirror.ReadManifest(); err == nil && restoreSourceIdReceiptKey(restoreSourceIdMirror{buildDir: mirror.BuildDir, manifestSHA256: digest}) == receipt {
+			return mirror.PublishedAt, recoveryNoticeIDForKey(prefix, receipt), nil
+		}
+	}
+	return "", recoveryNoticeIDForKey(prefix, receipt), nil
+}
+
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
 	var connected *sessionruntime.StandaloneSession
 	recorded := false
@@ -1141,7 +1175,8 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			relay = connected
 		}
 		recordCheckpoint := session.Checkpoint
-		var parentSource restoreSource
+		var words l10n.Message
+		var noticeID string
 		if kind == "partial" {
 			command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, []string{"cat", root + "/" + filename}, "read completed parent recovery")
 			if err != nil {
@@ -1156,41 +1191,18 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				return false, err
 			}
 			if !spec.RestoreNative {
-				recordCheckpoint = nil
+				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			} else {
-				selection, err := selectRestoreSource(session, &c.Config, restoreScopeNativeHistory, nil)
+				var createdAt string
+				createdAt, noticeID, err = completedParentNotice(session, backend, root, prefix, executor)
 				if err != nil {
 					return false, err
 				}
-				parentSource, err = selection.intoSource()
-				if err != nil {
-					return false, err
+				if createdAt != "" {
+					words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", createdAt)
+				} else {
+					words = l10n.Msg("Native history was restored from the recovery copy where it was missing; files are current, existing native files and live children were kept.")
 				}
-			}
-		}
-		parentMirror, isMirror := parentSource.(restoreSourceMirror)
-		if isMirror {
-			command, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				backend,
-				sessionID,
-				[]string{"cat", root + "/resume-parent-recovery-source.json"},
-				"read parent recovery source receipt",
-			)
-			if err != nil {
-				return false, err
-			}
-			stored, err := targets.ExecuteChecked(executor, command)
-			if err != nil {
-				return false, err
-			}
-			var receipt string
-			if err := json.Unmarshal(stored.Stdout, &receipt); err != nil {
-				return false, err
-			}
-			sourceID := resumeRestoreSourceId(parentSource)
-			if sourceID == nil || restoreSourceIdReceiptKey(sourceID) != receipt {
-				return false, errors.New("the session's checkpoint changed; run Resume again")
 			}
 		}
 		var checkoutSelection *restoreSelection
@@ -1208,7 +1220,6 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				}
 			}
 		}
-		var seed *core.RestoredRelaySeed
 		if kind == "partial" {
 			command, err := core.CommandOnLocator(
 				core.SshTrafficClassControl,
@@ -1224,17 +1235,19 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if err != nil {
 				return false, err
 			}
-			var decoded core.RestoredRelaySeed
-			if err := json.Unmarshal(stored.Stdout, &decoded); err != nil {
+			var seed core.RestoredRelaySeed
+			if err := json.Unmarshal(stored.Stdout, &seed); err != nil {
 				return false, err
 			}
-			seed = &decoded
+			if noticeID == "" {
+				noticeID = "resume-parent-store-" + seed.EventFrontierDigest
+			}
 			if discardQueue {
 				// A retry can clear the queue after the receipt was written.
 				// The worker still retains the interrupted quota input.
 				seed.QueuedPrompts = nil
 			}
-			groups, err := parentAttachments(seed)
+			groups, err := parentAttachments(&seed)
 			if err != nil {
 				return false, err
 			}
@@ -1242,17 +1255,6 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				if err := group.reportMissing(ctx, sessionID, executor, relay, seed.EventFrontierDigest); err != nil {
 					return false, err
 				}
-			}
-		}
-		var words l10n.Message
-		if kind == "partial" {
-			switch {
-			case isMirror:
-				words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", parentMirror.value.PublishedAt)
-			case recordCheckpoint != nil:
-				words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", recordCheckpoint.CreatedAt)
-			default:
-				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			}
 		} else if checkoutSource == nil {
 			words = l10n.Msg("Checkout recovery completed; any current files and parent history were kept.")
@@ -1273,27 +1275,12 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				words = l10n.Msg("Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept.", createdAt)
 			}
 		}
-		var noticeID string
-		switch {
-		case kind == "checkout-partial":
+		if kind == "checkout-partial" {
 			key := recovery.CheckpointSha256
 			if _, legacy := checkoutSource.(restoreSourceLegacyArchive); legacy {
 				key = restoreSourceIdReceiptKey(resumeRestoreSourceId(checkoutSource))
 			}
 			noticeID = recoveryNoticeIDForKey(prefix, key)
-		case isMirror:
-			sourceID := resumeRestoreSourceId(parentSource)
-			if sourceID == nil {
-				return false, errors.New("recovery copy disappeared")
-			}
-			noticeID = recoveryNoticeID(prefix, sourceID)
-		case recordCheckpoint != nil:
-			noticeID = prefix + "-" + recordCheckpoint.Sha256
-		default:
-			if seed == nil {
-				return false, errors.New("parent recovery queue disappeared")
-			}
-			noticeID = "resume-parent-store-" + seed.EventFrontierDigest
 		}
 		executor.NotifyNotice(words)
 		if _, err := relay.Submit(ctx, noticeID, core.RecordNoticeOf(words)); err != nil {

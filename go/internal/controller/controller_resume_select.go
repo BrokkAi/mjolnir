@@ -277,8 +277,10 @@ func verifyMirrorContents(ctx context.Context, generation *store.SessionMirrorRe
 	if scope.gitOnly() && manifest.HistoryOnly {
 		return nil, errHistoryOnlyMirrorHasNoGit
 	}
-	if scope.gitOnly() {
-		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
+	if scope.gitOnly() || scope == restoreScopeNativeHistory {
+		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+			return strings.HasPrefix(file.Path, "git/") != scope.gitOnly()
+		})
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(generation.SessionID, "")
 	verified, err := checkpoint.VerifyPublishedMirror(ctx, directory, manifest)
@@ -357,6 +359,25 @@ func verifiedRecoveryCopies(ctx context.Context, session *core.SessionRecord, co
 	return candidates, failures
 }
 
+func (c restoreCandidate) holdsNativeConversation(session *core.SessionRecord) bool {
+	if c.archive != nil {
+		_, ok := c.archive.nativeSessionToLoad(true)
+		return ok
+	}
+	source := c.source.(restoreSourceMirror)
+	captured, err := mirrorArchiveSession(session, &source.value, c.fields, true)
+	if err != nil {
+		return false
+	}
+	var paths []string
+	for _, file := range c.mirror.Manifest().Files {
+		if path, ok := strings.CutPrefix(file.Path, core.LiveSyncNativePrefix); ok {
+			paths = append(paths, path)
+		}
+	}
+	return checkpoint.NativeArtifactsHoldConversation(captured.HarnessKind, paths)
+}
+
 func (c restoreCandidate) unsealedHistoryOnly() bool {
 	source, ok := c.source.(restoreSourceMirror)
 	return ok && !source.value.IsSealed && c.mirror.Manifest().HistoryOnly
@@ -429,11 +450,19 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 			}
 		}
 	}
-	// Complete copies first, then the newest; the best is last. The sort is
-	// stable, so the mirror wins a tie with the archive.
+	// A /clear can leave the session row naming the previous conversation.
+	// Prefer the newest copy with history and let repair report an ID mismatch
+	// instead of silently restoring cleared context. The mirror wins a tie.
 	sort.SliceStable(candidates, func(a, b int) bool {
+		if scope == restoreScopeNativeHistory && session.NativeSessionID != nil {
+			hasNativeA := candidates[a].holdsNativeConversation(session)
+			hasNativeB := candidates[b].holdsNativeConversation(session)
+			if hasNativeA != hasNativeB {
+				return !hasNativeA
+			}
+		}
 		completeA, completeB := len(candidates[a].missing) == 0, len(candidates[b].missing) == 0
-		if completeA != completeB {
+		if scope != restoreScopeNativeHistory && completeA != completeB {
 			return !completeA
 		}
 		// An unsealed history-only copy cannot replace a complete workspace.
@@ -531,7 +560,7 @@ func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, co
 		return restoreCandidate{}, err
 	}
 	var missing []string
-	if verified.Manifest().HistoryOnly && !scope.gitOnly() {
+	if scope == restoreScopeNativeHistory || (verified.Manifest().HistoryOnly && !scope.gitOnly()) {
 		missing = []string{}
 	} else {
 		missing = mirrorMissingRepositories(session, config, verified.Manifest())

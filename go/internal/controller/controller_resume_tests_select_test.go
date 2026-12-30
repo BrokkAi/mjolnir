@@ -1209,3 +1209,167 @@ func TestFullRestorePrefersWorkspaceOverUnsealedHistoryOnly(t *testing.T) {
 	}
 	requireMirrorSource(t, selectSource(restoreScopeFullRestore, nil))
 }
+
+func mirrorConversationFile(t *testing.T, id string) checkpoint.ManifestFile {
+	t.Helper()
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	data := []byte("latest conversation\n")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "log"), data, 0o600))
+	return wholeFileManifestEntry("native/sessions/native-session.jsonl", "log", data)
+}
+
+func publishDamagedConversationMirror(t *testing.T, id string, generation int64, nativeID string) {
+	t.Helper()
+	files := MirrorGitParts(id, []string{"project"})
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	data, err := core.SerdeJSON(core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{
+		Version: 1, NativeSessionID: nativeID, Usage: core.NativeSessionUseUnknown,
+	}})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "other-fields"), data, 0o600))
+	fields := slices.IndexFunc(files, func(f checkpoint.ManifestFile) bool { return f.Path == "fields.json" })
+	files[fields] = wholeFileManifestEntry("fields.json", "other-fields", data)
+	log := mirrorConversationFile(t, id)
+	log.Path = "native/sessions/" + nativeID + ".jsonl"
+	preflightPublishManifest(t, id, generation, "other-thread", &checkpoint.Manifest{
+		Files: append(files, log), Trigger: "test", Git: core.GitCaptureCaptured{},
+	})
+	requireNoError(t, os.Remove(filepath.Join(root, files[0].Storage)))
+}
+
+func verifiedNativeHistory(t *testing.T, session *core.SessionRecord, config *core.Config) restoreSelection {
+	t.Helper()
+	selected, err := selectRestoreSource(session, config, restoreScopeNativeHistory, nil)
+	requireNoError(t, err)
+	if len(selected.Failures) != 0 {
+		t.Fatalf("native verification failed: %v", selected.Failures)
+	}
+	return selected
+}
+
+func TestNativeHistoryPrefersFreshMirrorWithoutUsableGit(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession(preflightSessionID)
+	config := core.DefaultConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	archive := writeCheckpointArchive(t.TempDir(), session.ID, 0, []checkpoint.RepositorySnapshot{NetworkCheckpointRepository(session.ID)}, []core.NativeArtifact{{
+		RelativePath: "sessions/native-session.jsonl", Data: core.NativeArtifactDataBytes([]byte("older conversation\n")), Mode: 0o600,
+	}})
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	controller := preflightController(config, session)
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	files := MirrorGitParts(session.ID, nil)
+	conversation := mirrorConversationFile(t, session.ID)
+	publish := func(generation int64, build string, files []checkpoint.ManifestFile) {
+		t.Helper()
+		manifest := checkpoint.Manifest{
+			Files:   files,
+			Trigger: "test",
+			Git:     core.GitCaptureCaptured{},
+		}
+		publishTestGeneration(t, session.ID, generation, build, mustMarshalManifest(t, &manifest))
+	}
+	checkRepair := func(t *testing.T) {
+		t.Helper()
+		selected, err := selectRestoreSource(&session, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		mirror := requireMirrorSource(t, selected)
+		transient, _, err := controller.openMirrorRepairArchive(&session, &mirror, false, &selected)
+		requireNoError(t, err)
+		defer func() { requireNoError(t, transient.Close()) }()
+		repaired, err := checkpoint.ReadArchiveVerified(transient.Path)
+		requireNoError(t, err)
+		if got := repaired.Payloads[conversation.Path]; string(got) != "latest conversation\n" {
+			t.Fatalf("repaired native log = %q", got)
+		}
+	}
+
+	publish(1, "fields", files)
+	t.Run("fields alone cannot replace recorded history", func(t *testing.T) {
+		record := session
+		selected, err := selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+		record.NativeSessionID = nil
+		selected, err = selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		requireMirrorSource(t, selected)
+	})
+
+	publish(2, "partial", append(files, conversation))
+	t.Run("missing repository", func(t *testing.T) {
+		full, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, full)
+		if len(full.Failures) != 0 {
+			t.Fatalf("partial mirror failed verification: %v", full.Failures)
+		}
+		checkRepair(t)
+	})
+
+	files = MirrorGitParts(session.ID, []string{"project"})
+	publish(3, "damaged", append(files, conversation))
+	requireNoError(t, os.Remove(filepath.Join(root, files[0].Storage)))
+	t.Run("missing Git blob", func(t *testing.T) {
+		for _, scope := range []restoreScope{restoreScopeFullRestore, restoreScopeGitOnly, restoreScopeExport} {
+			selected, err := selectRestoreSource(&session, &config, scope, nil)
+			requireNoError(t, err)
+			requireLegacyArchiveSource(t, selected)
+			if len(selected.Failures) == 0 {
+				t.Fatalf("scope %d did not reject the damaged mirror", scope)
+			}
+		}
+		checkRepair(t)
+	})
+
+	t.Run("newer archive without Git and exact tie", func(t *testing.T) {
+		history := WriteCheckpointArchiveWithNativeState(t.TempDir(), session.ID, 0)
+		history.CreatedAt = "9999-01-01T00:00:00Z"
+		record := session
+		record.Checkpoint = &history
+		selected, err := selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+		generation, err := store.LoadPublishedGeneration(session.ID)
+		requireNoError(t, err)
+		history.CreatedAt = generation.PublishedAt
+		selected, err = selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		requireMirrorSource(t, selected)
+	})
+
+	t.Run("unknown capture harness", func(t *testing.T) {
+		db, err := store.OpenConnection(store.DatabasePath())
+		requireNoError(t, err)
+		_, err = db.Exec("UPDATE session_mirror_captures SET harness_kind = 'unknown' WHERE session_id = ?1", session.ID)
+		requireNoError(t, db.Close())
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, verifiedNativeHistory(t, &session, &config))
+	})
+
+	publishDamagedConversationMirror(t, session.ID, 4, "other-thread")
+	t.Run("newest conversation wins even when the handoff ID differs", func(t *testing.T) {
+		record := session
+		record.NativeSessionID = ctlStr("native-session")
+		requireMirrorSource(t, verifiedNativeHistory(t, &record, &config))
+
+		record.NativeSessionID = ctlStr("other-thread")
+		future := archive
+		future.CreatedAt = "9999-01-01T00:00:00Z"
+		record.Checkpoint = &future
+		requireLegacyArchiveSource(t, verifiedNativeHistory(t, &record, &config))
+	})
+
+	// Legacy Restart rebuilds a full archive after recreating the container.
+	// With neither Git nor a usable archive, it must stop before recreation.
+	requireNoError(t, os.Remove(archive.ArchivePath))
+	err := controller.RecoverRemovedRestartContainer(t.Context(), session.ID, missingContainerExecutor())
+	if err == nil || !strings.Contains(err.Error(), "No recovery copy could be verified") {
+		t.Fatalf("legacy Restart accepted a native-only copy: %v", err)
+	}
+}

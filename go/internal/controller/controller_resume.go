@@ -647,7 +647,12 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, o
 	if session == nil {
 		return core.ResumeRepositorySourceReceipt{}, false, errors.New("session missing")
 	}
-	if session.State != core.SessionStateError || session.Target == nil {
+	if !resumeClassifiesEnvironment(session) {
+		return core.ResumeRepositorySourceReceipt{}, false, nil
+	}
+	// A disconnected Running session can repair a missing container in place.
+	// Only positive evidence that its checkout survived clears that repair.
+	if session.State == core.SessionStateRunning && (targetID != session.TargetTemplateID || observe() != observationRetained) {
 		return core.ResumeRepositorySourceReceipt{}, false, nil
 	}
 	checkout, err := c.State.Checkout(sessionID)
