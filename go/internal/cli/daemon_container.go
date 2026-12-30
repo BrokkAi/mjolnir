@@ -1378,7 +1378,11 @@ func podmanIsolatesStrictly(ctx context.Context, program string) (strict bool, n
 	}
 	reason := ""
 	if !output.Status.Success() {
-		_, reason = engineExit(&output)
+		exit, stderr := engineExit(&output)
+		reason = stderr
+		if reason == "" {
+			reason = exit
+		}
 	} else if err := json.Unmarshal(output.Stdout, &host); err != nil {
 		reason = err.Error()
 	} else if host.Security.Rootless == nil {

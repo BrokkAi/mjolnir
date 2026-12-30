@@ -362,6 +362,11 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 			notice: "could not tell from `podman info` whether Podman runs rootless: missing security.rootless",
 			calls:  []string{podmanInfo, "run --network=private"},
 		},
+		"Podman info fails silently": {
+			runtime: core.DaemonRuntimePodman, refuses: "silent",
+			notice: "whether Podman runs rootless: exit status: 125",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
 		"Podman cannot report its host": {
 			runtime: core.DaemonRuntimePodman, refuses: "info",
 			notice: "could not tell from `podman info` whether Podman runs rootless: simulated refusal",
@@ -390,7 +395,7 @@ case "$1 $2" in
     case "$MJ_TEST_REFUSES" in *run*) echo 'simulated refusal' >&2; exit 125 ;; esac ;;
   'info '*)
     echo "$*" >> calls
-    case "$MJ_TEST_REFUSES" in *info*) echo 'simulated refusal' >&2; exit 125 ;; esac
+    case "$MJ_TEST_REFUSES" in *silent*) exit 125 ;; *info*) echo 'simulated refusal' >&2; exit 125 ;; esac
     echo "$MJ_TEST_INFO" ;;
   'network inspect')
     echo "$*" >> calls
