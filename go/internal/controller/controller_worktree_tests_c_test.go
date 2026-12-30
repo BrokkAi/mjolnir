@@ -1082,25 +1082,29 @@ func TestARemoteRawProjectIsInspectedInOneSSHCommand(t *testing.T) {
 		t.Helper()
 		var commands atomic.Int64
 		// Runs what ssh would hand the remote login shell, on this machine. On
-		// Windows that is Git's MSYS shell, which spells `C:\x` as `/c/x` as a
-		// POSIX host would, but Git itself prints `C:/x`.
-		drive := filepath.VolumeName(directory)
-		posixDrive := "/" + strings.ToLower(strings.TrimSuffix(drive, ":"))
+		// Windows the host's `/c/x` is this machine's `C:/x`, for Git and in
+		// what Git prints.
+		onHost, here := "", filepath.VolumeName(directory)
+		if here != "" {
+			onHost = "/" + strings.ToLower(strings.TrimSuffix(here, ":"))
+			directory = onHost + posixHostPath(directory)
+		}
 		executor := &ctlTestExecutor{}
 		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 			commands.Add(1)
 			if command.Program != "ssh" {
 				t.Errorf("program = %q, want ssh", command.Program)
 			}
-			shell := core.NewCommandSpec(hostCacheShell(), []string{"-c", command.Args[len(command.Args)-1]})
+			line := command.Args[len(command.Args)-1]
+			if here != "" {
+				line = strings.ReplaceAll(line, onHost+"/", here+"/")
+			}
+			shell := core.NewCommandSpec(hostCacheShell(), []string{"-c", line})
 			output, err := core.ProcessExecutor{}.Execute(&shell)
-			if drive != "" {
-				output.Stdout = bytes.ReplaceAll(output.Stdout, []byte(drive+"/"), []byte(posixDrive+"/"))
+			if here != "" {
+				output.Stdout = bytes.ReplaceAll(output.Stdout, []byte(here+"/"), []byte(onHost+"/"))
 			}
 			return output, err
-		}
-		if drive != "" {
-			directory = posixDrive + posixHostPath(directory)
 		}
 		inspection, err := inspectRawProject(executor, target, directory)
 		if got := commands.Load(); got != 1 {

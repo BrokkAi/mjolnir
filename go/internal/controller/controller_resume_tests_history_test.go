@@ -368,6 +368,9 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		"base_url = \"https://api.deepseek.com/v1\"\n"+
 		"env_key = \"DEEPSEEK_API_KEY\"\n"+
 		"wire_api = \"responses\"\n"), 0o666))
+	sameService := filepath.Join(directory, "profile-config")
+	requireNoError(t, os.MkdirAll(sameService, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(sameService, "auth.json"), []byte("{}"), 0o600))
 	// The worker answers that it is alive, which ends each path at its
 	// first probe with the path's own refusal.
 	alive := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
@@ -385,7 +388,7 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		home    string
 		refusal string
 	}{
-		{"codex-same-service", filepath.Join(directory, "profile-config"), "Cannot recover parent files while its worker may be live"},
+		{"codex-same-service", sameService, "Cannot recover parent files while its worker may be live"},
 		{"deepseek", deepseek, "Parent runtime cannot be reconstructed while its worker may be live"},
 	} {
 		switched := session

@@ -133,8 +133,9 @@ func TestIdleParkSweepAsksAgainAfterAnAnswerAndParksOnSilence(t *testing.T) {
 		}
 	}()
 	// The first try can meet another operation of the session, such as the live
-	// sync after the turn. The sweep then tries again later.
-	waitPre128Condition(t, 10*time.Second, "the park", func() bool {
+	// sync after the turn. The sweep then tries again later. A quiet session is
+	// synced every ten seconds, so the wait spans several of those.
+	waitPre128Condition(t, 40*time.Second, "the park", func() bool {
 		sweep(3, "when nothing keeps the session")
 		offset += limit
 		current, _, err := store.LoadSessionState(id)

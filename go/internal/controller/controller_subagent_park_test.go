@@ -154,7 +154,15 @@ func parkWorkerRootOnHost(t *testing.T, controller *Controller) string {
 
 // Parked workers read the Move from the launch settings and report its
 // receipts. The default latch protocol predates receipt lookup.
-func parkedWorkerRelay(root string, running bool) sessiontypes.RelaySessionTarget {
+func parkedWorkerRelay(t *testing.T, root string, running bool) sessiontypes.RelaySessionTarget {
+	t.Helper()
+	// The relay outlives the connection that started it, and on Windows its
+	// open journal keeps root from being removed.
+	t.Cleanup(func() {
+		if err := worker.StopStandInRelay(root); err != nil {
+			t.Errorf("stop the stand-in relay: %v", err)
+		}
+	})
 	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, running)
 	if _, pinned := relay.Spec.Env[core.LatchRelayMaxProtocol]; !pinned {
 		relay.Spec.Env[core.LatchRelayMaxProtocol] = strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)

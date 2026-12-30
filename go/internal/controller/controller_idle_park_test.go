@@ -43,7 +43,7 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 		session.Target = core.TargetLocatorLocalDocker{ContainerID: id}
 	}
 	requireNoError(t, store.SaveSession(&session))
-	relay := parkedWorkerRelay(root, false)
+	relay := parkedWorkerRelay(t, root, false)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	if currentParkPlacement(t) == parkInContainer {

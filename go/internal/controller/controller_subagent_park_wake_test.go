@@ -523,12 +523,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	child.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(child))
 	// The child's worker is the stand-in relay, journaling under root.
-	relay := parkedWorkerRelay(root, running)
-	t.Cleanup(func() {
-		if err := worker.StopStandInRelay(root); err != nil {
-			t.Errorf("stop the stand-in relay: %v", err)
-		}
-	})
+	relay := parkedWorkerRelay(t, root, running)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	switch currentParkPlacement(t) {
