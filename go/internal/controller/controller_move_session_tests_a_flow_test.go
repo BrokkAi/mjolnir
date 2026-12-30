@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1855,9 +1856,11 @@ func TestMoveRefusesLateUntrackedBeforeAcceptance(t *testing.T) {
 	}
 	executor := &moveInventoryExecutor{}
 	controller, session, prepare := bareMoveFixture(t, t.TempDir(), executor)
-	// A container destination, which every client platform can move to.
-	controller.Config.Targets["bare"] = core.TargetTemplateLocalPodman{
-		ContainerTemplate: containerTarget("ghcr.io/example/other:latest", core.ImagePullPolicyAuto),
+	if runtime.GOOS == "windows" {
+		// A Windows client cannot move a session to its own bare checkout.
+		controller.Config.Targets["bare"] = core.TargetTemplateLocalPodman{
+			ContainerTemplate: containerTarget("ghcr.io/example/other:latest", core.ImagePullPolicyAuto),
+		}
 	}
 	session.State = core.SessionStateParked
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
