@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -246,31 +245,19 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 
 // On a network that other containers share, they can connect to the daemon's
 // ports (#2615, #2715). Docker's default network is one, and so is every bridge
-// network of rootful Podman unless netavark isolates it strictly. A network that
-// something else made under the same name can be one too. Rootless Podman keeps
-// a container in a namespace of its own only if the run asks for one, because
-// containers.conf can put it on a bridge. If no network of its own can be had,
-// the daemon still starts, and the user hears of the shared network only once
-// the container is on it.
+// network of Podman. A network that something else made under the same name can
+// be one too. Podman gets a namespace of its own, which keeps others out only
+// when it runs rootless. Without a network of their own, the daemon still
+// starts, and the user hears of the shared network only once the container is
+// on it.
 func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 	const network = "mj-instance-network"
 	const inspect = `network inspect --format={{index .Labels "` + containerInstanceLabel + `"}} ` + network
 	const settings = `network inspect --format={{.EnableIPv6}} {{index .Options "com.docker.network.driver.mtu"}} bridge`
 	const create = "network create --label=" + containerInstanceLabel + "=instance "
 	const podmanInfo = "info --format={{json .Host}}"
-	const podmanInspect = `network inspect --format={{index .Labels "` + containerInstanceLabel + `"}} {{index .Options "isolate"}} ` + network
-	const podmanCreate = create + "--opt=isolate=strict " + network
-	const dockerShared, podmanShared = "uses Docker's default network", "uses Podman's default network"
-	// What `podman info` reports of the host: Podman 4.9.3 on Ubuntu 24.04
-	// comes with netavark 1.4.0, and Podman before 4.6 reports no backend
-	// version.
-	podmanHost := func(rootless bool, backend, version string) string {
-		info := `"networkBackend":"` + backend + `"`
-		if version != "" {
-			info += `,"networkBackendInfo":{"backend":"` + backend + `","version":"` + version + `"}`
-		}
-		return `{"security":{"rootless":` + strconv.FormatBool(rootless) + `},` + info + `}`
-	}
+	const dockerShared = "uses Docker's default network"
+	const unknown = "Other containers may be able to connect to the daemon container, because Mjolnir could not tell from `podman info` whether Podman runs rootless: "
 	for name, engine := range map[string]struct {
 		runtime  core.DaemonRuntime
 		info     string // what `podman info` reports of the host
@@ -321,68 +308,25 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"rootless Podman": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(true, "netavark", "netavark 1.4.0"),
+			runtime: core.DaemonRuntimePodman, info: `{"security":{"rootless":true}}`,
 			calls: []string{podmanInfo, "run --network=private"},
 		},
-		"rootful Podman, first container": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.1.0"),
-			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=" + network},
-		},
-		"rootful Podman, later container": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 3.0.0"), label: "instance strict",
-			calls: []string{podmanInfo, podmanInspect, "run --network=" + network},
-		},
-		"rootful Podman, its network has another isolation": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.10.1"), label: "instance true",
-			refuses: "network", notice: podmanShared + ", where other containers can connect to it, because Podman could not create",
-			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=private"},
-		},
-		"rootful Podman, another owner's network has the name": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.1.0"), label: "other strict",
-			refuses: "network", notice: podmanShared + ", where other containers can connect to it, because Podman could not create",
-			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=private"},
-		},
-		"rootful Podman, netavark without strict isolation": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.4.0"),
-			notice: podmanShared + ", where other containers can connect to it, because rootful Podman keeps networks apart only with netavark 2.1 or newer, and this one uses netavark 1.4.0.",
-			calls:  []string{podmanInfo, "run --network=private"},
-		},
-		// Strict isolation there also blocks the host ports that other
-		// containers publish (netavark #709).
-		"rootful Podman, netavark 1.7": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.7.0"),
-			notice: "netavark 2.1 or newer, and this one uses netavark 1.7.0.",
-			calls:  []string{podmanInfo, "run --network=private"},
-		},
-		"rootful Podman, netavark 2.0": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.0.3"),
-			notice: "netavark 2.1 or newer, and this one uses netavark 2.0.3.",
-			calls:  []string{podmanInfo, "run --network=private"},
-		},
-		"rootful Podman, netavark of unknown version": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", ""),
-			notice: "netavark 2.1 or newer, and this one uses netavark.",
-			calls:  []string{podmanInfo, "run --network=private"},
-		},
-		"rootful Podman, CNI": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "cni", "CNI 1.1.2"),
-			notice: "netavark 2.1 or newer, and this one uses CNI 1.1.2.",
+		"rootful Podman": {
+			runtime: core.DaemonRuntimePodman, info: `{"security":{"rootless":false}}`,
+			notice: "The daemon container uses Podman's default network, where other containers can connect to it, because Podman runs rootful. Use rootless Podman to keep other containers out.",
 			calls:  []string{podmanInfo, "run --network=private"},
 		},
 		"Podman reports nothing of its host": {
-			runtime: core.DaemonRuntimePodman, info: "{}",
-			notice: "could not tell from `podman info` whether Podman runs rootless: missing security.rootless",
-			calls:  []string{podmanInfo, "run --network=private"},
+			runtime: core.DaemonRuntimePodman, info: "{}", notice: unknown + "missing security.rootless",
+			calls: []string{podmanInfo, "run --network=private"},
 		},
 		"Podman info fails silently": {
-			runtime: core.DaemonRuntimePodman, refuses: "silent",
-			notice: "whether Podman runs rootless: exit status: 125",
-			calls:  []string{podmanInfo, "run --network=private"},
+			runtime: core.DaemonRuntimePodman, refuses: "silent", notice: unknown + "exit status: 125",
+			calls: []string{podmanInfo, "run --network=private"},
 		},
 		"Podman cannot report its host": {
-			runtime: core.DaemonRuntimePodman, refuses: "info",
-			notice: "could not tell from `podman info` whether Podman runs rootless: simulated refusal",
-			calls:  []string{podmanInfo, "run --network=private"},
+			runtime: core.DaemonRuntimePodman, refuses: "info", notice: unknown + "simulated refusal",
+			calls: []string{podmanInfo, "run --network=private"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

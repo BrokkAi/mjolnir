@@ -26,7 +26,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"net/netip"
@@ -1278,64 +1277,49 @@ func createContainer(ctx context.Context, program string, spec *containerSpec) e
 // traffic (#2615). The network stays, like the volume, for the next container.
 // The caller holds the startup lock.
 //
-// Podman routes between the bridge networks that it creates, so a network of
-// its own keeps others out only where netavark isolates it strictly, as rootful
-// Podman's netavark 2.1 and newer do (#2715). Rootless Podman needs none: it
-// connects a container in a namespace of its own, "private", to the host alone.
-// That is its default, but containers.conf can put containers on a bridge.
+// On Podman it is "private", which gives the container a network namespace
+// of its own even when containers.conf puts containers on a bridge, as a Podman
+// machine does (#2715). Rootless Podman connects that namespace to the host
+// alone. Rootful Podman puts it on its default bridge, which other containers
+// share, and the notice says so. A network of its own would not help there:
+// Podman routes between its bridge networks, and netavark isolates them
+// without side effects only from 2.1.
 //
-// Without a network of its own the container uses the engine's default network:
-// Docker's address pool has room for about 30 networks, something else can have
-// the name, and older netavark cannot isolate one. A daemon that others can
-// reach is better than none. The notice then says so, for the caller to show
-// once the container runs.
+// It is empty when Docker cannot create the network: its address pool has
+// room for about 30, and something else can have the name. A daemon that others
+// can reach is better than none.
+// The notice then says so, for the caller to show once the container runs.
 func ensureContainerNetwork(ctx context.Context, program string, spec *containerSpec) (network, notice string, err error) {
-	podman := spec.engine == core.DaemonRuntimePodman
-	// defaultNetwork joins the engine's default network. Podman's "private"
-	// also overrides containers.conf, which can make that the host's.
-	defaultNetwork := ""
-	format := `{{index .Labels "` + containerInstanceLabel + `"}}`
-	owner := spec.instance
-	if podman {
-		defaultNetwork = "private"
-		strict, notice, err := podmanIsolatesStrictly(ctx, program)
-		if err != nil || !strict {
-			return defaultNetwork, notice, err
-		}
-		format += ` {{index .Options "isolate"}}`
-		owner += " strict"
+	if spec.engine == core.DaemonRuntimePodman {
+		notice, err := podmanNetworkNotice(ctx, program)
+		return "private", notice, err
 	}
 	network = spec.network()
-	existing, err := containerEngine(ctx, program, []string{"network", "inspect", "--format=" + format, network})
+	owner, err := containerEngine(ctx, program, []string{"network", "inspect",
+		`--format={{index .Labels "` + containerInstanceLabel + `"}}`, network})
 	if err != nil {
 		return "", "", err
 	}
-	// The engine refuses below to create a network whose name something else
-	// has, or this instance had made without strict isolation.
-	if existing.Status.Success() && strings.TrimSpace(core.LossyUTF8(existing.Stdout)) == owner {
+	// Docker refuses below to create a network whose name something else has.
+	if owner.Status.Success() && strings.TrimSpace(core.LossyUTF8(owner.Stdout)) == spec.instance {
 		return network, "", nil
 	}
 	create := []string{"network", "create", "--label=" + containerInstanceLabel + "=" + spec.instance}
-	if podman {
-		create = append(create, "--opt=isolate=strict")
-	} else {
-		// Docker applies its configured MTU and IPv6 to its default network
-		// only. Without them, connections that worked there can fail on a new
-		// network.
-		settings, err := containerEngine(ctx, program, []string{"network", "inspect",
-			`--format={{.EnableIPv6}} {{index .Options "` + dockerMTUOption + `"}}`, "bridge"})
-		if err != nil {
-			return "", "", err
+	// Docker applies its configured MTU and IPv6 to its default network only.
+	// Without them, connections that worked there can fail on a new network.
+	settings, err := containerEngine(ctx, program, []string{"network", "inspect",
+		`--format={{.EnableIPv6}} {{index .Options "` + dockerMTUOption + `"}}`, "bridge"})
+	if err != nil {
+		return "", "", err
+	}
+	if settings.Status.Success() {
+		ipv6, mtu, _ := strings.Cut(strings.TrimSpace(core.LossyUTF8(settings.Stdout)), " ")
+		if ipv6 == "true" {
+			create = append(create, "--ipv6")
 		}
-		if settings.Status.Success() {
-			ipv6, mtu, _ := strings.Cut(strings.TrimSpace(core.LossyUTF8(settings.Stdout)), " ")
-			if ipv6 == "true" {
-				create = append(create, "--ipv6")
-			}
-			// Some templates print a missing option as "<no value>".
-			if mtu != "" && mtu != "<no value>" {
-				create = append(create, "--opt="+dockerMTUOption+"="+mtu)
-			}
+		// Some templates print a missing option as "<no value>".
+		if mtu != "" && mtu != "<no value>" {
+			create = append(create, "--opt="+dockerMTUOption+"="+mtu)
 		}
 	}
 	created, err := changeContainer(ctx, program, append(create, network), nil)
@@ -1344,40 +1328,25 @@ func ensureContainerNetwork(ctx context.Context, program string, spec *container
 	}
 	if !created.Status.Success() {
 		_, stderr := engineExit(&created)
-		if podman {
-			return defaultNetwork, l10n.F("The daemon container uses Podman's default network, where other containers can connect to it, "+
-				"because Podman could not create a network for it: %s", stderr), nil
-		}
-		return defaultNetwork, l10n.F("The daemon container uses Docker's default network, where other containers can connect to it, "+
+		return "", l10n.F("The daemon container uses Docker's default network, where other containers can connect to it, "+
 			"because Docker could not create a network for it: %s", stderr), nil
 	}
 	slog.Info("created the daemon container's network", "network", network)
 	return network, "", nil
 }
 
-// podmanIsolatesStrictly is whether Podman gives the daemon container a network
-// that it keeps apart from all others: rootful Podman with netavark 2.1 or
-// newer. netavark 1.7 added isolate=strict, but until 2.1 it also blocked the
-// container from the ports that containers on other networks publish on the
-// host (netavark #709), which sessions use to reach their services. Podman
-// accepts the option at `network create` whatever its netavark, and netavark
-// before 1.7 fails every container that joins the network. From Podman 4.6,
-// `podman info` names the version as `netavark --version` prints it.
-// When it is false, notice says why a rootful Podman puts the container where
-// others can connect to it.
-func podmanIsolatesStrictly(ctx context.Context, program string) (strict bool, notice string, err error) {
+// podmanNetworkNotice says why other containers can connect to a daemon
+// container on Podman's "private" network, or is empty when they cannot because
+// Podman runs rootless.
+func podmanNetworkNotice(ctx context.Context, program string) (string, error) {
 	output, err := containerEngine(ctx, program, []string{"info", "--format={{json .Host}}"})
 	if err != nil {
-		return false, "", err
+		return "", err
 	}
 	var host struct {
 		Security struct {
 			Rootless *bool `json:"rootless"`
 		} `json:"security"`
-		NetworkBackend     string `json:"networkBackend"`
-		NetworkBackendInfo struct {
-			Version string `json:"version"`
-		} `json:"networkBackendInfo"`
 	}
 	reason := ""
 	if !output.Status.Success() {
@@ -1390,27 +1359,17 @@ func podmanIsolatesStrictly(ctx context.Context, program string) (strict bool, n
 		reason = err.Error()
 	} else if host.Security.Rootless == nil {
 		reason = "missing security.rootless"
-	} else if !*host.Security.Rootless && host.NetworkBackendInfo.Version == "" && host.NetworkBackend == "" {
-		reason = "missing networkBackend"
 	}
-	if reason != "" {
-		return false, l10n.F("Other containers may be able to connect to the daemon container, "+
+	switch {
+	case reason != "":
+		return l10n.F("Other containers may be able to connect to the daemon container, "+
 			"because Mjolnir could not tell from `podman info` whether Podman runs rootless: %s", reason), nil
+	case *host.Security.Rootless:
+		return "", nil
+	default:
+		return l10n.T("The daemon container uses Podman's default network, where other containers can connect to it, " +
+			"because Podman runs rootful. Use rootless Podman to keep other containers out."), nil
 	}
-	if *host.Security.Rootless {
-		return false, "", nil
-	}
-	backend := host.NetworkBackendInfo.Version
-	var major, minor int
-	if _, err := fmt.Sscanf(backend, "netavark %d.%d", &major, &minor); err == nil && (major > 2 || major == 2 && minor >= 1) {
-		return true, "", nil
-	}
-	if backend == "" {
-		backend = host.NetworkBackend
-	}
-	return false, l10n.F("The daemon container uses Podman's default network, where other containers can connect to it, "+
-		"because rootful Podman keeps networks apart only with netavark 2.1 or newer, and this one uses %s. "+
-		"Use rootless Podman, or upgrade netavark.", backend), nil
 }
 
 func runContainer(ctx context.Context, program string, spec *containerSpec, network string) error {
