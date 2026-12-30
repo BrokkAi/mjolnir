@@ -137,6 +137,7 @@ func (failures restoreFailures) refusal() core.Refusal {
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
+	scope               restoreScope
 	HistoryOnlyFallback bool
 	Source              restoreSource
 	MissingRepositories []string
@@ -400,7 +401,7 @@ func (o resumeObservation) repairsInPlace() bool {
 func (o resumeObservation) restoreScope(replacingDirectory bool) restoreScope {
 	// A replacement directory supplies its own files, even if an in-place
 	// Move changed the profile and Resume has to select the copy again.
-	if o == observationRetained || (o == observationMissingCheckout && replacingDirectory) {
+	if o == observationRetained || replacingDirectory {
 		return restoreScopeNativeHistory
 	}
 	return o.repositoryScope()
@@ -610,7 +611,14 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	if common != nil {
 		return c.preflightRepositorySourcesWithSource(sessionID, targetID, true, githubToken, executor, common)
 	}
-	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().repositoryScope(), nil, executor)
+	observation := observe()
+	scope := observation.repositoryScope()
+	// A stopped attachment has no retained environment. If the directory
+	// is gone, pin the same history copy a replacement will use at admission.
+	if observation == observationUnknown && c.MissingResumeDirectory(sessionID, targetID, executor) != "" {
+		scope = observation.restoreScope(true)
+	}
+	return c.preflightRepositorySources(sessionID, targetID, githubToken, scope, nil, executor)
 }
 
 // An old worker may need a staged control to distinguish Git-only repair
@@ -865,8 +873,10 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			return nil, errors.New("selected mirror was not verified")
 		}
 		manifest := selection.Mirror.Manifest()
-		if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), manifest, selection.mirrorGit, executor); err != nil {
-			return nil, err
+		if selection.scope.validatesGit() {
+			if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), manifest, selection.mirrorGit, executor); err != nil {
+				return nil, err
+			}
 		}
 		receipt := core.ResumeRepositorySourceReceipt{
 			SessionID:        sessionID,

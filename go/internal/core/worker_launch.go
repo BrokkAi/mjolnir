@@ -795,6 +795,9 @@ type ParkedMoveLaunch struct {
 	PromptContext          *string               `json:"prompt_context,omitempty"`
 	DiscardQueuedPrompts   bool                  `json:"discard_queued_prompts,omitempty"`
 	QuotaContinuation      *InitialWorkerCommand `json:"quota_continuation,omitempty"`
+	// Directory replacements start fresh until this operation's applied
+	// marker is journaled, whatever identity the previous worker recorded.
+	DiscardAnyNativeSession bool `json:"discard_any_native_session,omitempty"`
 }
 
 func (p *ParkedMoveLaunch) UnmarshalJSON(data []byte) error {

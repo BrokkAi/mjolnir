@@ -1529,7 +1529,7 @@ func (r *replacementResume) replacementFiles(t *testing.T) string {
 // resume asks to resume in directory on target. Every command except Git
 // fails, so Resume ends before it starts a worker; the session is then rolled
 // back. onAccepted runs when Resume acknowledges the request.
-func (r *replacementResume) resume(t *testing.T, target string, directory string, onAccepted func()) error {
+func (r *replacementResume) resume(t *testing.T, target, directory string, receipt *core.ResumeRepositorySourceReceipt, onAccepted func()) error {
 	t.Helper()
 	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program == "git" {
@@ -1540,7 +1540,7 @@ func (r *replacementResume) resume(t *testing.T, target string, directory string
 	}}
 	return store.WorkerTestScopeAsync(context.Background(), r.id, func(ctx context.Context) error {
 		_, err := r.ctl.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
-			ctx, r.id, "codex", target, store.SessionResumeOptions{ProjectDirectory: &directory}, nil, executor, onAccepted)
+			ctx, r.id, "codex", target, store.SessionResumeOptions{ProjectDirectory: &directory}, receipt, executor, onAccepted)
 		return err
 	})
 }
@@ -1561,7 +1561,7 @@ func TestFailedResumeInAReplacementDirectoryRestoresTheDeletedOne(t *testing.T) 
 			wantProject = r.replacementProject
 		}
 		var accepted bool
-		err := r.resume(t, "local-bare", r.replacement, func() {
+		err := r.resume(t, "local-bare", r.replacement, nil, func() {
 			accepted = true
 			record, err := store.LoadSessionRecord(r.id)
 			requireNoError(t, err)
@@ -1613,7 +1613,7 @@ func TestResumeRefusesAReplacementDirectoryItCannotUse(t *testing.T) {
 			r := newReplacementResume(t, fmt.Sprintf("%032x", i+3), true, tc.keepOriginal, tc.managed)
 			target := cmp.Or(tc.target, "local-bare")
 			var accepted bool
-			err := r.resume(t, target, filepath.Join(r.replacement, tc.directory), func() { accepted = true })
+			err := r.resume(t, target, filepath.Join(r.replacement, tc.directory), nil, func() { accepted = true })
 			if _, refused := core.RefusalOf(err); !refused || accepted {
 				t.Errorf("accepted = %v, err = %v; want a refusal before acceptance", accepted, err)
 			}

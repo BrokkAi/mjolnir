@@ -481,6 +481,7 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 			historyOnlyFallback = ok && !published.Before(best.time)
 		}
 		return restoreSelection{
+			scope:               scope,
 			HistoryOnlyFallback: historyOnlyFallback,
 			Source:              best.source,
 			MissingRepositories: best.missing,
@@ -492,6 +493,7 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 		}, nil
 	}
 	return restoreSelection{
+		scope:               scope,
 		Source:              restoreSourceNone{},
 		MissingRepositories: []string{},
 		Failures:            failures,

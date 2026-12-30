@@ -6761,6 +6761,45 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	}
 }
 
+func TestDiscardAnyNativeSessionResumesOnlyAfterItsMarker(t *testing.T) {
+	root := t.TempDir()
+	relay := runtimeRelayOpen(t, root, "1.0.0")
+	runtimeRelaySessionOpened(t, relay, "detached-native", false)
+	runtimeRelayMust(t, relay.MarkNativeSessionUsed())
+	relay.Shutdown()
+
+	move := func(id string) *core.ParkedMoveLaunch {
+		return &core.ParkedMoveLaunch{OperationID: id, DiscardAnyNativeSession: true}
+	}
+	config := launchConfig("/var/lib/hel/profiles/session")
+	config.NativeSessionID = runtimeRelayString("launch-native")
+
+	config.ParkedMove = move("op-b")
+	relay = runtimeRelayOpenParkedMove(t, root, config.ParkedMove)
+	if resume := selectResumeSession(&config, relay); resume != nil {
+		t.Fatalf("op-b resumes %q, want a fresh session", *resume)
+	}
+	runtimeRelaySessionOpened(t, relay, "fresh-b", false)
+	runtimeRelayMust(t, relay.CompletePendingParkedMove())
+	relay.Shutdown()
+
+	// Replaying the same launch must keep the new conversation.
+	relay = runtimeRelayOpenParkedMove(t, root, config.ParkedMove)
+	if resume := selectResumeSession(&config, relay); !runtimeRelayIs(resume, "fresh-b") {
+		t.Fatalf("restart after op-b resumes %v, want fresh-b", resume)
+	}
+	relay.Shutdown()
+
+	config.ParkedMove = move("op-c")
+	relay = runtimeRelayOpenParkedMove(t, root, config.ParkedMove)
+	if resume := selectResumeSession(&config, relay); resume != nil {
+		t.Fatalf("op-c resumes %q, want a fresh session", *resume)
+	}
+	if boot := acceptedConfigForBoot(&config, relay, nil); boot != (bootSessionConfig{}) {
+		t.Fatalf("op-c boots with %#v", boot)
+	}
+}
+
 // Hard-won: #1704: cross-harness Move left the old harness's model in the worker journal
 func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
 	temp := t.TempDir()

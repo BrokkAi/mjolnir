@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -437,7 +438,14 @@ type deletedAttached struct {
 
 func newDeletedAttached(t *testing.T, mode string) deletedAttached {
 	t.Helper()
-	l := newLocalSession(t, func(_, project string) (string, string) { return project, "" })
+	return newDeletedAttachedFrom(t, mode, func(_, project string) (string, string) { return project, "" })
+}
+
+// newDeletedAttachedFrom is newDeletedAttached for a directory that setup
+// prepares.
+func newDeletedAttachedFrom(t *testing.T, mode string, setup func(root, project string) (string, string)) deletedAttached {
+	t.Helper()
+	l := newLocalSession(t, setup)
 	l.answer("before deletion")
 	database := filepath.Join(l.data, "mj.sqlite3")
 	load := func() core.SessionRecord {
@@ -626,4 +634,90 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 		retryAndWait(t, l, "running", "resume", "after retry")
 		d.requireFirstPrompt(t, "retained", canonical)
 	})
+}
+
+// A stopped session can use an unsealed mirror's native conversation
+// even when the mirror has no usable Git capture (#2429).
+func TestResumeDeletedAttachedDirectoryFromAMirrorWithoutUsableGit(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"history-only", "missing git", "damaged git"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			// A Git worktree attached from a local origin, so the mirror holds Git.
+			d := newDeletedAttachedFrom(t, "suspended", func(root, project string) (string, string) {
+				resumeCheckoutGit(t, project, "init", "-q")
+				mustWrite(t, filepath.Join(project, "tracked"), []byte("clean\n"), 0o644)
+				resumeCheckoutGit(t, project, "add", "tracked")
+				resumeCheckoutGit(t, project, "commit", "-qm", "base")
+				origin := filepath.Join(root, "origin.git")
+				resumeCheckoutGit(t, project, "clone", "--bare", ".", origin)
+				resumeCheckoutGit(t, project, "remote", "add", "origin", origin)
+				resumeCheckoutGit(t, project, "fetch", "origin")
+				attached := filepath.Join(root, "attached")
+				resumeCheckoutGit(t, project, "worktree", "add", "-b", "attached", attached)
+				return attached, ""
+			})
+			l := d.l
+			l.succeed("daemon", "stop")
+			db := openSQLite(t, filepath.Join(l.data, "mj.sqlite3"))
+			var build string
+			if err := db.QueryRow("SELECT build_dir FROM session_mirrors WHERE session_id=?", l.session).Scan(&build); err != nil {
+				t.Fatal(err)
+			}
+			directory := core.DataLayoutAt(l.data).SessionMirrorBuildDir(l.session, build)
+			sessionRoot := core.DataLayoutAt(l.data).SessionMirrorBuildDir(l.session, "")
+			manifestPath := filepath.Join(directory, "manifest.json")
+			data, err := os.ReadFile(manifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest checkpoint.Manifest
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			var git []checkpoint.ManifestFile
+			for _, file := range manifest.Files {
+				if strings.HasPrefix(file.Path, "git/") {
+					git = append(git, file)
+				}
+			}
+			if manifest.HistoryOnly || len(git) == 0 {
+				t.Fatalf("the suspended mirror has history only = %v and %d Git files; want a complete one", manifest.HistoryOnly, len(git))
+			}
+			switch kind {
+			case "history-only":
+				manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return strings.HasPrefix(file.Path, "git/") })
+				manifest.HistoryOnly, manifest.Git, manifest.RepositoriesCovered = true, core.GitCaptureBorrowed{}, []string{}
+				data, err = core.SerdeJSON(&manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, manifestPath, data, 0o644)
+				if _, err := db.Exec("UPDATE session_mirrors SET manifest_sha256=? WHERE session_id=?", store.MirrorManifestSHA256(data), l.session); err != nil {
+					t.Fatal(err)
+				}
+			case "missing git":
+				for _, file := range git {
+					if err := os.Remove(filepath.Join(sessionRoot, file.Storage)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "damaged git":
+				mustWrite(t, filepath.Join(sessionRoot, git[0].Storage), []byte("not the recorded bytes"), 0o644)
+			}
+			if _, err := db.Exec("DELETE FROM session_mirror_seals WHERE session_id=?", l.session); err != nil {
+				t.Fatal(err)
+			}
+
+			replacement, canonical := newReplacementDirectory(t, l)
+			retryAndWait(t, l, "running", "resume", "after resume", "--project-directory", replacement, "--json")
+			if got := d.load(); *got.ProjectDirectory != canonical || got.BundleID != d.before.BundleID {
+				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *got.ProjectDirectory, got.BundleID, canonical, d.before.BundleID)
+			}
+			if history := string(l.succeed("transcript", "--session", l.session, "--json")); !strings.Contains(history, "before deletion") {
+				t.Fatalf("the resume lost the conversation: %s", history)
+			}
+			d.requireFirstPrompt(t, "suspended", canonical)
+		})
+	}
 }

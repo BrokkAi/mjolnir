@@ -213,7 +213,7 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 		return errors.New("pending prompt context is empty")
 	}
 	var selectors []string
-	if parked.DiscardNativeSessionID != nil {
+	if parkedMoveDiscardsNative(parked) {
 		selectors = []string{"model", "effort"}
 	}
 	return r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
@@ -295,7 +295,7 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	if err := r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
 		// The old snapshot now includes any held catalogue updates. Carry
 		// Plan intent in the same commit that retires the source selector.
-		if changedHarness && parkedMoveDiscardNativeSessionID(launch) != nil && r.savedPlan(previous.Harness) == core.RestorePlan {
+		if changedHarness && parkedMoveDiscardsNative(launch.ParkedMove) && r.savedPlan(previous.Harness) == core.RestorePlan {
 			next.Config[core.PlanRecoveryID] = string(core.RestorePlan)
 		}
 		next.AcceptedLaunch = &adopted

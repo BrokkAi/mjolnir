@@ -2855,18 +2855,17 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
-		next := staging.State.Sessions.GetMut(sessionID)
-		applyResumeDirectory(next, resume.replacement)
-		resume.directoryChange.DiscardNativeSessionID = next.NativeSessionID
 		if handoff != nil {
 			previous = &checkpoint.ParentDirectoryReceipt{
 				WorkspaceRoot:    restoreTargetPath(&backend, *session.ProjectDirectory),
 				DirectoryHandoff: handoff,
 			}
-			if next.NativeSessionID == nil {
-				resume.directoryChange.DiscardNativeSessionID = handoff.DiscardNativeSessionID
-			}
 		}
+		// The journal may have changed native conversations while detached.
+		// Only the worker knows which identity precedes this handoff.
+		resume.directoryChange.DiscardAnyNativeSession = true
+		next := staging.State.Sessions.GetMut(sessionID)
+		applyResumeDirectory(next, resume.replacement)
 		next.NativeSessionID = nil
 	}
 	workspace, err := resumeCheckoutDirectory(&staging, sessionID, &backend)

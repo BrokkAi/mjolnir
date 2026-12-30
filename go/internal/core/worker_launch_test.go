@@ -607,10 +607,10 @@ func TestLaunchPolicyAcceptsLegacySelectorsAndBooleans(t *testing.T) {
 // refused here too.
 func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
 	var accepted ParkedMoveLaunch
-	if err := json.Unmarshal([]byte(`{"operation_id":"move","quota_continuation":null,"discard_queued_prompts":true}`), &accepted); err != nil {
+	if err := json.Unmarshal([]byte(`{"operation_id":"move","quota_continuation":null,"discard_queued_prompts":true,"discard_any_native_session":true}`), &accepted); err != nil {
 		t.Fatal(err)
 	}
-	if accepted.OperationID != "move" || !accepted.DiscardQueuedPrompts || accepted.QuotaContinuation != nil {
+	if accepted.OperationID != "move" || !accepted.DiscardQueuedPrompts || !accepted.DiscardAnyNativeSession || accepted.QuotaContinuation != nil {
 		t.Fatalf("%+v", accepted)
 	}
 	for _, refused := range []string{
@@ -618,6 +618,7 @@ func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
 		`null`,
 		`{"operation_id":null}`,
 		`{"operation_id":"move","discard_queued_prompts":null}`,
+		`{"operation_id":"move","discard_any_native_session":null}`,
 		`{"operation_id":"move","operation_id":"other"}`,
 		`{"Operation_ID":"move"}`,
 		`{"operation_id":"move","extra":1}`,

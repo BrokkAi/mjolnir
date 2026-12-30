@@ -472,6 +472,31 @@ func TestReplayedDirectoryRebindPlainResumeInTheRecreatedDirectory(t *testing.T)
 	checkReplayedDirectoryRebind(t, liveHealthy, "againPlain")
 }
 
+// A worker that rotated its native identity while detached can already
+// be gone by the time Resume prepares the handoff.
+func TestReplayedDirectoryRebindOfADeadWorkerWithARotatedNativeSession(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveHealthy)
+	session := f.c.State.Sessions.GetMut(core.LatchRelaySession)
+	seedRebindJournal(t, f, session)
+	_, replacement, environment := f.replaceDirectory(t, session)
+	f.executor.workerDead = true
+	f.executor.beforeRestore = func() {}
+	f.executor.allowStart = true
+	requireNoError(t, f.pass(t, LifecycleWorker{}))
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
+	if launch.Cwd != replacement || launch.ParkedMove == nil || launch.ParkedMove.OperationID != f.options.Durable.OperationID || !discardsAnyNative(launch.ParkedMove) {
+		t.Fatalf("cwd=%q move=%+v", launch.Cwd, launch.ParkedMove)
+	}
+	requireRebindDirectory(t, replacement, environment)
+	if after := tbLoadSession(t); after.State != core.SessionStateRunning {
+		t.Errorf("the session is %v after the rebind", after.State)
+	}
+}
+
 func TestReplayedDirectoryRebindStopFails(t *testing.T) {
 	checkReplayedDirectoryRebind(t, liveHealthy, "stop")
 }
@@ -479,19 +504,20 @@ func TestReplayedDirectoryRebindIdleWaitCancelled(t *testing.T) {
 	checkReplayedDirectoryRebind(t, liveHealthy, "cancel")
 }
 
-func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string) {
+func discardsAnyNative(move *core.ParkedMoveLaunch) bool {
+	return move != nil && move.DiscardAnyNativeSession && move.DiscardNativeSessionID == nil
+}
+
+// Seed a conversation opened while detached. The session record still
+// names rebindNativeID on both the live and dead worker paths.
+func seedRebindJournal(t *testing.T, f *liveRepairFixture, session *core.SessionRecord) {
+	const journalNative = "rotated-native-session"
 	t.Helper()
-	if !stagedIsolated(t) {
-		return
-	}
-	f := newLiveRepairFixture(t, kind)
 	const id = core.LatchRelaySession
-	session := f.c.State.Sessions.GetMut(id)
-	const native = rebindNativeID
 	session.Checkpoint = nil
 	relay, err := worker.DurableRelayOpen(f.relayRoot, id, "1.0.0")
 	requireNoError(t, err)
-	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: native, Resumed: true})
+	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: journalNative, Resumed: true})
 	requireNoError(t, err)
 	_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	requireNoError(t, err)
@@ -515,6 +541,17 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if !strings.Contains(string(body), "prior transcript marker") {
 		t.Fatalf("missing prior marker in history %s", body)
 	}
+}
+
+func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string) {
+	t.Helper()
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, kind)
+	const id = core.LatchRelaySession
+	session := f.c.State.Sessions.GetMut(id)
+	seedRebindJournal(t, f, session)
 	original, replacement, environment := f.replaceDirectory(t, session)
 	restored := false
 	f.executor.beforeRestore = func() {
@@ -524,7 +561,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
 		var seed core.RestoredRelaySeed
 		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-current-seed.json")), &seed))
-		if spec.WorkspaceRoot != replacement || spec.RestoreNative || spec.DirectoryHandoff == nil || optionalString(spec.DirectoryHandoff.DiscardNativeSessionID) != native {
+		if spec.WorkspaceRoot != replacement || spec.RestoreNative || !discardsAnyNative(spec.DirectoryHandoff) {
 			t.Errorf("unexpected recovery handoff %+v", spec.DirectoryHandoff)
 		}
 		restored = true
@@ -594,7 +631,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if launch.NativeSessionID != nil {
 		t.Fatalf("reused native id %q", *launch.NativeSessionID)
 	}
-	if launch.Cwd != replacement || move == nil || move.OperationID != f.options.Durable.OperationID || optionalString(move.DiscardNativeSessionID) != native {
+	if launch.Cwd != replacement || move == nil || move.OperationID != f.options.Durable.OperationID || !discardsAnyNative(move) {
 		t.Fatalf("cwd=%q move=%+v", launch.Cwd, move)
 	}
 	for _, want := range []string{original, replacement, "prior transcript marker"} {
@@ -618,8 +655,8 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	checkRepeatedDirectoryRebind(t, f, end, replacement, environment, move)
 }
 
-// The first replacement was published but failed to start. Its receipt
-// alone still identifies the conversation to discard from the journal.
+// The first replacement was published but failed to start. Its receipt keeps
+// the operation and the transcript handoff for a plain retry.
 func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, replacement string, environment *store.EnvironmentRecord, firstLaunch *core.ParkedMoveLaunch) {
 	t.Helper()
 	const id = core.LatchRelaySession
@@ -652,7 +689,7 @@ func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, repla
 		}
 		var retry core.WorkerLaunchConfig
 		requireNoError(t, json.Unmarshal(f.inner.settings, &retry))
-		if move := retry.ParkedMove; retry.Cwd != third || move == nil || move.OperationID != "resume-again" || optionalString(move.DiscardNativeSessionID) != rebindNativeID {
+		if move := retry.ParkedMove; retry.Cwd != third || move == nil || move.OperationID != "resume-again" || !discardsAnyNative(move) {
 			t.Fatalf("cwd=%q move=%+v", retry.Cwd, move)
 		}
 		requireRebindDirectory(t, third, environment)
@@ -673,7 +710,7 @@ func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, repla
 		}
 		receipt := readReceipt()
 		if receipt.WorkspaceRoot != attempt.directory || receipt.DirectoryHandoff == nil || receipt.DirectoryHandoff.OperationID != attempt.operation ||
-			optionalString(receipt.DirectoryHandoff.DiscardNativeSessionID) != rebindNativeID {
+			!discardsAnyNative(receipt.DirectoryHandoff) {
 			t.Fatalf("%s uploaded %q with %+v", attempt.operation, receipt.WorkspaceRoot, receipt.DirectoryHandoff)
 		}
 		if receipt.Previous == nil || receipt.Previous.WorkspaceRoot != replacement || !reflect.DeepEqual(receipt.Previous.DirectoryHandoff, firstLaunch) {
@@ -704,8 +741,8 @@ func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, repla
 		if !reflect.DeepEqual(launch.ParkedMove, firstLaunch) {
 			t.Errorf("the plain Resume launched %+v, want %+v", launch.ParkedMove, firstLaunch)
 		}
-	} else if launch.ParkedMove.OperationID != "resume-c3" || optionalString(launch.ParkedMove.DiscardNativeSessionID) != rebindNativeID {
-		t.Errorf("the retry launched %+v, want the native conversation discarded", launch.ParkedMove)
+	} else if launch.ParkedMove.OperationID != "resume-c3" || !discardsAnyNative(launch.ParkedMove) {
+		t.Errorf("the retry launched %+v, want any native conversation discarded", launch.ParkedMove)
 	}
 }
 
