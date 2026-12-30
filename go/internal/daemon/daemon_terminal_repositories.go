@@ -99,18 +99,18 @@ func (r *RuntimeState) SessionProjectSource(ctx context.Context, request client.
 }
 
 // Rust: `RepositoriesOperations::scan_recovery`.
-func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error) {
-	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (controller.OrphanScan, error) {
+func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.OrphanScan, error) {
+	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (core.OrphanScan, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return controller.OrphanScan{}, err
+			return core.OrphanScan{}, err
 		}
 		return loaded.ScanOrphanWorkers(executor, request.AllInstances), nil
 	})
 }
 
 func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
-	if err := controller.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
+	if err := core.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
 	if err := controller.ValidateRecoveryResource(request.Resource); err != nil {

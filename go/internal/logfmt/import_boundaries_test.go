@@ -70,6 +70,14 @@ var forbiddenImports = []forbiddenImport{
 		from: "internal/store", to: "internal/client",
 		why: "store shares wire types through internal/wiretypes, so client edits do not rebuild store",
 	},
+	{
+		from: "internal/server", to: "internal/controller",
+		why: "server takes the recovery scan as core.OrphanScan, so server compiles beside controller rather than after it (#1872)",
+	},
+	{
+		from: "internal/buildcache", to: "internal/store",
+		why: "buildcache takes a placement as buildcache.WorkspacePlacement, so buildcache and worker compile beside store rather than after it (#1872)",
+	},
 }
 
 // allowedDirectImports caps the direct workspace imports of narrow shared

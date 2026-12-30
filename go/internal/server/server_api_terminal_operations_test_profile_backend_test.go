@@ -16,7 +16,6 @@ import (
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -308,7 +307,7 @@ func (b *profileBackend) SessionProjectSource(ctx context.Context, request clien
 	panic("not implemented")
 }
 
-func (b *profileBackend) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error) {
+func (b *profileBackend) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.OrphanScan, error) {
 	panic("not implemented")
 }
 

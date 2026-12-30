@@ -38,7 +38,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // releaseLabel is `$0` for the release script, so it is recognizable in a
@@ -245,12 +244,26 @@ func BuildStateReleaseManagedCheckout(ssh *core.SshTarget, root string) BuildSta
 	}
 }
 
+// WorkspacePlacement is what a release reads of a session's recorded
+// placement: where its checkout is, the build cache its container ran with,
+// and its repositories.
+type WorkspacePlacement struct {
+	ProjectDirectory   *string
+	ManagedWorktree    *core.ManagedWorktree
+	ContainerWorkspace *string
+	BuildCache         *core.SessionBuildCache
+	// Repositories is nil when unknown; a non-nil empty slice is a project
+	// with no repositories.
+	Repositories *[]string
+	BundleID     string
+}
+
 // BuildStateReleaseForEnvironment is the workspace root and fallback
 // repository paths for a session's own target: an SSH workspace, or a
 // container that mounted the shared build cache. nil for a target another
 // session owns, one that never had build state Mjolnir can name, and a
 // container that ran without the cache.
-func BuildStateReleaseForEnvironment(sessionID string, placement *store.EnvironmentPlacement, backend *core.TargetsTargetLocator, config *core.Config) *BuildStateRelease {
+func BuildStateReleaseForEnvironment(sessionID string, placement *WorkspacePlacement, backend *core.TargetsTargetLocator, config *core.Config) *BuildStateRelease {
 	host, root, ok := environmentWorkspaceRoot(sessionID, placement, backend)
 	if !ok {
 		return nil
@@ -426,11 +439,15 @@ func (r *BuildStateRelease) remediation() string {
 // workspace. A borrowed target belongs to another session and has none of
 // its own.
 func workspaceRoot(session *core.SessionRecord, backend *core.TargetsTargetLocator) (CacheHost, string, bool) {
-	placement := store.EnvironmentPlacementFromSession(session)
+	placement := WorkspacePlacement{
+		ProjectDirectory:   session.ProjectDirectory,
+		ManagedWorktree:    session.ManagedWorktree,
+		ContainerWorkspace: session.ContainerWorkspace,
+	}
 	return environmentWorkspaceRoot(session.ID, &placement, backend)
 }
 
-func environmentWorkspaceRoot(sessionID string, placement *store.EnvironmentPlacement, backend *core.TargetsTargetLocator) (CacheHost, string, bool) {
+func environmentWorkspaceRoot(sessionID string, placement *WorkspacePlacement, backend *core.TargetsTargetLocator) (CacheHost, string, bool) {
 	if core.IsBorrowed(backend) {
 		return CacheHost{}, "", false
 	}
