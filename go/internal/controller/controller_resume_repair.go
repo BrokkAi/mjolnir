@@ -396,7 +396,11 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 	return true, nil
 }
 
-// A live worker needs a hold check only if repair must restart it.
+// A live worker needs a hold check only if repair must restart it. It is
+// observed before any yield, so a healthy one reconnects with no preparation.
+// A durable repair that must restart one yields prep.CheckoutRequest until the
+// lifecycle has prepared the replacement, and then restarts it under the
+// permit without uploading.
 func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
@@ -438,6 +442,8 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			return &commandID, nil
 		}
 		var attached *sessionruntime.StandaloneSession
+		// The prepared replacement of a live worker that must restart.
+		var liveReplacement *PreparedWorker
 		if _, live := workerState.(retainedWorkerLive); live {
 			// A lost handshake cannot prove death. Replace a live worker
 			// only if it confirms that this boot cannot run a harness.
@@ -476,6 +482,17 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 					return core.MaterializedSession{}, err
 				}
+				// A durable Resume replays its intent after a yield, so it
+				// requires the full replacement before the restart has any
+				// effect: no notice, no restart record, no stop. Callers
+				// without a replay (CheckoutRequest nil) restart in place.
+				if resume.durable != nil && prep.CheckoutRequest != nil {
+					live := prep.forLiveCheckout()
+					if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, live); err != nil {
+						return core.MaterializedSession{}, err
+					}
+					liveReplacement = live.Prepared
+				}
 				executor.NotifyNotice(restartNotice)
 				intent, err := store.LoadWorkerRestart(sessionID)
 				if err != nil {
@@ -508,9 +525,15 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := executor.EndResumableWork("recover missing parent native history"); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				if swapping {
+				switch {
+				case swapping:
 					err = prep.Prepared.stopCheckoutParent(executor, root)
-				} else {
+				case liveReplacement != nil:
+					// The private pin stops the live worker: the installed hel
+					// is still the old one, and stopping with it could stage a
+					// control worker under the permit.
+					err = liveReplacement.stopCheckoutParent(executor, root)
+				default:
 					err = workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, root)
 				}
 				if err != nil {
@@ -546,7 +569,19 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			var settings []byte
 			var stagedAWS **string
 			var replacement *PreparedWorker
-			if swapping {
+			var refresh func(*installedWorkerRestart) error
+			// The launch a staged profile starts: its settings and AWS
+			// profile, and the launch the current state describes.
+			useStaged := func(staged *workerlaunch.StagedWorkerProfile) error {
+				settings, stagedAWS = staged.Settings, &staged.AwsProfile
+				state := c.State
+				state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
+				var err error
+				launch, err = workerlaunch.CurrentWorkerLaunchConfig(&c.Config, &state, sessionID, &backend)
+				return err
+			}
+			switch {
+			case swapping:
 				// Like Restart, retain the live profile and its credential pushes.
 				replacement = prep.Prepared
 				if replacement == nil || replacement.Launch == nil {
@@ -557,7 +592,32 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := workerlaunch.RequestGoalResume(session, &launch); err != nil {
 					return core.MaterializedSession{}, err
 				}
-			} else {
+			case liveReplacement != nil:
+				// The live worker still runs: change none of its files before
+				// the restart stops it. Its private pin and mbx are installed
+				// after the stop, and only then is the profile restaged.
+				if c.windowsMemorySeedNeeded(sessionID, &backend) && liveReplacement.Seed == nil {
+					// Refresh staging would fail with this after the stop.
+					return core.MaterializedSession{}, workerstaging.ErrWindowsWorkerNeedsPreparation
+				}
+				replacement = liveReplacement
+				refresh = func(restart *installedWorkerRestart) error {
+					staged, err := c.prepareWorkerFilesFor(ctx, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparation{
+						Kind:                    workerstaging.WorkerFilePreparationRefreshProfile,
+						BinaryInstalled:         true,
+						CacheInstalled:          true,
+						WindowsMemorySeedRunner: liveReplacement.Seed,
+					}, workerstaging.LaunchHistoryStored{})
+					if err != nil {
+						return err
+					}
+					if err := useStaged(&staged); err != nil {
+						return err
+					}
+					restart.Launch, restart.Settings, restart.StagedAwsProfile = &launch, settings, stagedAWS
+					return nil
+				}
+			default:
 				var staged *workerlaunch.StagedWorkerProfile
 				if installed, ok := workerState.(retainedWorkerInstalled); ok {
 					staged = installed.value
@@ -567,15 +627,11 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 						return core.MaterializedSession{}, err
 					}
 				}
-				settings, stagedAWS = staged.Settings, &staged.AwsProfile
-				state := c.State
-				state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
-				launch, err = workerlaunch.CurrentWorkerLaunchConfig(&c.Config, &state, sessionID, &backend)
-				if err != nil {
+				if err := useStaged(staged); err != nil {
 					return core.MaterializedSession{}, err
 				}
 			}
-			if !swapping && !recovered {
+			if !swapping && !recovered && liveReplacement == nil {
 				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
 				if err != nil {
 					return core.MaterializedSession{}, err
@@ -594,17 +650,23 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			// The restart gives the reservation up; nothing else holds it.
 			taken := swapAdmission
 			swapAdmission = nil
+			launchBeforeStart := &launch
+			if refresh != nil {
+				// Refresh stages it after the stop.
+				launchBeforeStart = nil
+			}
 			restarted, err := c.restartWorkerWithInstalledBinary(ctx, sessionID, executor, installedWorkerRestart{
 				Backend:              &backend,
 				WorkerRoot:           root,
 				Reconnect:            &reconnect,
-				Launch:               &launch,
+				Launch:               launchBeforeStart,
 				Prepared:             true,
 				DiscardQueuedPrompts: discard,
 				StagedAwsProfile:     stagedAWS,
 				Settings:             settings,
 				SwapAdmission:        taken,
 				Replacement:          replacement,
+				Refresh:              refresh,
 				Messages:             &repair,
 			})
 			if err != nil {
@@ -643,6 +705,11 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		return snapshot.Materialized, nil
 	}()
 	if err != nil {
+		// A request for the replacement only ends this pass: the lifecycle
+		// prepares it and replays the intent, so nothing is recorded.
+		if prep.CheckoutRequest != nil && errors.Is(err, prep.CheckoutRequest) {
+			return core.MaterializedSession{}, err
+		}
 		// Checkout recovery settles the whole swap, including admission.
 		if reservation != nil {
 			return core.MaterializedSession{}, err

@@ -243,7 +243,12 @@ type installedWorkerRestart struct {
 	SwapAdmission *core.UpgradeWork
 	// Checkout recovery publishes this private replacement only after stop.
 	Replacement *PreparedWorker
-	Messages    *workerRestartMessages
+	// Refresh restages the profile once the stop and the replacement install
+	// have succeeded, so a failed stop changes no file of the live worker and
+	// hel is updated before its settings (#2185). It sets Launch, Settings and
+	// StagedAwsProfile, which the restart then reads.
+	Refresh  func(restart *installedWorkerRestart) error
+	Messages *workerRestartMessages
 }
 
 // A wedged ACP turn is being killed so a checkpoint barrier can be admitted.
@@ -1456,6 +1461,11 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			if restart.Replacement != nil {
 				if err := restart.Replacement.installReplacement(owner, executor); err != nil {
 					return err
+				}
+				if restart.Refresh != nil {
+					if err := restart.Refresh(&restart); err != nil {
+						return err
+					}
 				}
 			} else if !restart.Prepared {
 				worker := CheckpointWorker(ctx, sessionID)
