@@ -199,7 +199,16 @@ for line in sys.stdin:
 		reservation, _ := daemon.ask(t, "reserve", core.RelayRequestReserveIdle{CommandID: "park-command", Park: &core.IdleParkTerms{}}).(core.RelayResponsePayloadIdleReservation)
 		return reservation.Ordinal != nil
 	})
-	waitFor(t, cleaner)
+	var cleanerPid uint32
+	until("before the cleaner named itself", func() bool {
+		// The file exists before its text does.
+		text, err := os.ReadFile(cleaner)
+		if err != nil {
+			return false
+		}
+		_, err = fmt.Sscan(string(text), &cleanerPid)
+		return err == nil
+	})
 	var cut *core.RelayCursor
 	until("before the reservation was ready", func() bool {
 		status, _ := daemon.ask(t, "status", core.RelayRequestStatus{}).(core.RelayResponsePayloadStatus)
@@ -243,8 +252,9 @@ for line in sys.stdin:
 		acquireAndRelease(t, root)
 		return
 	}
-	// A killed process can take a moment to leave the process table.
-	for deadline := time.Now().Add(ioTimeout); client.ProcessIsAlive(uint32(detached)); time.Sleep(20 * time.Millisecond) {
+	// The worker's stop goes on after the worker has exited, and the cleaner
+	// needs a moment to act on its TERM, so wait for both to end.
+	for deadline := time.Now().Add(ioTimeout); client.ProcessIsAlive(uint32(detached)) || client.ProcessIsAlive(cleanerPid); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("a detached process of the session outlived its worker")
 		}

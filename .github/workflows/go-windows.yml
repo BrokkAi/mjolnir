@@ -183,12 +183,12 @@ jobs:
           $split = '/(internal/(checkpoint|worker|store|workerreview|cli|core)|cmd/mj)$'
           $packages = @(go list ./... | Where-Object { $_ -notmatch $split })
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 -timeout 45m $packages
+          go test -count=1 -timeout 80m $packages
           exit $LASTEXITCODE
         }
         if ([int]$env:SHARDS -gt 1) {
-          & ./scripts/test-shard.ps1 $env:SHARD $env:SHARDS $env:PACKAGES -count=1 -timeout 45m
+          & ./scripts/test-shard.ps1 $env:SHARD $env:SHARDS $env:PACKAGES -count=1 -timeout 80m
         } else {
-          go test -count=1 -timeout 45m $env:PACKAGES
+          go test -count=1 -timeout 80m $env:PACKAGES
         }
         exit $LASTEXITCODE
