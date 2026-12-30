@@ -222,7 +222,7 @@ func WaitStandInRelayDaemonStopped(root string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	return standInLockExclusive(lock)
 }
 
