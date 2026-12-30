@@ -1800,7 +1800,8 @@ func TestToolCacheFreezesRelativeToolPaths(t *testing.T) {
 }
 
 func TestToolCacheLaunchersStayUnderWorkerRoot(t *testing.T) {
-	login := core.ShortTempDir(t)
+	login, err := filepath.EvalSymlinks(core.ShortTempDir(t))
+	toolCacheMust(t, err)
 	t.Chdir(login)
 	checkout := filepath.Join(login, "checkout")
 	profile := filepath.Join(login, "session profile")
@@ -1824,7 +1825,7 @@ func TestToolCacheLaunchersStayUnderWorkerRoot(t *testing.T) {
 	if got := env["MJ_ORIGINAL_GRADLE_USER_HOME"]; !launcherSamePath(got, filepath.Join(profile, ".gradle")) {
 		t.Fatalf("Gradle settings home = %q", got)
 	}
-	_, err := toolCacheTestRun(checkout, env, "bazel", "--version")
+	_, err = toolCacheTestRun(checkout, env, "bazel", "--version")
 	toolCacheMust(t, err)
 }
 

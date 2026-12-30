@@ -184,14 +184,17 @@ func TestDormantWorkerLegacyControlSocketLiveWithoutWorkingDirectory(t *testing.
 	defer listener.Close()
 
 	// A probe that saves and restores the cwd would pass an inode check
-	// alone. Unlink it so even saving its path fails.
+	// alone. Unlink it so restoring its path fails (on Darwin os.Getwd still
+	// reports the unlinked path via F_GETPATH, so verify it no longer exists).
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 	if err := os.Remove(cwd); err != nil {
 		t.Fatal(err)
 	}
 	if wd, err := os.Getwd(); err == nil {
-		t.Fatalf("removed working directory still resolves to %q", wd)
+		if _, statErr := os.Stat(wd); !os.IsNotExist(statErr) {
+			t.Fatalf("removed working directory %q still exists (stat err = %v)", wd, statErr)
+		}
 	}
 	before, err := os.Stat(".")
 	if err != nil {

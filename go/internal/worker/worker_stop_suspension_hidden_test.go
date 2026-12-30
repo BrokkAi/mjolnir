@@ -19,10 +19,11 @@ import (
 )
 
 // startHiddenWriter starts a /bin/sleep writer from a shell in a session of
-// its own, as `setsid nohup writer &` from an agent's shell does, with the
-// session marker hiddenWriterEnvironment gives it, which this process cannot
-// read. The shell exits at once unless parentStays, when it stays until
-// killed.
+// its own, as `setsid nohup writer &` from an agent's shell does, with no
+// readable session marker (what the drain sees on macOS when SIP hides a
+// restricted system binary's environment, without depending on the host's
+// SIP configuration). The shell exits at once unless parentStays, when it
+// stays until killed.
 func startHiddenWriter(t *testing.T, sessionID string, parentStays bool) (processEntry, *exec.Cmd) {
 	t.Helper()
 	script := "/bin/sleep 600 </dev/null >/dev/null 2>&1 & echo $!"
@@ -30,7 +31,13 @@ func startHiddenWriter(t *testing.T, sessionID string, parentStays bool) (proces
 		script += "; exec /bin/sleep 600"
 	}
 	parent := exec.Command("/bin/sh", "-c", script)
-	parent.Env = append(os.Environ(), hiddenWriterEnvironment(sessionID)...)
+	var env []string
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "MJ_SESSION_ID=") {
+			env = append(env, entry)
+		}
+	}
+	parent.Env = env
 	parent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stdout, err := parent.StdoutPipe()
 	if err != nil {

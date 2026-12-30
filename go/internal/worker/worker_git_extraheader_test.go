@@ -109,7 +109,11 @@ extraHeader = Authorization: unrelated
 					env["GIT_CONFIG_KEY_0"] = "includeIf.hasconfig:remote.*.url:" + repo + ".path"
 					env["GIT_CONFIG_VALUE_0"] = filepath.ToSlash(included)
 				} else {
-					condition := "gitdir/i:" + filepath.ToSlash(dir) + "/"
+					physicalDir, err := filepath.EvalSymlinks(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					condition := "gitdir/i:" + filepath.ToSlash(physicalDir) + "/"
 					if tc.name == "onbranch" {
 						condition = "onbranch:feature"
 					}

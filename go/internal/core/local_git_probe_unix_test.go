@@ -242,7 +242,11 @@ exec git-upload-pack "$SOURCE_REPO"
 				runTestGit(t, root, "config", "--global", "init.defaultBranch", "trunk")
 				condition := tc.value
 				if condition == "gitdir:" {
-					condition += dest
+					physicalStage, err := Canonicalize(stage)
+					if err != nil {
+						t.Fatal(err)
+					}
+					condition += filepath.ToSlash(filepath.Join(physicalStage, filepath.Base(dest)))
 				}
 				runTestGit(t, root, "config", "--global", "includeIf."+condition+".path", system)
 			case "":
