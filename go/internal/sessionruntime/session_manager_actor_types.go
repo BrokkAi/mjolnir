@@ -126,6 +126,7 @@ type ActorCommandRespondElicitation struct {
 
 // ActorCommandStopBackgroundTask stops one process-local background task.
 type ActorCommandStopBackgroundTask struct {
+	IfIdle           *core.StopBackgroundTaskIfIdle
 	BackgroundTaskID string
 	Reply            *async.OneshotSender[error]
 }

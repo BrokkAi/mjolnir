@@ -78,7 +78,7 @@ func TestQuiescenceRejectsConnectionControlsBeforeDispatch(t *testing.T) {
 	}
 	response = backgroundTaskStopResponse(t.Context(), relayRequest("stop", core.RelayRequestStopBackgroundTask{
 		BackgroundTaskID: "task",
-	}), commands, relay, nil)
+	}), commands, relay, nil, nil)
 	if !quiesceInvalidState(response.Body) {
 		t.Fatalf("a background task stop in a quiescing relay: %#v", response.Body)
 	}

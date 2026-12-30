@@ -71,19 +71,10 @@ func (r *RuntimeState) workLiveness(ctx context.Context, sessionID string) core.
 	return livenessOf(view)
 }
 
-// Ask an idle worker to stop the background tasks its harness tracks, the
-// capability behind `mj stop-task`, before a replacement nobody asked for
-// reserves it: a told child's park (the parent's turn gave permission), or
-// an automatic upgrade, whose idle context (`upgrade`, nil for a park) must
-// find the view idle and Jev must judge the tasks unneeded. Nothing is
-// stopped while a turn runs or a prompt is queued, or once the session has
-// completed a turn other than `judgedOrdinal`, the one the decision was made
-// on: the tasks are read from a view idle at that turn, so a task a newer
-// turn started is never among them, and the view (with the upgrade's idle
-// verdict and Jev's judgment) is read again before each stop. One failed
-// stop never skips the rest, and a task that already ended is not a failure.
-// The whole step is bound by parkTimeout; a step that runs out leaves the
-// idle reservation to refuse, and the caller retries.
+// Stop tracked tasks before parking a told child or automatically upgrading
+// a worker. From protocol 136 the worker checks for newer input at each stop
+// and rechecks idle and Jev's judgment for upgrades. Older workers retain
+// the observed child park check and skip pre-upgrade stops.
 func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string, judgedOrdinal uint64, upgrade *core.IdleContext) {
 	handle, err := r.sessionManager.Client().Session(ctx, sessionID)
 	if err != nil {
@@ -91,24 +82,24 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 	}
 	// The stoppable tasks of an idle, connected view, and whether there is
 	// such a view.
-	tasks := func(handle client.SessionHandle) ([]string, bool) {
+	tasks := func(handle client.SessionHandle) ([]string, *core.StopBackgroundTaskIfIdle, bool) {
 		view := handle.View()
 		if view.Snapshot == nil || !view.Connected {
-			return nil, false
+			return nil, nil, false
 		}
 		snapshot := view.Snapshot
 		_, executionIdle := snapshot.Materialized.Execution.(core.MaterializedExecutionStateIdle)
 		if !executionIdle || snapshot.Materialized.ActiveTurn != nil || len(snapshot.Materialized.QueuedPrompts) != 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		if last := snapshot.Materialized.LastTurnOutcome; last == nil || last.CompletedOrdinal != judgedOrdinal {
-			return nil, false
+			return nil, nil, false
 		}
 		op := snapshot.Operational.Get()
 		// The upgrade's own verdict, so that nothing it would refuse for
 		// (a person's shell, a goal) lets the tasks be stopped.
 		if upgrade != nil && (!op.IdleFor(upgrade).IsIdle() || !core.BackgroundUnneeded(op.BackgroundNeeded)) {
-			return nil, false
+			return nil, nil, false
 		}
 		stoppable := []string{}
 		for _, command := range op.BackgroundCommands {
@@ -116,9 +107,12 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 				stoppable = append(stoppable, command.ID)
 			}
 		}
-		return stoppable, true
+		if v := op.RelayProtocolVersion; v != nil && *v >= core.RelayUnrequestedProcessCheckProtocol {
+			return stoppable, &core.StopBackgroundTaskIfIdle{ExpectedCompletedOrdinal: judgedOrdinal, RequireUnneeded: upgrade != nil}, true
+		}
+		return stoppable, nil, upgrade == nil
 	}
-	wanted, idle := tasks(handle)
+	wanted, _, idle := tasks(handle)
 	if !idle || len(wanted) == 0 {
 		return
 	}
@@ -132,10 +126,11 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 	stopped := 0
 	for _, task := range wanted {
 		// A turn that started since leaves the rest to its own judgement.
-		if _, stillIdle := tasks(handle); !stillIdle {
+		_, condition, stillIdle := tasks(handle)
+		if !stillIdle {
 			break
 		}
-		err := handle.StopBackgroundTask(stopCtx, task)
+		err := handle.StopBackgroundTaskIfIdle(stopCtx, task, condition)
 		if stopCtx.Err() != nil {
 			break
 		}
@@ -144,7 +139,11 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 			continue
 		}
 		// Ended on its own since the view was read: nothing to stop.
-		if now, known := tasks(handle); !known || !slices.Contains(now, task) {
+		now, _, known := tasks(handle)
+		if !known {
+			break
+		}
+		if !slices.Contains(now, task) {
 			continue
 		}
 		log.Warn("could not stop background task", "task", task, "error", errorChainText(err))

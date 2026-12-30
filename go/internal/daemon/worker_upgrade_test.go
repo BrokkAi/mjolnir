@@ -1008,6 +1008,9 @@ func TestAnAutomaticUpgradeStopsOnlyBackgroundJevReleasedAndWaitsForOtherProcess
 				return
 			}
 			if stop, ok := request.(sessionruntime.RemoteSessionRequestStopBackgroundTask); ok {
+				if stop.IfIdle == nil || !stop.IfIdle.RequireUnneeded || stop.IfIdle.ExpectedCompletedOrdinal != 10 {
+					t.Errorf("upgrade condition %+v", stop.IfIdle)
+				}
 				manager.stoppedTasks = append(manager.stoppedTasks, stop.BackgroundTaskID)
 				stop.Reply.Send(os.Remove(processes))
 			}
@@ -1032,15 +1035,20 @@ func TestAnAutomaticUpgradeStopsOnlyBackgroundJevReleasedAndWaitsForOtherProcess
 	turn := core.MaterializedTurnOutcome{CompletedOrdinal: 10}
 	needed, unneeded, known := true, false, true
 	for _, row := range []struct {
+		protocol uint32
 		judgment *bool
 		// A shell command a person runs holds the upgrade even when Jev
 		// released the background commands, so they must not be stopped.
 		shells []core.ActiveUserShell
-	}{{nil, nil}, {&needed, nil}, {&unneeded, []core.ActiveUserShell{{CommandID: "shell", Command: "make", CreatedAtMs: 1}}}, {&unneeded, nil}} {
+	}{
+		{136, nil, nil}, {136, &needed, nil}, {136, &unneeded, []core.ActiveUserShell{{CommandID: "shell", Command: "make", CreatedAtMs: 1}}},
+		{135, &unneeded, nil}, {136, &unneeded, nil},
+	} {
 		view := readyStartupView()
 		view.Snapshot.Materialized.LastTurnOutcome = &turn
 		op := view.Snapshot.Operational.Mut()
 		op.BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: 1, Command: "sleep 1000", CanStop: true}}
+		op.RelayProtocolVersion = &row.protocol
 		op.BackgroundNeeded = row.judgment
 		op.ActiveUserShells = row.shells
 		// The idle Codex worker the swap reserves: its inventory and goal
@@ -1052,9 +1060,13 @@ func TestAnAutomaticUpgradeStopsOnlyBackgroundJevReleasedAndWaitsForOtherProcess
 				return false
 			}
 			got := current.Snapshot.Operational.Get()
-			return len(got.BackgroundCommands) == 1 && equalOptions(got.BackgroundNeeded, row.judgment) && len(got.ActiveUserShells) == len(row.shells)
+			return equalOptions(got.RelayProtocolVersion, &row.protocol) && len(got.BackgroundCommands) == 1 && equalOptions(got.BackgroundNeeded, row.judgment) && len(got.ActiveUserShells) == len(row.shells)
 		}, "background judgment")
 		observation.stopAt = &turn.CompletedOrdinal
+		if row.protocol < 136 {
+			requireDeferred()
+			continue
+		}
 		if row.judgment == &unneeded && len(row.shells) == 0 {
 			break
 		}

@@ -509,6 +509,20 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 	return respond(body)
 }
 
+// Check on the relay writer before resolving a target or spoiling a cut.
+func (r *DurableRelay) stopBackgroundTaskIdleBlocker(ifIdle *core.StopBackgroundTaskIfIdle, preparation core.HarnessPreparation) string {
+	if ifIdle == nil {
+		return ""
+	}
+	if r.snapshot.AcceptedInputAfter(ifIdle.ExpectedCompletedOrdinal) || r.snapshot.HarnessTurn != nil || r.snapshot.Goal.Running() {
+		return "session has work or has accepted newer input"
+	}
+	if ifIdle.RequireUnneeded && (r.verdictHarness == nil || r.sessionTerminals != 0 || !r.workerIdleVerdict(false, preparation, nil).IsIdle() || !core.BackgroundUnneeded(r.ActivityFacts().BackgroundNeeded)) {
+		return "session is busy or background work may still be needed"
+	}
+	return ""
+}
+
 // backgroundTaskStopResponse asks the ACP runtime to stop a background task
 // and waits for it to accept the stop. The runtime's command slot is reserved
 // first and the stop is sent on the relay writer, after the checkpoint cut is
@@ -518,7 +532,7 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 // goroutine, because its stop waits for a supervisor behind the service-wide
 // monitor lock and must never occupy the ACP command loop ahead of turn
 // cancellation and steering.
-func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, stopMonitor func(context.Context, string) error) core.RelayResponseEnvelope {
+func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, stopMonitor func(context.Context, string) error, preparation core.HarnessPreparation) core.RelayResponseEnvelope {
 	request, ok := envelope.Request.(core.RelayRequestStopBackgroundTask)
 	if !ok {
 		panic("backgroundTaskStopResponse only serves task stops")
@@ -534,7 +548,7 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 		return respond(compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing"))
 	}
 	if strings.HasPrefix(request.BackgroundTaskID, backgroundTaskID("monitor", "")) {
-		return monitorStopResponse(ctx, envelope, relay, stopMonitor, respond)
+		return monitorStopResponse(ctx, envelope, relay, stopMonitor, preparation, respond)
 	}
 	if commands == nil {
 		return respond(compactionError(core.RelayErrorCodeInvalidState,
@@ -561,6 +575,9 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 	admitted, admitErr := RelayWriteResult(relay, func(guard *DurableRelay) (admission, error) {
 		if guard.isQuiesced() {
 			return admission{}, errors.New("relay session is quiescing")
+		}
+		if reason := guard.stopBackgroundTaskIdleBlocker(request.IfIdle, preparation); reason != "" {
+			return admission{}, errors.New(reason)
 		}
 		target, err := guard.BackgroundTaskStopTarget(taskID)
 		if err != nil {
@@ -617,11 +634,14 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 // monitorStopResponse stops one utility monitor on the request goroutine.
 // The caller has matched the monitor: id prefix; only monitors carry it, so
 // a resolved non-monitor target is an internal error, never an ACP stop.
-func monitorStopResponse(ctx context.Context, envelope core.RelayRequestEnvelope, relay *RelayCell, stopMonitor func(context.Context, string) error, respond func(core.RelayResponseBody) core.RelayResponseEnvelope) core.RelayResponseEnvelope {
+func monitorStopResponse(ctx context.Context, envelope core.RelayRequestEnvelope, relay *RelayCell, stopMonitor func(context.Context, string) error, preparation core.HarnessPreparation, respond func(core.RelayResponseBody) core.RelayResponseEnvelope) core.RelayResponseEnvelope {
 	request := envelope.Request.(core.RelayRequestStopBackgroundTask)
 	target, admitErr := RelayWriteResult(relay, func(guard *DurableRelay) (core.BackgroundTaskStopTarget, error) {
 		if guard.isQuiesced() {
 			return nil, errors.New("relay session is quiescing")
+		}
+		if reason := guard.stopBackgroundTaskIdleBlocker(request.IfIdle, preparation); reason != "" {
+			return nil, errors.New(reason)
 		}
 		resolved, err := guard.BackgroundTaskStopTarget(request.BackgroundTaskID)
 		if err != nil {
@@ -649,7 +669,7 @@ func monitorStopResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 		}
 		return respond(compactionError(core.RelayErrorCodeInvalidState, err.Error()))
 	}
-	return respond(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadBackgroundTaskStopRequested(request)})
+	return respond(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadBackgroundTaskStopRequested{BackgroundTaskID: request.BackgroundTaskID}})
 }
 
 // credentialResponse serves a credential or skills request against this

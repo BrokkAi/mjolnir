@@ -1112,3 +1112,51 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 		}
 	})
 }
+
+// #2223: the first replacement of an older worker can only observe
+// the processes reported at turn end.
+func TestUpgradeReservationObservesOlderWorkerLiveness(t *testing.T) {
+	name, child := os.LookupEnv(latchTestChild)
+	for _, row := range []struct {
+		name string
+		live *core.WorkLiveness
+		want bool
+	}{
+		{"running", &core.WorkLiveness{Alive: 1}, false},
+		{"exited", &core.WorkLiveness{}, true},
+		{"top level", nil, true},
+	} {
+		if !child {
+			test := targets.NewIsolatedTest(targets.TestName("controller::checkpoint::tests", t.Name())).Env(latchTestChild, row.name).IsolatedStore(t.TempDir())
+			runIsolatedChild(t, test)
+			continue
+		}
+		if name != row.name {
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			installIsolatedWriter(t)
+			registerLatchSession(t)
+			root := t.TempDir()
+			relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+			requireNoError(t, err)
+			recordLatchSessionOpened(t, relay, "native-session")
+			relay.Shutdown()
+			requireNoError(t, worker.MutateRelaySnapshot(root, core.LatchRelaySession, func(s *core.RelaySnapshot) { s.WorkLiveness = row.live }))
+			target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
+			target.Spec.Env[core.LatchRelayMaxProtocol] = "135"
+			conn, err := sessionruntime.ConnectStandaloneSession(t.Context(), &target)
+			requireNoError(t, err)
+			defer conn.Close()
+			live := conn.OperationalState().WorkLiveness
+			if conn.ProtocolVersion() != 135 || (live == nil) != (row.live == nil) || (live != nil && live.Alive != row.live.Alive) {
+				t.Fatalf("peer %d liveness %+v", conn.ProtocolVersion(), conn.OperationalState().WorkLiveness)
+			}
+			_, _, reserved, err := idleWorkspaceLeaseReserveConnectionForUpgrade(t.Context(), conn, core.HarnessKindCodex, core.WorkerReplacementAutomaticUpgrade)
+			requireNoError(t, err)
+			if reserved != row.want {
+				t.Fatalf("reserved %t", reserved)
+			}
+		})
+	}
+}

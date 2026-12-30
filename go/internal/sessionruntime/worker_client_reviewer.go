@@ -215,8 +215,8 @@ func elicitationHadEnded(err error) bool {
 
 // StopBackgroundTask asks the live worker to stop one process-local
 // background task.
-func (c *RelayClient) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	payload, err := c.Call(ctx, core.RelayRequestStopBackgroundTask{BackgroundTaskID: backgroundTaskID})
+func (c *RelayClient) StopBackgroundTask(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
+	payload, err := c.Call(ctx, core.RelayRequestStopBackgroundTask{IfIdle: ifIdle, BackgroundTaskID: backgroundTaskID})
 	if err != nil {
 		return err
 	}

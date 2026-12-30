@@ -980,11 +980,12 @@ func (e *toggleParentExports) ParkSubagent(context.Context, string, uint64) (con
 // parent, a child that has the handback tool, and a park that counts its
 // attempts.
 type heldChild struct {
-	t       *testing.T
-	manager *testRemoteManager
-	state   *RuntimeState
-	backend *ApiBackend
-	parks   *toggleParentExports
+	stopCondition *core.StopBackgroundTaskIfIdle
+	t             *testing.T
+	manager       *testRemoteManager
+	state         *RuntimeState
+	backend       *ApiBackend
+	parks         *toggleParentExports
 }
 
 func newHeldChild(t *testing.T, name string) *heldChild {
@@ -1049,6 +1050,8 @@ func (h *heldChild) childEndedWithTurn(turn *core.MaterializedTurnOutcome, tasks
 	}
 	// The journal position marks which publication the actor serves.
 	operational := *view.Snapshot.Operational.Get()
+	protocol := core.RelayProtocolVersion
+	operational.RelayProtocolVersion = &protocol
 	operational.BackgroundCommands = tasks
 	operational.TurnImminent = turnImminent
 	operational.LatestOrdinal = turn.CompletedOrdinal
@@ -1197,6 +1200,7 @@ func (h *heldChild) parkJudged(judged uint64) (controller.ParkOutcome, error) {
 		case sessionruntime.RemoteSessionRequestSubmit:
 			request.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 99})
 		case sessionruntime.RemoteSessionRequestStopBackgroundTask:
+			h.stopCondition = request.IfIdle
 			h.manager.stoppedTasks = append(h.manager.stoppedTasks, request.BackgroundTaskID)
 			request.Reply.Send(nil)
 		default:
@@ -1705,6 +1709,9 @@ func TestTheParkStopsAToldChildsBackgroundTasksUnlessWorkIsWaiting(t *testing.T)
 		// can stop is stopped.
 		held.childEndedWith(&turn, tasks, false)
 		_, _ = held.park()
+		if c := held.stopCondition; c == nil || c.RequireUnneeded || c.ExpectedCompletedOrdinal != 10 {
+			t.Fatalf("park condition %+v", c)
+		}
 		if !slices.Equal(held.manager.stoppedTasks, []string{"task-1"}) {
 			t.Fatalf("stopped %v, want [task-1]", held.manager.stoppedTasks)
 		}

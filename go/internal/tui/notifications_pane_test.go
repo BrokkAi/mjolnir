@@ -142,7 +142,7 @@ func (b historyBackend) RespondElicitation(_ context.Context, id string, respons
 	return nil
 }
 
-func (b historyBackend) StopBackgroundTask(context.Context, string) error {
+func (b historyBackend) StopBackgroundTask(context.Context, string, *core.StopBackgroundTaskIfIdle) error {
 	return errors.New("unexpected stop")
 }
 

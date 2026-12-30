@@ -5691,7 +5691,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				if message, unavailable := preparationError(&prepSnapshot, "background-task controls"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else {
-					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay, requestStopMonitor)
+					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay, requestStopMonitor, prepSnapshot.state)
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()

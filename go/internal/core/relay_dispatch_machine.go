@@ -1652,15 +1652,7 @@ func (s *RelaySnapshot) admitSubmission(commandID string, command RelayCommand, 
 	if handback {
 		turn := s.TurnCompletion
 		current := turn != nil && turn.CommandID == completedCommandID && turn.CompletedOrdinal == completedOrdinal
-		latestPrompt := s.LatestPromptAcceptedOrdinal
-		lastHarnessTurn := s.LastHarnessTurnStartedOrdinal
-		nativeOpened := s.NativeSessionOpenedOrdinal
-		if !current ||
-			(latestPrompt != nil && *latestPrompt >= completedOrdinal) ||
-			(lastHarnessTurn != nil && *lastHarnessTurn > completedOrdinal) ||
-			(nativeOpened != nil && *nativeOpened > completedOrdinal) ||
-			s.ActivePrompt != nil ||
-			len(s.QueuedPrompts) > 0 {
+		if !current || s.AcceptedInputAfter(completedOrdinal) {
 			return invalidState("handback reminder or hold follow-up completion is stale or the worker has accepted newer input")
 		}
 		return SubmitResultNeedsActivity{Command: command}
@@ -2705,4 +2697,17 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		return nil
 	}
 	panic(fmt.Sprintf("unknown dispatch event %T", event))
+}
+
+// AcceptedInputAfter reports whether newer input invalidates a decision
+// based on the given turn outcome, even if that input was interrupted.
+func (s *RelaySnapshot) AcceptedInputAfter(completedOrdinal uint64) bool {
+	latestPrompt := s.LatestPromptAcceptedOrdinal
+	lastHarnessTurn := s.LastHarnessTurnStartedOrdinal
+	nativeOpened := s.NativeSessionOpenedOrdinal
+	return (latestPrompt != nil && *latestPrompt >= completedOrdinal) ||
+		(lastHarnessTurn != nil && *lastHarnessTurn > completedOrdinal) ||
+		(nativeOpened != nil && *nativeOpened > completedOrdinal) ||
+		s.ActivePrompt != nil ||
+		len(s.QueuedPrompts) > 0
 }

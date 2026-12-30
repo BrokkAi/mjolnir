@@ -1680,8 +1680,8 @@ func (s *StandaloneSession) RespondElicitation(ctx context.Context, elicitationI
 	return err
 }
 
-func (s *StandaloneSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	if err := s.Client.StopBackgroundTask(ctx, backgroundTaskID); err != nil {
+func (s *StandaloneSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
+	if err := s.Client.StopBackgroundTask(ctx, backgroundTaskID, ifIdle); err != nil {
 		return err
 	}
 	_, err := s.SyncInPlace(ctx)

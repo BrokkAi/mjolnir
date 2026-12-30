@@ -333,9 +333,13 @@ or auto-replacing it. Do not close a child merely because a worker-owned
 provider retry is armed; check current worker state first.
 
 Suspend, resume, requested worker replacement, and child close kill child
-processes, including processes detached with `setsid nohup`. Child parking,
-idle parking, and automatic worker upgrades wait while the worker sees such a
-process (`decidePark` in `go/internal/worker/idle_park.go`). On macOS,
+processes, including processes detached with `setsid nohup`. Idle parking
+waits while the worker sees such a process (`decidePark` in
+`go/internal/worker/idle_park.go`). From protocol 136, finished child parking
+and automatic upgrades make the same check atomically at reservation. For
+older workers the daemon can only observe a managed sub-agent's reported
+process liveness; top-level sessions report none and take their first upgrade
+without a scan. On macOS,
 a detached process can survive Suspend in a shared, user-owned checkout if
 it has lost its parent and the OS hides its session marker. It can keep
 writing after the checkpoint. Check for live children and jobs first, keep

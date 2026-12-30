@@ -264,6 +264,14 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 			// holds open in the session terminal. The worker decides that
 			// with the reservation, so the reservation says which kind it is.
 			unrequested := replacement.Unrequested()
+			// Before protocol 136 managed children only have an observed
+			// liveness check. Top-level workers publish no liveness.
+			observedBusy := func(op *core.RelayOperationalState) bool {
+				return unrequested && park == nil && protocol < core.RelayUnrequestedProcessCheckProtocol && op.WorkLiveness != nil && op.WorkLiveness.Alive > 0
+			}
+			if observedBusy(operational) {
+				return reservation{refused: workerNotIdle}, nil
+			}
 			if park != nil {
 				// The terms of an idle park go with the reservation. A
 				// reservation without them looks at the processes too, but
@@ -314,7 +322,7 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 					readyCursor = &cursor
 				}
 				holdingBarrier := idleContext.HoldingBarrier()
-				if !snapshot.Operational.Get().IdleFor(&holdingBarrier).IsIdle() {
+				if observedBusy(snapshot.Operational.Get()) || !snapshot.Operational.Get().IdleFor(&holdingBarrier).IsIdle() {
 					// Dropping the connection releases the barrier even if its
 					// acknowledgement was lost. No worker is stopped.
 					return reservation{refused: workerNotIdle}, nil
