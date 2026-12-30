@@ -336,16 +336,14 @@ func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
 // database, and of an OpenCode 1 login in `auth.json` that no OpenCode 2 has
 // taken over, both through the pinned OpenCode's own import.
 //
-// Rust: #[ignore = "requires MJ_OPENCODE_TEST_BINARY naming an OpenCode 2
-// executable and MJ_WORKER_BINARY pointing to the current mj-worker build;
-// discovers models without a provider turn"].
+// Discovery accepts only a worker of this test binary's build, so
+// MJ_WORKER_BINARY must name an mj-worker built with the test identity:
+// `MJ_WORKER_INPUTS_ID=` and 40 zeros for scripts/build.sh, as the opencode
+// job in .github/workflows/go.yml builds it.
 func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
-	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
-		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming an OpenCode 2 executable and MJ_WORKER_BINARY pointing to the current mj-worker build; discovers models without a provider turn")
-	}
-	opencode, ok := os.LookupEnv("MJ_OPENCODE_TEST_BINARY")
-	if !ok {
-		t.Fatal("set an OpenCode 2 executable")
+	opencode := os.Getenv("MJ_OPENCODE_TEST_BINARY")
+	if opencode == "" || os.Getenv("MJ_WORKER_BINARY") == "" {
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming the pinned OpenCode and MJ_WORKER_BINARY naming an mj-worker built with the test identity")
 	}
 	isolated := t.TempDir()
 	stored := filepath.Join(isolated, "stored", "opencode")
