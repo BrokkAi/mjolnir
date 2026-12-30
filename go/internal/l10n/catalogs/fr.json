@@ -3010,6 +3010,7 @@
     "Native agents are owned by their parent session": "Les agents natifs appartiennent à leur session parente",
     "Native build caches are unavailable: %s. This session will start without them.": "Les caches de compilation natifs sont indisponibles : %s. Cette session démarrera sans eux.",
     "Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.": "L'historique natif a été restauré depuis la copie de récupération prise à %s là où il manquait ; les fichiers sont à jour, et les fichiers natifs existants ainsi que les enfants actifs ont été conservés.",
+    "Native history was restored from the recovery copy where it was missing; files are current, existing native files and live children were kept.": "L'historique natif a été restauré depuis la copie de récupération là où il manquait ; les fichiers sont à jour, et les fichiers natifs existants ainsi que les enfants actifs ont été conservés.",
     "Native session UUID to import": "UUID de la session native à importer",
     "Native session history indexed.": "Historique des sessions natives indexé.",
     "Native session indexing did not finish successfully.": "L’indexation des sessions natives a échoué.",

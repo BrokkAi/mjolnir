@@ -359,6 +359,24 @@ func verifiedRecoveryCopies(ctx context.Context, session *core.SessionRecord, co
 	return candidates, failures
 }
 
+func (c restoreCandidate) holdsNativeConversation(session *core.SessionRecord) bool {
+	if c.archive != nil {
+		return checkpoint.ArchiveHoldsNativeConversation(&c.archive.Manifest)
+	}
+	source := c.source.(restoreSourceMirror)
+	harness, _, err := source.value.capturedBy(session)
+	if err != nil {
+		harness = session.HarnessKind
+	}
+	var paths []string
+	for _, file := range c.mirror.Manifest().Files {
+		if path, ok := strings.CutPrefix(file.Path, core.LiveSyncNativePrefix); ok {
+			paths = append(paths, path)
+		}
+	}
+	return checkpoint.NativeArtifactsHoldConversation(harness, paths)
+}
+
 func (c restoreCandidate) unsealedHistoryOnly() bool {
 	source, ok := c.source.(restoreSourceMirror)
 	return ok && !source.value.IsSealed && c.mirror.Manifest().HistoryOnly
@@ -431,9 +449,17 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 			}
 		}
 	}
-	// Prefer complete repositories only when restoring them. Native history
-	// needs the newest copy. The best sorts last, so the mirror wins a tie.
+	// Prefer a copy that holds the recorded conversation for native repair,
+	// and complete repositories for checkout recovery. The best sorts last,
+	// so the mirror wins a tie.
 	sort.SliceStable(candidates, func(a, b int) bool {
+		if scope == restoreScopeNativeHistory && session.NativeSessionID != nil {
+			hasNativeA := candidates[a].holdsNativeConversation(session)
+			hasNativeB := candidates[b].holdsNativeConversation(session)
+			if hasNativeA != hasNativeB {
+				return !hasNativeA
+			}
+		}
 		completeA, completeB := len(candidates[a].missing) == 0, len(candidates[b].missing) == 0
 		if scope != restoreScopeNativeHistory && completeA != completeB {
 			return !completeA

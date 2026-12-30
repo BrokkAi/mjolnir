@@ -608,7 +608,7 @@ func TestRetainedRunningContainerPreflightWithPartialMirror(t *testing.T) {
 	})
 	c.Config.Bundles["project"] = store.LocalBundle("/project")
 	publishTestGeneration(t, id, 1, "partial", mustMarshalManifest(t, &checkpoint.Manifest{
-		Files: MirrorGitParts(id, nil), Trigger: "test", Git: core.GitCaptureCaptured{},
+		Files: append(MirrorGitParts(id, nil), mirrorConversationFile(t, id)), Trigger: "test", Git: core.GitCaptureCaptured{},
 	}))
 
 	executor := missingContainerExecutor()

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -588,14 +589,9 @@ func TestCompletedParentRecoveryUsesArchiveReceipt(t *testing.T) {
 	defer fixture.Drop()
 	c := &fixture.Controller
 	const id = core.LatchRelaySession
-	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, worker.SeedSourceRelay(fixture.WorkerRoot))
-	archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 0)
-	archive.CreatedAt = "2000-01-01T00:00:00Z"
-	c.State.Sessions.GetMut(id).Checkpoint = &archive
+	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, relayRoot)
 	tbSeedSessionError(t, &fixture, nil)
-	publishTestGeneration(t, id, 1, "partial", mustMarshalManifest(t, &checkpoint.Manifest{
-		Files: MirrorGitParts(id, nil), Trigger: "test", Git: core.GitCaptureCaptured{},
-	}))
 	ctx := t.Context()
 	backend, root, err := c.workerPlacement(ctx, id)
 	requireNoError(t, err)
@@ -605,45 +601,79 @@ func TestCompletedParentRecoveryUsesArchiveReceipt(t *testing.T) {
 		requireNoError(t, err)
 		requireNoError(t, os.WriteFile(filepath.Join(root, name), body, 0o600))
 	}
-	write("resume-parent-current-seed.json", core.RestoredRelaySeed{EventFrontierDigest: core.EventFrontierGenesisDigest})
-	receipt := restoreSourceIdReceiptKey(resumeRestoreSourceId(restoreSourceLegacyArchive{value: archive}))
-	selected, err := selectRestoreSource(c.State.Sessions.GetShared(id), &c.Config, restoreScopeNativeHistory, nil)
-	requireNoError(t, err)
-	mirror := requireMirrorSource(t, selected)
-	mirrorKey := restoreSourceIdReceiptKey(resumeRestoreSourceId(selected.Source))
-	newer := WriteCheckpointArchiveWithNativeState(t.TempDir(), id, 0)
-	newer.CreatedAt = "9999-01-01T00:00:00Z"
-	for _, tc := range []struct {
-		name, key, want string
-		checkpoint      *core.CheckpointMetadata
-	}{
-		{"before source receipts", "", archive.CreatedAt, &archive},
-		{"replaced archive", receipt, "", &newer},
-		{"recorded archive", receipt, archive.CreatedAt, &archive},
-		{"recorded mirror", mirrorKey, mirror.PublishedAt, &newer},
-		{"store only", "", "durable state", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c.State.Sessions.GetMut(id).Checkpoint = tc.checkpoint
-			write("resume-parent-recovery.json", checkpoint.CheckpointRestoreSpec{
-				RestoreNative: tc.checkpoint != nil, QueuePolicy: checkpoint.QueueRestorePolicyRestore,
-			})
-			if tc.key != "" {
-				write("resume-parent-recovery-source.json", tc.key)
+	const prefix = "resume-parent-recovery"
+	expected := make(map[string]bool)
+	check := func(name, key string, current *core.CheckpointMetadata, native bool, want, noticeID string) {
+		t.Run(name, func(t *testing.T) {
+			digest := repairSha256Hex([]byte(name))
+			write("resume-parent-current-seed.json", core.RestoredRelaySeed{EventFrontierDigest: digest})
+			if noticeID == "" {
+				noticeID = "resume-parent-store-" + digest
 			}
-			executor := stagedMoveExecutor()
-			recorded, err := c.finishParentRecoveryNotice(ctx, id, &backend, root, false, executor, nil)
-			if tc.want == "" {
-				if err == nil || !strings.Contains(err.Error(), "checkpoint changed") || recorded {
-					t.Fatalf("mismatched receipt recorded=%v err=%v", recorded, err)
+			if expected[noticeID] {
+				t.Fatalf("fixture reused notice ID %q", noticeID)
+			}
+			expected[noticeID] = true
+			c.State.Sessions.GetMut(id).Checkpoint = current
+			for range 2 {
+				write("resume-parent-recovery.json", checkpoint.CheckpointRestoreSpec{
+					RestoreNative: native, QueuePolicy: checkpoint.QueueRestorePolicyRestore,
+				})
+				if key != "" {
+					write("resume-parent-recovery-source.json", key)
 				}
-				return
-			}
-			requireNoError(t, err)
-			notices := executor.Notices()
-			if !recorded || len(notices) != 1 || !strings.Contains(notices[0], tc.want) {
-				t.Fatalf("recorded=%v notices=%v, want %q", recorded, notices, tc.want)
+				executor := stagedMoveExecutor()
+				recorded, err := c.finishParentRecoveryNotice(ctx, id, &backend, root, false, executor, nil)
+				requireNoError(t, err)
+				notices := executor.Notices()
+				if !recorded || len(notices) != 1 || !strings.Contains(notices[0], want) {
+					t.Fatalf("recorded=%v notices=%v, want %q", recorded, notices, want)
+				}
+				for _, file := range []string{"resume-parent-recovery.json", "resume-parent-recovery-source.json"} {
+					if _, err := os.Stat(filepath.Join(root, file)); !os.IsNotExist(err) {
+						t.Fatalf("expected %s to be removed, stat error %v", file, err)
+					}
+				}
+				snapshot, err := worker.ReadRelaySnapshot(relayRoot)
+				requireNoError(t, err)
+				ids := make(map[string]bool)
+				for command := range snapshot.HandledCommands {
+					if strings.HasPrefix(command, "resume-parent-") {
+						ids[command] = true
+					}
+				}
+				if !maps.Equal(ids, expected) {
+					t.Fatalf("recovery commands = %v, want %v", ids, expected)
+				}
 			}
 		})
 	}
+	const undated = "recovery copy where it was missing"
+	removed := restoreSourceIdMirror{buildDir: "old", manifestSHA256: strings.Repeat("a", 64)}
+	check("removed mirror", restoreSourceIdReceiptKey(removed), nil, true, undated, recoveryNoticeID(prefix, removed))
+	check("no receipt or archive", "", nil, true, undated, "")
+
+	selected := publishVerifiedMirror(t, &fixture, core.SyncWorkerFields{}, "projects/native-session.jsonl")
+	mirror := requireMirrorSource(t, selected)
+	mirrorID := resumeRestoreSourceId(selected.Source)
+	// Notice replay needs only the recorded identity, even if the payload is gone.
+	requireNoError(t, os.Remove(filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), "history")))
+	archive := func(label string) *core.CheckpointMetadata {
+		return &core.CheckpointMetadata{Sha256: repairSha256Hex([]byte(label)), CreatedAt: "2000-01-01T00:00:00Z"}
+	}
+	receipt := func(copy *core.CheckpointMetadata) string {
+		return restoreSourceIdReceiptKey(resumeRestoreSourceId(restoreSourceLegacyArchive{value: *copy}))
+	}
+	before, current := archive("before"), archive("current")
+	replaced, gone := archive("replaced"), archive("gone")
+	newer := archive("newer")
+	newer.CreatedAt = "9999-01-01T00:00:00Z"
+	check("before source receipts", "", before, true, before.CreatedAt, prefix+"-"+before.Sha256)
+	check("recorded archive", receipt(current), current, true, current.CreatedAt, prefix+"-"+current.Sha256)
+	check("replaced archive", receipt(replaced), newer, true, replaced.CreatedAt, prefix+"-"+replaced.Sha256)
+	check("removed archive", receipt(gone), nil, true, gone.CreatedAt, prefix+"-"+gone.Sha256)
+	check("recorded mirror", restoreSourceIdReceiptKey(mirrorID), newer, true, mirror.PublishedAt, recoveryNoticeID(prefix, mirrorID))
+	old := restoreSourceIdMirror{buildDir: "old", manifestSHA256: strings.Repeat("b", 64)}
+	check("replaced mirror", restoreSourceIdReceiptKey(old), newer, true, undated, recoveryNoticeID(prefix, old))
+	check("store only", "", nil, false, "durable state", "")
 }

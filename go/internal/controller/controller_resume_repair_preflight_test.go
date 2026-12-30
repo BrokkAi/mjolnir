@@ -192,6 +192,12 @@ func TestRetainedResumeAcceptsNewerMirrorReceiptWithMissingGitBlob(t *testing.T)
 		return
 	}
 	c, id, _, remote, _ := mirroredRawHost(t)
+	generation, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	manifest, _, err := readPublishedManifest(generation)
+	requireNoError(t, err)
+	manifest.Files = append(manifest.Files, mirrorConversationFile(t, id))
+	preflightPublishManifest(t, id, 2, "two", manifest)
 	session := c.State.Sessions.GetMut(id)
 	profile, target := session.LastProfile, session.TargetTemplateID
 	c.Config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
@@ -227,7 +233,7 @@ func TestRetainedResumeAcceptsNewerMirrorReceiptWithMissingGitBlob(t *testing.T)
 	result, err := c.PreflightResumeRepositorySources(ctx, id, nil, target, probe("absent", "absent"))
 	requireNoError(t, err)
 	ready, ok := result.(core.ResumeRepositorySourcePreflightReady)
-	if !ok || !strings.HasPrefix(ready.Value.CheckpointSha256, "mirror:one:") {
+	if !ok || !strings.HasPrefix(ready.Value.CheckpointSha256, "mirror:two:") {
 		t.Fatalf("expected the newer mirror receipt, got %#v", result)
 	}
 	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
