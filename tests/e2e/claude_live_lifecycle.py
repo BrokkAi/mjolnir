@@ -516,7 +516,10 @@ class Lab:
         # the lab's settings must be here too, or the harness runs with the account's HOME and cache.
         environment = {**self.settings, "ANTHROPIC_BASE_URL": self.fake.url, "DISABLE_AUTOUPDATER": "1",
                        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_TMPDIR": self.settings["TMPDIR"],
-                       **dict.fromkeys(CLAUDE_AUTH_VARIABLES, "")}
+                       **dict.fromkeys(CLAUDE_AUTH_VARIABLES, ""),
+                       # A blank BASH_ENV stops the worker keeping a login shell's hook as MJ_ORIGINAL_BASH_ENV,
+                       # which every session Bash call would source (go/internal/worker/worker_runtime_shell_environment.go).
+                       "BASH_ENV": ""}
         environment_text = ", ".join(f"{k} = {json.dumps(v)}" for k, v in environment.items())
         # Profiles are pinned here so the instance never discovers a real login's home.
         (self.root / "config/config.toml").write_text(
@@ -619,16 +622,12 @@ class Lab:
             for session in self.sessions:
                 attempt(f"destroy {session}", "destroy", "--session", session, "--json")
             attempt("daemon stop", "daemon", "stop")
+        # Stopping processes belongs to mj destroy and daemon stop; one that survives them is a failure to
+        # report, and the script never signals it.
         leftovers = self.leftover_processes()
         if leftovers:
-            failures.append("processes of this run still alive: " + "; ".join(f"{pid} {command}" for pid, command in leftovers))
-            for pid, _ in leftovers:
-                with contextlib.suppress(OSError):
-                    os.kill(pid, signal.SIGKILL)
-            try:
-                wait_for("the stragglers to exit", lambda: not self.leftover_processes(), timeout=10, interval=0.1)
-            except Failure as error:
-                failures.append(str(error))
+            failures.append("processes of this run still alive after destroy and daemon stop: "
+                            + "; ".join(f"{pid} {command}" for pid, command in leftovers))
         if not failures:
             try:
                 shutil.rmtree(self.root)
