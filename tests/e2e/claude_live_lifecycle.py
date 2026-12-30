@@ -629,11 +629,14 @@ class Lab:
             return None
 
         def notices(session):
+            # (entries, None), or (None, why) when the daemon cannot say: a failed query is never "no notices".
             try:
                 result = self.run("notices", "--session", session, "--json", check_status=False, timeout=60)
-                return json.loads(result.stdout) if result.returncode == 0 else []
-            except (subprocess.TimeoutExpired, OSError, ValueError):
-                return []
+                if result.returncode != 0:
+                    return None, f"exit {result.returncode}: {result.stderr.strip()}"
+                return [(n["id"], n["text"]) for n in json.loads(result.stdout)], None
+            except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError) as error:
+                return None, f"{type(error).__name__}: {error}"
 
         if self.daemon_started:
             # Destruction finishes in the background (`mj destroy` answers once it is accepted), so wait until
@@ -642,16 +645,26 @@ class Lab:
             if known is None:
                 failures.append("mj sessions failed before teardown")
             sessions = list(dict.fromkeys([*self.sessions, *sorted(known or ())]))
-            before = {session: {n["id"] for n in notices(session)} for session in sessions}
+            before = {}
+            for session in sessions:
+                entries, error = notices(session)
+                if error is not None:
+                    failures.append(f"mj notices before destroy failed for {session}: {error}")
+                before[session] = None if entries is None else {nid for nid, _ in entries}
             for session in sessions:
                 attempt(f"destroy {session}", "destroy", "--session", session, "--json")
             try:
                 wait_for("the daemon to finish destroying every session", lambda: listed() == set(),
                          timeout=self.args.timeout)
             except Failure as error:
-                failures.append(f"{error}; still listed: {sorted(listed() or ())}")
+                remaining = listed()
+                failures.append(f"{error}; still listed: {'unavailable' if remaining is None else sorted(remaining)}")
             for session in sessions:
-                new = [n["text"] for n in notices(session) if n["id"] not in before[session]]
+                after, error = notices(session)
+                if error is not None:
+                    failures.append(f"mj notices after destroy failed for {session}: {error}")
+                    continue
+                new = [text for nid, text in after if before[session] is None or nid not in before[session]]
                 if new:
                     failures.append(f"notices while destroying {session}: {new}")
             attempt("daemon stop", "daemon", "stop")
