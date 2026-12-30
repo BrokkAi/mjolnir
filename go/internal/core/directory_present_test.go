@@ -37,18 +37,23 @@ func TestDirectoryPresentReportsAbsenceOnlyForAnEmptyPath(t *testing.T) {
 	if err := os.Remove(at("gone")); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct{ path, want string }{
-		{at("directory"), "present"},
-		{at("directory") + string(filepath.Separator), "present"},
-		{at("link"), "present"},
-		{at("missing"), "absent"},
-		{filepath.Join(at("missing"), "below"), "absent"},
-		{filepath.Join(at("link"), "missing"), "absent"},
-		{at("file"), "error"},
-		{at("broken"), "error"},
-		{filepath.Join(at("file"), "below"), "error"},
-		{filepath.Join(at("broken"), "below", "deeper"), "error"},
+	// nearest is NearestExistingDirectory's answer where there is one.
+	for _, test := range []struct{ path, want, nearest string }{
+		{at("directory"), "present", at("directory")},
+		{at("directory") + string(filepath.Separator), "present", at("directory") + string(filepath.Separator)},
+		{at("link"), "present", at("link")},
+		{at("missing"), "absent", root},
+		{filepath.Join(at("missing"), "below"), "absent", root},
+		{filepath.Join(at("link"), "missing"), "absent", at("link")},
+		{at("file"), "error", ""},
+		{at("broken"), "error", ""},
+		{filepath.Join(at("file"), "below"), "error", ""},
+		{filepath.Join(at("broken"), "below", "deeper"), "error", ""},
 	} {
+		nearest, nearestErr := NearestExistingDirectory(test.path)
+		if nearest != test.nearest || (nearestErr != nil) != (test.want == "error") {
+			t.Errorf("%s: nearest existing directory %q (%v), want %q", test.path, nearest, nearestErr, test.nearest)
+		}
 		present, err := DirectoryPresent(test.path)
 		got := "absent"
 		if err != nil {

@@ -2,6 +2,9 @@
 
 package buildcache
 
-// localVolume reports no filesystem: only Linux compares where the tool
-// caches and mbx's cache are kept.
-func localVolume(string) (volume, bool, error) { return volume{}, false, nil }
+// Only Linux compares where the tool caches and mbx's cache are kept, and
+// LocalToolCacheVolumes returns before either is called elsewhere.
+
+func localVolume(string) (volume, error) { return volume{}, nil }
+
+func sameFilesystem(volume, volume) (bool, error) { return true, nil }

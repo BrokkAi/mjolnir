@@ -10,8 +10,8 @@ import (
 )
 
 // A comparison that fails is reported, so a doctor run that says nothing
-// means the caches share a filesystem. Here a file stands where the default
-// tool cache directory's parent belongs, so the cache could not be created.
+// means the caches share a filesystem. Here mbx answers, but a file stands
+// where the default tool cache directory's parent belongs.
 func TestDoctorReportsAToolCacheVolumeComparisonThatFailed(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -23,7 +23,11 @@ func TestDoctorReportsAToolCacheVolumeComparisonThatFailed(t *testing.T) {
 	}
 	config := core.DefaultConfig()
 	config.Targets = map[string]core.TargetTemplate{"localhost": core.TargetTemplateLocalBare{}}
-	checks := toolCacheVolumeChecks(configStatus{Value: &config}, alwaysFailingExecutor())
+	mbx := newFakeExecutor(
+		respond(output("/usr/local/bin/mbx\nmbx 1.22.0")),
+		respond(output(`{"version":1,"store":"/dev/mbx-cache/actions"}`)),
+	)
+	checks := toolCacheVolumeChecks(configStatus{Value: &config}, mbx)
 	if len(checks) != 1 {
 		t.Fatalf("%+v", checks)
 	}

@@ -1,43 +1,63 @@
 package buildcache
 
 import (
-	"errors"
 	"fmt"
-	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// localVolume is the filesystem that holds path on this machine, following
-// symlinks. A path that does not exist yet is on its nearest existing
-// ancestor's, where `mkdir -p` would create it. A file in the way is an
-// error, because `mkdir -p` would fail there.
-func localVolume(path string) (volume, bool, error) {
-	for current := path; ; {
-		var stat unix.Stat_t
-		err := unix.Stat(current, &stat)
-		if err == nil {
-			var filesystem unix.Statfs_t
-			if err := unix.Statfs(current, &filesystem); err != nil {
-				return volume{}, false, fmt.Errorf("read the free space under %s: %w", current, err)
-			}
-			found := volume{device: uint64(stat.Dev), free: availableBytes(&filesystem)}
-			if uint32(filesystem.Type) == unix.BTRFS_SUPER_MAGIC {
-				fsid, err := btrfsFilesystemID(current)
-				if err != nil {
-					return volume{}, false, err
-				}
-				found.btrfsFSID = &fsid
-			}
-			return found, true, nil
-		}
-		parent := filepath.Dir(current)
-		if !errors.Is(err, unix.ENOENT) || parent == current {
-			return volume{}, false, fmt.Errorf("inspect %s: %w", current, err)
-		}
-		current = parent
+// localVolume is the filesystem that holds path, or would hold it once the
+// missing rest of it is created: that of path's nearest existing directory,
+// following links. A file or a broken link in the way is an error. It says
+// which filesystem, not whether the directory could be created there.
+func localVolume(path string) (volume, error) {
+	directory, err := core.NearestExistingDirectory(path)
+	if err != nil {
+		return volume{}, err
 	}
+	var stat unix.Stat_t
+	if err := unix.Stat(directory, &stat); err != nil {
+		return volume{}, fmt.Errorf("inspect %s: %w", directory, err)
+	}
+	var filesystem unix.Statfs_t
+	if err := unix.Statfs(directory, &filesystem); err != nil {
+		return volume{}, fmt.Errorf("read the free space under %s: %w", directory, err)
+	}
+	return volume{
+		directory: directory,
+		device:    uint64(stat.Dev),
+		free:      availableBytes(&filesystem),
+		btrfs:     uint32(filesystem.Type) == unix.BTRFS_SUPER_MAGIC,
+	}, nil
+}
+
+// sameFilesystem is whether two volumes draw on the same storage.
+func sameFilesystem(left, right volume) (bool, error) {
+	return sameFilesystemBy(left, right, btrfsFilesystemID)
+}
+
+// sameFilesystemBy compares device numbers, and on Btrfs, whose subvolumes
+// each have their own, the filesystem UUID filesystemID reads. That is read
+// only when the device numbers differ and both volumes are Btrfs.
+func sameFilesystemBy(left, right volume, filesystemID func(string) ([16]byte, error)) (bool, error) {
+	if left.device == right.device {
+		return true, nil
+	}
+	if !left.btrfs || !right.btrfs {
+		return false, nil
+	}
+	leftID, err := filesystemID(left.directory)
+	if err != nil {
+		return false, err
+	}
+	rightID, err := filesystemID(right.directory)
+	if err != nil {
+		return false, err
+	}
+	return leftID == rightID, nil
 }
 
 // availableBytes is the space an unprivileged user can still write, saturating.
