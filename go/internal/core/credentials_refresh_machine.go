@@ -137,11 +137,10 @@ const ClaudeGrantRefreshLead = 4 * time.Hour
 // (`CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES = 5`, codex-rs 0.170.0
 // manager.rs) instead of spending anything. A renewal must therefore reach
 // every copy before that window opens. The lead is never below 60 minutes;
-// the renewal itself waits for at most one quota poll or grant refresher
-// recheck (accounts.QuotaRefreshInterval, 10 minutes; the poll renews an
-// enabled Codex login, the refresher one that is disabled or held by a usage
-// limit) and the delivery for at most one credential sync tick (SyncInterval,
-// 60 seconds). That leaves at least 60 - 10 - 1 = 49 minutes of valid token in
+// the grant refresher checks every Codex login at least once per interval
+// (accounts.QuotaRefreshInterval, 10 minutes). Delivery takes at most one
+// credential sync tick (SyncInterval, 60 seconds). That leaves at least
+// 60 - 10 - 1 = 49 minutes of valid token in
 // every copy when it is replaced, ten times the five-minute window.
 const codexMinimumRefreshMargin = 60 * time.Minute
 

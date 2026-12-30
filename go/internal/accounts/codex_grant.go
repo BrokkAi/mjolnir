@@ -15,16 +15,11 @@ import (
 // refresh token. Like RefreshClaudeGrant it runs apart from the usage probe,
 // so a profile that is disabled, or held by a usage rate limit, still has its
 // grant renewed while a session's copy depends on it.
-//
-// A probe of an enabled profile renews the same login through
-// refreshCodexChatGPT. Both decide from the file under the credential guard
-// and the refusal record, so whichever runs second finds a current login and
-// does nothing.
-func RefreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate) GrantCheck {
-	return refreshCodexGrant(ctx, request, gate, CodexLauncherHost, codexUsageRequestTimeout)
+func RefreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, rejected map[string]struct{}) GrantCheck {
+	return refreshCodexGrant(ctx, request, gate, rejected, CodexLauncherHost, codexUsageRequestTimeout)
 }
 
-func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, launcher CodexLauncher, timeout time.Duration) GrantCheck {
+func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, rejected map[string]struct{}, launcher CodexLauncher, timeout time.Duration) GrantCheck {
 	if _, chatGPT := request.CodexSource.(core.CodexQuotaSourceChatGptLogin); request.Harness != core.HarnessKindCodex || !chatGPT {
 		return GrantCheckNotApplicable{}
 	}
@@ -60,16 +55,16 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 	earlySeen := slot.version()
 	// A login whose grant was refused is not renewed again until it changes,
 	// so neither is a program prepared for it.
-	if early, err := readCodexGrant(credentialPath); err == nil {
-		if refusal := slot.observe(earlySeen, &early); refusal != nil {
+	if early, err := readCodexGrant(credentialPath, rejected); err == nil {
+		if refusal := slot.observe(earlySeen, &early.GrantFacts); refusal != nil {
 			slog.Debug("renewal waits for the Codex login to change",
 				"profile_id", quotaDisplay(request.ProfileID),
 				"error", quotaDisplay(refusal.Error()),
 			)
 			return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Codex login to change: " + refusal.Error()}
 		}
-		if !codexLoginNeedsRefresh(&early, time.Now().UnixMilli()) {
-			return GrantCheckWaiting{DueAtMs: dueAfter(&early)}
+		if !codexLoginNeedsRefresh(&early.GrantFacts, time.Now().UnixMilli()) {
+			return GrantCheckWaiting{DueAtMs: dueAfter(&early.GrantFacts)}
 		}
 	}
 
@@ -87,23 +82,23 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 	defer guard.Release()
 
 	seen := slot.version()
-	facts, err := readCodexGrant(credentialPath)
+	facts, err := readCodexGrant(credentialPath, rejected)
 	if err != nil {
 		return failed("login_source", err)
 	}
-	if refusal := slot.observe(seen, &facts); refusal != nil {
+	if refusal := slot.observe(seen, &facts.GrantFacts); refusal != nil {
 		slog.Debug("renewal waits for the Codex login to change",
 			"profile_id", quotaDisplay(request.ProfileID),
 			"error", quotaDisplay(refusal.Error()),
 		)
 		return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Codex login to change: " + refusal.Error()}
 	}
-	if !codexLoginNeedsRefresh(&facts, time.Now().UnixMilli()) {
-		return GrantCheckWaiting{DueAtMs: dueAfter(&facts)}
+	if !codexLoginNeedsRefresh(&facts.GrantFacts, time.Now().UnixMilli()) {
+		return GrantCheckWaiting{DueAtMs: dueAfter(&facts.GrantFacts)}
 	}
 
 	var client *CodexUsageClient
-	_, failure := codexPrepareClient(ctx, logger, &client, request.Cwd, environment, launcher, &prepared, timeout)
+	failure := codexPrepareClient(ctx, logger, &client, request.Cwd, environment, launcher, &prepared, timeout)
 	if failure != nil {
 		return failed("refresh", failure)
 	}
@@ -120,13 +115,20 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 		slog.Debug("deferring the Codex login renewal until after the daemon handoff", "error", quotaDisplay(err.Error()))
 		return GrantCheckDeferred{}
 	}
-	failure = codexRunRefreshToken(logger, &client, true)
-	admission.Release()
+	func() {
+		defer admission.Release()
+		failure = codexRunRefreshToken(logger, &client)
+	}()
+	after, readErr := readCodexGrant(credentialPath, nil)
+	if readErr == nil && after.accessToken != nil && core.ExchangeRenewed(facts.accessToken, *after.accessToken) {
+		slot.clear()
+		slog.Info("refreshed the Codex login", "profile_id", quotaDisplay(request.ProfileID), "elapsed_ms", time.Since(started).Milliseconds())
+		return GrantCheckRenewed{DueAtMs: dueAfter(&after.GrantFacts)}
+	}
 	if failure != nil {
 		if failure.refused && facts.RefreshFingerprint != nil {
 			// Only a refusal of the grant this check started from is recorded:
 			// a login another process replaced meanwhile is a new grant.
-			after, readErr := readCodexGrant(credentialPath)
 			if readErr == nil && quotaEqualOptional(after.RefreshFingerprint, facts.RefreshFingerprint) {
 				slot.refuse(facts.RefreshFingerprint, errors.New(failure.Reason))
 			}
@@ -141,15 +143,5 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 		}
 		return GrantCheckFailed{Cause: cause, Detail: "could not refresh the Codex login: " + failure.Reason}
 	}
-	slot.clear()
-	renewed, err := readCodexGrant(credentialPath)
-	if err != nil {
-		return failed("login_source", err)
-	}
-	slog.Info("refreshed the Codex login",
-		"profile_id", quotaDisplay(request.ProfileID),
-		"elapsed_ms", time.Since(started).Milliseconds(),
-	)
-	// The credential sync pushes the renewed login to sessions.
-	return GrantCheckRenewed{DueAtMs: dueAfter(&renewed)}
+	return failed("refresh", errors.New("Codex login refresh did not renew the access token"))
 }

@@ -19,7 +19,7 @@ const QuotaStopReason = "QuotaLimit"
 // TurnDiagnostic describes a provider failure of one completed turn.
 type TurnDiagnostic struct {
 	Message string `json:"message"`
-	// LoginFingerprint is the hash of the Claude access token present before
+	// LoginFingerprint is the hash of the Claude or Codex access token present before
 	// the failed prompt. Credential bytes never enter the journal. Older
 	// turns have no evidence.
 	LoginFingerprint *string `json:"login_fingerprint,omitempty"`

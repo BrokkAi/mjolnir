@@ -501,13 +501,22 @@ func TestAModeTheHarnessAcknowledgesButDoesNotApplyFailsTheSession(t *testing.T)
 // readable line that credential sync recognizes, and the failed turn carries
 // Codex's error kind either way.
 // Hard-won: 1fb50fe: Codex refresh failures skipped credential reconciliation and duplicated their diagnostic.
-func TestAFailureTheHarnessAlreadyStreamedIsNotRepeatedAsAWarning(t *testing.T) {
+func TestACodexFailureTheHarnessAlreadyStreamedIsNotRepeatedAsAWarning(t *testing.T) {
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go codexRefreshFailureBridge(t, bridgeStream)
 	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
 	spec := reloadFallbackSpec(core.HarnessKindCodex)
+	marker := filepath.Join(t.TempDir(), "auth.json")
+	data := []byte(`{"tokens":{"access_token":"old","refresh_token":""}}`)
+	if err := os.WriteFile(marker, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec.LoginIdentity = &ClaudeLoginIdentity{}
+	if _, err := readHeldLogin(t.Context(), &CredentialEndpoint{Marker: marker, Harness: core.HarnessKindCodex}, spec.LoginIdentity); err != nil {
+		t.Fatal(err)
+	}
 	spec.ResumeSession = nil
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer func() {
@@ -532,6 +541,9 @@ func TestAFailureTheHarnessAlreadyStreamedIsNotRepeatedAsAWarning(t *testing.T) 
 				}
 				if event.Diagnostic == nil {
 					t.Fatal("a failed prompt carries its diagnostic")
+				}
+				if fp := event.Diagnostic.LoginFingerprint; fp == nil || *fp != core.CredentialFingerprint([]byte("old")) {
+					t.Fatalf("missing Codex access token identity: %#v", event.Diagnostic)
 				}
 				if event.Diagnostic.Code == nil || *event.Diagnostic.Code != "unauthorized" {
 					t.Fatalf("diagnostic code %v", event.Diagnostic.Code)

@@ -295,11 +295,20 @@ func ClaudeOauthLoginPath(environment map[string]string) (string, bool) {
 // Stripping a refresh token or rewriting the JSON cannot authorize recovery
 // of a prompt that used the same login.
 func ClaudeAccessTokenFingerprint(bytes []byte) (string, bool) {
+	return accessTokenFingerprint(bytes, "/claudeAiOauth/accessToken")
+}
+
+// CodexAccessTokenFingerprint identifies a failed login across stripped and canonical files.
+func CodexAccessTokenFingerprint(bytes []byte) (string, bool) {
+	return accessTokenFingerprint(bytes, "/tokens/access_token")
+}
+
+func accessTokenFingerprint(bytes []byte, path string) (string, bool) {
 	login, err := jsonvalue.Parse(bytes)
 	if err != nil {
 		return "", false
 	}
-	token, ok := jvString(jvPointer(login, "/claudeAiOauth/accessToken"))
+	token, ok := jvString(jvPointer(login, path))
 	if !ok || token == "" {
 		return "", false
 	}
@@ -1400,7 +1409,7 @@ func (r *CredentialSyncReason) UnmarshalJSON(data []byte) error {
 type CredentialSyncSignal struct {
 	Ordinal uint64               `json:"ordinal"`
 	Reason  CredentialSyncReason `json:"reason"`
-	// LoginFingerprint is the hash of the access token the failed turn used
+	// LoginFingerprint is the hash of the Claude or Codex access token the failed turn used
 	// (the turn diagnostic's `login_fingerprint`). nil when the failure
 	// carries none: a warning, a worker that predates the field, or a harness
 	// without a token hash.
@@ -1436,7 +1445,7 @@ type CredentialSyncCause struct {
 	SessionID string
 	Ordinal   uint64
 	Reason    CredentialSyncReason
-	// LoginFingerprint is the failed turn's access-token hash, as in
+	// LoginFingerprint is the failed turn's Claude or Codex access-token hash, as in
 	// CredentialSyncSignal.
 	LoginFingerprint *string
 }

@@ -875,7 +875,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			err = fmt.Errorf("could not read the Codex configuration: %s", source.Value)
 		default:
 			var codex CodexUsageReport
-			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot)
+			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, credentialPath, cwd, environment, cacheRoot)
 			if err == nil {
 				var windows []wiretypes.QuotaWindow
 				for _, window := range []*CodexUsageWindow{codex.Primary, codex.Secondary} {
@@ -1096,9 +1096,8 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 }
 
 // refreshCodexChatGPT reads a Codex profile's ChatGPT allowance through its
-// app-server, rotating a login near its expiry first (the ChatGPT-login arm
-// of Rust's refresh_profile_with_cache_root).
-func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string) (CodexUsageReport, error) {
+// app-server. Only the grant refresher requests rotation.
+func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, credentialPath, cwd string, environment map[string]string, cacheRoot *string) (CodexUsageReport, error) {
 	launcher := CodexLauncherHost
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
@@ -1108,7 +1107,6 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 	// A cached process may have loaded a different login, or stayed signed
 	// out after a failed rotation (#1224). Only a cached process can need
 	// replacement. Release its lease and guard before preparing the new one.
-	var attempted *core.GrantFacts
 	poll := func() (CodexUsageReport, error, bool) {
 		var prepared *quotaProgram
 		cached := *codexClient
@@ -1130,11 +1128,11 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		defer guard.Release()
 		slot := slotRecord(core.HarnessKindCodex, credentialPath)
 		seen := slot.version()
-		facts, err := readCodexGrant(credentialPath)
+		facts, err := readCodexGrant(credentialPath, nil)
 		if err != nil {
 			return CodexUsageReport{}, err, false
 		}
-		refusedErr := slot.observe(seen, &facts)
+		refusedErr := slot.observe(seen, &facts.GrantFacts)
 		if cached != nil && (!cached.matchesLauncher(launcher) || !quotaEqualOptional(cached.refreshFingerprint, facts.RefreshFingerprint)) {
 			cached.Shutdown(ctx, logger)
 			*codexClient = nil
@@ -1153,38 +1151,9 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 			if facts.RefreshFingerprint == nil {
 				return
 			}
-			after, readErr := readCodexGrant(credentialPath)
+			after, readErr := readCodexGrant(credentialPath, nil)
 			if readErr == nil && quotaEqualOptional(after.RefreshFingerprint, facts.RefreshFingerprint) {
 				slot.refuse(facts.RefreshFingerprint, refuseErr)
-			}
-		}
-		if codexLoginNeedsRefresh(&facts, time.Now().UnixMilli()) && (attempted == nil || !quotaEqualOptional(attempted.RefreshFingerprint, facts.RefreshFingerprint)) {
-			attempted = &facts
-			failure := refreshLoginWithCacheRoot(ctx, logger, codexClient, cwd, maps.Clone(environment), launcher, &prepared)
-			if failure == nil {
-				slot.clear()
-				// Codex persists the new grant itself. Keep the cached process
-				// on its own rotation, while still detecting later replacements.
-				if updated, readErr := readCodexGrant(credentialPath); readErr == nil {
-					facts = updated
-				}
-				slog.Info("refreshed Codex login ahead of expiry", "profile_id", quotaDisplay(profileID))
-			} else {
-				slog.Warn("could not refresh the Codex login ahead of expiry",
-					"profile_id", quotaDisplay(profileID),
-					"error", quotaDisplay(failure.Detail),
-				)
-				err := errors.New(failure.Reason)
-				if failure.refused {
-					recordRefusal(err)
-					return CodexUsageReport{}, err, false
-				}
-				if *codexClient == nil {
-					if cached != nil && failure.suspectCachedRefusal {
-						attempted = nil
-					}
-					return CodexUsageReport{}, err, cached != nil
-				}
 			}
 		}
 		status := refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
@@ -1231,19 +1200,24 @@ func recentQuotaHistory(ctx context.Context, identity string, profileID string, 
 	return history
 }
 
+type codexGrant struct {
+	core.GrantFacts
+	accessToken *string
+}
+
 // readCodexGrant reads the expiry and the grant from the same locked snapshot.
 // A missing file still permits app-server to use its own login store.
-func readCodexGrant(marker string) (core.GrantFacts, error) {
+func readCodexGrant(marker string, rejected map[string]struct{}) (codexGrant, error) {
 	body, err := os.ReadFile(marker)
 	if errors.Is(err, fs.ErrNotExist) {
-		return core.GrantFacts{}, nil
+		return codexGrant{}, nil
 	}
 	if err != nil || len(body) > core.MaxCredentialBytes {
-		return core.GrantFacts{}, errors.New("Codex credentials are unavailable")
+		return codexGrant{}, errors.New("Codex credentials are unavailable")
 	}
 	document, err := jsonvalue.Parse(body)
 	if err != nil {
-		return core.GrantFacts{}, errors.New("Codex credentials are invalid")
+		return codexGrant{}, errors.New("Codex credentials are invalid")
 	}
 	var expiry, refreshed *int64
 	if value, ok := core.HarnessKindCodex.CredentialExpiryMs(document); ok {
@@ -1255,7 +1229,17 @@ func readCodexGrant(marker string) (core.GrantFacts, error) {
 	token, _ := jvStr(jvPointer(document, "tokens", "refresh_token"))
 	facts := codexGrantFacts(expiry, refreshed, core.CredentialHoldsRefreshToken(core.HarnessKindCodex, body))
 	facts.RefreshFingerprint = refreshFingerprint(token)
-	return facts, nil
+	grant := codexGrant{GrantFacts: facts}
+	if access, _ := jvStr(jvPointer(document, "tokens", "access_token")); access != "" {
+		grant.accessToken = &access
+	}
+	if len(rejected) > 0 {
+		fp, ok := core.CodexAccessTokenFingerprint(body)
+		if _, found := rejected[fp]; ok && found {
+			grant.Refusal = core.RefreshRefusalRefused
+		}
+	}
+	return grant, nil
 }
 
 // codexGrantFacts: a login is refreshable only while it holds a refresh token.

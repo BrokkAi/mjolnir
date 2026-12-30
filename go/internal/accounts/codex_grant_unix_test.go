@@ -42,7 +42,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 	request := codexQuotaRequest(directory, environment)
 	launcher := codexGrantLauncher(directory)
 
-	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout); !isRenewed(check) {
+	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), nil, launcher, codexUsageRequestTimeout); !isRenewed(check) {
 		t.Fatalf("a due login: %#v", check)
 	}
 	if got := codexStarts(log); got != 1 {
@@ -54,7 +54,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 		}
 	}
 	// The rotation is now current: the next check starts nothing.
-	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout); !isWaiting(check) {
+	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), nil, launcher, codexUsageRequestTimeout); !isWaiting(check) {
 		t.Fatalf("a current login: %#v", check)
 	}
 	if got := codexStarts(log); got != 1 {
@@ -83,7 +83,7 @@ printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"refresh failed"}}'
 	// that cannot be prepared still reports the refusal.
 	unpreparable := codexLauncherProgram("\xff")
 	for attempt, launcher := range []CodexLauncher{launcher, unpreparable} {
-		check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout)
+		check := refreshCodexGrant(t.Context(), &request, core.NewGate(), nil, launcher, codexUsageRequestTimeout)
 		if failed, ok := check.(GrantCheckFailed); !ok || failed.Cause != "refused" {
 			t.Fatalf("attempt %d: %#v", attempt, check)
 		}
@@ -92,7 +92,7 @@ printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"refresh failed"}}'
 		}
 	}
 	replaceRefreshToken(t, filepath.Join(directory, "auth.json"), "refresh")
-	if _, ok := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout).(GrantCheckFailed); !ok {
+	if _, ok := refreshCodexGrant(t.Context(), &request, core.NewGate(), nil, launcher, codexUsageRequestTimeout).(GrantCheckFailed); !ok {
 		t.Fatal("a replaced login is tried again, and refused again")
 	}
 	if got := codexStarts(log); got != 2 {
@@ -120,7 +120,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 	defer cancel()
 	result := make(chan GrantCheck, 1)
 	go func() {
-		result <- refreshCodexGrant(ctx, &request, core.NewGate(), codexGrantLauncher(directory), 500*time.Millisecond)
+		result <- refreshCodexGrant(ctx, &request, core.NewGate(), nil, codexGrantLauncher(directory), 500*time.Millisecond)
 	}()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -162,7 +162,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"; do
 			}
 			result := make(chan GrantCheck, 1)
 			go func() {
-				result <- refreshCodexGrant(ctx, &request, core.NewGate(), codexGrantLauncher(directory), timeout)
+				result <- refreshCodexGrant(ctx, &request, core.NewGate(), nil, codexGrantLauncher(directory), timeout)
 			}()
 			if name == "cancel" {
 				for {
@@ -190,5 +190,64 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"; do
 				t.Fatalf("requests: %v", messages)
 			}
 		})
+	}
+}
+
+func checkCodexGrant(ctx context.Context, home string, env map[string]string, rejected map[string]struct{}) GrantCheck {
+	request := codexQuotaRequest(home, env)
+	return refreshCodexGrant(ctx, &request, core.NewGate(), rejected, codexGrantLauncher(home), codexUsageRequestTimeout)
+}
+
+func TestCodexGrantVerifiesPersistence(t *testing.T) {
+	for _, persist := range []bool{false, true} {
+		home := t.TempDir()
+		writeCodexAuth(t, home, time.Minute, time.Hour)
+		reply := `echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'`
+		if persist {
+			reply = `echo '{"tokens":{"access_token":"new","refresh_token":"new"}}' > "$CODEX_AUTH_FILE"
+echo '{"id":2,"error":{"code":-32603,"message":"failure"}}'`
+		}
+		env, _ := fakeCodexAppServer(home, `#!/bin/sh
+read -r line
+echo '{"id":1,"result":{}}'
+read -r line
+read -r line
+`+reply+"\n")
+		check := checkCodexGrant(t.Context(), home, env, nil)
+		_, failed := check.(GrantCheckFailed)
+		if isRenewed(check) != persist || failed == persist {
+			t.Errorf("persist=%v: %#v", persist, check)
+		}
+	}
+}
+
+func TestCodexRejectedLoginRenewsOnlyMatchingAccessToken(t *testing.T) {
+	home := t.TempDir()
+	writeCodexAuth(t, home, 10*time.Hour, time.Hour)
+	env, _ := fakeCodexAppServer(home, `#!/bin/sh
+read -r line
+echo '{"id":1,"result":{}}'
+read -r line
+read -r line
+echo '{"tokens":{"access_token":"new","refresh_token":"next"},"last_refresh":"2099-01-01T00:00:00Z"}' > "$CODEX_AUTH_FILE"
+echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+`)
+	data, err := os.ReadFile(env["CODEX_AUTH_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, ok := core.CodexAccessTokenFingerprint(data)
+	if !ok {
+		t.Fatal("missing token")
+	}
+	rejected := map[string]struct{}{fp: {}}
+	if got := checkCodexGrant(t.Context(), home, env, rejected); !isRenewed(got) {
+		t.Fatalf("%#v", got)
+	}
+	// A different canonical login now has a normal JWT expiry.
+	writeCodexAuth(t, home, 12*time.Hour, time.Hour)
+	got := checkCodexGrant(t.Context(), home, env, rejected)
+	if waiting, ok := got.(GrantCheckWaiting); !ok || waiting.DueAtMs == nil {
+		t.Fatalf("%#v", got)
 	}
 }

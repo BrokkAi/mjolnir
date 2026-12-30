@@ -792,7 +792,7 @@ func (p *policy) Observe(id string, observation *sessionruntime.DelegationObserv
 		return
 	}
 	scheduleObservedCredentialSyncs(&p.signals, &p.credentials.Handle, p.rejected, id, session.LastProfile, observation)
-	if session.HarnessKind != core.HarnessKindClaude || observation.Outcome == nil || observation.Outcome.Diagnostic == nil {
+	if !session.HarnessKind.CopiesOmitRefreshToken() || observation.Outcome == nil || observation.Outcome.Diagnostic == nil {
 		return
 	}
 	diagnostic := observation.Outcome.Diagnostic

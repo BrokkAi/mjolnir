@@ -135,7 +135,7 @@ func codexMessage(message any, pointer string) any {
 }
 
 // Hard-won: c94c68c0: host and container could spend the same Codex refresh token and kill a live turn
-func TestACodexLoginNearExpiryIsRotatedBeforeTheUsageQuery(t *testing.T) {
+func TestACodexLoginNearExpiryIsPolledWithoutExplicitRotation(t *testing.T) {
 	directory := t.TempDir()
 	// Ten minutes left on a one-hour token: inside the one-hour margin.
 	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
@@ -148,16 +148,13 @@ read_and_log
 printf '%s\n' '{"id":1,"result":{}}'
 read_and_log
 read_and_log
-printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"next"}}' > "$CODEX_AUTH_FILE"
 printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 read_and_log
-printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt"}}}'
+printf '%s\n' '{"id":3,"result":{"rateLimitResetCredits":{"availableCount":1},"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.75"}}}}'
 read_and_log
-printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.75"}}}}'
+printf '%s\n' '{"id":4,"result":{"account":{"type":"chatgpt"}}}'
 read_and_log
-printf '%s\n' '{"id":5,"result":{"account":{"type":"chatgpt"}}}'
-read_and_log
-printf '%s\n' '{"id":6,"result":{"rateLimits":{"primary":{"usedPercent":26,"windowDurationMins":300}}}}'
+printf '%s\n' '{"id":5,"result":{"rateLimits":{"primary":{"usedPercent":26,"windowDurationMins":300}}}}'
 `)
 
 	root := managedCodexCacheRoot(directory)
@@ -181,14 +178,12 @@ printf '%s\n' '{"id":6,"result":{"rateLimits":{"primary":{"usedPercent":26,"wind
 	if window := outcome.Report.FiveHourWindow(); window == nil || *window.RemainingPercent != 75 {
 		t.Fatalf("five hour = %#v", window)
 	}
-	// The rotated file has to reach live sessions, which is what the
-	// changed-credentials flag asks the daemon to do.
-	if !outcome.CredentialsChanged {
-		t.Fatal("the rotation is a credential change")
+	if outcome.CredentialsChanged {
+		t.Fatal("usage unexpectedly changed credentials")
 	}
 
 	messages := codexRequestLog(t, log)
-	if len(messages) != 5 {
+	if len(messages) != 4 {
 		t.Fatalf("%d messages", len(messages))
 	}
 	for index, want := range []struct {
@@ -196,10 +191,10 @@ printf '%s\n' '{"id":6,"result":{"rateLimits":{"primary":{"usedPercent":26,"wind
 		value   any
 	}{
 		{"/method", "initialize"}, {"/method", "initialized"}, {"/method", "account/read"},
-		{"/params/refreshToken", true}, {"/method", "account/read"}, {"/params/refreshToken", false},
+		{"/params/refreshToken", false},
 		{"/method", "account/rateLimits/read"},
 	} {
-		message := messages[[]int{0, 1, 2, 2, 3, 3, 4}[index]]
+		message := messages[[]int{0, 1, 2, 2, 3}[index]]
 		if got := codexMessage(message, want.pointer); got != want.value {
 			t.Fatalf("message %d %s = %v", index, want.pointer, got)
 		}
@@ -207,7 +202,7 @@ printf '%s\n' '{"id":6,"result":{"rateLimits":{"primary":{"usedPercent":26,"wind
 	original := client
 	outcome, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
 	if outcome.Report.Error != nil || client == nil || client != original {
-		t.Fatal("the next poll must reuse the app-server that rotated the grant")
+		t.Fatal("the next poll must reuse the app-server")
 	}
 }
 
@@ -220,9 +215,9 @@ func TestCodexQuotaProcessesShareRefreshOwnershipAndRecheckExpiry(t *testing.T) 
 		if err := json.Unmarshal([]byte(os.Getenv(childEnvironment)), &environment); err != nil {
 			t.Fatal(err)
 		}
-		outcome := pollCodexProfile(t.Context(), home, environment)
-		if outcome.Report.Error != nil {
-			t.Fatalf("error = %q", *outcome.Report.Error)
+		outcome := checkCodexGrant(t.Context(), home, environment, nil)
+		if !isRenewed(outcome) {
+			t.Fatalf("check = %#v", outcome)
 		}
 		return
 	}
@@ -317,8 +312,8 @@ for line in sys.stdin:
 
 	secondLog := filepath.Join(directory, "second.jsonl")
 	environment["CODEX_USAGE_TEST_LOG"] = secondLog
-	second := make(chan QuotaRefreshOutcome, 1)
-	go func() { second <- pollCodexProfile(t.Context(), directory, environment) }()
+	second := make(chan GrantCheck, 1)
+	go func() { second <- checkCodexGrant(t.Context(), directory, environment, nil) }()
 	// Poll the contender while the first process is paused before writing.
 	select {
 	case <-second:
@@ -346,8 +341,8 @@ for line in sys.stdin:
 	}
 	select {
 	case outcome := <-second:
-		if outcome.Report.Error != nil {
-			t.Fatalf("second error = %q", *outcome.Report.Error)
+		if !isWaiting(outcome) {
+			t.Fatalf("second check = %#v", outcome)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the waiting probe resumes after the first transaction")
@@ -368,8 +363,8 @@ for line in sys.stdin:
 	if count := rotations(firstLog); count != 1 {
 		t.Fatalf("first rotations = %d", count)
 	}
-	if count := rotations(secondLog); count != 0 {
-		t.Fatalf("expiry must be reread after waiting: %d rotations", count)
+	if _, err := os.Stat(secondLog); !os.IsNotExist(err) {
+		t.Fatalf("unexpected second RPC: %v", err)
 	}
 }
 
@@ -427,13 +422,16 @@ IFS= read -r line || exit 1
 printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r line || exit 1
 IFS= read -r line || exit 1
-printf '%s\n' '{"id":2,"error":{"code":-32601,"message":"unknown parameter"}}'
+case "$line" in *'"refreshToken":true'*) echo '{"id":2,"error":{"code":-32601,"message":"unknown parameter"}}'; exit ;; esac
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 IFS= read -r line || exit 1
-printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt"}}}'
-IFS= read -r line || exit 1
-printf '%s\n' '{"id":4,"result":{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":300}}}}'
+printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":300}}}}'
 `)
 
+	got := checkCodexGrant(t.Context(), directory, environment, nil)
+	if _, ok := got.(GrantCheckFailed); !ok {
+		t.Fatalf("unsupported refresh: %#v", got)
+	}
 	outcome := pollCodexProfile(t.Context(), directory, environment)
 
 	if outcome.Report.Error != nil {
@@ -823,25 +821,19 @@ func TestCodexRetriesRefusedRenewalOnlyAfterRefreshTokenChanges(t *testing.T) {
 	const badRequest = manager + " status=400 Bad Request"
 	const unauthorized = manager + " status=401 Unauthorized"
 	for _, tc := range []struct {
-		name         string
-		diagnostic   string
-		changeToken  bool
-		refused      bool
-		confirmFresh bool
+		name       string
+		diagnostic string
+		refused    bool
 	}{
-		{"bad request", badRequest, true, true, false},
-		{"cached bad request", badRequest, false, true, true},
-		{"recognized unauthorized", unauthorized, true, true, false},
-		{"cached recognized unauthorized", unauthorized, false, true, true},
-		{"already used", manager + ": Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", true, true, false},
-		{"gateway unauthorized", unauthorized + unknown, false, false, false},
-		{"non-oauth bad request", badRequest + unknown, false, false, false},
-		{"forbidden", manager + " status=403 Forbidden", false, false, false},
-		{"earlier bad request", "", false, false, true},
+		{"bad request", badRequest, true},
+		{"recognized unauthorized", unauthorized, true},
+		{"already used", manager + ": Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", true},
+		{"gateway unauthorized", unauthorized + unknown, false},
+		{"non-oauth bad request", badRequest + unknown, false},
+		{"forbidden", manager + " status=403 Forbidden", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directory := t.TempDir()
-			writeCodexAuth(t, directory, 10*time.Hour, time.Hour)
 			environment, log := fakeCodexAppServer(directory, `#!/bin/sh
 echo started >> "$CODEX_USAGE_TEST_LOG.starts"
 id=0
@@ -853,14 +845,9 @@ while IFS= read -r line; do
     id=$((id + 1))
     case "$line" in
         *'"refreshToken":true'*)
-            # An empty RENEWAL_ERROR finishes the earlier poll's pending
-            # diagnostic only after the new refresh request arrives.
             printf '%s\n' "$RENEWAL_ERROR" >&2
             result='{"account":null,"requiresOpenaiAuth":true}' ;;
         *'"method":"account/read"'*)
-            if [ -z "$RENEWAL_ERROR" ]; then
-                printf '%s' "$EARLIER_ERROR" >&2
-            fi
             result='{"account":{"type":"chatgpt"}}' ;;
         *'"method":"account/rateLimits/read"'*) result='{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300}}}' ;;
         *) result='{}' ;;
@@ -869,65 +856,22 @@ while IFS= read -r line; do
 done
 `)
 			environment["RENEWAL_ERROR"] = tc.diagnostic
-			environment["EARLIER_ERROR"] = badRequest
-			request := codexQuotaRequest(directory, environment)
-			root := managedCodexCacheRoot(directory)
-			var client *CodexUsageClient
-			defer func() {
-				if client != nil {
-					client.Shutdown(t.Context(), slog.Default())
-				}
-			}()
-			poll := func(wantRenewals int) {
-				t.Helper()
-				_, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
-				count := 0
-				for _, message := range codexRequestLog(t, log) {
-					if codexMessage(message, "/params/refreshToken") == true {
-						count++
-					}
-				}
-				if count != wantRenewals {
-					t.Fatalf("got %d refresh requests, want %d", count, wantRenewals)
-				}
-			}
-			poll(0)
-			if client == nil {
-				t.Fatal("expected cached client after quota read")
-			}
 			writeCodexAuth(t, directory, 10*time.Minute, 50*time.Minute)
-			if tc.changeToken {
-				replaceRefreshToken(t, environment["CODEX_AUTH_FILE"], "refresh")
+			for i := 0; i < 2; i++ {
+				checkCodexGrant(t.Context(), directory, environment, nil)
 			}
-			firstRenewals := 1
-			if tc.confirmFresh {
-				firstRenewals = 2
+			want := 2
+			if tc.refused {
+				want = 1
 			}
-			poll(firstRenewals)
-			messages := codexRequestLog(t, log)
-			if !tc.refused {
-				if codexMessage(messages[4], "/params/refreshToken") != true {
-					t.Fatal("expected renewal on the cached server")
-				}
-				poll(firstRenewals + 1)
-				return
+			if starts := codexStarts(log); starts != want {
+				t.Fatalf("starts %d want %d", starts, want)
 			}
-			wantMessages := 7
-			if tc.confirmFresh {
-				wantMessages = 8
+			replaceRefreshToken(t, environment["CODEX_AUTH_FILE"], "refresh")
+			checkCodexGrant(t.Context(), directory, environment, nil)
+			if starts := codexStarts(log); starts != want+1 {
+				t.Fatalf("replacement starts %d", starts)
 			}
-			if codexStarts(log) != 2 || len(messages) != wantMessages || codexMessage(messages[len(messages)-1], "/params/refreshToken") != true {
-				t.Fatalf("refusal must be confirmed on a fresh server, got %d starts and %v", codexStarts(log), messages)
-			}
-			poll(firstRenewals)
-			if codexStarts(log) != 2 || len(codexRequestLog(t, log)) != len(messages) {
-				t.Fatal("refused grant started a server or sent another request")
-			}
-			writeCodexAuth(t, directory, 10*time.Minute, 50*time.Minute)
-			if !tc.changeToken {
-				replaceRefreshToken(t, environment["CODEX_AUTH_FILE"], "refresh")
-			}
-			poll(firstRenewals + 1)
 		})
 	}
 }
@@ -1078,15 +1022,16 @@ done
 	if outcome.Report.Error != nil || client == nil {
 		t.Fatalf("poll 1: err=%v client=%v", outcome.Report.Error, client)
 	}
-	// Poll 2: proactive renewal rotates grant A -> grant B on the same cached
-	// process, then rateLimits fails transiently; the fresh confirmation on
-	// grant B succeeds and must NOT poison grant B.
+	// The grant refresher rotates A to B outside the cached process.
 	writeCodexAuth(t, directory, 10*time.Minute, 50*time.Minute)
+	if got := checkCodexGrant(t.Context(), directory, environment, nil); !isRenewed(got) {
+		t.Fatalf("%#v", got)
+	}
 	outcome, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
 	if outcome.Report.Error != nil {
 		t.Fatalf("poll 2 must succeed on fresh confirmation of grant B, got %q", *outcome.Report.Error)
 	}
-	if codexStarts(log) != 2 {
+	if codexStarts(log) != 3 {
 		t.Fatalf("expected fresh confirmation process, got %d starts", codexStarts(log))
 	}
 	// Poll 3: grant B stays usable.

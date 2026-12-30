@@ -22,7 +22,12 @@ which this script checks against the real pinned binaries:
   7. Inside Codex's 5-minute refresh window a stripped copy posts only the
      empty refresh token, while a control login with a real refresh token does
      reach the stub, so the stub is known to be wired. No other non-empty
-     refresh token is ever sent.
+     refresh token is sent before the forced renewals in 8.
+  8. A forced renewal (`account/read` with `refreshToken: true`, which only
+     the daemon's grant refresher sends) exchanges an unexpired login and
+     saves the rotated access token, and against a token endpoint that never
+     answers it returns within 55 s without changing auth.json: Codex bounds
+     the exchange itself, so Mjolnir sets no deadline on it.
 
 No credentials and no network: logins are synthetic (unsigned JWT-shaped
 tokens), the Responses API, account discovery and token endpoint are local
@@ -74,6 +79,14 @@ class Stub(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/token":
             self.server.refresh.append(json.loads(body).get("refresh_token"))
+            if self.server.refresh[-1] == "rotate":
+                tokens = codex.synthetic_login("rotated")["tokens"]
+                self.server.rotated = tokens["access_token"]
+                self.reply(200, json.dumps(tokens))
+                return
+            if self.server.refresh[-1] == "stall":
+                self.connection.recv(1)
+                return
             self.reply(400, '{"error":"invalid_grant"}')
         elif self.path.endswith("/responses"):
             auth = self.headers.get("Authorization")
@@ -218,6 +231,19 @@ def check(launcher, root, stub):
         if not sent:
             assert set(stub.refresh) == {""}, stub.refresh
     print("only the control sent a non-empty refresh token")
+
+    for mode in ("rotate", "stall"):
+        active, path, _, before, _ = start(mode, mode)
+        mark = len(stub.refresh)
+        started = time.monotonic()
+        active.call("account/read", refreshToken=True)
+        elapsed = time.monotonic() - started
+        assert stub.refresh[mark:] == [mode], stub.refresh[mark:]
+        if mode == "rotate":
+            assert json.loads(path.read_text())["tokens"]["access_token"] == stub.rotated
+        else:
+            assert elapsed < 55 and snapshot(path) == before, elapsed
+        print(f"forced renewal {mode} returned after {elapsed:.3f}s")
 
 
 def main():

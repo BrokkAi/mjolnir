@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -59,11 +60,6 @@ func fakeCodexEnv(temp, script string) (map[string]string, string) {
 func codexRefreshInTemp(client **CodexUsageClient, cwd string, env map[string]string) CodexUsageStatus {
 	var prepared *quotaProgram
 	return refreshWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
-}
-
-func codexRefreshLoginInTemp(client **CodexUsageClient, cwd string, env map[string]string) *LoginRefreshFailure {
-	var prepared *quotaProgram
-	return refreshLoginWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
 }
 
 func codexShutdown(t *testing.T, client **CodexUsageClient) {
@@ -222,84 +218,6 @@ printf '%s\n' '{"id":9,"result":{"rateLimits":{"primary":{"usedPercent":50,"wind
 	codexShutdown(t, &codex)
 }
 
-func TestRefreshLoginAsksAppServerForAProactiveTokenRefresh(t *testing.T) {
-	temp := t.TempDir()
-	env, log := fakeCodexEnv(temp, `#!/bin/sh
-read_and_log() {
-    IFS= read -r line || exit 1
-    printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
-}
-read_and_log
-printf '%s\n' '{"id":1,"result":{}}'
-read_and_log
-read_and_log
-printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
-`)
-	var codex *CodexUsageClient
-
-	if failure := codexRefreshLoginInTemp(&codex, temp, env); failure != nil {
-		t.Fatalf("proactive refresh: %v", failure)
-	}
-
-	messages := codexUsageRequestLog(t, log)
-	if len(messages) != 3 {
-		t.Fatalf("%d requests", len(messages))
-	}
-	for _, check := range []struct {
-		message int
-		path    []string
-		want    any
-	}{
-		{0, []string{"method"}, "initialize"},
-		{1, []string{"method"}, "initialized"},
-		{2, []string{"method"}, "account/read"},
-		{2, []string{"params", "refreshToken"}, true},
-	} {
-		if got := codexField(messages[check.message], check.path...); !jsonvalue.Equal(got, check.want) {
-			t.Fatalf("message %d %v = %v", check.message, check.path, got)
-		}
-	}
-
-	codexShutdown(t, &codex)
-}
-
-func TestRefreshLoginKeepsTheClientWhenTheRefreshFlagIsUnsupported(t *testing.T) {
-	temp := t.TempDir()
-	env, _ := fakeCodexEnv(temp, `#!/bin/sh
-read_and_log() {
-    IFS= read -r line || exit 1
-    printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
-}
-read_and_log
-printf '%s\n' '{"id":1,"result":{}}'
-read_and_log
-read_and_log
-printf '%s\n' '{"id":2,"error":{"code":-32601,"message":"unknown parameter"}}'
-read_and_log
-printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt"}}}'
-read_and_log
-printf '%s\n' '{"id":4,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}}'
-`)
-	var codex *CodexUsageClient
-
-	if failure := codexRefreshLoginInTemp(&codex, temp, env); failure != nil {
-		t.Fatalf("an app-server without the flag has nothing to refresh: %v", failure)
-	}
-	if codex == nil {
-		t.Fatal("the client stays usable for the poll")
-	}
-
-	status := codexRefreshInTemp(&codex, temp, env)
-
-	available, ok := status.(CodexUsageStatusAvailable)
-	if !ok || available.Report.PaidCredits != nil || available.Report.BankedResets != nil ||
-		available.Report.Primary == nil || available.Report.Primary.RemainingPercent != 90 {
-		t.Fatalf("%#v", status)
-	}
-
-	codexShutdown(t, &codex)
-}
-
 func TestRefreshDiscardsClientWhenAppServerIsUnsupported(t *testing.T) {
 	temp := t.TempDir()
 	env, _ := fakeCodexEnv(temp, `#!/bin/sh
@@ -353,22 +271,11 @@ func codexUsageStarts(log string) int {
 // rather than an error (#1224).
 func TestRefreshLoginReportsAMissingAccountAsAFailedRefresh(t *testing.T) {
 	temp := t.TempDir()
-	env, log := fakeCodexEnv(temp, codexSignedOutUntilRestart)
-	var codex *CodexUsageClient
-
-	failure := codexRefreshLoginInTemp(&codex, temp, env)
-	if failure == nil {
-		t.Fatal("no account means the refresh failed")
-	}
-
-	if failure.Reason != "not signed in with ChatGPT" {
-		t.Fatalf("%q", failure.Reason)
-	}
-	if codex != nil {
-		t.Fatal("the signed-out app-server is replaced")
-	}
-	if starts := codexUsageStarts(log); starts != 1 {
-		t.Fatalf("%d starts", starts)
+	writeCodexAuth(t, temp, time.Minute, time.Hour)
+	env, _ := fakeCodexAppServer(temp, codexSignedOutUntilRestart)
+	check := checkCodexGrant(t.Context(), temp, env, nil)
+	if failed, ok := check.(GrantCheckFailed); !ok || !strings.Contains(failed.Detail, "not signed in with ChatGPT") {
+		t.Fatalf("%#v", check)
 	}
 }
 

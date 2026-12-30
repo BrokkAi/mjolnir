@@ -189,12 +189,8 @@ func (c *CodexUsageClient) initialize(ctx context.Context) error {
 // `account/read` with `refreshToken: true` "requests a proactive token
 // refresh before returning; in managed auth mode this triggers the normal
 // refresh-token flow; in external auth mode this flag is ignored". An
-// app-server too old to know the flag answers `-32601`, which means there is
-// nothing to do here rather than a failed poll.
-//
-// The request succeeds even when the refresh does not: app-server records
-// the failure and answers with no account. Only a ChatGPT account in the
-// answer means the login is still usable.
+// app-server too old to know the flag answers `-32601`. Even a normal
+// account result can mean a timeout, so the caller verifies persistence.
 func (c *CodexUsageClient) refreshToken(ctx context.Context) error {
 	id, err := c.sendRequest(ctx, "account/read", map[string]any{"refreshToken": true})
 	if err != nil {
@@ -578,11 +574,9 @@ func codexAsQueryError(err error) *codexQueryError {
 	return &codexQueryError{kind: codexQueryLaunch, detail: &detail}
 }
 
-// LoginRefreshFailure is why refreshLoginWithCacheRoot could not rotate the
-// login.
+// LoginRefreshFailure describes a failed Codex renewal.
 type LoginRefreshFailure struct {
-	refused              bool
-	suspectCachedRefusal bool
+	refused bool
 	// Detail is the failure in full, for the log.
 	Detail string
 	// Reason is the failure as refreshWithCacheRoot would report it to the
@@ -592,40 +586,29 @@ type LoginRefreshFailure struct {
 
 func (f *LoginRefreshFailure) Error() string { return f.Detail }
 
-// refreshLoginWithCacheRoot rotates the profile's Codex login ahead of its
-// expiry, reusing the cached client the way refreshWithCacheRoot does.
-//
-// Codex refresh tokens are single use. A host and a container that reach
-// expiry at the same instant both try to spend the same token, one wins, and
-// the loser's turn dies. Rotating early on the host, so the sync can push
-// the new file, keeps container copies away from that instant.
-func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) *LoginRefreshFailure {
-	startedHere, failure := codexPrepareClient(ctx, logger, client, cwd, env, launcher, prepared, codexUsageRequestTimeout)
-	if failure != nil {
-		return failure
-	}
-	return codexRunRefreshToken(logger, client, startedHere)
-}
-
-func codexPrepareClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, timeout time.Duration) (bool, *LoginRefreshFailure) {
+func codexPrepareClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, timeout time.Duration) *LoginRefreshFailure {
 	if err := ctx.Err(); err != nil {
-		return false, &LoginRefreshFailure{Detail: err.Error(), Reason: err.Error()}
+		return &LoginRefreshFailure{Detail: err.Error(), Reason: err.Error()}
 	}
-	previous := *client
 	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, timeout, nil)
 	if outcome.failure == nil && !outcome.timedOut && ctx.Err() != nil {
 		discardFailedClient(ctx, logger, client, true)
 		outcome.timedOut = true
 	}
-	return *client != previous, outcome.loginFailure()
+	return outcome.loginFailure()
 }
 
 // Once Codex may have spent the single-use token, neither cancellation nor
 // a Mjolnir timer may interrupt it before it saves the replacement.
-func codexRunRefreshToken(logger *slog.Logger, client **CodexUsageClient, startedHere bool) *LoginRefreshFailure {
+// In rust-v0.177.1 login/src/auth/manager.rs:1847-1866 bounds the token
+// request at 45 s (measured 45.003–45.005 s), storage_commit.rs:52-57
+// allows 5 s for the commit lock, and app-server account_processor.rs:1122-1135
+// replies after the write. message_processor.rs:126,974-986 drains for
+// 30 s/45 s after stdin EOF. A timeout can still return a normal account.
+func codexRunRefreshToken(logger *slog.Logger, client **CodexUsageClient) *LoginRefreshFailure {
 	ctx := context.Background()
 	if err := (*client).refreshToken(ctx); err != nil {
-		return codexRequestFailed(ctx, logger, client, startedHere, err).loginFailure()
+		return codexRequestFailed(ctx, logger, client, true, err).loginFailure()
 	}
 	return nil
 }
@@ -643,8 +626,7 @@ func (outcome codexRequestOutcome) loginFailure() *LoginRefreshFailure {
 	if failure := outcome.failure; failure != nil {
 		return &LoginRefreshFailure{
 			Detail: failure.Error(), Reason: failure.unavailableReason(),
-			refused:              outcome.refused,
-			suspectCachedRefusal: outcome.suspectCachedRefusal,
+			refused: outcome.refused,
 		}
 	}
 	return nil

@@ -780,6 +780,13 @@ func readHeldLogin(ctx context.Context, endpoint *CredentialEndpoint, loginIdent
 			fingerprint = &value
 		}
 		loginIdentity.observeFile(fingerprint)
+		var token *string
+		if err == nil && kind == core.HarnessKindCodex {
+			if value, ok := core.CodexAccessTokenFingerprint(read.bytes); ok {
+				token = &value
+			}
+		}
+		loginIdentity.installed(token)
 	}
 	if err != nil {
 		return core.CredentialSnapshot{}, err

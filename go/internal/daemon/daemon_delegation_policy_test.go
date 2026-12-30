@@ -1628,3 +1628,39 @@ func TestVerificationTransitionsInvalidateUncheckedParentReports(t *testing.T) {
 	check(true, probe(policyTestPtr("verify"), policyTestPtr("https://example.org")))
 	check(true, reconcileQuotaPublications(&reports, nil)...)
 }
+
+func TestCodexRejectedLoginSchedulesGrantAndSync(t *testing.T) {
+	state := testRuntimeState(t)
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		config := owner.controller().Config
+		config.Profiles = map[string]core.HarnessProfile{"x": profile}
+		owner.installConfig(config)
+		session := runtimeTestSession("s", "workspace", core.SessionStateRunning)
+		session.HarnessKind = profile.Kind
+		session.LastProfile = "x"
+		owner.controller().State.Sessions.Insert("s", session)
+		return struct{}{}
+	})
+	request := accounts.QuotaRefreshRequestForProfile("x", &profile, ".")
+	p := policy{state: state, rejected: &sessionruntime.DeliveryRegistry{}, reports: async.NewMutex(accounts.QuotaReportMap{})}
+	p.batch.Grants = []accounts.QuotaRefreshRequest{request}
+	p.profilesTx, _ = async.NewWatch(p.batch)
+	triggers := async.NewUnbounded[core.SyncTrigger]()
+	p.credentials.Handle.Triggers = triggers
+	token := core.CredentialFingerprint([]byte("old"))
+	code := "unauthorized"
+	p.Observe("s", &sessionruntime.DelegationObservation{Outcome: &core.MaterializedTurnOutcome{CompletedOrdinal: 1, Diagnostic: &core.TurnDiagnostic{Code: &code, LoginFingerprint: &token}}})
+	rejected := p.batch.RejectedLogins["x"]
+	if _, ok := rejected[token]; !ok {
+		t.Fatal("missing rejected login")
+	}
+	if trigger, ok, _ := triggers.TryRecv(); !ok || trigger.Cause == nil {
+		t.Fatal("missing sync for the original failure")
+	}
+	due := int64(100)
+	p.Quota(QuotaUpdateGrant{Request: request, RejectedLogins: rejected, Check: accounts.GrantCheckWaiting{DueAtMs: &due}})
+	if trigger, ok, _ := triggers.TryRecv(); !ok || trigger.ProfileID != "x" || trigger.Cause != nil || len(p.batch.RejectedLogins) != 0 {
+		t.Fatalf("expected sync and cleared rejection: %#v", trigger)
+	}
+}

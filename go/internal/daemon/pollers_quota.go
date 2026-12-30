@@ -589,7 +589,7 @@ func spawnGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], rechec
 // refreshGrant is one renewal check: the harness's own owner of the decision.
 func refreshGrant(ctx context.Context, request *accounts.QuotaRefreshRequest, nowMs int64, renewal grantRenewal, rejectedLogins map[string]struct{}) accounts.GrantCheck {
 	if request.Harness == core.HarnessKindCodex {
-		return accounts.RefreshCodexGrant(ctx, request, renewal.gate)
+		return accounts.RefreshCodexGrant(ctx, request, renewal.gate, rejectedLogins)
 	}
 	return accounts.RefreshClaudeGrant(ctx, request, nowMs, renewal.launcher, renewal.gate, rejectedLogins)
 }

@@ -1890,6 +1890,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		}
 	} else {
 		loginIdentity.observeFile(nil)
+		loginIdentity.installed(nil)
 	}
 	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))
 	if nextRefRoot != nil {
