@@ -414,10 +414,13 @@ container, and Mjolnir does not check.
   your attachments or directories, even one with a Mjolnir-like name. Leave those unless you
   know nothing else uses them. If the engine cannot be read, the stop still
   succeeds and the report says why.
-- Remove the container first, then the workspace and `/tmp` storage. The
+- Remove the container first, then the storage Mjolnir made for it. The
   workspace storage holds the session's files, and removing it is permanent. A
   workspace directory that a storage helper made is removed with that helper's
   `destroy` command, and a volume with the engine.
+- If the report lists no workspace storage, the session's files may be inside
+  the container. Removing the container can then delete them permanently, so
+  save the files you need first.
 - Mounts are not everything. When Mjolnir owns an environment, closing it also
   removes storage that no mount shows: the `-backing` volumes behind Docker's
   `<container>-mount-<n>` overlay volumes,

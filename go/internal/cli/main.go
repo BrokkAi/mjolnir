@@ -3329,31 +3329,49 @@ func diskReport(disks []core.RecoveryDisk) []string {
 }
 
 func mountReport(mounts []core.RecoveryMount) []string {
-	check := l10n.T("Mjolnir did not check whether other sessions use this container or its mounts. Check before removing the container with its engine.")
-	if len(mounts) == 0 {
-		return []string{l10n.T("The container has no mounts."), check}
-	}
 	var made, other []string
+	var hasWorkspace, hasWorkspaceBind, hasVolumeStorage, hasTemporary bool
 	for _, mount := range mounts {
 		item := "  " + mountItem(mount)
-		if mount.SessionStorage != "" {
-			made = append(made, item)
-		} else {
+		if mount.SessionStorage == "" {
 			other = append(other, item)
+			continue
 		}
+		made = append(made, item)
+		hasWorkspace = hasWorkspace || mount.SessionStorage == core.RecoveryMountWorkspace
+		hasWorkspaceBind = hasWorkspaceBind || mount.SessionStorage == core.RecoveryMountWorkspace && mount.Type == "bind"
+		hasVolumeStorage = hasVolumeStorage || mount.Type == "volume"
+		hasTemporary = hasTemporary || mount.SessionStorage == core.RecoveryMountTemporary
 	}
-	lines := []string{}
+	var lines []string
+	if len(mounts) == 0 {
+		lines = append(lines, l10n.T("The container has no mounts."))
+	}
 	if len(made) > 0 {
-		lines = append(append(lines, l10n.T("Workspace and temporary storage that Mjolnir made for this container:")), made...)
+		lines = append(append(lines, l10n.T("Storage that Mjolnir made for this container:")), made...)
 	}
 	if len(other) > 0 {
 		lines = append(append(lines, l10n.T("Other mounts of the container:")), other...)
 	}
-	lines = append(lines, check)
-	if len(made) > 0 {
-		lines = append(lines,
-			l10n.T("Remove the container first, then its workspace and temporary storage. The workspace storage holds the session's files, and removing it is permanent."),
-			l10n.T("A workspace directory that a storage helper made is removed with that helper's destroy command, and a volume with the engine."))
+	lines = append(lines, l10n.T("Mjolnir did not check whether other sessions use this container or its mounts. Check before removing the container with its engine."))
+	switch {
+	case !hasWorkspace:
+		// The session's files then live in the container's own layer, or in a
+		// mount Mjolnir cannot vouch for.
+		lines = append(lines, l10n.T("No managed workspace mount was found, so the session's files may be inside the container: removing the container can delete them permanently. Save any needed files first."))
+		if hasTemporary {
+			lines = append(lines, l10n.T("After removing the container, remove its temporary storage with the engine."))
+		}
+	default:
+		lines = append(lines, l10n.T("Remove the container first, then the storage Mjolnir made for it. The workspace storage holds the session's files, and removing it is permanent."))
+		switch {
+		case hasWorkspaceBind && hasVolumeStorage:
+			lines = append(lines, l10n.T("Remove a workspace directory that a storage helper made with that helper's destroy command, and any volume with the engine."))
+		case hasWorkspaceBind:
+			lines = append(lines, l10n.T("Remove the workspace directory with the storage helper's destroy command."))
+		default:
+			lines = append(lines, l10n.T("Remove the volume storage with the engine."))
+		}
 	}
 	if len(other) > 0 {
 		lines = append(lines, l10n.T("Leave the other mounts unless you know nothing else uses them."))

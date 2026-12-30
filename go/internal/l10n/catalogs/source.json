@@ -4826,11 +4826,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "A workspace directory that a storage helper made is removed with that helper's destroy command, and a volume with the engine.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "A write on %s failed for lack of space. Free space there to continue.": {
       "in": [
         "internal/core/targets_storage.go"
@@ -5257,6 +5252,11 @@
     "Advanced": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "After removing the container, remove its temporary storage with the engine.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "After this long without activity, Mjolnir asks the session's agent whether it waits for anything. If not, it stops the session's processes to free memory. The session stays in the list and starts again when you send a message. 0 turns this off. Blank uses the default.": {
@@ -13868,6 +13868,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "No managed workspace mount was found, so the session's files may be inside the container: removing the container can delete them permanently. Save any needed files first.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "No matches": {
       "in": [
         "internal/chat/chat_config_picker.go",
@@ -16482,6 +16487,11 @@
         "internal/cli/mcp.go"
       ]
     },
+    "Remove a workspace directory that a storage helper made with that helper's destroy command, and any volume with the engine.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Remove container": {
       "in": [
         "internal/core/targets.go"
@@ -16532,12 +16542,22 @@
         "internal/tui/review_settings.go"
       ]
     },
-    "Remove the container first, then its workspace and temporary storage. The workspace storage holds the session's files, and removing it is permanent.": {
+    "Remove the container first, then the storage Mjolnir made for it. The workspace storage holds the session's files, and removing it is permanent.": {
       "in": [
         "internal/cli/main.go"
       ]
     },
     "Remove the fence from this instance's store. Does not start a daemon": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Remove the volume storage with the engine.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Remove the workspace directory with the storage helper's destroy command.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -19715,6 +19735,11 @@
     "Storage helper command": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Storage that Mjolnir made for this container:": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Straightforward": {
@@ -23769,11 +23794,6 @@
     "Working…": {
       "in": [
         "internal/chat/components_dialog_core.go"
-      ]
-    },
-    "Workspace and temporary storage that Mjolnir made for this container:": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "Workspace deleted.": {
