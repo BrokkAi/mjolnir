@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 
@@ -103,6 +105,41 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 	check(candidate, deepTarget, extended(deepWritable))
 }
 
+// installExactJunction makes link a junction to the verbatim path target.
+// core.InstallDirectoryLink cannot: mklink normalizes its target, which drops
+// a trailing dot.
+func installExactJunction(target, link string) error {
+	if err := os.Mkdir(link, 0o700); err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(link)
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle) //nolint:errcheck // the control call below reports the write
+	plain := strings.TrimPrefix(target, `\\?\`)
+	substitute := utf16.Encode([]rune(`\??\` + plain))
+	display := utf16.Encode([]rune(plain))
+	// REPARSE_DATA_BUFFER for a mount point: the tag, the length of what
+	// follows its reserved field, then the offset and length in bytes of each
+	// name, then both names, each ended by a NUL.
+	names := append(append(append(substitute, 0), display...), 0)
+	fields := []uint16{0, uint16(2 * len(substitute)), uint16(2 * (len(substitute) + 1)), uint16(2 * len(display))}
+	data := binary.LittleEndian.AppendUint32(nil, windows.IO_REPARSE_TAG_MOUNT_POINT)
+	data = binary.LittleEndian.AppendUint16(data, uint16(2*(len(fields)+len(names))))
+	data = binary.LittleEndian.AppendUint16(data, 0)
+	for _, value := range append(fields, names...) {
+		data = binary.LittleEndian.AppendUint16(data, value)
+	}
+	var returned uint32
+	return windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &data[0], uint32(len(data)), nil, 0, &returned, nil)
+}
+
 func TestMbxGrantPreservesVerbatimJunctionDestination(t *testing.T) {
 	root, err := core.Canonicalize(t.TempDir())
 	toolCacheMust(t, err)
@@ -115,7 +152,7 @@ func TestMbxGrantPreservesVerbatimJunctionDestination(t *testing.T) {
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(dotted)) })
 
 	alias := filepath.Join(root, "alias")
-	toolCacheMust(t, core.InstallDirectoryLink(dotted, alias))
+	toolCacheMust(t, installExactJunction(dotted, alias))
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(alias)) })
 	env := map[string]string{"MBX_CACHE_DIR": alias}
 	config := core.WorkerLaunchConfig{

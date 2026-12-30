@@ -2560,6 +2560,26 @@
       ],
       "other": "%ds ago"
     },
+    "%q at %q; AWS did not say whether it is deleted when the instance is terminated": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%q at %q; deleted when the instance is terminated": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%q at %q; kept when the instance is terminated": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%q mount at %q": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "%s": {
       "in": [
         "internal/client/session.go",
@@ -2575,6 +2595,7 @@
         "internal/core/transcript.go",
         "internal/daemon/daemon_continuation_quota.go",
         "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_ec2_admission.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
         "internal/daemon/review_host_selection.go",
@@ -4008,6 +4029,11 @@
         "internal/core/state.go"
       ]
     },
+    "%s → %s  planned %d  moved %d  skipped %d  failed %d  ambiguous %d  not started %d": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "%s%s hourly / %s%s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
@@ -4431,6 +4457,21 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "--from-profile %s is not an enabled profile and no session uses it": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "--from-profile and --to-profile name the same profile": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "--from-profile and --to-profile need a profile name": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "--keep-s3 cannot be combined with --keep-bucket off": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -4520,6 +4561,11 @@
     "--subnet requires exactly one --zone in one region": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "--to-profile %s is not an enabled profile": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "--workspace NAME (one of: %s)": {
@@ -5027,6 +5073,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Active turn": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Active work will be interrupted and restored into a fresh environment.": {
       "in": [
         "internal/cli/main.go"
@@ -5237,6 +5288,11 @@
     "Advanced": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "After removing the container, remove its temporary storage with the engine.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "After this long without activity, Mjolnir asks the session's agent whether it waits for anything. If not, it stops the session's processes to free memory. The session stays in the list and starts again when you send a message. 0 turns this off. Blank uses the default.": {
@@ -8896,6 +8952,11 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "Destination profile for --from-profile": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Destination profile. Omit to retain the current profile": {
       "in": [
         "internal/cli/main.go"
@@ -9244,6 +9305,11 @@
         "internal/tui/render_capacity.go"
       ]
     },
+    "Disks of the instance, as the scan reported them:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Dismiss": {
       "in": [
         "internal/tui/actions.go",
@@ -9548,6 +9614,11 @@
     "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run %s to clean up the old host": {
       "in": [
         "internal/daemon/daemon_ec2_replace_fencing.go"
+      ]
+    },
+    "EC2 reported no disks for the instance.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "EC2 returned an unexpected instance for saved instance %s": {
@@ -11998,6 +12069,11 @@
         "internal/cli/acp.go"
       ]
     },
+    "Leave the other mounts unless you know nothing else uses them.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Leave the password out of the destination: Mjolnir connects with your SSH keys.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -12760,6 +12836,11 @@
         "internal/sessiontypes/lib.go"
       ]
     },
+    "Mjolnir could not read the container's mounts: %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -12891,6 +12972,21 @@
     "Mjolnir detected Windows on %s and recorded it on machine %s.": {
       "in": [
         "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Mjolnir did not check whether other sessions use this container or its mounts. Check before removing the container with its engine.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir did not check whether other sessions use this instance, and its disks can change before you terminate it. Check both with AWS's own tools.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir did not check whether other sessions use this instance. Check before terminating it with AWS's own tools.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
@@ -13119,6 +13215,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move cancelled": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Move cancelled for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -13165,6 +13266,11 @@
         "internal/core/state_session_move.go"
       ]
     },
+    "Move idle sessions from this profile in place": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Move interrupted for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -13183,6 +13289,11 @@
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
+      ]
+    },
+    "Move may still be running. Check the session before retrying. %s": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Move needs a profile and a target template.": {
@@ -13816,6 +13927,11 @@
     "No local-podman target is configured.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "No managed workspace mount was found, so the session's files may be inside the container: removing the container can delete them permanently. Save any needed files first.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "No matches": {
@@ -14723,6 +14839,16 @@
     "Other": {
       "in": [
         "internal/client/settings_page.go"
+      ]
+    },
+    "Other containers may be able to connect to the daemon container, because Mjolnir could not tell from `podman info` whether Podman runs rootless: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "Other mounts of the container:": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Other subagents": {
@@ -15891,6 +16017,11 @@
         "internal/chat/chat_submissions.go"
       ]
     },
+    "Queued commands": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
@@ -16427,6 +16558,11 @@
         "internal/cli/mcp.go"
       ]
     },
+    "Remove a workspace directory that a storage helper made with that helper's destroy command, and any volume with the engine.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Remove container": {
       "in": [
         "internal/core/targets.go"
@@ -16477,7 +16613,22 @@
         "internal/tui/review_settings.go"
       ]
     },
+    "Remove the container first, then the storage Mjolnir made for it. The workspace storage holds the session's files, and removing it is permanent.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Remove the fence from this instance's store. Does not start a daemon": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Remove the volume storage with the engine.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Remove the workspace directory with the storage helper's destroy command.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -16755,6 +16906,26 @@
     "Required only for current-v1 workers created before ownership markers": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Requires a target or harness change": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "Requires choices beyond a profile change": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "Requires container or workspace changes": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "Requires recovery": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Resets %s": {
@@ -17660,6 +17831,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "SESSION\tTITLE\tSTATUS\tREASON": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "SESSIONS": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18473,6 +18649,11 @@
         "internal/cli/dashboard_attachment.go"
       ]
     },
+    "Session or profile changed": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Session order": {
       "in": [
         "internal/client/settings_schema.go"
@@ -18503,6 +18684,11 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "Session state is %s": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Session stopped": {
       "in": [
         "internal/tui/combined.go"
@@ -18511,6 +18697,11 @@
     "Session to move. The session identity is retained by the operation": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Session unchanged": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Session whose existing container should be inspected or upgraded": {
@@ -19148,6 +19339,11 @@
         "internal/server/server_settings.go"
       ]
     },
+    "Some moves failed or could not be confirmed": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -19660,6 +19856,11 @@
     "Storage helper command": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Storage that Mjolnir made for this container:": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Straightforward": {
@@ -20732,6 +20933,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container has no mounts.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The container is gone and the new size could not be saved. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -20859,6 +21065,11 @@
       ]
     },
     "The daemon container uses Docker's default network, where other containers can connect to it. Mjolnir moves it to a network of its own when the daemon starts while nothing runs in the container.": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "The daemon container uses Podman's default network, where other containers can connect to it, because Podman runs rootful. Use rootless Podman to keep other containers out.": {
       "in": [
         "internal/cli/daemon_container.go"
       ]
@@ -23825,6 +24036,11 @@
       ],
       "other": "Would reclaim %s of %s (%d of %d sessions)"
     },
+    "Would stop sub-agents": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Writable directories": {
       "in": [
         "internal/client/settings_schema.go"
@@ -24515,6 +24731,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "active work will be interrupted; confirm Move again with interruption acknowledgement": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "adaptive effort is no longer supported": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -24714,6 +24935,11 @@
     "already queued event %s for session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "ambiguous": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "among the `from_env` entries in `environment` sorted by key, entries %s of %d name variables with no value where Mjolnir starts. Check the names, set the variables and run `%s`": {
@@ -25495,7 +25721,8 @@
     },
     "connect to move daemon: %w": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "connection lost: %v": {
@@ -26110,6 +26337,11 @@
         "internal/core/config_loading.go"
       ]
     },
+    "destination profile %s does not offer the session's accepted %s %s; choices: %s": {
+      "in": [
+        "internal/controller/controller_move_session_decide.go"
+      ]
+    },
     "destroy": {
       "in": [
         "internal/daemon/daemon.go"
@@ -26183,6 +26415,11 @@
     "direct host-to-host (or daemon stream fallback)": {
       "in": [
         "internal/core/state_session_move.go"
+      ]
+    },
+    "directory %q at %q": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "dirty acknowledgement must name 0-32 repositories": {
@@ -26506,7 +26743,8 @@
     },
     "failed": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "failed startup cleanup": {
@@ -27856,6 +28094,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "moved": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "moving session %s": {
       "in": [
         "internal/store/database_session_restart.go"
@@ -28412,7 +28655,8 @@
     },
     "non-interactive moves require --yes": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "none": {
@@ -28455,6 +28699,11 @@
       "in": [
         "internal/cli/telemetry_status.go",
         "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "not started": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "note: %d worker created by other or unknown instances were not listed; pass --all-instances to include them": {
@@ -28869,6 +29118,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "pending work requires an explicit queue choice: discard or start": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents": {
       "in": [
         "internal/cli/api_commands.go"
@@ -28887,6 +29141,11 @@
     "pinned": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "planned": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "premature end of input": {
@@ -30547,6 +30806,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "session, pending work, or destination configuration changed; prepare and confirm Move again": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "session_id must not be blank": {
       "in": [
         "internal/core/history.go"
@@ -30672,7 +30936,8 @@
     },
     "skipped": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "slack · ~%d%% unused": {
@@ -31370,6 +31635,11 @@
         "internal/cli/main.go"
       ],
       "other": "the Mjolnir daemon was left running; %d sessions did not stop:\n  %s"
+    },
+    "the Move's environment decision changed after it was sealed; prepare and confirm the Move again": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
     },
     "the S3 cache prefix cannot contain IAM wildcards or policy variables": {
       "in": [
@@ -33165,6 +33435,11 @@
     "voice dictation failed: %s": {
       "in": [
         "internal/chat/speech.go"
+      ]
+    },
+    "volume %q at %q": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "wait requires native=true": {

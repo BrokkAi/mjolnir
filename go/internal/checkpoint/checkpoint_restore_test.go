@@ -2080,7 +2080,9 @@ func TestAnInPlaceLinkedWorktreeRestoreReplacesTheStaleRegistrationsAtItsPaths(t
 	for _, name := range []string{"parent present", "missing parent", "locked", "swapped branches", "live worktree", "submodules"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			spec, _ := checkpointFixture(t, t.TempDir())
+			// The refusal names paths as Git resolves them.
+			temp := checkpointMust(filepath.EvalSymlinks(t.TempDir()))(t)
+			spec, _ := checkpointFixture(t, temp)
 			repo := filepath.Join(spec.WorkspaceRoot, "app")
 			head := gitLine(repo, "rev-parse", "HEAD")
 			paths, branches := []string{".mj/lanes/a", ".mj/lanes/b"}, []string{"one", "two"}

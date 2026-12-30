@@ -28,7 +28,7 @@ type dshLayer struct {
 func stageDshProfile(source, destination, sdkPath string) ([]profileGrantFile, error) {
 	// A configured home may itself be a link. Resolve that trusted root
 	// once, then confine every read below it to the opened directory.
-	resolved, err := filepath.EvalSymlinks(source)
+	resolved, err := core.EvalSymlinks(source)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

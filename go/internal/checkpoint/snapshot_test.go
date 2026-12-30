@@ -3670,7 +3670,8 @@ func requireLocalizedRefusal(t *testing.T, err error, scope, remedy string, priv
 // Hard-won: 58c5ca099: an external shared origin lost its only objects during source teardown.
 func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testing.T) {
 	t.Parallel()
-	root := newSnapRepo(t)
+	// The refusal names paths as Git resolves them.
+	root := newSnapRepoIn(snapMust(filepath.EvalSymlinks(t.TempDir())), "sha1")
 	name := "checkout-owned"
 	if runtime.GOOS != "windows" {
 		name = "checkout\towned"
@@ -3683,6 +3684,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	last := filepath.Join(root.temp, "shared-recursive.git")
 	snapGit(root.temp, "clone", "--shared", "--bare", root.checkout, first)
 	snapGit(root.temp, "clone", "--shared", "--bare", first, last)
+	physicalLast := snapMust(core.Canonicalize(last))
 	snapGit(root.checkout, "remote", "set-url", "origin", last)
 	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
 	if !slices.ContainsFunc(inventory.OriginsRemovedByTeardown, func(origin Scoped[OriginDependency]) bool {
@@ -3704,7 +3706,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 		t.Fatalf("%v", err)
 	}
-	if !strings.Contains(err.Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
+	if !strings.Contains(err.Error(), "git -C "+core.PosixQuote(physicalLast)+" repack -a -d") {
 		t.Fatal(err)
 	}
 	snapGit(root.checkout, "remote", "set-url", "origin", last)

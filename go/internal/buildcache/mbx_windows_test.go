@@ -53,8 +53,8 @@ func TestPathJoinVerbatimWindows(t *testing.T) {
 		{`\\?\C:\a\..\mbx`, `../x`, `\\?\C:\a\..\mbx\..\x`},
 		{`\\?\C:\a/b`, `../x`, `\\?\C:\a/b\..\x`},
 		{`\\?\GLOBALROOT\a\b`, `../x`, `\\?\GLOBALROOT\a\b\..\x`},
-		// An ordinary base is not cleaned.
-		{`C:\Users\a\mbx`, `../x`, `C:\Users\a\mbx\..\x`},
+		// An ordinary base is not cleaned, and Windows reads either separator.
+		{`C:\Users\a\mbx`, `../x`, `C:\Users\a\mbx\../x`},
 	} {
 		if got := pathJoin(test.base, test.part); got != test.want {
 			t.Errorf("pathJoin(%q, %q) = %q, want %q", test.base, test.part, got, test.want)

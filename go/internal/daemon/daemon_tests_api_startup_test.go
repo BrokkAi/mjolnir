@@ -1227,6 +1227,7 @@ func legacySeededBrief(t *testing.T, childState core.SessionState) {
 		t.Setenv("MJ_TEST_PROBE_ROOT", root)
 		core.InstallFakeCommand(root, "podman", `
 case "$*" in
+ "system connection list"*) echo "[]" ;;
  *liveness*) echo liveness >> "$MJ_TEST_PROBE_ROOT/control.log"; cat "$MJ_TEST_PROBE_ROOT/liveness" ;;
  *) echo unexpected >> "$MJ_TEST_PROBE_ROOT/control.log"; exit 1 ;;
 esac

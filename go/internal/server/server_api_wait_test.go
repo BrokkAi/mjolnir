@@ -1396,6 +1396,13 @@ func TestAWaitReadsJevSVerdictFromTheTurnSOwnAssessment(t *testing.T) {
 		{},
 		{TurnID: ptr(uint64(7))},
 	} {
+		// An open Decision Card the turn left carries the question (#1915);
+		// the turn still waits for the person.
+		carried := assessmentOf(&turn, core.StatusAssessed, ptr(core.AssessmentActionAwaitInput))
+		carried.Attention = ptr(core.AssessmentAttentionDecisionCard)
+		if got := resolveWaitOf(observe(carried), request); got == nil || got.Outcome != sessionruntime.WaitOutcomeInputRequired {
+			t.Fatalf("a question the turn's card carries: %+v, want input_required", got)
+		}
 		decision := resolveWaitOf(
 			observe(assessmentOf(&turn, core.StatusAssessed, ptr(core.AssessmentActionAwaitInput))),
 			request,

@@ -922,6 +922,125 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	}
 }
 
+func TestNativePollingSanitizesEscapesBeforeRedactingAndBounding(t *testing.T) {
+	db := isolatedHistory(t)
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions", "2026", "07", "01")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	secret := "ghp_1234567890abcdef1234567890abcdef"
+	splitSecret := secret[:10] + "\x1b[31m" + secret[10:] + "\x1b[0m"
+	line := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+	writeRollout := func(id, prompt string, extra []any) {
+		t.Helper()
+		var buf strings.Builder
+		buf.WriteString(line(map[string]any{"type": "session_meta", "payload": map[string]any{"id": id, "cwd": "/work"}}))
+		buf.WriteString(line(map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": prompt}}))
+		for _, ev := range extra {
+			buf.WriteString(line(ev))
+		}
+		path := filepath.Join(dir, "rollout-2026-07-01T00-00-00-"+id+".jsonl")
+		if err := os.WriteFile(path, []byte(buf.String()), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeRollout("11111111-2222-3333-4444-555555555555", "fix "+splitSecret+"\x1b]0;hiddentitle\x07", nil)
+	cmdArgs, err := json.Marshal(map[string]any{"cmd": "echo " + strings.Repeat("x", 240) + " " + splitSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathArgs, err := json.Marshal(map[string]any{"path": "/tmp/" + strings.Repeat("y", 240) + "/" + splitSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRollout("11111111-2222-3333-4444-666666666666", strings.Repeat("T", 65)+" "+splitSecret+"\x1b]0;hiddentitle\x07", []any{
+		map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call", "name": "exec_command", "call_id": "c-cmd", "arguments": string(cmdArgs)}},
+		map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "call_id": "c-cmd", "output": "ok"}},
+		map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call", "name": "read_file", "call_id": "c-path", "arguments": string(pathArgs)}},
+		map[string]any{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "call_id": "c-path", "output": "ok"}},
+		map[string]any{"type": "response_item", "payload": map[string]any{"type": "custom_tool_call", "name": "exec", "call_id": "c-err", "input": "throw 1"}},
+		map[string]any{"type": "response_item", "payload": map[string]any{"type": "custom_tool_call_output", "call_id": "c-err", "output": []any{
+			map[string]any{"text": "Script failed\nOutput:\n"},
+			map[string]any{"text": "Script error:\n" + strings.Repeat("z", 105) + " " + splitSecret + "\x1b]0;hiddentool\x07"},
+		}}},
+	})
+	if err := pollAdapters(t.Context(), []nativeparser.Adapter{nativeparser.CodexInHome(home)}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertClean := func(label, got string) {
+		t.Helper()
+		for _, forbidden := range []string{secret[:10], "[31m", "hiddentitle", "hiddentool", "\x1b"} {
+			if strings.Contains(got, forbidden) {
+				t.Errorf("%s leaked %q in %q", label, forbidden, got)
+			}
+		}
+	}
+	rows, err := db.Query("SELECT session_id, title FROM history_sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	titles := 0
+	for rows.Next() {
+		var id, title string
+		if err := rows.Scan(&id, &title); err != nil {
+			t.Fatal(err)
+		}
+		titles++
+		assertClean("title:"+id, title)
+	}
+	if titles != 2 {
+		t.Fatalf("indexed %d sessions, want 2", titles)
+	}
+
+	mrows, err := db.Query("SELECT item_key, text FROM history_messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var key, text string
+		if err := mrows.Scan(&key, &text); err != nil {
+			t.Fatal(err)
+		}
+		assertClean("message:"+key, text)
+	}
+
+	arows, err := db.Query("SELECT tool_name, command_preview, error_snippet FROM history_actions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer arows.Close()
+	actions := 0
+	for arows.Next() {
+		var name, preview, snippet string
+		if err := arows.Scan(&name, &preview, &snippet); err != nil {
+			t.Fatal(err)
+		}
+		actions++
+		assertClean("preview:"+name, preview)
+		assertClean("snippet:"+name, snippet)
+		if name == "exec_command" && preview != "echo [redacted:credential]" {
+			t.Errorf("exec_command preview = %q, want %q", preview, "echo [redacted:credential]")
+		}
+		if name == "exec" && snippet == "" {
+			t.Errorf("exec error_snippet unexpectedly empty")
+		}
+	}
+	if actions != 3 {
+		t.Fatalf("indexed %d actions, want 3", actions)
+	}
+}
+
 func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
 	s := w.RequestSync(native).WikiSyncStatus
 	target := *s.Target

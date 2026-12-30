@@ -193,7 +193,13 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 			a.Status = "failed"
 		}
 		m.Role, m.Action = "tool", a
-		summary := map[string]any{"toolCallId": core.RedactHistorySecrets(string(call.ToolCallID)), "name": core.RedactHistorySecrets(strings.TrimSpace(name + " " + a.Preview)), "status": a.Status}
+		a.Preview = core.SanitizeAndRedactHistory(a.Preview)
+		a.Snippet = core.SanitizeAndRedactHistory(a.Snippet)
+		summary := map[string]any{
+			"toolCallId": core.SanitizeAndRedactHistory(string(call.ToolCallID)),
+			"name":       core.SanitizeAndRedactHistory(strings.TrimSpace(name + " " + a.Preview)),
+			"status":     a.Status,
+		}
 		if a.Exit != nil {
 			summary["exit_code"] = *a.Exit
 		}
@@ -217,12 +223,12 @@ func removeHistoryItem(q Queryer, id, key string) error {
 // Compare native messages in the same form that reaches SQLite.
 func storedMessage(m HistoryMessage) HistoryMessage {
 	if m.Action == nil || m.Action.StableID == "" {
-		m.Text = core.RedactHistorySecrets(m.Text)
+		m.Text = core.SanitizeAndRedactHistory(m.Text)
 	}
 	if m.Action != nil {
 		a := *m.Action
-		a.Preview = core.RedactHistorySecrets(a.Preview)
-		a.Snippet = core.RedactHistorySecrets(a.Snippet)
+		a.Preview = core.SanitizeAndRedactHistory(a.Preview)
+		a.Snippet = core.SanitizeAndRedactHistory(a.Snippet)
 		if a.Signal != nil && *a.Signal == "" {
 			a.Signal = nil
 		}
@@ -235,10 +241,10 @@ func storedMessage(m HistoryMessage) HistoryMessage {
 }
 
 func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
+	m = storedMessage(m)
 	if strings.TrimSpace(m.Text) == "" {
 		return removeHistoryItem(q, id, m.Key)
 	}
-	m = storedMessage(m)
 	var messageID int64
 	err := q.QueryRow(`INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
  VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,

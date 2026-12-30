@@ -24,8 +24,8 @@ type workerLogReportKey struct {
 }
 
 // workerLogRemovals serializes concurrent removals of the same report within
-// this worker without blocking unrelated reports. On macOS APFS/XNU,
-// concurrent unlinkat calls on the same regular file can both return nil,
+// this worker without blocking unrelated reports. On macOS and Windows,
+// overlapping removals of the same regular file can both report success,
 // which would double-acknowledge a single report.
 var workerLogRemovals struct {
 	mu       sync.Mutex

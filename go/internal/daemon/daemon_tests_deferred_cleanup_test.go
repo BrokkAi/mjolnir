@@ -13,6 +13,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -345,4 +347,136 @@ func TestDeferredCleanupHandoffReloadFailureIsSilent(t *testing.T) {
 	}
 	waitLifecycleDone(t, t.Context(), result)
 	checkCleanupNotices(t, state, session.ID, 0)
+}
+
+// A destroy takes over a deferred cleanup whose removal command hangs: it
+// stops the command, the stopped record stays as it was, and the destroy's
+// own teardown removes the session.
+func TestForceDestructionInterruptsHungDeferredCleanup(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	root, _, child := resumeDeferredCleanupTest(t, "destroy")
+	if !child {
+		return
+	}
+	installIsolatedWriter(t)
+	logs := captureLifecycleLogs(t)
+	state, upgrades := resumeStartDeferredCleanupTest(t, root)
+	defer func() { resumeMust(t, upgrades.Shutdown(t.Context())) }()
+	id := resumeDeferredCleanupSession
+	result, err := state.startDeferredCleanup(t.Context(), id)
+	resumeMust(t, err)
+	defer result.Close()
+	checkDestroyHungCleanup(t, state, id, core.SessionStateStopped, logs, resumeWaitForCleanupRemoval(t, root, result.Clone()))
+}
+
+// A destroy takes over a failed start whose cleanup hangs, whether the
+// cleanup is its own lifecycle or the rollback of a create that failed or
+// was cancelled.
+func TestForceDestructionInterruptsHungStartupCleanup(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Hung cleanup")
+	resumeMust(t, err)
+	for i, name := range []string{"startup", "failed create", "cancelled create"} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLifecycleLogs(t)
+			id := strings.Repeat(strconv.Itoa(i+1), 32)
+			root := t.TempDir()
+			workerRoot := filepath.Join(root, id)
+			resumeMust(t, os.Mkdir(workerRoot, 0700))
+			marker := filepath.Join(root, "stopping")
+			core.InstallScriptOnlyFake(workerRoot, "hel", `#!/bin/sh
+marker=`+core.PosixQuote(marker)+`
+if [ "$2" = stop ] && [ ! -f "$marker" ]; then
+ echo $$ > "$marker"
+ exec sleep 600
+fi
+exit 0
+`)
+			record := runtimeTestSession(id, workspace.ID, core.SessionStateProvisioning)
+			if name == "startup" {
+				record.State = core.SessionStateStartupCleanup
+			}
+			record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+			if name == "startup" {
+				resumeMust(t, store.SaveSession(&record))
+			} else {
+				resumeMust(t, store.SaveNewSession(&record, nil, nil, false))
+				has, err := store.HasSessionCreateIntent(id)
+				resumeMust(t, err)
+				if !has {
+					t.Fatal("missing initial create intent")
+				}
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			ctx := t.Context()
+			if name == "startup" {
+				resumeMust(t, state.startStartupCleanup(ctx, id, &cleanupRetry{}))
+			} else {
+				// The missing profile fails the create before commit.
+				result, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindCreate, func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+					if name == "cancelled create" && !control.RequestCancel("person cancelled the create") {
+						return nil, errors.New("the cancel was refused")
+					}
+					return state.runAdmittedCreate(ctx, id, control.Cancelled, control, createInputs{}, false, time.Now())
+				})
+				resumeMust(t, err)
+				defer result.Close()
+			}
+			var pid uint64
+			pollDaemonTest(t, parkTestTimeout, "the cleanup to stop the worker", func() bool {
+				data, _ := os.ReadFile(marker)
+				pid, _ = strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
+				return pid != 0
+			})
+			checkDestroyHungCleanup(t, state, id, core.SessionStateStartupCleanup, logs, []uint32{uint32(pid)})
+		})
+	}
+}
+
+func checkDestroyHungCleanup(t *testing.T, state *RuntimeState, id string, want core.SessionState, logs *lifecycleLogBuffer, pids []uint32) {
+	t.Helper()
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
+	checkRecord := func() *core.SessionRecord {
+		t.Helper()
+		record := resumeDurableRecord(t, id)
+		has, err := store.HasSessionCreateIntent(id)
+		resumeMust(t, err)
+		if record == nil || record.State != want || record.Target == nil || has {
+			t.Fatalf("want %v with retained target and no create intent, got %+v, intent %v", want, record, has)
+		}
+		return record
+	}
+	before := checkRecord()
+	control := withOwner(state, func(owner *runtimeStateOwner) LifecycleControl { return owner.lifecycle[id].control })
+	// Pause between preemption and teardown to inspect what destroy inherits.
+	resumeMust(t, state.preemptActiveLifecycle(t.Context(), id))
+	resumeWaitForCleanupProcessesGone(t, pids)
+	if !control.commandsInterrupted() || control.StoppedForShutdown() {
+		t.Fatal("expected command interruption by destroy alone")
+	}
+	after := checkRecord()
+	if !reflect.DeepEqual(before.LastError, after.LastError) {
+		t.Fatal("interrupted cleanup changed the diagnostic")
+	}
+	resumeMust(t, state.ForceDestroySession(t.Context(), id, controller.BranchDispositionKeep))
+	if resumeDurableRecord(t, id) != nil {
+		t.Fatal("destroy left the session behind")
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	resumeMust(t, err)
+	if len(intents) != 0 || len(state.ActiveLifecycles()) != 0 {
+		t.Fatalf("remaining intents %v, active lifecycles %v", intents, state.ActiveLifecycles())
+	}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, id) && (strings.Contains(line, "yielded to the replacement daemon") || strings.Contains(line, "level=ERROR")) {
+			t.Error(line)
+		}
+	}
 }

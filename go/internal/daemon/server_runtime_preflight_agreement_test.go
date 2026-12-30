@@ -717,6 +717,10 @@ func TestResumePreflightsAgreeWithResumeForSelectedHeldProfile(t *testing.T) {
 		return
 	}
 	session := agreementSession("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a6", core.SessionStateStopped)
+	// The stopped session has no live placement, so its recorded settings say
+	// which operating system it ran on.
+	settings := core.TargetRuntimeSettingsFromTemplate(controller.ResumeCompatibilityConfig().Targets[session.TargetTemplateID])
+	session.TargetRuntime = &settings
 	session.Target = nil
 	source := controller.CommittedRepository(t)
 	head := store.TestGit(source, []string{"rev-parse", "HEAD"})

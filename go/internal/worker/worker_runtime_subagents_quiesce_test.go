@@ -505,11 +505,11 @@ func TestSubagentHandbackSurvivesDisconnectAfterEnqueue(t *testing.T) {
 		subagentsMust(t, client.Close())
 		// Drain any cancellation triggered by EOF before the daemon answers.
 		synctest.Wait()
-		waiting, err := endpoint.Complete(core.SubagentToolResult{
+		completion, err := endpoint.Complete(core.SubagentToolResult{
 			RequestID: request.RequestID, CompletedAtMs: core.EpochMillis(), Message: "ok",
 		})
 		subagentsMust(t, err)
-		if !waiting {
+		if !completion.delivered {
 			t.Fatal("worker abandoned handback after disconnect")
 		}
 		select {

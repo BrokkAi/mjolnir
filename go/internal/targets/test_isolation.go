@@ -145,6 +145,12 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	}
 	test.configDir = configDir
 	test.Env("MJ_CONFIG_DIR", configDir)
+	// SSH connection sharing turns itself off when the control socket's path
+	// would be too long, so with a store in a temporary directory it depends
+	// on the length of a random name, and a fake ssh sees different commands
+	// from run to run. A test of sharing pins it with
+	// core.SetSSHConnectionSharingForTest, which wins over this.
+	test.Env(core.ControlMasterEnv, "off")
 	// Control commands run a staged current worker, so a child that
 	// exercises them needs a worker source. A test names its own with Env,
 	// which replaces this one.

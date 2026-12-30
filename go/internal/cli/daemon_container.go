@@ -24,6 +24,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
@@ -1276,17 +1277,22 @@ func createContainer(ctx context.Context, program string, spec *containerSpec) e
 // traffic (#2615). The network stays, like the volume, for the next container.
 // The caller holds the startup lock.
 //
-// It is empty for Podman's default network. Rootless Podman connects each
-// container on that to the host alone, but routes between the bridge networks
-// that it creates.
+// On Podman it is "private", which gives the container a network namespace
+// of its own even when containers.conf puts containers on a bridge, as a Podman
+// machine does (#2715). Rootless Podman connects that namespace to the host
+// alone. Rootful Podman puts it on its default bridge, which other containers
+// share, and the notice says so. A network of its own would not help there:
+// Podman routes between its bridge networks, and netavark isolates them
+// without side effects only from 2.1.
 //
-// It is empty too when Docker cannot create the network: its address pool has
+// It is empty when Docker cannot create the network: its address pool has
 // room for about 30, and something else can have the name. A daemon that others
 // can reach is better than none.
 // The notice then says so, for the caller to show once the container runs.
 func ensureContainerNetwork(ctx context.Context, program string, spec *containerSpec) (network, notice string, err error) {
-	if spec.engine != core.DaemonRuntimeDocker {
-		return "", "", nil
+	if spec.engine == core.DaemonRuntimePodman {
+		notice, err := podmanNetworkNotice(ctx, program)
+		return "private", notice, err
 	}
 	network = spec.network()
 	owner, err := containerEngine(ctx, program, []string{"network", "inspect",
@@ -1327,6 +1333,43 @@ func ensureContainerNetwork(ctx context.Context, program string, spec *container
 	}
 	slog.Info("created the daemon container's network", "network", network)
 	return network, "", nil
+}
+
+// podmanNetworkNotice says why other containers can connect to a daemon
+// container on Podman's "private" network, or is empty when they cannot because
+// Podman runs rootless.
+func podmanNetworkNotice(ctx context.Context, program string) (string, error) {
+	output, err := containerEngine(ctx, program, []string{"info", "--format={{json .Host}}"})
+	if err != nil {
+		return "", err
+	}
+	var host struct {
+		Security struct {
+			Rootless *bool `json:"rootless"`
+		} `json:"security"`
+	}
+	reason := ""
+	if !output.Status.Success() {
+		exit, stderr := engineExit(&output)
+		reason = stderr
+		if reason == "" {
+			reason = exit
+		}
+	} else if err := json.Unmarshal(output.Stdout, &host); err != nil {
+		reason = err.Error()
+	} else if host.Security.Rootless == nil {
+		reason = "missing security.rootless"
+	}
+	switch {
+	case reason != "":
+		return l10n.F("Other containers may be able to connect to the daemon container, "+
+			"because Mjolnir could not tell from `podman info` whether Podman runs rootless: %s", reason), nil
+	case *host.Security.Rootless:
+		return "", nil
+	default:
+		return l10n.T("The daemon container uses Podman's default network, where other containers can connect to it, " +
+			"because Podman runs rootful. Use rootless Podman to keep other containers out."), nil
+	}
 }
 
 func runContainer(ctx context.Context, program string, spec *containerSpec, network string) error {

@@ -244,22 +244,29 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 }
 
 // On a network that other containers share, they can connect to the daemon's
-// ports (#2615). Docker's default network is one, and so is every bridge network
-// of Podman. A network that something else made under the same name can be one
-// too. If Docker creates none, the daemon still starts, and the user hears of the
-// shared network only once the container is on it.
-func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
+// ports (#2615, #2715). Docker's default network is one, and so is every bridge
+// network of Podman. A network that something else made under the same name can
+// be one too. Podman gets a namespace of its own, which keeps others out only
+// when it runs rootless. Without a network of their own, the daemon still
+// starts, and the user hears of the shared network only once the container is
+// on it.
+func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 	const network = "mj-instance-network"
 	const inspect = `network inspect --format={{index .Labels "` + containerInstanceLabel + `"}} ` + network
 	const settings = `network inspect --format={{.EnableIPv6}} {{index .Options "com.docker.network.driver.mtu"}} bridge`
 	const create = "network create --label=" + containerInstanceLabel + "=instance "
+	const podmanInfo = "info --format={{json .Host}}"
+	const dockerShared = "uses Docker's default network"
+	const unknown = "Other containers may be able to connect to the daemon container, because Mjolnir could not tell from `podman info` whether Podman runs rootless: "
 	for name, engine := range map[string]struct {
-		runtime       core.DaemonRuntime
-		label         string // of the network with that name; "" when there is none
-		refuses       string
-		settings      string // of Docker's default network; "" when it has none
-		calls         []string
-		fails, notice bool
+		runtime  core.DaemonRuntime
+		info     string // what `podman info` reports of the host
+		label    string // of the network with that name; "" when there is none
+		refuses  string
+		settings string // of Docker's default network; "" when it has none
+		calls    []string
+		fails    bool
+		notice   string // of the notices; "" when there are none
 	}{
 		"Docker, first container": {
 			runtime: core.DaemonRuntimeDocker, settings: "false 1500",
@@ -285,27 +292,48 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
 			runtime: core.DaemonRuntimeDocker, label: "instance", calls: []string{inspect, "run --network=" + network},
 		},
 		"Docker, address pool in use": {
-			runtime: core.DaemonRuntimeDocker, refuses: "network", notice: true,
+			runtime: core.DaemonRuntimeDocker, refuses: "network", notice: dockerShared,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker, unlabelled network has the name": {
-			runtime: core.DaemonRuntimeDocker, label: " ", refuses: "network", notice: true,
+			runtime: core.DaemonRuntimeDocker, label: " ", refuses: "network", notice: dockerShared,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker, another owner's network has the name": {
-			runtime: core.DaemonRuntimeDocker, label: "other", refuses: "network", notice: true,
+			runtime: core.DaemonRuntimeDocker, label: "other", refuses: "network", notice: dockerShared,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker refuses everything": {
 			runtime: core.DaemonRuntimeDocker, refuses: "network run", fails: true,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
-		"Podman": {runtime: core.DaemonRuntimePodman, calls: []string{"run"}},
+		"rootless Podman": {
+			runtime: core.DaemonRuntimePodman, info: `{"security":{"rootless":true}}`,
+			calls: []string{podmanInfo, "run --network=private"},
+		},
+		"rootful Podman": {
+			runtime: core.DaemonRuntimePodman, info: `{"security":{"rootless":false}}`,
+			notice: "The daemon container uses Podman's default network, where other containers can connect to it, because Podman runs rootful. Use rootless Podman to keep other containers out.",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		"Podman reports nothing of its host": {
+			runtime: core.DaemonRuntimePodman, info: "{}", notice: unknown + "missing security.rootless",
+			calls: []string{podmanInfo, "run --network=private"},
+		},
+		"Podman info fails silently": {
+			runtime: core.DaemonRuntimePodman, refuses: "silent", notice: unknown + "exit status: 125",
+			calls: []string{podmanInfo, "run --network=private"},
+		},
+		"Podman cannot report its host": {
+			runtime: core.DaemonRuntimePodman, refuses: "info", notice: unknown + "simulated refusal",
+			calls: []string{podmanInfo, "run --network=private"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
+			t.Setenv("MJ_TEST_INFO", engine.info)
 			t.Setenv("MJ_TEST_LABEL", engine.label)
 			t.Setenv("MJ_TEST_REFUSES", engine.refuses)
 			t.Setenv("MJ_TEST_SETTINGS", engine.settings)
@@ -321,6 +349,10 @@ case "$1 $2" in
     done
     echo "run$joins" >> calls
     case "$MJ_TEST_REFUSES" in *run*) echo 'simulated refusal' >&2; exit 125 ;; esac ;;
+  'info '*)
+    echo "$*" >> calls
+    case "$MJ_TEST_REFUSES" in *silent*) exit 125 ;; *info*) echo 'simulated refusal' >&2; exit 125 ;; esac
+    echo "$MJ_TEST_INFO" ;;
   'network inspect')
     echo "$*" >> calls
     case "$*" in
@@ -345,8 +377,8 @@ esac
 			if (err != nil) != engine.fails {
 				t.Fatalf("error = %v, want a failure: %t", err, engine.fails)
 			}
-			if strings.Contains(notices, "uses Docker's default network") != engine.notice {
-				t.Fatalf("notices = %q, want the default network named: %t", notices, engine.notice)
+			if (notices != "") != (engine.notice != "") || !strings.Contains(notices, engine.notice) {
+				t.Fatalf("notices = %q, want %q", notices, engine.notice)
 			}
 			calls, err := os.ReadFile(filepath.Join(root, "calls"))
 			check(t, err)
@@ -388,6 +420,8 @@ func TestAnIdleDockerContainerLeavesTheDefaultNetworkOnceItCan(t *testing.T) {
 		"stopped on its own network": {status: "exited", joined: network, calls: []string{start}},
 		"running on its own network": {status: "running", joined: network},
 		"Podman":                     {runtime: core.DaemonRuntimePodman, status: "exited", calls: []string{start}},
+		// Podman cut open connections when a running container moved (#2715).
+		"Podman, running": {runtime: core.DaemonRuntimePodman, status: "running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()

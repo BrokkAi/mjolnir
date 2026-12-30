@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -26,6 +27,7 @@ import (
 
 const (
 	standInRelayLock      = "s.lock"
+	standInRelayStop      = "s.stop"
 	standInLatchDaemonEnv = "MJ_STAND_IN_LATCH_DAEMON"
 )
 
@@ -48,6 +50,27 @@ func runLatchRelayDaemonIfAsked(root string) bool {
 	}
 	runLatchRelayDaemon(root)
 	return true
+}
+
+// StopStandInRelay stops the latch relay daemon that journals under root, if
+// one runs, as stopping a worker does: its connections end, and the journal
+// is closed when this returns.
+func StopStandInRelay(root string) error {
+	lock, err := os.OpenFile(filepath.Join(root, standInRelayLock), os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	stop := filepath.Join(root, standInRelayStop)
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		return err
+	}
+	// The daemon holds the lock until it has closed the journal.
+	lockErr := standInLockExclusive(lock)
+	return errors.Join(lockErr, os.Remove(stop))
 }
 
 // latchRelayPeers counts the proxied connections of the daemon. The daemon
@@ -189,7 +212,8 @@ func runLatchRelayDaemon(root string) {
 	started := time.Now()
 	for {
 		peers.mu.Lock()
-		if peers.active == 0 && (peers.seenAny || time.Since(started) >= 10*time.Second) {
+		if standInExists(filepath.Join(root, standInRelayStop)) ||
+			peers.active == 0 && (peers.seenAny || time.Since(started) >= 10*time.Second) {
 			peers.shuttingDown = true
 			socket.Drop()
 			peers.mu.Unlock()

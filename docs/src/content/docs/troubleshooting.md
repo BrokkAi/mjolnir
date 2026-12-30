@@ -400,16 +400,40 @@ container's name or the EC2 instance's ID from the last column of `scan`, and
 only a worker on a bare SSH target, which has neither, is destroyed without it.
 Without it, `destroy` changes nothing and prints the complete command for each
 container or instance it could remove. If this Mjolnir instance
-has no ownership record for the environment, it stops only the worker and lists
-what the scan identified. Before removing anything manually, check which storage
-the environment uses and whether other sessions share it.
+has no ownership record for the environment, it stops only the worker and
+reports the storage it can read. Before removing anything manually, check
+whether other sessions share the environment. Sub-agents use their parent's
+container, and Mjolnir does not check.
 
-- Inspect container mounts before removing a container. Docker and Podman can
-  leave volumes or host directories behind. External attachments and bind mount
-  sources belong to you.
-- Check each attached disk's deletion settings before terminating an EC2 instance.
-- On bare SSH targets, the report names the worker directory and includes the
-  workspace path only if the worker recorded a usable one.
+- For a Docker, Podman or Nitro container, the report lists the mounts that the
+  engine shows, in two groups. The first holds the storage Mjolnir made for the
+  container: the `<container>-tmp` volume, the `<container>-workspace` volume of
+  a Podman or Nitro container, and the workspace directory of a Podman
+  container when the target's `host-helper` gives it that path. Docker makes no
+  workspace storage. The second group holds every other mount, which can be
+  your attachments or directories, even one with a Mjolnir-like name. Leave those unless you
+  know nothing else uses them. If the engine cannot be read, the stop still
+  succeeds and the report says why.
+- Remove the container first, then the storage Mjolnir made for it. The
+  workspace storage holds the session's files, and removing it is permanent. A
+  workspace directory that a storage helper made is removed with that helper's
+  `destroy` command, and a volume with the engine.
+- If the report lists no workspace storage, the session's files may be inside
+  the container. Removing the container can then delete them permanently, so
+  save the files you need first.
+- Mounts are not everything. When Mjolnir owns an environment, closing it also
+  removes storage that no mount shows: the `-backing` volumes behind Docker's
+  `<container>-mount-<n>` overlay volumes,
+  `~/.cache/mjolnir/docker-overlays/<container>` and
+  `~/.cache/mjolnir/git/sessions/<session>` on the container host. A stop-only
+  destroy leaves these too.
+- For an EC2 instance, the report lists the disks as the scan found them, and
+  whether each is deleted when the instance is terminated. AWS can leave this
+  unsaid. Disks can change after the scan, so check them again before
+  terminating the instance.
+- On bare SSH targets and Apple containers, the report does not read storage. On
+  bare SSH targets it names the worker directory and includes the workspace path
+  only if the worker recorded a usable one.
 
 For stopped, lost, or retryable sessions already present in the dashboard, use
 the resume and recover actions described in [Session lifecycle](/sessions/).

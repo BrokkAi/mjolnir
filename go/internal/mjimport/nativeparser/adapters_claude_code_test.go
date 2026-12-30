@@ -381,6 +381,151 @@ func TestCommonTitleRedactsBeforeTheEightyCharacterCap(t *testing.T) {
 	}
 }
 
+func TestCommonTitleAndOutputsSanitizeEscapesBeforeRedactionAndBounds(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("A", 16) + strings.Repeat("B", 16)
+	splitSecret := secret[:10] + "\x1b[31m" + secret[10:] + "\x1b[0m"
+	for _, tc := range []struct {
+		name   string
+		prompt string
+	}{
+		{"short title", "fix " + splitSecret},
+		{"boundary title", strings.Repeat("T", 65) + " " + splitSecret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout-test.jsonl")
+			event := cdaObject{
+				"type":    "event_msg",
+				"payload": cdaObject{"type": "user_message", "message": tc.prompt},
+			}
+			cdaWriteFile(t, path, cdaJSON(t, event)+"\n")
+			session := parseByName(t, "codex", path)
+			if strings.Contains(session.Title, secret[:10]) || strings.Contains(session.Title, "[31m") || strings.ContainsRune(session.Title, '\x1b') {
+				t.Fatalf("title leaked split secret or escape: %q", session.Title)
+			}
+		})
+	}
+
+	// Tool outputs near the 8 KiB boundary, JSON tool outputs with a 20-char
+	// prefix before an escaped ANSI split, and Codex JSON exceptions past 8 KiB
+	// must sanitize and redact before bounding.
+	bounded := boundedRedactedOutput(strings.Repeat("x", maxToolOutputBytes-10) + " " + splitSecret)
+	if strings.Contains(bounded, secret[:10]) || strings.Contains(bounded, "[31m") || strings.ContainsRune(bounded, '\x1b') {
+		t.Fatalf("bounded output leaked split secret: %q", bounded[max(len(bounded)-64, 0):])
+	}
+	jsonSplit := `{"message":"ghp_` + strings.Repeat("A", 16) + `\u001b[31m` + strings.Repeat("B", 16) + `"}`
+	if got := boundedRedactedOutput(jsonSplit); strings.Contains(got, "AAAA") || strings.Contains(got, "BBBB") || !strings.Contains(got, "[redacted:github]") {
+		t.Fatalf("bounded JSON output leaked split secret: %q", got)
+	}
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			"minified authorization and opaque access_token",
+			`{"message":"Authorization: Bearer example","access_token":"opaque-secret"}`,
+			`{"message":"[redacted:credential]","access_token":"[redacted:credential]"}`,
+		},
+		{
+			"escaped credential field key",
+			`{"access\u001b[31m_token":"opaque-secret","ok":"keep"}`,
+			`{"access_token":"[redacted:credential]","ok":"keep"}`,
+		},
+		{
+			"duplicate key plain token",
+			`{"cause":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}`,
+			`{"cause":"ok"}`,
+		},
+		{
+			"duplicate key escaped ansi token",
+			`{"cause":"ghp_` + strings.Repeat("A", 16) + `\u001b[31m` + strings.Repeat("B", 16) + `","cause":"ok"}`,
+			`{"cause":"ok"}`,
+		},
+		{
+			"duplicate key opaque password",
+			`{"password":"opaque-secret","password":"[redacted:credential]"}`,
+			`{"password":"[redacted:credential]"}`,
+		},
+		{
+			"nested escaped duplicate key",
+			`{"outer":{"ca\u0075se":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}}`,
+			`{"outer":{"cause":"ok"}}`,
+		},
+		{
+			"harmless multiline duplicate keeps exact layout",
+			"{\n  \"cause\": \"first\",\n  \"cause\": \"second\"\n}",
+			"{\n  \"cause\": \"first\",\n  \"cause\": \"second\"\n}",
+		},
+	} {
+		if got := boundedRedactedOutput(tc.input); got != tc.want {
+			t.Fatalf("%s = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if title := titleFromMessages([]Message{{Role: RoleUser, Text: "\x1b[0m"}, {Role: RoleUser, Text: "real prompt"}}); title != "real prompt" {
+		t.Fatalf("titleFromMessages skipped escape-only prompt = %q", title)
+	}
+	// Muse call IDs keep their raw pairing keys so distinct IDs differing only
+	// by an escape sequence cannot cross-pair reversed results.
+	mustParse := func(obj cdaObject) any {
+		v, ok := jsParse(cdaJSON(t, obj))
+		if !ok {
+			t.Fatal("invalid json")
+		}
+		return v
+	}
+	proj := &museProjection{calls: map[string]bool{}, results: map[string]bool{}}
+	proj.call(mustParse(cdaObject{"id": "a", "name": "first", "args": cdaObject{}}), nil)
+	proj.call(mustParse(cdaObject{"id": "a\x1b[0m", "name": "second", "args": cdaObject{}}), nil)
+	proj.result(mustParse(cdaObject{"call_id": "a\x1b[0m", "text": "for-second", "is_error": true}), nil)
+	proj.result(mustParse(cdaObject{"call_id": "a", "text": "for-first", "is_error": false}), nil)
+	museSession := Session{Messages: proj.messages}
+	FoldToolParts(&museSession)
+	if len(museSession.Messages) != 2 {
+		t.Fatalf("muse folded %d messages, want 2", len(museSession.Messages))
+	}
+	firstSum := museSession.Messages[0].Tool.(*ToolEventSummary).Summary
+	secondSum := museSession.Messages[1].Tool.(*ToolEventSummary).Summary
+	if firstSum.Output == nil || *firstSum.Output != "for-first" || secondSum.Output == nil || *secondSum.Output != "for-second" {
+		t.Fatalf("muse call pairing crossed: first=%+v second=%+v", firstSum, secondSum)
+	}
+	path := filepath.Join(t.TempDir(), "rollout-exc.jsonl")
+	longJSON := `{"message":"failed ` + strings.Repeat("x", 105) + ` ` + secret[:10] + `\u001b[31m` + secret[10:] + `","stack":"` + strings.Repeat("s", maxToolOutputBytes+128) + `"}`
+	events := []cdaObject{
+		{"type": "response_item", "payload": cdaObject{"type": "custom_tool_call", "name": "exec", "call_id": "exc-1", "input": "throw 1"}},
+		{"type": "response_item", "payload": cdaObject{"type": "custom_tool_call_output", "call_id": "exc-1", "output": []any{
+			cdaObject{"text": "Script failed\nOutput:\n"},
+			cdaObject{"text": "Script error:\n" + longJSON},
+		}}},
+	}
+	var body strings.Builder
+	for _, ev := range events {
+		body.WriteString(cdaJSON(t, ev) + "\n")
+	}
+	cdaWriteFile(t, path, body.String())
+	session := parseByName(t, "codex", path)
+	var tool *Message
+	for i := range session.Messages {
+		if session.Messages[i].Role == RoleTool {
+			tool = &session.Messages[i]
+			break
+		}
+	}
+	if tool == nil {
+		t.Fatal("missing tool message")
+	}
+	compacted, err := tool.Tool.(*ToolEventSummary).Summary.CompactNativeTool(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compacted.Presentation == nil || compacted.Presentation.ErrorSnippet == nil {
+		t.Fatalf("missing error snippet: %+v", compacted.Presentation)
+	}
+	got := *compacted.Presentation.ErrorSnippet
+	if strings.Contains(got, secret[:10]) || strings.Contains(got, "[31m") || !strings.Contains(got, "[redacted:github]") {
+		t.Fatalf("error snippet = %q", got)
+	}
+}
+
 func TestClaudeWriteArgsRedactASecretPastTheOldPreviewCap(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "claude-session.jsonl")

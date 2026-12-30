@@ -15,6 +15,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -351,6 +352,9 @@ func (args *daemonStopArgs) bind(cmd *cobra.Command, run func() error) {
 //
 // The group "destination" holds target, profile and cpus.
 type moveArgs struct {
+	// fromProfile and toProfile move every session on fromProfile that can
+	// move in place without interruption to toProfile (move_profile.go).
+	fromProfile, toProfile *string
 	// cancel cancels a dormant Move whose lifecycle is no longer running. A
 	// Move that already released dispatch finishes rather than cancelling.
 	cancel bool
@@ -408,7 +412,7 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.abortOperation, "abort_operation", "Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be moved and what would be lost without changing anything")
 	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple(), pathValue())
-	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), required())
+	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), requiredUnlessPresent("from_profile"))
 	meta.option("target", "Destination target template. Omit to retain the current target", storeOptional(&args.target))
 	meta.option("profile", "Destination profile. Omit to retain the current profile", storeOptional(&args.profile))
 	meta.option("cpus", "Container CPU limit for the destination, with --memory-gib. Omit both to keep the source size, or to take the destination host's remembered size (else 4 CPUs) when the source has none. Given alone, they resize the container on the target the session already names", storeU64(&args.cpus, 1), requires("memory_gib"), conflictsWith("clear_resources"))
@@ -421,6 +425,17 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.yes, "yes", "Confirm interruption and run without an interactive prompt")
 	meta.flag(&args.json, "json", "Print exactly one structured outcome to stdout")
 	meta.flag(&args.clearResources, "clear_resources", "Remove inherited container sizing: use a fixed host's resources, or the destination's default size for a container")
+	// All Move options except the reporting and confirmation flags above are single-session.
+	var single []string
+	for _, arg := range meta.args {
+		switch arg.id {
+		case "dry_run", "yes", "json":
+		default:
+			single = append(single, arg.id)
+		}
+	}
+	meta.option("from_profile", "Move idle sessions from this profile in place", storeOptional(&args.fromProfile), requires("to_profile"), conflictsWith(single...))
+	meta.option("to_profile", "Destination profile for --from-profile", storeOptional(&args.toProfile), requires("from_profile"))
 	meta.group("destination", false, true, "target", "profile", "cpus")
 	leaf(cmd, run)
 }
@@ -1557,6 +1572,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if args.json {
 		// The outcome a program reads carries the text of the errors.
 		speakEnglish()
+	}
+	if args.fromProfile != nil {
+		return moveProfileSessions(ctx, args)
 	}
 	if args.cancel {
 		daemon, err := ConnectOrStart(ctx)
@@ -3289,8 +3307,104 @@ func recoveryDestroyReport(session, target string, outcome core.RecoveryDestroyO
 	default:
 		names = l10n.F("Kept: worker directory %q. The worker recorded no usable workspace path.", kept.WorkerRoot)
 	}
+	return strings.Join(append([]string{stopped, names}, retainedStorageReport(kept.Storage)...), "\n")
+}
+
+// retainedStorageReport is the lines that say what storage destroying an
+// unowned orphan left, and what to check before removing it.
+func retainedStorageReport(storage *core.RetainedRecoveryStorage) []string {
 	unchecked := l10n.T("Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.")
-	return stopped + "\n" + names + "\n" + unchecked
+	switch {
+	case storage == nil:
+		return []string{unchecked}
+	case storage.Unread != nil:
+		return []string{l10n.F("Mjolnir could not read the container's mounts: %q.", storage.Unread.Reason), unchecked}
+	case storage.Disks != nil:
+		return diskReport(storage.Disks)
+	case storage.Mounts != nil:
+		return mountReport(storage.Mounts)
+	}
+	return []string{unchecked}
+}
+
+func diskReport(disks []core.RecoveryDisk) []string {
+	if len(disks) == 0 {
+		return []string{l10n.T("EC2 reported no disks for the instance."), l10n.T("Mjolnir did not check whether other sessions use this instance. Check before terminating it with AWS's own tools.")}
+	}
+	lines := []string{l10n.T("Disks of the instance, as the scan reported them:")}
+	for _, disk := range disks {
+		switch {
+		case disk.DeleteOnTermination == nil:
+			lines = append(lines, "  "+l10n.F("%q at %q; AWS did not say whether it is deleted when the instance is terminated", disk.VolumeID, disk.Device))
+		case *disk.DeleteOnTermination:
+			lines = append(lines, "  "+l10n.F("%q at %q; deleted when the instance is terminated", disk.VolumeID, disk.Device))
+		default:
+			lines = append(lines, "  "+l10n.F("%q at %q; kept when the instance is terminated", disk.VolumeID, disk.Device))
+		}
+	}
+	return append(lines, l10n.T("Mjolnir did not check whether other sessions use this instance, and its disks can change before you terminate it. Check both with AWS's own tools."))
+}
+
+func mountReport(mounts []core.RecoveryMount) []string {
+	var made, other []string
+	var hasWorkspace, hasWorkspaceBind, hasVolumeStorage, hasTemporary bool
+	for _, mount := range mounts {
+		item := "  " + mountItem(mount)
+		if mount.SessionStorage == "" {
+			other = append(other, item)
+			continue
+		}
+		made = append(made, item)
+		hasWorkspace = hasWorkspace || mount.SessionStorage == core.RecoveryMountWorkspace
+		hasWorkspaceBind = hasWorkspaceBind || mount.SessionStorage == core.RecoveryMountWorkspace && mount.Type == "bind"
+		hasVolumeStorage = hasVolumeStorage || mount.Type == "volume"
+		hasTemporary = hasTemporary || mount.SessionStorage == core.RecoveryMountTemporary
+	}
+	var lines []string
+	if len(mounts) == 0 {
+		lines = append(lines, l10n.T("The container has no mounts."))
+	}
+	if len(made) > 0 {
+		lines = append(append(lines, l10n.T("Storage that Mjolnir made for this container:")), made...)
+	}
+	if len(other) > 0 {
+		lines = append(append(lines, l10n.T("Other mounts of the container:")), other...)
+	}
+	lines = append(lines, l10n.T("Mjolnir did not check whether other sessions use this container or its mounts. Check before removing the container with its engine."))
+	switch {
+	case !hasWorkspace:
+		// The session's files then live in the container's own layer, or in a
+		// mount Mjolnir cannot vouch for.
+		lines = append(lines, l10n.T("No managed workspace mount was found, so the session's files may be inside the container: removing the container can delete them permanently. Save any needed files first."))
+		if hasTemporary {
+			lines = append(lines, l10n.T("After removing the container, remove its temporary storage with the engine."))
+		}
+	default:
+		lines = append(lines, l10n.T("Remove the container first, then the storage Mjolnir made for it. The workspace storage holds the session's files, and removing it is permanent."))
+		switch {
+		case hasWorkspaceBind && hasVolumeStorage:
+			lines = append(lines, l10n.T("Remove a workspace directory that a storage helper made with that helper's destroy command, and any volume with the engine."))
+		case hasWorkspaceBind:
+			lines = append(lines, l10n.T("Remove the workspace directory with the storage helper's destroy command."))
+		default:
+			lines = append(lines, l10n.T("Remove the volume storage with the engine."))
+		}
+	}
+	if len(other) > 0 {
+		lines = append(lines, l10n.T("Leave the other mounts unless you know nothing else uses them."))
+	}
+	return lines
+}
+
+func mountItem(mount core.RecoveryMount) string {
+	switch mount.Type {
+	case "volume":
+		// An anonymous volume has no name; its host path tells it apart.
+		return l10n.F("volume %q at %q", cmp.Or(mount.Name, mount.Source), mount.Destination)
+	case "bind":
+		return l10n.F("directory %q at %q", mount.Source, mount.Destination)
+	}
+	return l10n.F("%q mount at %q", mount.Type, mount.Destination)
 }
 
 // runRecover runs `mj recover` (Rust's recover; recover is a Go builtin).

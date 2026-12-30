@@ -401,7 +401,7 @@ func claudeNativeSummaryFor(path string) (claudeNativeSummary, error) {
 
 // claudeNormalizedTitle is NormalizeSessionTitle as an optional value.
 func claudeNormalizedTitle(title string) *string {
-	normalized, ok := core.NormalizeSessionTitle(title)
+	normalized, ok := normalizeNativeTitle(title)
 	if !ok {
 		return nil
 	}
