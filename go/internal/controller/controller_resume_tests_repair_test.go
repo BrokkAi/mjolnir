@@ -593,3 +593,39 @@ func TestMissingParentRepairRestoresExactMailbox(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedRunningContainerPreflightWithPartialMirror(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := preflightSessionID
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	c := retainedMissingContainerController(t, id, func(session *core.SessionRecord) {
+		session.ProjectDirectory = nil
+		session.Checkpoint = &archive
+	})
+	c.Config.Bundles["project"] = store.LocalBundle("/project")
+	publishTestGeneration(t, id, 1, "partial", mustMarshalManifest(t, &checkpoint.Manifest{
+		Files: MirrorGitParts(id, nil), Trigger: "test", Git: core.GitCaptureCaptured{},
+	}))
+
+	executor := missingContainerExecutor()
+	ctx := t.Context()
+	preview, err := c.PreflightResumeRepositorySourcesWithToken(ctx, id, nil, "podman", nil, executor)
+	requireNoError(t, err)
+	receipt := preflightReady(t, preview)
+	accepted := false
+	err = store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+		_, err := c.ResumeSessionControlledWithRepositoryPreflightAndAdmission(ctx, id, "codex", "podman",
+			store.SessionResumeOptions{}, &receipt, executor, func() { accepted = true })
+		return err
+	})
+	if !accepted {
+		t.Fatalf("retained container preflight %q refused at admission: %v", receipt.CheckpointSha256, err)
+	}
+	if receipt.CheckpointSha256 != "" {
+		t.Fatalf("retained container preflight pinned a repository source: %q", receipt.CheckpointSha256)
+	}
+}

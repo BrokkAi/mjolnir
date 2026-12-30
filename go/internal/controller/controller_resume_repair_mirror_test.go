@@ -576,3 +576,74 @@ func recoverWindowsAttachment(t *testing.T, withMirror bool) {
 		requireNoError(t, err)
 	}
 }
+
+// A repair may have finished before an upgrade changed which copy wins.
+// The notice must describe the copy that actually supplied the history.
+func TestCompletedParentRecoveryUsesArchiveReceipt(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, worker.SeedSourceRelay(fixture.WorkerRoot))
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	c.State.Sessions.GetMut(id).Checkpoint = &archive
+	tbSeedSessionError(t, &fixture, nil)
+	publishTestGeneration(t, id, 1, "partial", mustMarshalManifest(t, &checkpoint.Manifest{
+		Files: MirrorGitParts(id, nil), Trigger: "test", Git: core.GitCaptureCaptured{},
+	}))
+	ctx := t.Context()
+	backend, root, err := c.workerPlacement(ctx, id)
+	requireNoError(t, err)
+	write := func(name string, value any) {
+		t.Helper()
+		body, err := core.SerdeJSON(value)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(root, name), body, 0o600))
+	}
+	write("resume-parent-current-seed.json", core.RestoredRelaySeed{EventFrontierDigest: core.EventFrontierGenesisDigest})
+	receipt := restoreSourceIdReceiptKey(resumeRestoreSourceId(restoreSourceLegacyArchive{value: archive}))
+	selected, err := selectRestoreSource(c.State.Sessions.GetShared(id), &c.Config, restoreScopeNativeHistory, nil)
+	requireNoError(t, err)
+	mirror := requireMirrorSource(t, selected)
+	mirrorKey := restoreSourceIdReceiptKey(resumeRestoreSourceId(selected.Source))
+	newer := WriteCheckpointArchiveWithNativeState(t.TempDir(), id, 0)
+	newer.CreatedAt = "9999-01-01T00:00:00Z"
+	for _, tc := range []struct {
+		name, key, want string
+		checkpoint      *core.CheckpointMetadata
+	}{
+		{"before source receipts", "", archive.CreatedAt, &archive},
+		{"replaced archive", receipt, "", &newer},
+		{"recorded archive", receipt, archive.CreatedAt, &archive},
+		{"recorded mirror", mirrorKey, mirror.PublishedAt, &newer},
+		{"store only", "", "durable state", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.State.Sessions.GetMut(id).Checkpoint = tc.checkpoint
+			write("resume-parent-recovery.json", checkpoint.CheckpointRestoreSpec{
+				RestoreNative: tc.checkpoint != nil, QueuePolicy: checkpoint.QueueRestorePolicyRestore,
+			})
+			if tc.key != "" {
+				write("resume-parent-recovery-source.json", tc.key)
+			}
+			executor := stagedMoveExecutor()
+			recorded, err := c.finishParentRecoveryNotice(ctx, id, &backend, root, false, executor, nil)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "checkpoint changed") || recorded {
+					t.Fatalf("mismatched receipt recorded=%v err=%v", recorded, err)
+				}
+				return
+			}
+			requireNoError(t, err)
+			notices := executor.Notices()
+			if !recorded || len(notices) != 1 || !strings.Contains(notices[0], tc.want) {
+				t.Fatalf("recorded=%v notices=%v, want %q", recorded, notices, tc.want)
+			}
+		})
+	}
+}

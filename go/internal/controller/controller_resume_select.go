@@ -277,8 +277,10 @@ func verifyMirrorContents(ctx context.Context, generation *store.SessionMirrorRe
 	if scope.gitOnly() && manifest.HistoryOnly {
 		return nil, errHistoryOnlyMirrorHasNoGit
 	}
-	if scope.gitOnly() {
-		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
+	if scope.gitOnly() || scope == restoreScopeNativeHistory {
+		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+			return strings.HasPrefix(file.Path, "git/") != scope.gitOnly()
+		})
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(generation.SessionID, "")
 	verified, err := checkpoint.VerifyPublishedMirror(ctx, directory, manifest)
@@ -429,11 +431,11 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 			}
 		}
 	}
-	// Complete copies first, then the newest; the best is last. The sort is
-	// stable, so the mirror wins a tie with the archive.
+	// Prefer complete repositories only when restoring them. Native history
+	// needs the newest copy. The best sorts last, so the mirror wins a tie.
 	sort.SliceStable(candidates, func(a, b int) bool {
 		completeA, completeB := len(candidates[a].missing) == 0, len(candidates[b].missing) == 0
-		if completeA != completeB {
+		if scope != restoreScopeNativeHistory && completeA != completeB {
 			return !completeA
 		}
 		// An unsealed history-only copy cannot replace a complete workspace.
@@ -531,7 +533,7 @@ func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, co
 		return restoreCandidate{}, err
 	}
 	var missing []string
-	if verified.Manifest().HistoryOnly && !scope.gitOnly() {
+	if scope == restoreScopeNativeHistory || (verified.Manifest().HistoryOnly && !scope.gitOnly()) {
 		missing = []string{}
 	} else {
 		missing = mirrorMissingRepositories(session, config, verified.Manifest())

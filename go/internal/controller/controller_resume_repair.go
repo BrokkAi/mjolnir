@@ -1083,6 +1083,36 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 	return nil
 }
 
+// A completed repair must replay the same notice even if a newer copy now
+// wins selection. Repairs predating source receipts used a legacy archive.
+func (c *Controller) completedParentSource(ctx context.Context, session *core.SessionRecord, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (restoreSource, error) {
+	receipt, present, err := readWire[string](backend, session.ID, root, "resume-parent-recovery-source.json", executor)
+	if err != nil {
+		return nil, err
+	}
+	mirror, err := store.LoadPublishedGeneration(session.ID)
+	if err != nil {
+		return nil, err
+	}
+	copies, failures := verifiedRecoveryCopies(ctx, session, &c.Config, restoreScopeNativeHistory, mirror, true)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, candidate := range copies {
+		matches := candidate.archive != nil
+		if present {
+			matches = restoreSourceIdReceiptKey(resumeRestoreSourceId(candidate.source)) == receipt
+		}
+		if matches {
+			return candidate.source, nil
+		}
+	}
+	if len(copies) == 0 && len(failures) != 0 {
+		return nil, failures.refusal()
+	}
+	return nil, errors.New("the session's checkpoint changed; run Resume again")
+}
+
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
 	var connected *sessionruntime.StandaloneSession
 	recorded := false
@@ -1143,41 +1173,13 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if !spec.RestoreNative {
 				recordCheckpoint = nil
 			} else {
-				selection, err := selectRestoreSource(session, &c.Config, restoreScopeNativeHistory, nil)
-				if err != nil {
-					return false, err
-				}
-				parentSource, err = selection.intoSource()
+				parentSource, err = c.completedParentSource(ctx, session, backend, root, executor)
 				if err != nil {
 					return false, err
 				}
 			}
 		}
 		parentMirror, isMirror := parentSource.(restoreSourceMirror)
-		if isMirror {
-			command, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				backend,
-				sessionID,
-				[]string{"cat", root + "/resume-parent-recovery-source.json"},
-				"read parent recovery source receipt",
-			)
-			if err != nil {
-				return false, err
-			}
-			stored, err := targets.ExecuteChecked(executor, command)
-			if err != nil {
-				return false, err
-			}
-			var receipt string
-			if err := json.Unmarshal(stored.Stdout, &receipt); err != nil {
-				return false, err
-			}
-			sourceID := resumeRestoreSourceId(parentSource)
-			if sourceID == nil || restoreSourceIdReceiptKey(sourceID) != receipt {
-				return false, errors.New("the session's checkpoint changed; run Resume again")
-			}
-		}
 		var checkoutSelection *restoreSelection
 		var checkoutSource restoreSource
 		var recovery checkpoint.CheckoutRecoverySpec

@@ -1209,3 +1209,95 @@ func TestFullRestorePrefersWorkspaceOverUnsealedHistoryOnly(t *testing.T) {
 	}
 	requireMirrorSource(t, selectSource(restoreScopeFullRestore, nil))
 }
+
+func TestNativeHistoryPrefersFreshMirrorWithoutUsableGit(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession(preflightSessionID)
+	config := core.DefaultConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	controller := preflightController(config, session)
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	native := []byte("latest conversation\n")
+	files := MirrorGitParts(session.ID, nil)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "log"), native, 0o600))
+	publish := func(generation int64, build string, files []checkpoint.ManifestFile) {
+		t.Helper()
+		manifest := checkpoint.Manifest{
+			Files:   append(files, wholeFileManifestEntry("native/session.jsonl", "log", native)),
+			Trigger: "test",
+			Git:     core.GitCaptureCaptured{},
+		}
+		publishTestGeneration(t, session.ID, generation, build, mustMarshalManifest(t, &manifest))
+	}
+	checkRepair := func(t *testing.T) {
+		t.Helper()
+		selected, err := selectRestoreSource(&session, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		mirror := requireMirrorSource(t, selected)
+		transient, _, err := controller.openMirrorRepairArchive(&session, &mirror, false, &selected)
+		requireNoError(t, err)
+		defer func() { requireNoError(t, transient.Close()) }()
+		repaired, err := checkpoint.ReadArchiveVerified(transient.Path)
+		requireNoError(t, err)
+		if got := repaired.Payloads["native/session.jsonl"]; !bytes.Equal(got, native) {
+			t.Fatalf("repaired native log = %q, want %q", got, native)
+		}
+	}
+
+	publish(1, "partial", files)
+	t.Run("missing repository", func(t *testing.T) {
+		full, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, full)
+		if len(full.Failures) != 0 {
+			t.Fatalf("partial mirror failed verification: %v", full.Failures)
+		}
+		checkRepair(t)
+	})
+
+	files = MirrorGitParts(session.ID, []string{"project"})
+	publish(2, "damaged", files)
+	requireNoError(t, os.Remove(filepath.Join(root, files[0].Storage)))
+	t.Run("missing Git blob", func(t *testing.T) {
+		for _, scope := range []restoreScope{restoreScopeFullRestore, restoreScopeGitOnly, restoreScopeExport} {
+			selected, err := selectRestoreSource(&session, &config, scope, nil)
+			requireNoError(t, err)
+			requireLegacyArchiveSource(t, selected)
+			if len(selected.Failures) == 0 {
+				t.Fatalf("scope %d did not reject the damaged mirror", scope)
+			}
+		}
+		checkRepair(t)
+	})
+
+	t.Run("newer archive without Git and exact tie", func(t *testing.T) {
+		history := WriteCheckpointArchiveWithNativeState(t.TempDir(), session.ID, 0)
+		history.CreatedAt = "9999-01-01T00:00:00Z"
+		record := session
+		record.Checkpoint = &history
+		selected, err := selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+		generation, err := store.LoadPublishedGeneration(session.ID)
+		requireNoError(t, err)
+		history.CreatedAt = generation.PublishedAt
+		selected, err = selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
+		requireNoError(t, err)
+		requireMirrorSource(t, selected)
+	})
+
+	// Legacy Restart rebuilds a full archive after recreating the container.
+	// With neither Git nor a usable archive, it must stop before recreation.
+	requireNoError(t, os.Remove(archive.ArchivePath))
+	err := controller.RecoverRemovedRestartContainer(t.Context(), session.ID, missingContainerExecutor())
+	if err == nil || !strings.Contains(err.Error(), "No recovery copy could be verified") {
+		t.Fatalf("legacy Restart accepted a native-only copy: %v", err)
+	}
+}
