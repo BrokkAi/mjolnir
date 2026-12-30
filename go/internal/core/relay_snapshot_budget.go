@@ -297,6 +297,12 @@ func ClampObservation(observation RelayObservation, budget int) (RelayObservatio
 			line.Words = nil
 			return ClampObservation(line, budget)
 		}
+	case RelayObservationCommandRejected:
+		if line.Words != nil {
+			slog.Warn("recorded an oversized rejection in English only", "original", size)
+			line.Words = nil
+			return ClampObservation(line, budget)
+		}
 	case RelayObservationCommandInterrupted:
 		if line.Words != nil {
 			slog.Warn("recorded an oversized interruption in English only", "original", size)

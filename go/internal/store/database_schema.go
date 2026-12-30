@@ -7167,6 +7167,19 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
 			return err
 		}
 	}
+	// Compatible: older readers select error alone. Older writers name their
+	// three columns, so a REPLACE clears stale words. Readers use words only
+	// while their English matches error.
+	if version < configResultWordsRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            ALTER TABLE api_config_results ADD COLUMN words TEXT;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, configResultWordsRevision)); err != nil {
+			return err
+		}
+	}
 
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {

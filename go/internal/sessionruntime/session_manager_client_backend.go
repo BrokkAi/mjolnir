@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -93,10 +94,10 @@ func (h *ClientSessionHandle) SessionPrompts(ctx context.Context) ([]core.Prompt
 // ConfigResult is the outcome of a configuration command: done is false while
 // it is pending; otherwise rejection is the reason it was refused, nil when it
 // succeeded.
-func (h *ClientSessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error) {
+func (h *ClientSessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *l10n.Message, done bool, err error) {
 	sessionID := h.Handle.SessionID
 	type outcome struct {
-		rejection *string
+		rejection *l10n.Message
 		done      bool
 	}
 	result, err := relayBlocking(ctx, "read configuration completion task", func() (outcome, error) {

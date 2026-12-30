@@ -1806,12 +1806,12 @@ func (r *DurableRelay) holdForPlanDecision(pending core.PlanRequirement) error {
 }
 
 func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.OutcomeReason, message string) (uint64, error) {
-	return r.recordCommandRejected(commandID, reason, message, "")
+	return r.recordCommandRejected(commandID, reason, message, nil, "")
 }
 
-func (r *DurableRelay) recordCommandRejected(commandID string, reason core.OutcomeReason, message string, plan core.PlanRequirement) (uint64, error) {
+func (r *DurableRelay) recordCommandRejected(commandID string, reason core.OutcomeReason, message string, words *l10n.Message, plan core.PlanRequirement) (uint64, error) {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	rejected, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventReject{CommandID: commandID, Reason: reason, Message: message})).(core.DispatchEffectOutcome)
+	rejected, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventReject{CommandID: commandID, Reason: reason, Message: message, Words: words})).(core.DispatchEffectOutcome)
 	if !ok {
 		panic("rejection must produce an observation")
 	}

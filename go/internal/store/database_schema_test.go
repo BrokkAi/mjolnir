@@ -2871,6 +2871,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < configResultWordsRevision {
+		schemaTestExecWhenColumn(t, connection, "api_config_results", "words", "ALTER TABLE api_config_results DROP COLUMN words")
+	}
 	if version < resumeIntentRevision {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_resume_intents")
 	}
@@ -6830,4 +6833,14 @@ func TestSchemaResumeIntentMigration(t *testing.T) {
 	if tables != 1 {
 		t.Fatal("migration must create session_resume_intents")
 	}
+}
+
+func TestSchemaConfigResultWordsMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, configResultWordsRevision-1)
+	db := schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	schemaTestExec(t, db, "SELECT error,words FROM api_config_results")
 }

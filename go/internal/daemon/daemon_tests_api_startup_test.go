@@ -740,7 +740,7 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 		t.Fatal("required configuration rejection succeeded")
 	}
 	projectStartupRelay(t, childID, relay)
-	if reason, done, err := store.LoadConfigResult(childID, commandID); err != nil || !done || reason == nil || !strings.Contains(*reason, cause) {
+	if reason, done, err := store.LoadConfigResult(childID, commandID); err != nil || !done || reason == nil || !strings.Contains(reason.English(), cause) {
 		t.Fatalf("missing projected rejection: %v %v %v", reason, done, err)
 	}
 	t.Setenv("MJ_TEST_FENCE_READ_WORKER", "")

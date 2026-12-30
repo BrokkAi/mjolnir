@@ -1111,7 +1111,7 @@ func validateSetConfig(action ControllerActionSetConfig, snapshot *ViewerSnapsho
 		if parsed, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
 			harness = &parsed
 		}
-		return apiErrorBadRequest(core.MissingConfigSelectorRefusal(harness, action.Key))
+		return apiErrorBadRequestf("%s", core.MissingConfigSelectorRefusal(harness, action.Key))
 	}
 	if !slices.ContainsFunc(options[index].Choices, func(choice ViewerConfigChoice) bool { return choice.Value == action.Value }) {
 		if action.Key == "model" {

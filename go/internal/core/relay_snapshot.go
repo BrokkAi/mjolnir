@@ -2262,7 +2262,7 @@ func relayCommandDigest(command RelayCommand) (string, error) {
 // encoder sorts map keys, so a round trip through generic values sorts every
 // object.
 func relayCommandCanonicalJSON(command RelayCommand) ([]byte, error) {
-	encoded, err := relayMarshalJSON(command)
+	encoded, err := relayMarshalJSON(withoutPresentation(command))
 	if err != nil {
 		return nil, err
 	}
@@ -2273,6 +2273,19 @@ func relayCommandCanonicalJSON(command RelayCommand) ([]byte, error) {
 		return nil, err
 	}
 	return relayMarshalJSON(value)
+}
+
+// withoutPresentation is command without the words a quota notice carries
+// beside its English: an older worker drops them, so they are not part of the
+// command's identity, live or compacted.
+func withoutPresentation(command RelayCommand) RelayCommand {
+	if quota, ok := command.(RelayCommandSetQuotaRecovery); ok && quota.Recovery != nil && quota.Recovery.Words != nil {
+		recovery := *quota.Recovery
+		recovery.Words = nil
+		quota.Recovery = &recovery
+		return quota
+	}
+	return command
 }
 
 // HandbackChecks is worker-owned assignment identity and evidence, replayed
@@ -4063,6 +4076,7 @@ type RelayObservationCommandRejected struct {
 	CommandID string           `json:"command_id"`
 	Command   RelayCommandKind `json:"command"`
 	Message   string           `json:"message"`
+	Words     *l10n.Message    `json:"words,omitempty"`
 }
 
 func (RelayObservationCommandRejected) isRelayObservation() {}

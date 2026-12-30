@@ -5,12 +5,14 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 
@@ -38,7 +40,8 @@ func privateQuotaMoveError(t *testing.T) error {
 // Hard-won: #1470: raw preparation diagnostics leaked credentials through the quota recovery command.
 func TestQuotaMovePreparationNoticesOnlyExposeCertifiedDiagnostics(t *testing.T) {
 	for _, safetyRefusal := range []bool{false, true} {
-		var notice string
+		var r core.QuotaRecovery
+		setNotice(&r, l10n.Msg("%s", "Quota."))
 		var refusal core.Refusal
 		if safetyRefusal {
 			refusal = core.RefusalPrecondition("A sub-agent would be stopped").WithCode(controller.QuotaMoveSafetyRefusal)
@@ -47,7 +50,12 @@ func TestQuotaMovePreparationNoticesOnlyExposeCertifiedDiagnostics(t *testing.T)
 		}
 		base := privateQuotaMoveError(t)
 		err := &errorContext{message: refusal.Message(), cause: base, value: refusal}
-		preparationRefused(&notice, "one", "destination", err, "prepare-reference")
+		preparationRefused(&r, "one", "destination", err, "prepare-reference")
+		raw, e := json.Marshal(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		notice := string(raw)
 		if strings.Contains(notice, "quota-secret-canary") {
 			t.Fatalf("%s", notice)
 		}
@@ -55,39 +63,35 @@ func TestQuotaMovePreparationNoticesOnlyExposeCertifiedDiagnostics(t *testing.T)
 		if safetyRefusal {
 			expected = "A sub-agent would be stopped"
 		}
-		if !strings.Contains(notice, expected) {
+		if !strings.Contains(r.Notice, expected) {
 			t.Fatalf("%s", notice)
 		}
 	}
 }
 
 func TestAnAppendedErrorIsCutOnACharacterBoundaryWithinTheWorkerLimit(t *testing.T) {
-	blocked := continuationTestView("one", true)
-	recovery := continuationRecoveryFor(&blocked, nil)
-	notice := recovery.Notice
-	appendBounded(&notice, " short error.")
-	if !strings.HasSuffix(notice, " short error.") {
-		t.Fatalf("%q", notice)
+	var r core.QuotaRecovery
+	setNotice(&r, l10n.Msg("%s", "Quota."))
+	appendNotice(&r, l10n.Msg("%s", "short error."))
+	if r.Notice != "Quota. short error." {
+		t.Fatal(r.Notice)
 	}
-
-	// Multi-byte text, so a byte cut lands inside a character.
-	notice = continuationRecoveryFor(&blocked, nil).Notice
-	appendBounded(&notice, strings.Repeat("é", 5000))
+	appendNotice(&r, l10n.Msg("%s", strings.Repeat("é", 5000)))
+	notice := r.Notice
 	if len(notice) > noticeBytes {
 		t.Fatalf("%d bytes", len(notice))
 	}
-	if !strings.HasSuffix(notice, "…") {
+	if !strings.HasSuffix(notice, "\n…") {
 		t.Fatalf("the cut text does not end with an ellipsis: %q", notice[len(notice)-20:])
 	}
 	if !isValidUTF8(notice) {
 		t.Fatal("the cut text is not valid UTF-8")
 	}
 
-	// A notice already at the limit takes nothing and stays valid.
-	notice = strings.Repeat("x", noticeBytes)
-	appendBounded(&notice, " more")
-	if len(notice) != noticeBytes {
-		t.Fatalf("%d bytes, want %d", len(notice), noticeBytes)
+	setNotice(&r, l10n.Msg("%s", strings.Repeat("x", noticeBytes)))
+	appendNotice(&r, l10n.Msg("%s", "more"))
+	if len(r.Notice) != noticeBytes || !strings.HasSuffix(r.Notice, "\n…") {
+		t.Fatalf("unexpected cut at %d bytes", len(r.Notice))
 	}
 }
 

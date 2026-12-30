@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ProjectionIntegrityError is a deterministic projection integrity
@@ -268,6 +270,7 @@ func (MaterializedMailboxDeliveryEventExplicitlyAcknowledged) isMaterializedMail
 type MaterializedConfigResult struct {
 	ConfigID string
 	Value    *string
+	Words    *l10n.Message
 }
 
 // MaterializedAcceptedCommand records a command's durable relay identity.

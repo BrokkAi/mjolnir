@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -196,7 +195,7 @@ func checkedAddInt64(a, b int64) (int64, bool) {
 // Decide the stored deadline and the notice that explains it. A reset beyond
 // the horizon would resume the session against a world that has moved on, so
 // it records the wait rather than scheduling a continuation.
-func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, string) {
+func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, l10n.Message) {
 	var distant *int64
 	if resetAtMs != nil && saturatingSubInt64(*resetAtMs, nowMs) > autoresumeHorizonMs {
 		distant = resetAtMs
@@ -218,19 +217,19 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 	if distant != nil {
 		distantTime, hasDistantTime = localReset(*distant)
 	}
-	var notice string
+	var notice l10n.Message
 	switch {
 	case hasRetryTime:
-		cached := ""
 		if usedCache {
-			cached = "; using last-known quota reset times"
+			notice = l10n.Msg("Subscription quota reached. Automatically continuing at %s (one minute after reset); using last-known quota reset times.", retryTime)
+		} else {
+			notice = l10n.Msg("Subscription quota reached. Automatically continuing at %s (one minute after reset).", retryTime)
 		}
-		notice = fmt.Sprintf("Subscription quota reached. Automatically continuing at %s (one minute after reset)%s.", retryTime, cached)
 	case hasDistantTime:
-		notice = fmt.Sprintf("Subscription quota reached. Quota resets at %s, more than %d hours away; no automatic continuation was scheduled because the pending work would likely be stale by then. Resume the session yourself if the work still applies.",
+		notice = l10n.Msg("Subscription quota reached. Quota resets at %s, more than %d hours away; no automatic continuation was scheduled because the pending work would likely be stale by then. Resume the session yourself if the work still applies.",
 			distantTime, autoresumeHorizonMs/3_600_000)
 	default:
-		notice = "Subscription quota reached. No reliable reset time is available from the provider, saved quota data, or this message; automatic continuation was not scheduled."
+		notice = l10n.Msg("Subscription quota reached. No reliable reset time is available from the provider, saved quota data, or this message; automatic continuation was not scheduled.")
 	}
 	return resetAtMs, retryAtMs, notice
 }
@@ -577,16 +576,15 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		ProfileID:          profileID,
 		ResetAtMs:          resetAtMs,
 		RetryAtMs:          retryAtMs,
-		Notice:             notice,
-		Submitted:          false,
 	}
+	setNotice(&fallback, notice)
 	if child {
 		fallback.ResetAtMs = nil
 		fallback.RetryAtMs = nil
 		if text, ok := localResetOptional(resetMsPointer); ok {
-			fallback.Notice = fmt.Sprintf("Profile %s is out of quota until %s.", fallback.ProfileID, text)
+			setNotice(&fallback, l10n.Msg("Profile %s is out of quota until %s.", fallback.ProfileID, text))
 		} else {
-			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
+			setNotice(&fallback, l10n.Msg("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID))
 		}
 	}
 	if answerOnly {
@@ -636,11 +634,11 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 				if operation.Error != nil {
 					moveError = *operation.Error
 				}
-				failure := fmt.Sprintf(" The automatic switch to profile %s after the quota stop failed: %s.",
-					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID).English())
-				appendBounded(&fallback.Notice, failure)
+				failure := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.",
+					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID))
+				appendNotice(&fallback, failure)
 				if child {
-					appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+					appendNotice(&fallback, childQuotaFallbackAdvice(childKind))
 				}
 				return planWait{value: fallback}, nil
 			}
@@ -650,9 +648,10 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			protocol = *operational.RelayProtocolVersion
 		}
 		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, core.MovePurposeQuotaRetry); err != nil {
-			appendBounded(&fallback.Notice, " "+err.Error())
+			refusal, _ := core.RefusalOf(err)
+			appendNotice(&fallback, refusalOrDetail(&refusal, err.Error()))
 			if child {
-				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+				appendNotice(&fallback, childQuotaFallbackAdvice(childKind))
 			}
 			return planWait{value: fallback}, nil
 		}
@@ -668,11 +667,11 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			}
 		} else {
 			slog.Warn("quota Move skipped: session model is unknown", "session_id", id)
-			appendBounded(&fallback.Notice, " Automatic Move was skipped because the session's current model is unknown.")
+			appendNotice(&fallback, l10n.Msg("Automatic Move was skipped because the session's current model is unknown."))
 		}
 	}
 	if child {
-		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+		appendNotice(&fallback, childQuotaFallbackAdvice(childKind))
 	}
 	return planWait{value: fallback}, nil
 }
@@ -682,15 +681,15 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 func answerWithRecoveryOff(fallback *core.QuotaRecovery, kind *core.SubagentKind) {
 	fallback.ResetAtMs = nil
 	fallback.RetryAtMs = nil
-	appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
-	appendBounded(&fallback.Notice, childQuotaFallbackAdvice(kind))
+	appendNotice(fallback, l10n.Msg("Automatic quota recovery is off."))
+	appendNotice(fallback, childQuotaFallbackAdvice(kind))
 }
 
-func childQuotaFallbackAdvice(kind *core.SubagentKind) string {
+func childQuotaFallbackAdvice(kind *core.SubagentKind) l10n.Message {
 	if kind != nil && *kind == core.SubagentKindOracle {
-		return " Ask the oracle again after quota resets."
+		return l10n.Msg("Ask the oracle again after quota resets.")
 	}
-	return " Start a new sub-agent or send again after quota resets."
+	return l10n.Msg("Start a new sub-agent or send again after quota resets.")
 }
 
 // localResetOptional is `reset_ms.and_then(local_reset)`.
@@ -701,42 +700,34 @@ func localResetOptional(resetMs *int64) (string, bool) {
 	return localReset(*resetMs)
 }
 
-func preparationRefused(notice *string, session string, profile string, errorArg error, reference string) {
+func preparationRefused(notice *core.QuotaRecovery, session string, profile string, errorArg error, reference string) {
 	slog.Info("quota Move preparation refused", "session_id", session, "profile_id", profile, "reference", reference, "error", errorArg.Error())
-	appendBounded(notice, fmt.Sprintf(" Automatic Move to profile %s was refused: %s.", profile, publicQuotaFailure(errorArg, reference).English()))
+	appendNotice(notice, l10n.Msg("Automatic Move to profile %s was refused: %s.", profile, publicQuotaFailure(errorArg, reference)))
 }
 
-// The longest notice the worker accepts in a `SetQuotaRecovery` (checked in
-// `mj-worker/src/relay/commands.rs`).
-const noticeBytes int = 4096
+// The worker checks this limit on the English notice in SetQuotaRecovery.
+const noticeBytes = 4096
 
-// Appends `suffix` to `notice`, cutting the suffix on a character boundary and
-// ending it with an ellipsis when the whole would pass the worker's limit.
-func appendBounded(notice *string, suffix string) {
-	room := max(noticeBytes-len(*notice), 0)
-	if len(suffix) <= room {
-		*notice += suffix
-		return
-	}
-	keep := floorCharBoundary(suffix, max(room-len(appendBoundedEllipsis), 0))
-	*notice += suffix[:keep]
-	if room >= len(appendBoundedEllipsis) {
-		*notice += appendBoundedEllipsis
-	}
+// setNotice is the one writer of a recovery's notice: its words cut to the
+// worker's limit, and Notice their English, so a reader that words them never
+// shows other text than the English says.
+func setNotice(r *core.QuotaRecovery, words l10n.Message) {
+	words = words.Within(noticeBytes, l10n.Msg("…"))
+	r.Words, r.Notice = &words, words.English()
 }
 
-// Nested in `append_bounded` in Rust.
-const appendBoundedEllipsis = "…"
-
-// floorCharBoundary is `str::floor_char_boundary`.
-func floorCharBoundary(text string, index int) int {
-	if index >= len(text) {
-		return len(text)
+// appendNotice adds a whole sentence to a recovery's notice. A recovery
+// setNotice did not write keeps its English notice as the first sentence.
+func appendNotice(r *core.QuotaRecovery, sentence l10n.Message) {
+	if r.Words == nil {
+		if r.Notice == "" {
+			setNotice(r, sentence)
+			return
+		}
+		existing := l10n.Msg("%s", r.Notice)
+		r.Words = &existing
 	}
-	for index > 0 && !utf8.RuneStart(text[index]) {
-		index--
-	}
-	return index
+	setNotice(r, l10n.Msg("%s %s", *r.Words, sentence))
 }
 
 func cursor(view *client.ManagedSessionView) (core.RelayCursor, error) {
@@ -1000,7 +991,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			if planned.childKind != nil {
 				answerWithRecoveryOff(&fallback, planned.childKind)
 			} else {
-				appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+				appendNotice(&fallback, l10n.Msg("Automatic quota recovery is off."))
 			}
 		} else {
 			slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
@@ -1009,14 +1000,12 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 				// The Move's own recovery advice is an English sentence.
 				words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
 			}
-			// text is the English the stored fallback notice keeps.
-			text := words.English()
 			if env.childSwitchRuntime != nil {
 				env.childSwitchRuntime.pushNoticeMsg(id, words)
 			}
-			appendBounded(&fallback.Notice, " "+text)
+			appendNotice(&fallback, words)
 			if planned.childKind != nil {
-				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+				appendNotice(&fallback, childQuotaFallbackAdvice(planned.childKind))
 			}
 		}
 		waited, waitErr := func() (*client.ManagedSessionView, error) {
@@ -1280,10 +1269,10 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 			return nil, err
 		}
 		refused = true
-		preparationRefused(&fallback.Notice, id, candidate.ProfileID, err, fmt.Sprintf("quota-move-prepare-%s-%d", id, turn.CompletedOrdinal))
+		preparationRefused(fallback, id, candidate.ProfileID, err, fmt.Sprintf("quota-move-prepare-%s-%d", id, turn.CompletedOrdinal))
 	}
 	if !refused {
-		appendBounded(&fallback.Notice, fmt.Sprintf(" No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.", model))
+		appendNotice(fallback, l10n.Msg("No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.", model))
 	}
 	return nil, nil
 }

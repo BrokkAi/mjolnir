@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -1249,6 +1250,9 @@ func sessionConfigSetModelOutcome(t *testing.T, runtime *acpFeaturesRuntime, val
 		case core.RuntimeEventConfigApplied:
 			return event.Value, event.ConfigOptions, nil
 		case core.RuntimeEventCommandRejected:
+			if event.Words == nil || event.Words.English() != event.Message || event.Words.In(l10n.For("fr")) == event.Message {
+				t.Fatalf("untranslated model rejection: %v", event)
+			}
 			message := event.Message
 			return "", nil, &message
 		case core.RuntimeEventStopped:

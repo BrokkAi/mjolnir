@@ -61,11 +61,33 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}}
 	}
 	clearPrompt := textPrompt("/clear")
+	// An older worker journaled only the English, then lost the acknowledgement.
+	var legacy core.QuotaRecovery
+	if err := json.Unmarshal([]byte(`{"notice":"quota"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := legacy.In(l10n.For("fr")).Notice; got != "quota" {
+		t.Fatalf("legacy notice = %q", got)
+	}
+	withWords := legacy
+	wordsJSON, err := json.Marshal(l10n.Msg("%s", "quota"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"words":`+string(wordsJSON)+`}`), &withWords); err != nil {
+		t.Fatal(err)
+	}
+	if legacy == withWords {
+		t.Fatal("retry lost notice words during decoding")
+	}
+	changed := withWords
+	changed.Notice = "different"
 	for _, row := range []struct {
 		id      string
 		command core.RelayCommand
 		ordinal int
 	}{
+		{"quota", core.RelayCommandSetQuotaRecovery{Recovery: &legacy}, 54},
 		{"pending-clear", core.RelayCommandClearQueuedPrompts{}, 53}, {"removed", textPrompt("hello"), 50}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 51}, {"new-clear", core.RelayCommandClearContext{}, 52},
 	} {
 		digest, err := core.RelayCommandIdentityDigest(row.command)
@@ -74,7 +96,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		}
 		mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('session',?1,?2,?3)`, row.id, row.ordinal, digest)
 	}
-	mailboxTestExec(t, db, `UPDATE materialized_accepted_commands SET terminal_ordinal=55 WHERE command_id='clear-all'`)
+	mailboxTestExec(t, db, `UPDATE materialized_accepted_commands SET terminal_ordinal=55 WHERE command_id IN ('clear-all','quota')`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','old-prompt',60,'{"accepted_ordinal":59}')`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','user:old-prompt',60,1,1,'{"kind":"user","content":[{"type":"text","text":"old"}]}')`)
 	mailboxTestExec(t, db, `INSERT INTO api_config_results(session_id,command_id,error) VALUES ('session','config-success',NULL), ('session','config-error','rejected')`)
@@ -83,6 +105,8 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		command core.RelayCommand
 		want    CommandSubmissionState
 	}{
+		{"quota", core.RelayCommandSetQuotaRecovery{Recovery: &withWords}, CommandSubmissionStateAccepted{Value: 54}},
+		{"quota", core.RelayCommandSetQuotaRecovery{Recovery: &changed}, CommandSubmissionStateConflict{}},
 		{"config-success", core.RelayCommandSetConfig{Key: "model", Value: "old"}, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"config-success", core.RelayCommandRestoreExecutionMode{}, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"config-success", prompt, CommandSubmissionStateConflict{}},

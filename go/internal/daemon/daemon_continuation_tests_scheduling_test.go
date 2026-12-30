@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
@@ -48,15 +49,16 @@ func continuationRecoveryFor(v *client.ManagedSessionView, retryAtMs *int64) cor
 		reset := *retryAtMs - 60_000
 		resetAtMs = &reset
 	}
-	return core.QuotaRecovery{
+	recovery := core.QuotaRecovery{
 		UserCommandID:      *c.UserCommandID,
 		CompletedCommandID: *c.CompletedCommandID,
 		ProfileID:          "test",
 		ResetAtMs:          resetAtMs,
 		RetryAtMs:          retryAtMs,
-		Notice:             "Quota limit; waiting for reset",
 		Submitted:          false,
 	}
+	setNotice(&recovery, l10n.Msg("%s", "Quota limit; waiting for reset"))
+	return recovery
 }
 
 // continuationRemote is `spawn_remote_session_manager()` with one session
@@ -500,8 +502,8 @@ func TestDistantQuotaResetRecordsTheWaitInsteadOfSchedulingOne(t *testing.T) {
 	if retry == nil || *retry != now+horizon+60_000 {
 		t.Fatalf("retry = %v, want %d", retry, now+horizon+60_000)
 	}
-	if !strings.Contains(notice, "Automatically continuing at") {
-		t.Fatalf("%s", notice)
+	if !strings.Contains(notice.English(), "Automatically continuing at") {
+		t.Fatalf("%s", notice.English())
 	}
 
 	pastHorizon := now + horizon + 1
@@ -509,19 +511,19 @@ func TestDistantQuotaResetRecordsTheWaitInsteadOfSchedulingOne(t *testing.T) {
 	if reset != nil || retry != nil {
 		t.Fatalf("(reset, retry) = (%v, %v), want neither", reset, retry)
 	}
-	if !strings.Contains(notice, "more than 16 hours away") {
-		t.Fatalf("%s", notice)
+	if !strings.Contains(notice.English(), "more than 16 hours away") {
+		t.Fatalf("%s", notice.English())
 	}
-	if !strings.Contains(notice, "2023-11-") {
-		t.Fatalf("%s", notice)
+	if !strings.Contains(notice.English(), "2023-11-") {
+		t.Fatalf("%s", notice.English())
 	}
 
 	reset, retry, notice = deadline(nil, now, false)
 	if reset != nil || retry != nil {
 		t.Fatalf("(reset, retry) = (%v, %v), want neither", reset, retry)
 	}
-	if !strings.Contains(notice, "No reliable reset time") {
-		t.Fatalf("%s", notice)
+	if !strings.Contains(notice.English(), "No reliable reset time") {
+		t.Fatalf("%s", notice.English())
 	}
 }
 

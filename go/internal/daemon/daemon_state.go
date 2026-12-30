@@ -1435,7 +1435,7 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 	default:
 		return 0, false, errors.New("worker initial input contains a non-input step")
 	}
-	var rejection string
+	var rejection l10n.Message
 	var confirmed *core.SessionRecord
 	backoff := 100 * time.Millisecond
 	for {
@@ -1451,7 +1451,7 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 		switch step.(type) {
 		case store.StartupStepConfigure:
 			type configResult struct {
-				rejection *string
+				rejection *l10n.Message
 				done      bool
 			}
 			result, err := blocking(ctx, func() (configResult, error) {
@@ -1509,13 +1509,13 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 			}
 
 			reason := rejection
-			if record.LastError != nil && *record.LastError != "" {
-				reason = *record.LastError
+			if last := record.LastError; last != nil && *last != "" && *last != reason.English() {
+				reason = l10n.Msg("%s", *last)
 			}
-			if reason == "" {
-				reason = "the worker failed before taking its startup work"
+			if reason.English() == "" {
+				reason = l10n.Msg("the worker failed before taking its startup work")
 			}
-			return 0, false, startupRejection(l10n.Msg("%s", reason)).within(r.startupConfigurationContext(sessionID, key, value))
+			return 0, false, startupRejection(reason).within(r.startupConfigurationContext(sessionID, key, value))
 		case core.SeededStartupEnded:
 			name := "gone"
 			if record != nil {

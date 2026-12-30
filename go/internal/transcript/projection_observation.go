@@ -129,9 +129,8 @@ func queuedBlockText(value any) (string, bool) {
 }
 
 // queuedConfigurationRemoved is the api_config_results rejection of a queued
-// configuration change removed before it applied. It is English, like the
-// worker's own rejection reasons (#2903).
-const queuedConfigurationRemoved = "the queued configuration change was removed"
+// configuration change removed before it applied.
+var queuedConfigurationRemoved = l10n.Msg("the queued configuration change was removed")
 
 // queuedIsPrompt reports whether a queue entry is a prompt; an absent kind
 // is one.
@@ -387,6 +386,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			message:   observation.Message,
 			reason:    observation.Reason,
 			rejected:  true,
+			words:     observation.Words,
 		}, mutation)
 	case core.RelayObservationCommandInterrupted:
 		projectCommandFailure(current, index, event, commandFailure{
@@ -1082,8 +1082,9 @@ func projectCommandCompleted(
 		// A removed configuration change never applies; its waiter is told so.
 		for i := range queue {
 			if removed(queue[i]) && !queuedIsPrompt(&queue[i]) {
-				reason := queuedConfigurationRemoved
-				mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: queue[i].CommandID, Value: &reason})
+				words := queuedConfigurationRemoved
+				reason := words.English()
+				mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: queue[i].CommandID, Value: &reason, Words: &words})
 			}
 		}
 		queue = slices.DeleteFunc(queue, removed)
@@ -1176,7 +1177,7 @@ func projectCommandFailure(
 	if command == core.RelayCommandKindSetConfig || command == core.RelayCommandKindSetSessionMode ||
 		command == core.RelayCommandKindRestoreExecutionMode {
 		text := message
-		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID, Value: &text})
+		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID, Value: &text, Words: failure.words})
 	}
 	var active *core.MaterializedTurn
 	if current.ActiveTurn != nil && current.ActiveTurn.BelongsTo(commandID) {
