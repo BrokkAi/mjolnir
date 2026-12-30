@@ -144,6 +144,8 @@ class FakeAnthropic(ThreadingHTTPServer):
         self.rules = [self.approve_reviews]   # callables: Request -> Plan | None; first answer wins
         self.seen = []      # one dict per model request, in arrival order
         self.dump = None    # directory for the full body of every model request
+        self.dumped = 0     # requests dumped in this run, across scenarios, so no file is overwritten
+        self.scenario = "setup"
         super().__init__(("127.0.0.1", 0), self.handler())
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -172,12 +174,15 @@ class FakeAnthropic(ThreadingHTTPServer):
                      "time": round(time.monotonic() - STARTED, 2)}
             self.seen.append(entry)
             if self.dump:
-                (self.dump / f"request-{entry['seq']:03d}-{plan.label}.json").write_text(json.dumps(request.body, indent=1))
+                name = f"request-{self.dumped:03d}-{self.scenario}-{plan.label}.json"
+                (self.dump / name).write_text(json.dumps(request.body, indent=1))
+                self.dumped += 1
             return plan
 
-    def reset(self):
+    def reset(self, scenario):
         """Forget the last scenario's rules and requests."""
         with self.lock:
+            self.scenario = scenario
             for hold in self.holds:
                 hold.release.set()
             self.holds = []
@@ -302,13 +307,10 @@ class Lab:
         self.project = self.root / "project"
         self.gates = self.root / "gates"
         self.profile = self.root / "profile"
-        self.make_cache(bundle_root)
-        self.make_login()
-        self.make_project()
-        self.make_config()
-        # Nothing of the calling shell's mj session, logins or proxies reaches the instance.
+        # Nothing of the calling shell's mj session, logins, proxies or Git repository reaches the instance.
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("MJ_", "CLAUDE", "ANTHROPIC", "CODEX")) and k.lower() not in ("bash_env", "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+               if not k.startswith(("MJ_", "CLAUDE", "ANTHROPIC", "CODEX", "GIT_"))
+               and k.lower() not in ("bash_env", "http_proxy", "https_proxy", "all_proxy", "no_proxy")}
         env.update({
             "HOME": str(self.root / "home"), "MJ_INSTANCE": self.instance,
             "MJ_CONFIG_DIR": str(self.root / "config"), "MJ_DATA_DIR": str(self.root / "data"),
@@ -319,6 +321,10 @@ class Lab:
             "NO_PROXY": "127.0.0.1,localhost",
         })
         self.env = env
+        self.make_cache(bundle_root)
+        self.make_login()
+        self.make_project()
+        self.make_config()
 
     def make_cache(self, bundle_root):
         # The managed harness cache of this run: the pinned bundle and Node, linked, so nothing is downloaded.
@@ -341,10 +347,11 @@ class Lab:
 
     def make_project(self):
         git = ["git", "-c", "user.name=lifecycle", "-c", "user.email=lifecycle@example.invalid"]
-        subprocess.run([*git, "init", "-q", "-b", "main"], cwd=self.project, check=True)
+        env = {**self.env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run([*git, "init", "-q", "-b", "main"], cwd=self.project, env=env, check=True)
         (self.project / "README.md").write_text("Claude live lifecycle fixture.\n")
-        subprocess.run([*git, "add", "README.md"], cwd=self.project, check=True)
-        subprocess.run([*git, "commit", "-q", "-m", "fixture"], cwd=self.project, check=True)
+        subprocess.run([*git, "add", "README.md"], cwd=self.project, env=env, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "fixture"], cwd=self.project, env=env, check=True)
 
     def make_config(self):
         environment = {"ANTHROPIC_BASE_URL": self.fake.url, "DISABLE_AUTOUPDATER": "1",
@@ -425,14 +432,21 @@ class Lab:
 
     def stop(self):
         failures = []
+
+        def attempt(what, *args):
+            # A hung or failed call is recorded; the rest of the teardown still runs.
+            try:
+                result = self.run(*args, check_status=False, timeout=180)
+            except (subprocess.TimeoutExpired, OSError) as error:
+                failures.append(f"{what}: {error}")
+                return
+            if result.returncode != 0:
+                failures.append(f"{what}: {result.stderr.strip()}")
+
         if self.daemon_started:
             for session in self.sessions:
-                result = self.run("destroy", "--session", session, "--json", check_status=False, timeout=180)
-                if result.returncode != 0:
-                    failures.append(f"destroy {session}: {result.stderr.strip()}")
-            result = self.run("daemon", "stop", check_status=False, timeout=180)
-            if result.returncode != 0:
-                failures.append(f"daemon stop: {result.stderr.strip()}")
+                attempt(f"destroy {session}", "destroy", "--session", session, "--json")
+            attempt("daemon stop", "daemon", "stop")
         leftovers = self.leftover_processes()
         if leftovers:
             failures.append("processes of this run still alive: " + "; ".join(leftovers))
@@ -632,15 +646,35 @@ def concurrent(lab, fake):
         ("tool", "Bash", {"command": command_a, "description": "lc-conc-a", "run_in_background": True}, tool_id(tag, 1)),
         ("tool", "Bash", {"command": command_b, "description": "lc-conc-b", "run_in_background": True}, tool_id(tag, 2))])
     script.results[tool_id(tag, 1)] = lambda r: Plan("launched", [("text", "Both background commands are running.")])
-    script.notification = lambda r: Plan("notified", [("text", "A background command finished.")])
+    # The first completion's turn is held at the fake, so the second command ends while that turn runs.
+    hold_a = Hold(fake)
+    notified = []
+
+    def notification(request):
+        notified.append(request)
+        return Plan("notified", [("text", "A background command finished.")], hold_a if len(notified) == 1 else None)
+
+    script.notification = notification
     session = lab.new_session(tag)
     lab.send(session, f"{script.marker} start two background commands")
     wait_for("both background commands launched and the prompt over",
              lambda: fake.count("launched") == 1 and lab.phase(session) == "idle"
              and len(lab.view(session)["background_tasks"]) == 2, timeout=lab.args.timeout)
-    log("conc: two background commands running, session idle; letting both end together")
-    for gate in (gate_a, gate_b):
-        open_gate(gate)
+    log("conc: two background commands running, session idle; ending the first")
+    open_gate(gate_a)
+    autonomous_running(lab, session, hold_a, tag)
+    first = notified[0].user_text
+    check("lc-conc-a" in first and "lc-conc-b" not in first, f"the held turn is not about the first command alone: {first!r}")
+    wait_for("mj to list only the second command", lambda: len(lab.view(session)["background_tasks"]) == 1,
+             timeout=lab.args.timeout)
+    log("conc: the first completion's turn is running and held; ending the second command during it")
+    open_gate(gate_b)
+    wait_for("mj to list no background command while the first turn is still held",
+             lambda: lab.view(session)["background_tasks"] == [], timeout=lab.args.timeout)
+    check(not hold_a.aborted.is_set() and lab.phase(session) == "running",
+          "the first completion's turn ended before the second command finished")
+    log("conc: the second command finished during the held turn; letting the turn answer")
+    hold_a.release.set()
 
     def told_of_both():
         with fake.lock:
@@ -654,6 +688,7 @@ def concurrent(lab, fake):
     markers = texts(items, "system").count(HARNESS_TURN)
     replies = texts(items, "agent").count("A background command finished.")
     log(f"conc: {requests} follow-up model request(s), {markers} autonomous turn marker(s), {replies} reply item(s)")
+    check(requests >= 2, f"the second completion was never sent to the model on its own: {fake.labels()}")
     check(1 <= markers <= requests, f"{markers} markers for {requests} follow-up requests: {summary(items)}")
     check(replies == requests, f"{replies} replies for {requests} follow-up requests: {summary(items)}")
     check(lab.view(session)["background_tasks"] == [], "background tasks still listed")
@@ -833,7 +868,7 @@ def main():
         log(f"instance {lab.instance} in {lab.root}; fake Anthropic API at {fake.url}")
         for name in args.scenarios:
             log(f"=== {name}")
-            fake.reset()
+            fake.reset(name)
             first = len(lab.sessions)
             try:
                 SCENARIO_FUNCTIONS[name](lab, fake)
@@ -845,10 +880,10 @@ def main():
             if args.artifacts:
                 with fake.lock:
                     (args.artifacts / f"requests-{name}.json").write_text(json.dumps(fake.seen, indent=1))
-                for session in lab.sessions[first:]:
+                for n, session in enumerate(lab.sessions[first:]):
                     with contextlib.suppress(Exception):
-                        (args.artifacts / f"transcript-{name}.json").write_text(json.dumps(lab.items(session), indent=1))
-                        (args.artifacts / f"trace-{name}.json").write_text(lab.run("trace", "--session", session, "--json").stdout)
+                        (args.artifacts / f"transcript-{name}-{n}.json").write_text(json.dumps(lab.items(session), indent=1))
+                        (args.artifacts / f"trace-{name}-{n}.json").write_text(lab.run("trace", "--session", session, "--json").stdout)
     finally:
         problems = lab.stop()
         fake.shutdown()
