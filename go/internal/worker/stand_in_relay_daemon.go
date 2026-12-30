@@ -236,6 +236,20 @@ func runLatchRelayDaemon(root string) {
 	os.Exit(0)
 }
 
+// WaitStandInRelayDaemonStopped waits for any retiring stand-in relay daemon
+// for root to finish flushing and closing its SQLite journal.
+func WaitStandInRelayDaemonStopped(root string) error {
+	lock, err := os.OpenFile(filepath.Join(root, standInRelayLock), os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	return standInLockExclusive(lock)
+}
+
 // connectLatchRelayDaemon connects to the daemon of the latch relay in root
 // and hands it config, starting the daemon first when nothing listens: a copy
 // of this test binary, in a process group of its own so it outlives the proxy

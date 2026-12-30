@@ -1807,6 +1807,8 @@ func newParkedMoveRepairTarget(t *testing.T, mode string, checkFailure func()) *
 			return core.CommandOutput{Stdout: []byte("dead")}, nil
 		case "probe Mjolnir worker root":
 			return core.CommandOutput{Stdout: []byte("absent")}, nil
+		case "read Claude Code authentication from the macOS Keychain":
+			return core.CommandOutput{Status: 44}, nil
 		}
 		if repair.recreated {
 			return core.CommandOutput{}, nil
