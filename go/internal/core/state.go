@@ -6363,6 +6363,9 @@ type RecoveryCandidate struct {
 	// then names none of them or could not be read, and TargetTemplateID is
 	// only the first.
 	OtherTargets []string `json:"other_targets,omitempty"`
+	// Disks is the EBS volumes the scan's DescribeInstances reported for an
+	// EC2 instance. It feeds the destroy report only, not the scan's answer.
+	Disks []RecoveryDisk `json:"-"`
 }
 
 // RecoveryUnread is a worker record that a recovery scan could not read.
@@ -6426,12 +6429,88 @@ type RecoveryDestroyOutcome struct {
 	Retained *RetainedRecoveryEnvironment `json:"retained"`
 }
 
+// In is the outcome as the daemon answers it, with the reason the retained
+// environment's storage could not be read worded in l's language.
+func (o RecoveryDestroyOutcome) In(l l10n.Localizer) RecoveryDestroyOutcome {
+	if o.Retained == nil || o.Retained.Storage == nil || o.Retained.Storage.Unread == nil {
+		return o
+	}
+	retained, storage, unread := *o.Retained, *o.Retained.Storage, *o.Retained.Storage.Unread
+	if unread.Cause != nil {
+		unread.Reason = l.Reason(unread.Cause)
+	}
+	storage.Unread = &unread
+	retained.Storage = &storage
+	o.Retained = &retained
+	return o
+}
+
 type RetainedRecoveryEnvironment struct {
 	// Workspace is set only when the bare SSH worker recorded a usable workspace.
 	Workspace   string `json:"workspace,omitempty"`
 	WorkerRoot  string `json:"worker_root"`
 	ContainerID string `json:"container_id,omitempty"`
 	InstanceID  string `json:"instance_id,omitempty"`
+	// Storage is what the container's engine, or the scan for an EC2
+	// instance, reported the environment holds after its worker stopped. Nil
+	// when Mjolnir does not read the storage of this kind of environment: a
+	// bare machine or an Apple container. A daemon that predates the field
+	// also leaves it nil.
+	Storage *RetainedRecoveryStorage `json:"storage,omitempty"`
+}
+
+// RetainedRecoveryStorage is storage that destroying an unowned orphan leaves
+// in place. A list that is present and empty was read and held nothing; a nil
+// one was not read.
+type RetainedRecoveryStorage struct {
+	// Mounts is the container's mounts as its engine reports them.
+	Mounts []RecoveryMount `json:"mounts,omitzero"`
+	// Disks is the EBS volumes of an EC2 instance, as the scan reported them.
+	Disks []RecoveryDisk `json:"disks,omitzero"`
+	// Unread is set when the mounts could not be read. Stopping the worker
+	// still succeeded.
+	Unread *RecoveryStorageUnread `json:"unread,omitempty"`
+}
+
+// RecoveryStorageUnread is a failed read of a container's mounts.
+type RecoveryStorageUnread struct {
+	// Reason is Cause in the language of the reader of the daemon's answer,
+	// which RecoveryDestroyOutcome.In words. Empty before that.
+	Reason string `json:"reason"`
+	// Cause is why the mounts could not be read.
+	Cause error `json:"-"`
+}
+
+// RecoveryMount is one mount of a container.
+type RecoveryMount struct {
+	// Type is the engine's: volume, bind, tmpfs and so on.
+	Type string `json:"type"`
+	// Name is a volume's name.
+	Name string `json:"name,omitempty"`
+	// Source is the host path of a bind mount or a volume's data.
+	Source      string `json:"source,omitempty"`
+	Destination string `json:"destination"`
+	// SessionStorage names what Mjolnir made for the session's container in
+	// this mount: RecoveryMountWorkspace or RecoveryMountTemporary. Empty for
+	// any other mount.
+	SessionStorage string `json:"session_storage,omitempty"`
+}
+
+const (
+	// RecoveryMountWorkspace is the volume or host directory that holds the
+	// session's workspace.
+	RecoveryMountWorkspace = "workspace"
+	// RecoveryMountTemporary is the volume that holds the container's /tmp.
+	RecoveryMountTemporary = "temporary"
+)
+
+// RecoveryDisk is an EBS volume attached to an EC2 instance.
+type RecoveryDisk struct {
+	VolumeID string `json:"volume_id"`
+	Device   string `json:"device"`
+	// DeleteOnTermination says whether AWS deletes the volume with the
+	// instance. Nil when AWS did not say.
+	DeleteOnTermination *bool `json:"delete_on_termination,omitempty"`
 }
 
 type RecoveryScan struct {

@@ -134,7 +134,7 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, outcome), nil
+	return JSONResponse(http.StatusOK, outcome.In(requestLocalizer(ctx))), nil
 }
 
 func resumeRepositoryPreflight(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {

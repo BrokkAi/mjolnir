@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // viewerStopTaskCall is the `stop_background_task` request a test answers
@@ -212,7 +213,16 @@ func TestTerminalRecoveryDestroyRefusesDuringDrainBeforeDispatch(t *testing.T) {
 type recoveryDestroyBackend struct{ *profileBackend }
 
 func (*recoveryDestroyBackend) DestroyRecovery(context.Context, client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
-	return core.RecoveryDestroyOutcome{Retained: &core.RetainedRecoveryEnvironment{ContainerID: "leftover", WorkerRoot: "/worker"}}, nil
+	return core.RecoveryDestroyOutcome{Retained: &core.RetainedRecoveryEnvironment{
+		ContainerID: "leftover", WorkerRoot: "/worker",
+		Storage: &core.RetainedRecoveryStorage{
+			Mounts: []core.RecoveryMount{
+				{Type: "volume", Name: "leftover-workspace", Source: "/v/ws", Destination: "/workspace/orphan", SessionStorage: core.RecoveryMountWorkspace},
+				{Type: "bind", Source: "/home/me", Destination: "/data"},
+			},
+			Unread: &core.RecoveryStorageUnread{Cause: l10n.NewError("the engine did not answer")},
+		},
+	}}, nil
 }
 
 func TestTerminalRecoveryDestroyReportsRetainedContainer(t *testing.T) {
@@ -230,5 +240,13 @@ func TestTerminalRecoveryDestroyReportsRetainedContainer(t *testing.T) {
 	}
 	if outcome.Retained == nil || outcome.Retained.ContainerID != "leftover" || outcome.Retained.WorkerRoot != "/worker" {
 		t.Fatalf("retained = %+v", outcome.Retained)
+	}
+	// The storage crosses the wire, and the daemon words the cause of the
+	// unread storage, which the wire does not carry.
+	storage := outcome.Retained.Storage
+	if storage == nil || len(storage.Mounts) != 2 || storage.Mounts[0].SessionStorage != core.RecoveryMountWorkspace ||
+		storage.Mounts[1].Source != "/home/me" || storage.Mounts[1].SessionStorage != "" ||
+		storage.Unread == nil || storage.Unread.Reason != "the engine did not answer" || storage.Unread.Cause != nil {
+		t.Fatalf("storage = %+v", storage)
 	}
 }

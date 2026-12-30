@@ -1491,6 +1491,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 			if bare, ok := candidate.Locator.(core.TargetLocatorSshBare); ok && candidate.GuessedWorkspace == "" {
 				kept.Workspace = bare.Workspace
 			}
+			kept.Storage = retainedStorage(template, &candidate, &backend, sessionID, executor)
 			return core.RecoveryDestroyOutcome{Retained: kept}, nil
 		}
 		for _, environment := range owned {
@@ -1500,6 +1501,31 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		}
 		return core.RecoveryDestroyOutcome{}, nil
 	})
+}
+
+// retainedStorage is the storage that destroying an unowned orphan leaves in
+// place, for the report: the disks the scan read for an EC2 instance, else the
+// container's mounts read now that its worker has stopped. A failed read is
+// reported with the storage, because the stop already happened. Nil for an
+// environment whose storage Mjolnir does not read. template's settings say
+// which host directory a helper made for the workspace.
+func retainedStorage(template core.TargetTemplate, candidate *core.RecoveryCandidate, backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) *core.RetainedRecoveryStorage {
+	if _, ok := candidate.Locator.(core.TargetLocatorAwsEc2); ok {
+		return &core.RetainedRecoveryStorage{Disks: slices.Clone(candidate.Disks)}
+	}
+	target, err := backendTarget(template, nil, containerOverrides{})
+	if err != nil {
+		return &core.RetainedRecoveryStorage{Unread: &core.RecoveryStorageUnread{Cause: err}}
+	}
+	mounts, read, err := targets.InspectRecoveryMounts(backend, sessionID, target.Container, executor)
+	switch {
+	case err != nil:
+		return &core.RetainedRecoveryStorage{Unread: &core.RecoveryStorageUnread{Cause: err}}
+	case !read:
+		return nil
+	default:
+		return &core.RetainedRecoveryStorage{Mounts: mounts}
+	}
 }
 
 func unsupportedOrphanAdoption(sessionID string, target string, resource *string, allInstances bool) error {
@@ -2111,7 +2137,18 @@ func candidatesFromAwsInstances(targetID string, addressSource core.AwsAddressSo
 		if value, ok := tag(core.InstanceTag); ok {
 			createdBy = &value
 		}
-		result = append(result, core.RecoveryCandidate{SessionID: sessionID, TargetTemplateID: targetID, Locator: core.TargetLocatorAwsEc2{InstanceID: *instance.InstanceId, Address: address}, InstanceID: createdBy})
+		// Empty, not nil, when the instance has no EBS volume: the scan read it.
+		disks := []core.RecoveryDisk{}
+		for _, mapping := range instance.BlockDeviceMappings {
+			if mapping.Ebs == nil {
+				continue
+			}
+			disks = append(disks, core.RecoveryDisk{
+				VolumeID: aws.ToString(mapping.Ebs.VolumeId), Device: aws.ToString(mapping.DeviceName),
+				DeleteOnTermination: mapping.Ebs.DeleteOnTermination,
+			})
+		}
+		result = append(result, core.RecoveryCandidate{SessionID: sessionID, TargetTemplateID: targetID, Locator: core.TargetLocatorAwsEc2{InstanceID: *instance.InstanceId, Address: address}, InstanceID: createdBy, Disks: disks})
 	}
 	return result, nil
 }
