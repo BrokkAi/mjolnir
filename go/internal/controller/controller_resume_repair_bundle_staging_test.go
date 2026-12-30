@@ -35,9 +35,16 @@ type bundleRecoveryExecutor struct {
 	swapped   bool
 	publishes int
 	mirror    string
+	observe   func(purpose, script string)
+	// Inject a settings change or staging failure between passes.
+	afterPrepare func(*PreparedWorker)
 }
 
-var errCheckoutInterrupted = errors.New("checkout recovery interrupted")
+var (
+	errCheckoutInterrupted   = errors.New("checkout recovery interrupted")
+	errPrepareCheckoutWorker = errors.New("prepare checkout worker")
+	errStageCheckoutWorker   = errors.New("stage checkout worker")
+)
 
 func (e *bundleRecoveryExecutor) ShutdownInterrupted() bool { return e.interrupt != "" }
 func (e *bundleRecoveryExecutor) EndResumableWork(label string) error {
@@ -51,6 +58,9 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 	script := ""
 	if len(command.Args) > 0 {
 		script = command.Args[len(command.Args)-1]
+	}
+	if e.observe != nil {
+		e.observe(command.Purpose, script)
 	}
 	if spec := regexp.MustCompile(`'restore-checkpoint' '--spec' '([^']+)' '--missing-checkout'`).FindStringSubmatch(script); spec != nil {
 		// ssh starts the command in the remote home directory.
@@ -78,6 +88,9 @@ func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 		seed := filepath.Join(root, "resume-parent-current-seed.json")
 		e.rebuilt = true
 		return core.CommandOutput{}, worker.RestoreMissingFromSpecFile(filepath.Join(root, "resume-parent-recovery.json"), &seed)
+	}
+	if command.Purpose == "stop Mjolnir worker daemon" && e.interrupt == "stop" {
+		return core.CommandOutput{}, errCheckoutInterrupted
 	}
 	if command.Purpose == "start detached Mjolnir worker" {
 		if e.boot == "dead" && e.rebuilt {
@@ -137,8 +150,53 @@ func TestReadyCheckoutRefusesHeldAccountBeforeAcceptance(t *testing.T) {
 	exerciseBundleCheckout(t, "held", "old", false)
 }
 
+func TestLiveCheckoutStagesReplacementBeforeWorkerPermit(t *testing.T) {
+	exerciseBundleCheckout(t, "published", "old", false)
+}
+
+func TestLiveCheckoutReplaysReopenedKeptTarget(t *testing.T) {
+	exerciseBundleCheckout(t, "reopened", "old", false)
+}
+
+func TestLiveCheckoutFailedStopKeepsParentFiles(t *testing.T) {
+	exerciseBundleCheckout(t, "stop", "old", false)
+}
+
 func TestCheckoutRecoveryReplacesLiveLegacyWorker(t *testing.T) {
 	exerciseBundleCheckout(t, "published", unidentifiedParentBoot, false)
+}
+
+// Both recovery phases validate the preparation before using the pin.
+func TestReadyLiveCheckoutHandlesStaleWorkerPreparation(t *testing.T) {
+	for _, variant := range []string{"changed", "failed", "nolaunch"} {
+		t.Run(variant, func(t *testing.T) { exerciseBundleCheckout(t, "ready:"+variant, "old", false) })
+	}
+}
+
+func TestPublishedLiveCheckoutHandlesStaleWorkerPreparation(t *testing.T) {
+	for _, variant := range []string{"changed", "failed", "nolaunch"} {
+		t.Run(variant, func(t *testing.T) { exerciseBundleCheckout(t, "published:"+variant, "old", false) })
+	}
+}
+
+// A staging failure can predate reading the launch, or follow it and
+// become stale along with a subsequent edit to the session settings.
+func staleWorkerPreparation(t *testing.T, c *Controller, id, variant string) func(*PreparedWorker) {
+	return func(p *PreparedWorker) {
+		if variant == "nolaunch" {
+			p.Launch, p.Err = nil, errStageCheckoutWorker
+			return
+		}
+		c.State.Sessions.GetMut(id).NoGithubCredentials = true
+		current, err := c.currentWorkerLaunchConfig(id, &p.Backend)
+		requireNoError(t, err)
+		if same, err := workerLaunchConfigsEqual(&current, p.Launch); err != nil || same {
+			t.Fatalf("the setting change left the launch settings alone: %v", err)
+		}
+		if variant == "failed" {
+			p.Err = errStageCheckoutWorker
+		}
+	}
 }
 
 func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
@@ -150,7 +208,6 @@ func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
 		{"after command", "old", false},
 		{"ready", "old", false},
 		{"crash", "old", false},
-		{"published", "old", false},
 		{"published", "old", true},
 		{"published", "dead", true},
 	} {
@@ -169,6 +226,11 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 		return
 	}
 	installIsolatedWriter(t)
+	at, variant, _ := strings.Cut(at, ":")
+	reopened := at == "reopened"
+	if reopened {
+		at = "published"
+	}
 	held := at == "held"
 	stale := at == "stale"
 	if held || stale {
@@ -357,7 +419,7 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				requireNoError(t, err)
 				intent := store.SessionResumeIntent{
 					SessionID: sessionID, OperationID: "resume-operation", Phase: store.SessionResumePhaseRepairing,
-					BindingEnvironmentID: environment.ID, Origin: store.SessionResumeOriginOrdinary,
+					BindingEnvironmentID: environment.ID, Origin: store.SessionResumeOriginOrdinary, ReopenedKept: reopened,
 				}
 				requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
 				repair.durable = &durableRepair{intent: intent}
@@ -373,8 +435,16 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				relay := worker.SeedSourceRelay(relayRoot)
 				requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "hel.script"), []byte("if [ \"$2\" = proxy ]; then "+LatchRelayProxyCommand(relay)+"; fi\n"), 0600))
 			}
-			err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
-				_, err := controller.recoverMissingCheckout(ctx, sessionID, repair, executor, &selection, LifecycleWorker{}, nil)
+			run := func(pass func(context.Context, LifecycleWorker) error) error {
+				return store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
+					return pass(ctx, LifecycleWorker{})
+				})
+			}
+			if test.durable && boot != "dead" {
+				run = liveCheckoutPass(t, controller, executor, workerRoot)
+			}
+			err = run(func(ctx context.Context, prep LifecycleWorker) error {
+				_, err := controller.recoverMissingCheckout(ctx, sessionID, repair, executor, &selection, prep, nil)
 				return err
 			})
 			if test.otherCopy {
@@ -413,7 +483,7 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				}
 				stored, err := store.LoadSessionResumeIntent(sessionID)
 				requireNoError(t, err)
-				if at == "published" {
+				if at == "published" || at == "stop" {
 					if stored.Phase != store.SessionResumePhaseCheckoutPublished || (boot == "dead") != (stored.CheckoutSwapBootID == nil) || (stored.CheckoutSwapBootID != nil && *stored.CheckoutSwapBootID != boot) {
 						t.Fatalf("publication: %+v", stored)
 					}
@@ -468,10 +538,34 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				}
 
 				options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: repair.durable.intent.OperationID, Origin: repair.durable.intent.Origin}}
-				err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
-					_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, "", "", options, nil, nil, executor, func() {}, nil, LifecycleWorker{}, nil)
+				replay := func(ctx context.Context, prep LifecycleWorker) error {
+					_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, "", "", options, nil, nil, executor, func() {}, nil, prep, nil)
 					return err
-				})
+				}
+				if variant != "" {
+					executor.afterPrepare = staleWorkerPreparation(t, controller, sessionID, variant)
+					want := errPrepareCheckoutWorker
+					if variant == "nolaunch" {
+						want = errStageCheckoutWorker
+					}
+					before := stringOrEmpty(controller.State.Sessions.Index(sessionID).LastError)
+					if err := run(replay); !errors.Is(err, want) {
+						t.Fatalf("stale replay: got %v, want %v", err, want)
+					}
+					if after := stringOrEmpty(controller.State.Sessions.Index(sessionID).LastError); want == errPrepareCheckoutWorker && after != before {
+						t.Fatalf("preparation request recorded a repair failure: %s", after)
+					}
+					if executor.swapped || executor.publishes != 1 {
+						t.Fatalf("stale replay swapped=%v restore commands=%d", executor.swapped, executor.publishes)
+					}
+					if row, err := store.LoadSessionResumeIntent(sessionID); err != nil || row == nil || row.Phase != stored.Phase {
+						t.Fatalf("stale replay changed the resume: %+v, %v", row, err)
+					}
+					if variant == "nolaunch" {
+						return
+					}
+				}
+				err = run(replay)
 				requireNoError(t, err)
 				row, err := store.LoadSessionResumeIntent(sessionID)
 				requireNoError(t, err)
@@ -528,5 +622,121 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 				}
 			}
 		})
+	}
+}
+
+// Exercise both the interrupted publication and the replay with independent
+// private workers, just as a daemon handoff discards the first preparation.
+func liveCheckoutPass(t *testing.T, c *Controller, e *bundleRecoveryExecutor, root string) func(func(context.Context, LifecycleWorker) error) error {
+	const id = core.LatchRelaySession
+	home := os.Getenv("HOME")
+	profile := filepath.Join(home, core.RemoteProfilesDirectory, id)
+	requireNoError(t, os.MkdirAll(profile, 0700))
+	dispatcher, err := os.ReadFile(core.FakeWorkerDispatcher())
+	requireNoError(t, err)
+	files := map[string]string{
+		filepath.Join(root, "hel"):                                 string(dispatcher) + "\n# live worker\n",
+		filepath.Join(root, core.CurrentWorkerSettingsName(false)): `{"live":true}`,
+		filepath.Join(profile, "auth.json"):                        `{"live":true}`,
+	}
+	for path, data := range files {
+		requireNoError(t, os.WriteFile(path, []byte(data), 0700))
+	}
+	checkLive := func(when string) {
+		for path, want := range files {
+			if data, err := os.ReadFile(path); err != nil || string(data) != want {
+				t.Errorf("%s: live %s changed before idle reservation", when, filepath.Base(path))
+			}
+		}
+	}
+	return func(pass func(context.Context, LifecycleWorker) error) error {
+		admitted := func(prep LifecycleWorker) error {
+			return store.WorkerTestScopeAsync(t.Context(), id, func(ctx context.Context) error { return pass(ctx, prep) })
+		}
+		var preparing, harness, promoted, inSwap bool
+		var pin string
+		e.observe = func(purpose, script string) {
+			swap := slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel)
+			if swap && !inSwap {
+				checkLive("entering swap")
+				inSwap = true
+			}
+			switch purpose {
+			case "prepare exact managed harness", "prepare exact managed harness before worker startup", "link shared Mjolnir worker into session", "stage replacement Mjolnir worker":
+				if !preparing || swap {
+					t.Errorf("%q during admitted pass or swap", purpose)
+				}
+				if purpose == "prepare exact managed harness" {
+					// The fake dispatcher reads its behavior beside the private binary.
+					dirs, err := filepath.Glob(filepath.Join(root, "harness-prepare-*"))
+					if err != nil || len(dirs) != 1 {
+						t.Fatalf("private harness preparation: %v, %v", dirs, err)
+					}
+					requireNoError(t, os.WriteFile(filepath.Join(dirs[0], "hel.script"), []byte(`test "$2" = prepare-harness && test -s "$4"`), 0600))
+					harness = true
+				}
+			case "stop Mjolnir worker daemon":
+				checkLive("stop")
+				if !swap || pin == "" || !strings.Contains(script, "'"+pin+"' 'worker' 'stop'") {
+					t.Errorf("stop did not use private worker %q under swap", pin)
+				}
+			case "install the prepared Mjolnir worker":
+				promoted = true
+				if !swap {
+					t.Error("promoted worker outside checkout swap")
+				}
+			case "publish recovered checkout without replacement":
+				checkLive("checkout publication")
+				if pin == "" || !strings.Contains(script, "'"+pin+"' 'worker' 'restore-checkpoint'") {
+					t.Errorf("restore did not run private worker %q", pin)
+				}
+			}
+		}
+		request := errPrepareCheckoutWorker
+		err := admitted(LifecycleWorker{Request: request, CheckoutRequest: request})
+		if e.boot == "new" {
+			return err
+		}
+		if !errors.Is(err, request) {
+			t.Fatalf("expected preparation request, got %v", err)
+		}
+		preparing = true
+		p := c.PrepareRestartWorker(t.Context(), id, e)
+		preparing = false
+		defer func() {
+			p.Close()
+			if dirs, err := filepath.Glob(filepath.Join(root, "harness-prepare-*")); err != nil || len(dirs) != 0 {
+				t.Errorf("private harness staging after close: %v, %v", dirs, err)
+			}
+			if p.Candidate != nil {
+				if _, err := os.Lstat(filepath.Join(root, p.Candidate.Name())); !os.IsNotExist(err) {
+					t.Errorf("private worker still present after close: %v", err)
+				}
+			}
+			if e.swapped != promoted {
+				t.Errorf("worker promotion=%v, swapped=%v", promoted, e.swapped)
+			}
+			if !e.swapped {
+				checkLive("interrupted recovery")
+			}
+		}()
+		requireNoError(t, p.Err)
+		if !harness || p.Candidate == nil {
+			t.Fatal("missing private harness or worker preparation")
+		}
+		pin, err = p.Candidate.Executable()
+		requireNoError(t, err)
+		if _, err := os.Stat(filepath.Join(home, pin)); err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(home, pin) + ".script"
+		requireNoError(t, os.Link(filepath.Join(root, "hel.script"), script))
+		defer func() { requireNoError(t, os.Remove(script)) }()
+		checkLive("private staging")
+		if hook := e.afterPrepare; hook != nil {
+			e.afterPrepare = nil
+			hook(p)
+		}
+		return admitted(LifecycleWorker{Prepared: p, CheckoutRequest: request})
 	}
 }

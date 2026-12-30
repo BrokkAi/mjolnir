@@ -618,7 +618,7 @@ func TestRepairClearsTheStopRecordsOfAKeptTargetOnlyForADeadWorker(t *testing.T)
 		{"reserved swap", func(t *testing.T) retainedWorker {
 			swap, err := core.UpgradeActivityUnlessDraining("kept target swap test")
 			requireNoError(t, err)
-			return retainedWorkerReserved{v0: swap, v1: &workerlaunch.StagedWorkerProfile{}}
+			return retainedWorkerReserved{swap}
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

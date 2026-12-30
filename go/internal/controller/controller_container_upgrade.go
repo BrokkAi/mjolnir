@@ -554,7 +554,15 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if !ok {
 		return errors.New("session missing")
 	}
-	selection, err := c.repairSelection(resume, &record)
+	var selection restoreSelection
+	var err error
+	if forResume {
+		selection, err = c.repairSelection(resume, &record)
+	} else {
+		// Legacy Restart stages a full archive after recreating the container,
+		// even when the checkout survives.
+		selection, err = selectRestoreSource(&record, &c.Config, restoreScopeFullRestore, nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -722,7 +730,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		if err != nil {
 			return err
 		}
-		_, err = c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, LifecycleWorker{}, nil)
+		_, err = c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, environment.worker(LifecycleWorker{}), nil)
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -240,7 +241,9 @@ type installedWorkerRestart struct {
 	// launch and waits for readiness holding nothing, so it leaves the
 	// restart intent for the caller to retire after EndResumableWork.
 	SwapAdmission *core.UpgradeWork
-	Messages      *workerRestartMessages
+	// Checkout recovery publishes this private replacement only after stop.
+	Replacement *PreparedWorker
+	Messages    *workerRestartMessages
 }
 
 // A wedged ACP turn is being killed so a checkpoint barrier can be admitted.
@@ -320,7 +323,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
-func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor) (core.MaterializedSession, error) {
+func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, prepared *PreparedWorker, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -333,14 +336,21 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, fmt.Errorf("session %s is missing", sessionID)
 	}
 	harness := session.HarnessKind
-	plan, err := targets.ReconnectPlan(&backend, sessionID)
-	if err != nil {
+	if err := core.VerifyLocator(&backend, sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	if len(plan.Commands) == 0 {
-		return core.MaterializedSession{}, errors.New("missing reconnect command")
+	// The installed proxy can be obsolete. Promotion consumes the pin, so
+	// only this first connection uses it.
+	executable := launchfence.InstalledWorker(&backend, root)
+	if prepared != nil && prepared.Candidate != nil {
+		executable, err = prepared.Candidate.Executable()
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 	}
-	reconnect := plan.Commands[0]
+	reconnect := launchfence.Command(&backend, executable, "proxy", "--root", root).
+		WithPurpose("connect to Mjolnir worker").
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})
 	clearID, err := resume.clearQueueID(sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -349,7 +359,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, err
 	}
 	for {
-		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, resume, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID)
+		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, resume, prepared, executor, &backend, root, &reconnect, harness, clearID)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -389,7 +399,7 @@ func waitForCheckoutSwap(ctx context.Context, executor core.CommandExecutor, wai
 // parent is still waiting. It reports whether the repair ran. The connection
 // and the swap admission are given up on every exit, as the loop body's
 // scope ends in Rust.
-func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
+func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, resume resumeRepair, prepared *PreparedWorker, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, workerRestartTimeout)
 	if err != nil {
 		return false, core.MaterializedSession{}, err
@@ -428,6 +438,9 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			return false, core.MaterializedSession{}, err
 		}
 		if verified {
+			if executor.CancellationRequested() {
+				return false, core.MaterializedSession{}, core.OperationCancelled("operation cancelled")
+			}
 			// The swap is this lifecycle's only admission from the
 			// reservation until the replacement launches durably. Taking
 			// lifecycle admission again here would wait for a drain that
@@ -445,7 +458,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.
-			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, resume.withoutQueueClear(), executor, LifecycleWorker{}, nil)
+			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{swap}, resume.withoutQueueClear(), executor, LifecycleWorker{Prepared: prepared}, nil)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
 			}
@@ -752,6 +765,13 @@ func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, opera
 	return nil
 }
 
+func (p *PreparedWorker) matchesLaunch(backend core.TargetsTargetLocator, launch *core.WorkerLaunchConfig) (bool, error) {
+	if p == nil || p.Launch == nil || !reflect.DeepEqual(p.Backend, backend) {
+		return false, nil
+	}
+	return workerLaunchConfigsEqual(launch, p.Launch)
+}
+
 // Prepare the harness and pin the replacement while the old worker is available.
 // The launch configuration comes back with a later failure too, so the caller
 // can tell whether the failure still applies. It is nil if it could not be read.
@@ -902,11 +922,9 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
-		matches := prepared != nil && prepared.Launch != nil && reflect.DeepEqual(prepared.Backend, backend)
-		if matches {
-			if matches, err = workerLaunchConfigsEqual(&current, prepared.Launch); err != nil {
-				return err
-			}
+		matches, err := prepared.matchesLaunch(backend, &current)
+		if err != nil {
+			return err
 		}
 		if !matches {
 			if worker != nil && worker.Request != nil {
@@ -1295,6 +1313,24 @@ func (c *Controller) settleWorkerRestart(owner *store.WorkerPermit, snapshot cor
 	return err
 }
 
+// The reservation proves the target is running. Use the private executable
+// to stop this boot so an old control interface cannot trigger a transfer.
+func (p *PreparedWorker) stopCheckoutParent(executor core.CommandExecutor, root string) error {
+	if p == nil || p.Candidate == nil {
+		return errors.New("missing prepared checkout worker")
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	executable, err := p.Candidate.Executable()
+	if err != nil {
+		return err
+	}
+	command := launchfence.Command(&p.Backend, executable, "stop", "--root", root).WithPurpose("stop Mjolnir worker daemon")
+	_, err = targets.ExecuteChecked(executor, command)
+	return err
+}
+
 // Stop the worker, install the binary this controller would provision,
 // start it and reconnect to the session it recovers.
 func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessionID string, executor core.CommandExecutor, restart installedWorkerRestart) (sessionruntime.StandaloneSession, error) {
@@ -1338,7 +1374,12 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 		// A failed stop may leave the old worker alive, so it stays outside the
 		// marker the start below applies: only steps after a successful stop
 		// can leave the session with no worker at all.
-		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, restart.Backend, sessionID, restart.WorkerRoot); err != nil {
+		if restart.Replacement != nil {
+			err = restart.Replacement.stopCheckoutParent(executor, restart.WorkerRoot)
+		} else {
+			err = workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, restart.Backend, sessionID, restart.WorkerRoot)
+		}
+		if err != nil {
 			return sessionruntime.StandaloneSession{}, fmt.Errorf("%s: %w", restart.Messages.Stop, err)
 		}
 		return c.startInstalledWorker(ctx, sessionID, executor, restart)
@@ -1412,7 +1453,11 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// Everything up to the first successful connection either fails with no
 		// worker running or cannot tell: the marker covers all of it.
 		if err := func() error {
-			if !restart.Prepared {
+			if restart.Replacement != nil {
+				if err := restart.Replacement.installReplacement(owner, executor); err != nil {
+					return err
+				}
+			} else if !restart.Prepared {
 				worker := CheckpointWorker(ctx, sessionID)
 				prepared := worker != nil && worker.Prepared != nil && worker.Prepared.Err == nil
 				if prepared && reflect.DeepEqual(worker.Prepared.Backend, *restart.Backend) {

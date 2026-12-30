@@ -25,7 +25,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
-	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -405,7 +404,7 @@ func TestCheckoutRestartCannotReplaceLiveParkedMoveBoot(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
 		move := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
 		move.requireForeignStartRefused(t, func(ctx context.Context, _ *store.WorkerPermit) error {
-			_, err := move.controller.restartWorkerAfterCheckoutRecovery(ctx, move.source.ID, resumeRepair{}, &workerlaunch.StagedWorkerProfile{}, move.executor)
+			_, err := move.controller.restartWorkerAfterCheckoutRecovery(ctx, move.source.ID, resumeRepair{}, nil, move.executor)
 			return err
 		})
 	})

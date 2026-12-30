@@ -922,7 +922,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			// The replacement request retains the session's workspace, so no rebind is needed.
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			prep := controller.LifecycleWorker{Prepared: prepared}
+			prep := controller.LifecycleWorker{
+				Prepared:        prepared,
+				CheckoutRequest: state.restartWorker(&loaded, sessionID, control, prepared).Request,
+			}
 			if prepared == nil {
 				prep.Request = &lifecyclePreparation{prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 					return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
@@ -965,6 +968,19 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				prep,
 				state.accountHolds(),
 			); err != nil {
+				// Checkout preparation follows acceptance. Replay the committed
+				// intent so a reconnect cannot skip the repair and a settled
+				// Move supplies the current profile.
+				if replay == nil && options.Durable != nil && errors.Is(err, prep.CheckoutRequest) {
+					row, loadErr := store.LoadSessionResumeIntent(sessionID)
+					if loadErr != nil {
+						return nil, loadErr
+					}
+					if row == nil || row.OperationID != options.Durable.OperationID {
+						return nil, store.ErrSessionResumeIntentStale
+					}
+					replay = row
+				}
 				return nil, err
 			}
 			return state.finishResume(ctx, sessionID, &control, fanOut)

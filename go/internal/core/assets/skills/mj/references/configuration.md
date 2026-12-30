@@ -1127,9 +1127,14 @@ for cache prerequisites.
 | `directory` | path string | no | the host's native mbx cache directory | Must be absolute. It is a path on that machine, not on the controller. New sessions use the directory reported by native mbx; a missing or too-old mbx does not get a fallback cache. |
 | `max_size` | string | no | the host's native mbx configuration | An mbx size such as `100GiB`. Configure limits on the machine with mbx. |
 
-Go shares `GOCACHE` and adds `-trimpath` to `GOFLAGS`, which makes package cache
-keys independent of checkout paths. Explicit environment overrides, including
-`-trimpath=false`, win. Gradle uses a private user home for each checkout and
+Go sets `GOCACHE` to `<tools_directory>/go` in every session, even when only a
+build script calls Go. When the checkout root or an immediate non-hidden
+subdirectory has `go.mod` or `go.work`, Mjolnir also adds `-trimpath` to
+`GOFLAGS`, which makes package cache keys independent of checkout paths.
+Non-empty environment settings and settings saved with `go env -w` win,
+including `-trimpath=false`. If Go's settings file path (`GOENV`, or Go's
+default configuration directory) is relative, Mjolnir sets neither variable.
+Gradle uses a private user home for each checkout and
 shares only task outputs. Existing user properties and initialization scripts
 are preserved; repository cache settings and `--no-build-cache` still apply.
 Turbo uses a per-project `TURBO_CACHE_DIR`. Bazel/Bazelisk launchers add a private

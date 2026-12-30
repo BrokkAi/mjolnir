@@ -271,7 +271,7 @@ func TestWindowsToolCacheUsesTheAccountEnvironment(t *testing.T) {
 		"Mj_Tool_Cache_Project": "example", "Mj_Tool_Cache_Home": "private",
 		"Mj_Nx_Home_Dir": filepath.Join(home, ".nx"),
 	}
-	for _, name := range []string{"go", "mbx", "make"} {
+	for _, name := range []string{"mbx", "make"} {
 		installTestBuildTool(t, env, tools, name, "")
 	}
 	if notices := restoreToolCacheRoots(env); len(notices) != 0 {
@@ -364,5 +364,24 @@ func TestWindowsToolCacheGradleUnreadableInitEntry(t *testing.T) {
 		if _, err := os.ReadFile(path); !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			t.Fatalf("reading locked Gradle fixture: got %v, want ERROR_LOCK_VIOLATION", err)
 		}
+	})
+}
+
+func TestToolCacheReadsGoSettingsFromAppData(t *testing.T) {
+	runGoSettingsCases(t, []goSettingsCase{
+		{
+			name: "appdata_names_the_default_file", goProject: true,
+			file:  "roaming/go/env",
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n",
+			env:   map[string]string{"APPDATA": "$ROOT/roaming"}, unset: []string{"GOENV"},
+			wantCache: "/saved", wantFlags: "-mod=vendor -trimpath",
+		},
+		{
+			name: "relative_appdata_leaves_both_untouched", goProject: true,
+			file:  "roaming/go/env",
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n",
+			env:   map[string]string{"APPDATA": "roaming"}, unset: []string{"GOENV"},
+			wantCache: goSettingsAbsent, wantFlags: goSettingsAbsent,
+		},
 	})
 }
