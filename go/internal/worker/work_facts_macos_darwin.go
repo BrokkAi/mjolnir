@@ -6,17 +6,63 @@ package worker
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"unsafe"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/ebitengine/purego"
 	"golang.org/x/sys/unix"
 )
 
 // darwinZombie is the process state of a zombie (sys/proc.h SZOMB).
 const darwinZombie = 5
+
+// procPidPathMaxSize is PROC_PIDPATHINFO_MAXSIZE (4 * MAXPATHLEN) from
+// <libproc.h>.
+const procPidPathMaxSize = 4096
+
+var (
+	procPidPathOnce sync.Once
+	procPidPathFn   func(pid int32, buffer unsafe.Pointer, bufferSize uint32) int32
+)
+
+// darwinProcessExecutablePath reads the kernel-owned vnode path of pid's
+// executable through libSystem's proc_pidpath (PROC_PIDPATHINFO), without cgo.
+// Unlike ps argv[0] or kern.procargs2, a process cannot rewrite it with exec -a.
+func darwinProcessExecutablePath(pid uint32) (string, bool) {
+	procPidPathOnce.Do(func() {
+		lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY|purego.RTLD_LOCAL)
+		if err != nil {
+			return
+		}
+		sym, err := purego.Dlsym(lib, "proc_pidpath")
+		if err != nil {
+			return
+		}
+		purego.RegisterFunc(&procPidPathFn, sym)
+	})
+	if procPidPathFn == nil || pid == 0 || pid > math.MaxInt32 {
+		return "", false
+	}
+	var buf [procPidPathMaxSize]byte
+	n := procPidPathFn(int32(pid), unsafe.Pointer(&buf[0]), uint32(len(buf)))
+	if n <= 0 || int(n) > len(buf) {
+		return "", false
+	}
+	path := string(buf[:n])
+	if nul := strings.IndexByte(path, 0); nul >= 0 {
+		path = path[:nul]
+	}
+	if path == "" || !strings.HasPrefix(path, "/") {
+		return "", false
+	}
+	return path, true
+}
 
 // readTable is every process the scan may consider, from the kernel's process
 // list and two ps listings, and the reader for the survivors.
@@ -89,14 +135,11 @@ func readTable(sessionID string) (ProcessTable, error) {
 	}
 	reader := newProcessReader(func(row *ProcRow) Described {
 		command := commands[row.Pid]
-		// macOS has no cgo-free kernel-owned executable path (proc_pidpath
-		// needs libproc), so the provenance proof, which requires one,
-		// never applies here: ExeAuthoritative stays false. The first word
-		// of ps text is only a hint — the shell can rewrite it with
-		// exec -a — and serves the own-executable comparison alone.
 		var exe *string
-		if program, _, _ := strings.Cut(command, " "); strings.HasPrefix(program, "/") {
-			exe = &program
+		exeAuthoritative := false
+		if path, ok := darwinProcessExecutablePath(row.Pid); ok {
+			exe = &path
+			exeAuthoritative = true
 		}
 		identity, err := core.ProcessBirthIdentity(row.Pid)
 		gone := false
@@ -107,7 +150,7 @@ func readTable(sessionID string) (ProcessTable, error) {
 			// reported.
 			gone = syscall.Kill(int(row.Pid), 0) == syscall.ESRCH
 		}
-		return Described{Command: command, Exe: exe, Identity: identity, Gone: gone}
+		return Described{Command: command, Exe: exe, ExeAuthoritative: exeAuthoritative, Identity: identity, Gone: gone}
 	})
 	return ProcessTable{
 		Rows:      rows,
