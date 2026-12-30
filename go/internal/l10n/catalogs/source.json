@@ -16807,12 +16807,17 @@
         "internal/cli/move_profile.go"
       ]
     },
+    "Requires choices beyond a profile change": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Requires container or workspace changes": {
       "in": [
         "internal/cli/move_profile.go"
       ]
     },
-    "Requires recovery or retry": {
+    "Requires recovery": {
       "in": [
         "internal/cli/move_profile.go"
       ]

@@ -10,8 +10,8 @@ g               planned  -
 h               planned  -
 i               planned  -
 j               planned  -
-k               skipped  Requires recovery or retry
+k               skipped  Requires choices beyond a profile change
 l               planned  -
 m               planned  -
-n               skipped  Requires recovery or retry
+n               skipped  Drops attached directory /data
 a → b  planned 7  moved 0  skipped 8  failed 0  ambiguous 0  not started 0

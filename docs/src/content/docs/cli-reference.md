@@ -251,9 +251,12 @@ keeps its own CPU and memory, so the size flags are refused there, and
 to profile B, one at a time, when the Move is in place and needs no choice:
 the session is running or parked, its turn is not running, nothing is queued,
 no sub-agent would stop, no setting would be dropped, and the harness stays
-the same. For a running session the daemon also checks that B offers the
-session's model and effort, and refuses the Move if it does not; a parked
-session is not checked. Every other session on A is listed with the reason it
+the same. A session whose earlier Move to B did not finish is finished by
+this command, under the same checks as a new Move. A session listed as
+`planned` is one the command will try to move, not one sure to move: for a
+running session the daemon checks that B offers the session's model and
+effort only when the Move runs, and skips the session if it does not; a
+parked session's model and effort are not checked. Every other session on A is listed with the reason it
 was skipped; move it on its own with `--session`. The command shows the list
 and asks once before it moves anything; `--yes` skips the question and
 `--dry-run` only shows the list. Without a terminal, the command needs

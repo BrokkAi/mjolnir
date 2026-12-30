@@ -338,25 +338,26 @@ func (r *profileMoveReport) eligible(id string, p *core.MovePreparation) (string
 		return l10n.T("Session or profile changed"), false
 	case !p.InPlace || p.CrossHarness:
 		return l10n.T("Requires a target or harness change"), false
-	// A retained Move can restore consent and overrides we never asked
-	// for, even before the daemon locks its queue choice. A resolved size
-	// is no such sign: a fresh profile-only Move of a sized container
-	// echoes the source's size (MoveRequestedAllocation), and a different
-	// size would not be in place.
-	case p.SourceRecovery != nil || p.SourceUnavailable || p.LockedQueue != nil ||
-		p.Selection.Consent != (core.SuspendConsent{}) || len(p.Selection.SkipKeepPaths) > 0 ||
-		p.Selection.Subagents != nil || p.Selection.OracleChoice != nil || p.Selection.AdditionalMounts != nil ||
-		p.Selection.ClearResourceAllocation || p.Selection.InheritWorkerChoices || p.SizedByDestinationDefault ||
+	// The daemon words what a fresh Move onto this profile drops. It also
+	// sets the selection's mounts, size clearing and destination-default
+	// sizing for that drop, so those are no sign of anything else.
+	case p.DroppedSettings != "":
+		return p.DroppedSettings, false
+	case p.SourceRecovery != nil || p.SourceUnavailable:
+		return l10n.T("Requires recovery"), false
+	// Choices a plain profile change does not make. An unfinished Move to
+	// the same profile can carry them; without them it is resumed under
+	// the same admission guards, as a single-session Move would.
+	case p.LockedQueue != nil || p.Selection.Consent != (core.SuspendConsent{}) || len(p.Selection.SkipKeepPaths) > 0 ||
+		p.Selection.Subagents != nil || p.Selection.OracleChoice != nil || p.Selection.InheritWorkerChoices ||
 		(p.Selection.TargetTemplateID != nil && *p.Selection.TargetTemplateID != p.SourceTargetTemplateID):
-		return l10n.T("Requires recovery or retry"), false
+		return l10n.T("Requires choices beyond a profile change"), false
 	case p.StopsSubagents:
 		return l10n.T("Would stop sub-agents"), false
 	case p.Active:
 		return l10n.T("Active turn"), false
 	case len(p.QueuedCommands) != 0:
 		return l10n.T("Queued commands"), false
-	case p.DroppedSettings != "":
-		return p.DroppedSettings, false
 	case p.ContainerResize || p.ContainerUpgrade != nil || p.Conversion != nil || p.RoutePreview != nil ||
 		p.SuspendPreflightFailure != nil || (p.SuspendPreflight != nil && p.SuspendPreflight.RequiresConfirmation()) ||
 		len(p.SkipKeepSizes) > 0 || p.DestinationChecks == core.DestinationChecksAfterProvisioning:

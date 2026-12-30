@@ -499,7 +499,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_MOVE_RETRY_SAME_OPERATION_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
-		for _, phase := range []string{"interrupted", "failed"} {
+		for _, phase := range []string{"interrupted", "failed", "queued"} {
 			runIsolatedChild(t, moveSessionChild(t).
 				Env(marker, "1").
 				Env("MJ_MOVE_RETRY_PHASE", phase).
@@ -554,11 +554,30 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	}
 	ctl.State, err = store.LoadState()
 	moveSessionMust(t, err)
+	queued := os.Getenv("MJ_MOVE_RETRY_PHASE") == "queued"
+	if queued {
+		// Work queued behind the worker's dispatch hold.
+		relay := moveSessionOpenRelayWhenReleased(t, relayRoot)
+		moveSessionRelayOk(t, relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "queued-behind-hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestSubmit{
+				CommandID: "queued-behind-hold",
+				Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
+			},
+		}))
+		relay.Shutdown()
+	}
 
 	// Moving elsewhere while the worker holds this Move's reload is refused
 	// and names the Move to retry.
 	channels = controller.StartSourceRelayManager(ctx, relayRoot)
 	state = runtimeFor(channels)
+	if queued {
+		handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
+		moveSessionMust(t, err)
+		moveSessionMust(t, handle.SyncNow(ctx))
+	}
 	elsewhere := selection
 	source := controller.InPlaceSourceProfile
 	elsewhere.ProfileID = &source
@@ -574,6 +593,24 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 		t.Fatalf("operation id = %q, want %q", preparation.OperationID, firstID)
 	}
 	outcome, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{}, nil)
+	if queued {
+		// A plain retry makes no queue choice, so admission refuses it before
+		// accepting anything and leaves the retained Move as it was.
+		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+		moveSessionRequireError(t, err, "retry a Move with queued work and no queue choice")
+		if refusal, refused := core.RefusalOf(err); !refused || refusal.Kind() != core.RefusalKindPrecondition ||
+			!strings.Contains(refusal.Message(), "explicit queue choice") {
+			t.Fatalf("the retry was not the queue-choice refusal: %v", err)
+		}
+		kept := moveSessionLoadMove(t)
+		if kept.OperationID != firstID || kept.Phase != interrupted.Phase || !kept.InPlaceState.IsFenced() {
+			t.Fatalf("the retained Move changed: %+v, was %+v", kept, interrupted)
+		}
+		if record := moveSessionLoadSession(t); record.LastProfile != controller.InPlaceSourceProfile {
+			t.Fatalf("last profile = %q, want the source %q", record.LastProfile, controller.InPlaceSourceProfile)
+		}
+		return
+	}
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {

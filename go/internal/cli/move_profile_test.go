@@ -114,11 +114,17 @@ func TestMoveProfileBatch(t *testing.T) {
 				reply(`{"selection":{"session_id":"m","profile_id":"b","resource_allocation":{"kind":"container","cpus":2,"memory_bytes":4294967296}},"source_profile_id":"a","operation_id":"op-m","in_place":true}`)
 				return
 			}
+			if id == "n" {
+				// A fresh Move onto a bare profile: the daemon clears the size and
+				// mounts it cannot keep and says so.
+				reply(`{"selection":{"session_id":"n","profile_id":"b","additional_mounts":[],"clear_resource_allocation":true},"sized_by_destination_default":true,"dropped_settings":"Drops attached directory /data","source_profile_id":"a","operation_id":"op-n","in_place":true}`)
+				return
+			}
 			if id == "k" {
 				reply(`{"selection":{"session_id":"k","profile_id":"b","consent":{"discard_untracked":"Any"}},"source_profile_id":"a","in_place":true}`)
 				return
 			}
-			extra := map[string]string{"b": `,"active":true`, "c": `,"queued_commands":[{}]`, "d": `,"stops_subagents":true`, "e": `,"cross_harness":true`, "n": `,"sized_by_destination_default":true`}
+			extra := map[string]string{"b": `,"active":true`, "c": `,"queued_commands":[{}]`, "d": `,"stops_subagents":true`, "e": `,"cross_harness":true`}
 			reply(fmt.Sprintf(`{"selection":{"session_id":%q,"profile_id":"b"},"source_profile_id":"a","operation_id":"op-%s","in_place":true%s}`, id, id, extra[id]))
 		default:
 			var req core.MoveSessionRequest
@@ -255,8 +261,8 @@ func TestMoveProfileBatch(t *testing.T) {
 		want := []string{"0/skipped/Session state is suspended/", "a/planned//",
 			"b/skipped/Active turn/", "c/skipped/Queued commands/",
 			"d/skipped/Would stop sub-agents/", "e/skipped/Requires a target or harness change/",
-			"f/skipped/owner unavailable/", "g/planned//", "h/planned//", "i/planned//", "j/planned//", "k/skipped/Requires recovery or retry/", "l/planned//",
-			"m/planned//", "n/skipped/Requires recovery or retry/"}
+			"f/skipped/owner unavailable/", "g/planned//", "h/planned//", "i/planned//", "j/planned//", "k/skipped/Requires choices beyond a profile change/", "l/planned//",
+			"m/planned//", "n/skipped/Drops attached directory /data/"}
 		calls := preview
 		totals := "0 0 0 0 7 8"
 		if mode != "--dry-run" {
