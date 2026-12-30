@@ -1136,6 +1136,12 @@ func (r *DurableRelay) acceptCommand(commandID string, command core.RelayCommand
 		}
 		return nil, nil, err
 	}
+	// The one place a person's answer to a Decision Card enters the relay.
+	if delivery, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
+		if id, answer := delivery.Event.DecisionResponseID(); answer {
+			r.closeDecision(id)
+		}
+	}
 	if settle != nil {
 		if err := settle(); err != nil {
 			return nil, nil, err

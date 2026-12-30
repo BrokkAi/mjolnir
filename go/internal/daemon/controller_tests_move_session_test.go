@@ -12,10 +12,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -497,7 +499,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_MOVE_RETRY_SAME_OPERATION_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
-		for _, phase := range []string{"interrupted", "failed"} {
+		for _, phase := range []string{"interrupted", "failed", "queued"} {
 			runIsolatedChild(t, moveSessionChild(t).
 				Env(marker, "1").
 				Env("MJ_MOVE_RETRY_PHASE", phase).
@@ -552,11 +554,30 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	}
 	ctl.State, err = store.LoadState()
 	moveSessionMust(t, err)
+	queued := os.Getenv("MJ_MOVE_RETRY_PHASE") == "queued"
+	if queued {
+		// Work queued behind the worker's dispatch hold.
+		relay := moveSessionOpenRelayWhenReleased(t, relayRoot)
+		moveSessionRelayOk(t, relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "queued-behind-hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestSubmit{
+				CommandID: "queued-behind-hold",
+				Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
+			},
+		}))
+		relay.Shutdown()
+	}
 
 	// Moving elsewhere while the worker holds this Move's reload is refused
 	// and names the Move to retry.
 	channels = controller.StartSourceRelayManager(ctx, relayRoot)
 	state = runtimeFor(channels)
+	if queued {
+		handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
+		moveSessionMust(t, err)
+		moveSessionMust(t, handle.SyncNow(ctx))
+	}
 	elsewhere := selection
 	source := controller.InPlaceSourceProfile
 	elsewhere.ProfileID = &source
@@ -572,6 +593,24 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 		t.Fatalf("operation id = %q, want %q", preparation.OperationID, firstID)
 	}
 	outcome, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{}, nil)
+	if queued {
+		// A plain retry makes no queue choice, so admission refuses it before
+		// accepting anything and leaves the retained Move as it was.
+		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+		moveSessionRequireError(t, err, "retry a Move with queued work and no queue choice")
+		if refusal, refused := core.RefusalOf(err); !refused || refusal.Kind() != core.RefusalKindPrecondition ||
+			!strings.Contains(refusal.Message(), "explicit queue choice") {
+			t.Fatalf("the retry was not the queue-choice refusal: %v", err)
+		}
+		kept := moveSessionLoadMove(t)
+		if kept.OperationID != firstID || kept.Phase != interrupted.Phase || !kept.InPlaceState.IsFenced() {
+			t.Fatalf("the retained Move changed: %+v, was %+v", kept, interrupted)
+		}
+		if record := moveSessionLoadSession(t); record.LastProfile != controller.InPlaceSourceProfile {
+			t.Fatalf("last profile = %q, want the source %q", record.LastProfile, controller.InPlaceSourceProfile)
+		}
+		return
+	}
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {
@@ -597,6 +636,52 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	if hold := moveSessionSnapshot(t, relayRoot).InPlaceMoveHold; hold != nil {
 		t.Fatalf("the relay still holds the dispatch: %+v", hold)
 	}
+}
+
+func checkMoveFailureHTTP(t *testing.T, state *RuntimeState, selection core.MoveSelection) core.MoveOutcome {
+	t.Helper()
+	ctx := t.Context()
+	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
+	preparation, err := api.HTTP.PrepareMoveSession(ctx, selection)
+	moveSessionMust(t, err)
+	request := core.MoveSessionRequest{Preparation: preparation}
+
+	// Before acceptance, distinguish a stale confirmation from a
+	// daemon error. After acceptance the worker's rejection is
+	// a failed outcome in a successful HTTP response.
+	stale := request
+	stale.Preparation.Fingerprint = "stale"
+	_, err = api.HTTP.MoveSession(ctx, stale)
+	requireHTTPStatus(t, err, 409)
+	if _, ok := client.RefusalText(err); !ok {
+		t.Fatalf("stale preparation was not a refusal: %v", err)
+	}
+	missing := request
+	missing.Preparation.Selection.SessionID = "missing-session"
+	_, err = api.HTTP.MoveSession(ctx, missing)
+	requireHTTPStatus(t, err, 500)
+	if _, ok := client.RefusalText(err); ok {
+		t.Fatalf("missing session was a refusal: %v", err)
+	}
+
+	// The typed client accepts any 2xx. Check the exact status on the wire.
+	body, err := core.SerdeJSON(request)
+	moveSessionMust(t, err)
+	url := api.URL + "/api/v1/sessions/" + request.Preparation.Selection.SessionID + "/lifecycle/move"
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	moveSessionMust(t, err)
+	post.Header.Set("Authorization", "Bearer "+testHTTPAPIToken)
+	post.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(post)
+	moveSessionMust(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("accepted Move returned %s", resp.Status)
+	}
+	var moved core.MoveOutcome
+	moveSessionMust(t, json.NewDecoder(resp.Body).Decode(&moved))
+	return moved
 }
 
 // A session on a bare target can keep container settings saved for a later
@@ -671,7 +756,11 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 	}
 	channels := controller.StartSourceRelayManager(ctx, relayRoot)
 	runtime := func() *RuntimeState {
-		return moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, channels.Control)
+		loaded := controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}
+		if flow == "refused" {
+			return newMoveTestRuntime(loaded, channels.Control)
+		}
+		return moveTestRuntime(t, loaded, channels.Control)
 	}
 	profile := controller.InPlaceDestinationProfile
 	selection := core.MoveSelection{SessionID: record.ID, ProfileID: &profile, SkipKeepPaths: []string{}}
@@ -758,6 +847,8 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 		var err error
 		if flow == "quota" {
 			moved, err = quotaMove(state)
+		} else if flow == "refused" {
+			moved = checkMoveFailureHTTP(t, state, selection)
 		} else {
 			var preparation core.MovePreparation
 			preparation, err = state.PrepareMoveSession(ctx, selection)

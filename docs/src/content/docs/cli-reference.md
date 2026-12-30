@@ -209,6 +209,8 @@ mj move --session <id> [--target <target-id>] [--profile <profile-id>]
         [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
         [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
         [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
+mj move --from-profile <profile-id> --to-profile <profile-id>
+        [--dry-run] [--yes] [--json]
 mj move-sources --session <id> [--cleanup <operation-id> --yes]
 ```
 
@@ -244,6 +246,34 @@ destination means that same default. The confirmation prints the destination
 size, so a size the Move chose is readable before it runs. A fixed (bare) host
 keeps its own CPU and memory, so the size flags are refused there, and
 `--clear-resources` is what lets a sized session move onto one.
+
+`mj move --from-profile A --to-profile B` moves every session on profile A
+to profile B, one at a time, when the Move is in place and needs no choice:
+the session is running or parked, its turn is not running, nothing is queued,
+no sub-agent would stop, no setting would be dropped, and the harness stays
+the same. A session whose earlier Move to B did not finish is finished by
+this command, under the same checks as a new Move. A session listed as
+`planned` is one the command will try to move, not one sure to move: for a
+running session the daemon checks that B offers the session's model and
+effort only when the Move runs, and skips the session if it does not; a
+parked session's model and effort are not checked. Every other session on A is listed with the reason it
+was skipped; move it on its own with `--session`. The command shows the list
+and asks once before it moves anything; `--yes` skips the question and
+`--dry-run` only shows the list. Without a terminal, the command needs
+`--yes` only when there is something to move. A session whose state changes
+after the list is shown is refused by the daemon and reported as skipped. B
+must be an enabled profile; A may be disabled or removed while sessions still
+use it. A session that the daemon could not check or move for another reason
+is reported as `failed`, and the command fails, `--dry-run` included. If the
+connection to the daemon ends during a Move, that session is reported as
+`ambiguous` and is not tried again: check it before you run the command again.
+Ctrl-C stops the batch: no further session is checked or moved. A Move in
+progress is not cancelled; it is reported as `ambiguous` and may still
+finish. To cancel it, run `mj move --cancel --session <id>`. With `--json`
+the command prints one object with `from_profile`, `to_profile`, `dry_run`,
+`sessions` (each with `session_id`, `title`, `status`, `reason` and
+`operation_id`) and `totals`. It exits with an error when any Move failed or
+ended `ambiguous`.
 
 The size flags alone are a Move: `mj move --session <id> --cpus 8 --memory-gib
 16` resizes the container on the target the session already names, without

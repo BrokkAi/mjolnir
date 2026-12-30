@@ -5614,7 +5614,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 							if guard.isQuiesced() {
 								return completion{quiescing: true}
 							}
-							delivered, err := requestSubagents.Complete(request.Result)
+							delivered, err := guard.completeSubagentRequest(requestSubagents, request.Result)
 							return completion{delivered: delivered, err: err}
 						})
 						delivered, err := completed.delivered, completed.err

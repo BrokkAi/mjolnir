@@ -111,12 +111,12 @@ func TestAClaimedReadIsWithdrawnAndItsLateCompletionIsDropped(t *testing.T) {
 			assertNothingOutstanding(t, reopened)
 
 			// The daemon was only stalled: it finishes, and claims again.
-			delivered, err := endpoint.Complete(subagentsTestDone("read"))
+			completion, err := endpoint.Complete(subagentsTestDone("read"))
 			subagentsMust(t, err)
 			claims, err = endpoint.claimRequests([]string{"read"})
 			subagentsMust(t, err)
-			if delivered || len(claims.claimed) != 0 {
-				t.Fatalf("delivered %v, claims %+v", delivered, claims)
+			if completion.delivered || len(claims.claimed) != 0 {
+				t.Fatalf("delivered %v, claims %+v", completion.delivered, claims)
 			}
 			page, err = feed.Poll(endpoint, &page.Sequence)
 			subagentsMust(t, err)

@@ -22,7 +22,7 @@ After this work is complete:
 - [x] (2026-12-30 15:46Z) Owner selected option `auto_failover_and_bulk_move` on decision card `dec_99fefc2ae3b33ffab68b8aba1294acbe`: treat confirmed expired logins like exhausted quota for automatic failover AND add bulk profile Move.
 - [x] (2026-12-30 15:48Z) Completed read-only reconnaissance across `mj move` CLI/API, automatic quota recovery, credential-refresh/delivery state machines, and `QuotaReportPublication`.
 - [x] (2026-12-30 15:50Z) Authored this ExecPlan (`.agents/plans/expired-login-failover-and-bulk-move.md`) splitting the remaining work into two independently pushable slices.
-- [ ] Milestone 1 (Slice 1): Bulk profile Move (`mj move --from-profile <old> --to-profile <new>`) with `--dry-run`, `--yes`, `--json`, safe eligibility filtering, and per-session outcome reporting.
+- [x] (2026-12-30 20:20Z) Milestone 1 (Slice 1): Bulk profile Move (`mj move --from-profile <old> --to-profile <new>`) landed on `origin/master` in `0dd86c2db3` (final fix `cc3162beaf`).
 - [ ] Milestone 2 (Slice 2): Confirmed expired-login automatic failover (coordinated with daemon grant renewal and credential delivery) plus profile-level expired-login and blocked-session visibility.
 
 ## Surprises & Discoveries
@@ -33,6 +33,10 @@ After this work is complete:
   Evidence: Both `go/internal/core/state_move_machine.go:1090` and `go/internal/core/relay_dispatch_machine.go:1750` guard automatic Move continuation on worker-authorized recovery (`RecoverQuota`). In addition, `daemon/daemon_delegation_policy.go:789-882` drives grant renewal independently of `RejectedLogins.Conclude` (`:1015`), and `accounts/quota.go:358` (`ObserveGrant`) currently marks `LoginError` for any `GrantCheckFailed` after a rejection—even transient failures. Failing over on a transient check failure or before a pending grant renewal delivers its fresh token would unnecessarily move sessions onto another account.
 - Observation: `eligibleDestinations` in `daemon_continuation_quota.go:1136-1279` (`prepareQuotaMovePlan`) selects alternate enabled profiles by native continuity, same harness/model, model health, verification holds, and `LoadBalancingMayConsumeCredits` (with `accounts/profile_scheduler.go:293` excluding exhausted/unauthorized overage), without a separate named pool field.
   Evidence: `go/internal/daemon/daemon_continuation_quota.go:1136-1279` and `go/internal/daemon/server_runtime_api.go:1211-1238`. Reusing `prepareQuotaMovePlan` keeps expired-login failover 100% consistent with quota failover's eligibility and load-balancing rules.
+- Observation: Two-stage Ctrl-C (waiting for an in-flight Move under `context.WithoutCancel` while stopping future dispatches under a second `batch` context) creates a check-then-send gap in `HttpDaemonClient.send`.
+  Evidence: During Slice 1 review rounds 4–5, splitting send-authority from wait-authority across one HTTP request left gaps before dispatch and around handoff replay. Using a single `signal.NotifyContext` for the entire batch (matching single-session `mj move`'s context ownership, without calling session-keyed `CancelLifecycle`) eliminates the race structurally and leaves `go/internal/client/` untouched.
+- Observation: `MovePreparation` echoes normalized selection fields (mounts, cleared sizes, destination defaults) when `DroppedSettings` is non-empty, and resuming an unfinished in-place Move to the exact same destination profile (`--to-profile`) is already protected by the same admission guards.
+  Evidence: Checking `p.DroppedSettings` before choice checks distinguishes genuine dropped settings from interactive overrides, and resuming a plain unfinished same-profile Move completes cleanly while still refusing active turns, queued prompts, or extra choices. Three pre-existing limitations shared with single-session Move were kept unchanged: `ApiBackend.PrepareMove` local error wrapping, model/effort compatibility validation running at Move admission rather than preview, and `HttpDaemonClient.send` returning a transport error when successor discovery fails after a 503 handoff refusal (safely reported as `ambiguous` with non-zero exit).
 
 ## Decision Log
 
@@ -42,8 +46,8 @@ After this work is complete:
 - Decision: Ship Milestone 1 (CLI bulk profile Move) independently before Milestone 2 (daemon expired-login auto-failover and profile-level visibility).
   Rationale: Bulk Move is strictly bounded to CLI orchestration over already-hardened single-Move APIs with zero state-machine or daemon-protocol changes, delivering immediate value cleanly before touching the credential-refresh and quota-recovery state machines.
   Date/Author: 2026-12-30 / orchestrator.
-- Decision: Bulk Move only executes non-destructive in-place moves (skipping recovery/retry, cross-harness, dropped settings, `StopsSubagents`, active interruptions, queued work needing disposition, and stopped/lost sessions requiring Resume) and never replays ambiguous deliveries automatically.
-  Rationale: Bulk automation must never silently interrupt active turns, kill sub-agents, or drop queued prompts; skipped sessions are reported with exact reasons so the operator can handle exceptional sessions individually.
+- Decision: Bulk Move only executes non-destructive in-place moves (skipping source recovery, cross-harness, dropped settings, extra interactive choices beyond a profile change, `StopsSubagents`, active interruptions, queued work needing disposition, and stopped/lost sessions requiring Resume), allows resuming an unfinished plain same-profile Move to `<new>` under the same admission guards, uses a single Ctrl-C cancellation context without sending session-keyed `CancelLifecycle`, and never replays ambiguous deliveries automatically.
+  Rationale: Bulk automation must never silently interrupt active turns, kill sub-agents, or drop queued prompts; resuming an unfinished plain Move to `<new>` safely finishes the operator's requested migration under the same admission guards, and single-context cancellation avoids check-then-send races while reporting any in-flight Move as `ambiguous` (leaving the daemon to finish it cleanly or letting the operator run `mj move --cancel --session <id>`).
   Date/Author: 2026-12-30 / orchestrator.
 - Decision: Expired-login auto-failover must require terminal confirmation that the profile's current login cannot be refreshed (joining daemon grant-renewal outcome with `RejectedLogins.FailureVerdict`) and must use `accounts.QuotaReportPublication` as the single profile-level owner for expired-login state and blocked-session count.
   Rationale: Prevents premature cross-account failover during transient network glitches or while a daemon refresh is already delivering a fresh token, and maintains one owner per fact across quota, status, doctor, TUI, and Web.
@@ -51,7 +55,8 @@ After this work is complete:
 
 ## Outcomes & Retrospective
 
-Not yet started on Milestones 1–2 (Slice 1 of `#1899` landed previously in `afbbce8481`). Will be updated as each milestone lands on `origin/master`.
+- **Milestone 1 (Slice 1 — Bulk profile Move):** Landed on `origin/master` in `0dd86c2db3` (final fix `cc3162beaf`; prior `#1899` prefix/dry-run slice landed in `afbbce8481`). Delivered `mj move --from-profile <old> --to-profile <new> [--dry-run] [--yes] [--json]` with deterministic per-session preview, interactive/non-TTY confirmation, typed precondition refusals in controller Move preparation, single-context Ctrl-C cancellation, full localization across all four Go catalogs, and 6,498 passing tests across `cli`, `controller`, `daemon`, and `l10n` with zero changes to `go/internal/client/`.
+- **Milestone 2 (Slice 2 — Expired-login auto-failover & visibility):** Starting now.
 
 ## Context and Orientation
 
@@ -84,7 +89,7 @@ Goal: An operator can migrate all safely movable sessions from one profile to an
 2. Snapshot candidate sessions once via `sessionsInWorkspace(ctx, nil, true)` (`GET /sessions?all=true`) so both top-level and independently eligible child sessions are inspected. Filter sessions whose current `ProfileID == oldProfile` (ordered deterministically by session ID), and record clear skip reasons for sessions that cannot be moved safely (for example, stopped/lost/archived/error sessions that need Resume or Destroy, or borrowed sub-agents that share a parent environment and cannot switch profile independently).
 3. For each candidate session, call `POST /api/v1/moves/prepare` with only `SessionID` and `ProfileID: newProfile`. Inspect the returned `MovePreparation` and classify it as **planned** (safe) ONLY when all of the following hold:
    - Prepared `SourceProfileID == oldProfile` and resolved destination profile equals `newProfile`.
-   - Fresh native in-place move (`InPlace == true`, not a recovery/retry, not cross-harness).
+   - Native in-place move (`InPlace == true`, not requiring source recovery, not cross-harness); an unfinished plain Move already targeting `<new>` is allowed to complete under the same admission guards without extra choices.
    - No destructive or interactive choices required: `StopsSubagents == false`, no active turn interruption required (`!Active`), no queued commands needing disposition, no dropped profile settings or other confirmation-gated loss.
    - Otherwise classify the session as **skipped** with a concrete, human-readable reason (including refusal text when `prepare` itself refused, e.g., stopped container or unborrowable owner caught by Slice 1's parked preflight).
 4. Preview & confirmation:

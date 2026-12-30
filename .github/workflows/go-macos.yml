@@ -89,7 +89,9 @@ jobs:
   macos:
     name: Go on macOS (aarch64-apple-darwin)
     runs-on: macos-latest
-    timeout-minutes: 90
+    # A slow runner took 74 minutes for the tests alone, and a release packages
+    # its archives and installers after them.
+    timeout-minutes: 150
     outputs:
       desktop_staged: ${{ steps.desktop-staged.outputs.staged }}
     env:
@@ -141,12 +143,13 @@ jobs:
       # the others, and a failing step above does not stop this one, so one run
       # reports every failure. -timeout only makes a hung test print its stack
       # before the job's own limit kills the runner without one; it is not a
-      # speed budget.
+      # speed budget. It covers a whole package: internal/controller takes 31
+      # minutes on a usual runner and went past 45 on a slow one.
       - name: go test
         if: ${{ inputs.tests && !cancelled() && inputs.isolate == '' }}
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 -timeout 45m ./...
+        run: go test -count=1 -timeout 90m ./...
 
       # Manual dispatch only. A panic or a timeout ends a package's test process
       # and hides every test after it; this names every failing test of the

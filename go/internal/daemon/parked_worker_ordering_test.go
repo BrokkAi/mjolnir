@@ -381,7 +381,7 @@ esac
 		select {
 		case err := <-done:
 			if mode == "move-stale" {
-				if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
+				if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "prepare and confirm Move again") {
 					t.Fatalf("stale Move: %v", err)
 				}
 				return

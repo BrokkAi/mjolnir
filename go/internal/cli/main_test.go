@@ -401,6 +401,22 @@ func TestSessionWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
 func TestRecoveryDestroyReport(t *testing.T) {
 	const stopped = `Stopped the worker for session "abc" on target "local" and removed nothing because this Mjolnir instance has no ownership record for the environment.` + "\n"
 	const unchecked = "\nMjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools."
+	const checkContainer = "Mjolnir did not check whether other sessions use this container or its mounts. Check before removing the container with its engine."
+	const removeMade = "\nRemove the container first, then the storage Mjolnir made for it. The workspace storage holds the session's files, and removing it is permanent."
+	const helperAndVolume = "\nRemove a workspace directory that a storage helper made with that helper's destroy command, and any volume with the engine."
+	const helperOnly = "\nRemove the workspace directory with the storage helper's destroy command."
+	const volumeOnly = "\nRemove the volume storage with the engine."
+	const inContainer = "\nNo managed workspace mount was found, so the session's files may be inside the container: removing the container can delete them permanently. Save any needed files first."
+	const afterTemporary = "\nAfter removing the container, remove its temporary storage with the engine."
+	const leaveOther = "\nLeave the other mounts unless you know nothing else uses them."
+	const made = "\nStorage that Mjolnir made for this container:\n"
+	const others = "\nOther mounts of the container:\n"
+	workspaceBind := core.RecoveryMount{Type: "bind", Source: "/srv/ws/mj-abc-workspace", Destination: "/workspace/abc", SessionStorage: core.RecoveryMountWorkspace}
+	temporary := core.RecoveryMount{Type: "volume", Name: "mj-abc-tmp", Destination: "/tmp", SessionStorage: core.RecoveryMountTemporary}
+	const workspaceBindLine = `  directory "/srv/ws/mj-abc-workspace" at "/workspace/abc"`
+	const temporaryLine = `  volume "mj-abc-tmp" at "/tmp"`
+	const kept = `Kept: container "mj-abc".`
+	yes, no := true, false
 	for _, tc := range []struct {
 		retained *core.RetainedRecoveryEnvironment
 		want     string
@@ -411,6 +427,47 @@ func TestRecoveryDestroyReport(t *testing.T) {
 		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root", Workspace: "/old/abc"}, stopped + `Kept: worker directory "/worker root" and workspace "/old/abc".` + unchecked},
 		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root"}, stopped + `Kept: worker directory "/worker root". The worker recorded no usable workspace path.` + unchecked},
 		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/root\x1b[2J", Workspace: "/old\nabc"}, stopped + `Kept: worker directory "/root\x1b[2J" and workspace "/old\nabc".` + unchecked},
+		// An older daemon sends no storage, and a failed read says so.
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Unread: &core.RecoveryStorageUnread{Reason: "podman \x1b[2J failed"}}},
+			stopped + `Kept: container "mj-abc".` + "\n" + `Mjolnir could not read the container's mounts: "podman \x1b[2J failed".` + unchecked},
+		// Without a workspace mount Mjolnir made, the files may be in the
+		// container itself, which its removal deletes.
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{}}},
+			stopped + kept + "\nThe container has no mounts.\n" + checkContainer + inContainer},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{
+			{Type: "volume", Name: "mj-abc-workspace", Source: "/v/ws", Destination: "/workspace/abc", SessionStorage: core.RecoveryMountWorkspace},
+			temporary,
+			{Type: "bind", Source: "/srv/mj-abc-workspace", Destination: "/data\n"},
+			{Type: "tmpfs", Destination: "/run"},
+		}}},
+			stopped + kept + made +
+				`  volume "mj-abc-workspace" at "/workspace/abc"` + "\n" + temporaryLine + others +
+				`  directory "/srv/mj-abc-workspace" at "/data\n"` + "\n" +
+				`  "tmpfs" mount at "/run"` + "\n" +
+				checkContainer + removeMade + volumeOnly + leaveOther},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{workspaceBind, temporary}}},
+			stopped + kept + made + workspaceBindLine + "\n" + temporaryLine + "\n" + checkContainer + removeMade + helperAndVolume},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{workspaceBind}}},
+			stopped + kept + made + workspaceBindLine + "\n" + checkContainer + removeMade + helperOnly},
+		// Docker, or Podman keeping the workspace in the container's layer.
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{temporary}}},
+			stopped + kept + made + temporaryLine + "\n" + checkContainer + inContainer + afterTemporary},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{{Type: "bind", Source: "/home/me", Destination: "/home/me"}}}},
+			stopped + kept + others + `  directory "/home/me" at "/home/me"` + "\n" + checkContainer + inContainer + leaveOther},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc", Storage: &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{{Type: "volume", Source: "/var/lib/containers/storage/volumes/3f2a/_data", Destination: "/cache"}}}},
+			stopped + kept + others + `  volume "/var/lib/containers/storage/volumes/3f2a/_data" at "/cache"` + "\n" + checkContainer + inContainer + leaveOther},
+		{&core.RetainedRecoveryEnvironment{InstanceID: "i-123", Storage: &core.RetainedRecoveryStorage{Disks: []core.RecoveryDisk{}}},
+			stopped + `Kept: EC2 instance "i-123".` + "\nEC2 reported no disks for the instance.\nMjolnir did not check whether other sessions use this instance. Check before terminating it with AWS's own tools."},
+		{&core.RetainedRecoveryEnvironment{InstanceID: "i-123", Storage: &core.RetainedRecoveryStorage{Disks: []core.RecoveryDisk{
+			{VolumeID: "vol-1", Device: "/dev/xvda", DeleteOnTermination: &yes},
+			{VolumeID: "vol-2", Device: "/dev/sdf", DeleteOnTermination: &no},
+			{VolumeID: "vol-3", Device: "/dev/sdg"},
+		}}},
+			stopped + `Kept: EC2 instance "i-123".` + "\nDisks of the instance, as the scan reported them:\n" +
+				`  "vol-1" at "/dev/xvda"; deleted when the instance is terminated` + "\n" +
+				`  "vol-2" at "/dev/sdf"; kept when the instance is terminated` + "\n" +
+				`  "vol-3" at "/dev/sdg"; AWS did not say whether it is deleted when the instance is terminated` + "\n" +
+				"Mjolnir did not check whether other sessions use this instance, and its disks can change before you terminate it. Check both with AWS's own tools."},
 	} {
 		if got := recoveryDestroyReport("abc", "local", core.RecoveryDestroyOutcome{Retained: tc.retained}); got != tc.want {
 			t.Errorf("retained %+v: got %q, want %q", tc.retained, got, tc.want)
