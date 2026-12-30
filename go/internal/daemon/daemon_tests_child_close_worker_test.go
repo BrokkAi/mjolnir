@@ -219,6 +219,103 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	parkedMust(t, channels.Shutdown.Shutdown(ctx))
 }
 
+// A Closing session that owns its environment, with a durable cancellation and
+// no Move, asks for no checkpoint worker. Its dead worker's own launch recorded
+// that the harness failed to open, so recovery reopens the relay with a worker
+// it installs itself, and the unsealed relay settles the cancellation.
+func TestCancelledWithoutCheckpointCloseReopensARelayWhoseHarnessFailedToOpen(t *testing.T) {
+	workerBinary := core.TestWorkerExecutable()
+	const child = "MJ_TEST_HARNESS_FAILED_CLOSE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_WORKER_BINARY", workerBinary).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+
+	ctx := t.Context()
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	workerRoot := filepath.Join(root, core.LatchRelaySession)
+	cancelledMoveWorkerCleanup(t, workerRoot, core.LatchRelaySession)
+	seedLiveSession(t, root, workerRoot)
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["local"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	parkedMust(t, err)
+	installed := filepath.Join(workerRoot, "hel")
+	parkedMust(t, copyExecutable(workerBinary, installed))
+	original, err := os.Stat(installed)
+	parkedMust(t, err)
+	// The dead worker's exit record names the launch it belongs to.
+	const failedLaunch = "failed-launch"
+	launch, err := json.Marshal(worker.LaunchRecord{Revision: 1, OperationID: failedLaunch, State: worker.LaunchAccepted, BuildID: "old-build", BootInputs: "old-inputs"})
+	parkedMust(t, err)
+	parkedMust(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile), launch, 0o600))
+	exit, err := json.Marshal(map[string]any{
+		"launch_id":               failedLaunch,
+		"reason":                  "startup failed",
+		"harness_startup_failure": map[string]string{"message": "the harness failed to open"},
+	})
+	parkedMust(t, err)
+	parkedMust(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), exit, 0o600))
+
+	workspace, err := store.CreateWorkspace("Close without a checkpoint")
+	parkedMust(t, err)
+	projectDirectory := filepath.Join(root, "workspace")
+	parkedMust(t, os.Mkdir(projectDirectory, 0o777))
+	record := runtimeTestSession(core.LatchRelaySession, workspace.ID, core.SessionStateClosing)
+	record.ProjectDirectory = &projectDirectory
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	parkedMust(t, store.SaveSession(&record))
+	consent := core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true}
+	_, err = store.SaveSuspensionIntentWithOriginsWithCommit(&record, nil, &consent, nil, false, nil, core.CloseKindSuspend, func() error { return nil })
+	parkedMust(t, err)
+	parkedMust(t, store.RecordClosingCancelRequested(&record))
+
+	loaded, err := controller.ControllerLoad()
+	parkedMust(t, err)
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	parkedMust(t, err)
+	t.Cleanup(channels.Shutdown.Close)
+	parkedMust(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{childCloseReconnectTarget(t, workerRoot)}))
+	_, err = channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
+	parkedMust(t, err)
+	recovery := channels.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
+	recoverCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	before := liveDurableSession(t, record.ID)
+	_, recoverErr := state.recoverSuspension(recoverCtx, record.ID, nil)
+	after := liveDurableSession(t, record.ID)
+	if recoverErr == nil || recoverErr.Error() != controller.ErrCloseCancelledBeforeCommit.Error() {
+		t.Fatalf("recovery: expected cancellation before commit, got %s", errorChainText(recoverErr))
+	}
+	if after.State != core.SessionStateError || !reflect.DeepEqual(after.Target, before.Target) {
+		t.Fatalf("state = %v, target = %v", after.State, after.Target)
+	}
+	replacement, err := os.Stat(installed)
+	parkedMust(t, err)
+	if os.SameFile(original, replacement) {
+		t.Fatal("recovery did not replace the dead worker's executable")
+	}
+	reopened, err := worker.ReadLaunchRecord(workerRoot)
+	parkedMust(t, err)
+	if reopened.OperationID == "" || reopened.OperationID == failedLaunch {
+		t.Fatalf("recovery did not start a worker: launch %+v", reopened)
+	}
+	status, err := worker.WorkerStopLiveness(workerRoot)
+	parkedMust(t, err)
+	if status != worker.LivenessDead {
+		t.Fatalf("recovery left worker %v", status)
+	}
+	parkedMust(t, channels.Shutdown.Shutdown(ctx))
+}
+
 // A cancelled fenced Move must reopen the dead child relay only when Close runs.
 func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	workerBinary := core.TestWorkerExecutable()

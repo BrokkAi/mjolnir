@@ -654,6 +654,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
 		origin:                 origin,
 		automaticQuotaRecovery: quotaMove != nil,
+		checkpointWorker:       !request.Preparation.InPlace,
 		resumeWorkspaceID:      nil,
 		requestKey:             &key,
 		control:                control,
@@ -1014,6 +1015,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			control:             nil,
 			phase:               phase,
 			moveOperationID:     &moveOperationID,
+			checkpointWorker:    !operation.InPlace,
 			deferrableAdmission: nil,
 			holdsThroughDrain:   false,
 		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -1237,6 +1239,7 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 		control:             nil,
 		phase:               lifecyclePhaseExecuting{},
 		moveOperationID:     &expected,
+		checkpointWorker:    !newer.InPlace,
 		deferrableAdmission: &label,
 		holdsThroughDrain:   false,
 	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {

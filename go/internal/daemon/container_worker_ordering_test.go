@@ -190,7 +190,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 || (exists("killed") || exists("stopped")) != late {
 			t.Fatalf("upload under foreground %v source killed %v", labels, exists("killed"))
 		}
-		waitForUploadWithoutHandoffAdmission(t)
+		waitForCommandWithoutHandoffAdmission(t)
 		saved, err := store.LoadSessionRestart(id)
 		must(err)
 		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered && !cold || late) {

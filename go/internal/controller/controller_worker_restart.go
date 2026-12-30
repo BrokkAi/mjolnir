@@ -1409,16 +1409,25 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// Everything up to the first successful connection either fails with no
 		// worker running or cannot tell: the marker covers all of it.
 		if err := func() error {
-			// Copy through hel.next and rename. scp/cp onto a still-mapped hel
-			// fails with ETXTBSY ("dest open ... Failure") even after SIGKILL,
-			// and prepare_worker_files writes that path in place.
 			if !restart.Prepared {
-				worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
-				if err != nil {
-					return err
-				}
-				if err := workerstaging.ReplaceInstalledWorkerBinary(ctx, executor, restart.Backend, sessionID, worker); err != nil {
-					return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+				if worker := checkpointWorker(ctx, sessionID); worker != nil && worker.Prepared != nil && reflect.DeepEqual(worker.Prepared.Backend, *restart.Backend) {
+					if pin := worker.Prepared.Candidate; pin != nil {
+						if err := pin.InstallWithExecutor(owner, executor); err != nil {
+							return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+						}
+						worker.installed()
+					}
+				} else {
+					if worker != nil && worker.Prepared != nil {
+						slog.Warn("checkpoint worker placement changed after preparation; installing under worker permit", "session_id", sessionID)
+					}
+					worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
+					if err != nil {
+						return err
+					}
+					if err := workerstaging.ReplaceInstalledWorkerBinary(ctx, executor, restart.Backend, sessionID, worker); err != nil {
+						return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+					}
 				}
 				if restart.Launch != nil {
 					if err := c.prepareLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
