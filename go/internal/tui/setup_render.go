@@ -34,7 +34,7 @@ func preferredSize(draft any) SetupSize {
 		paths := client.VisiblePaths(path, value)
 		maxWidth = max(maxWidth, chat.RawLine(client.Breadcrumb(path, draft)).Width())
 		// Rust's height is a u16 and saturates there.
-		maxHeight = max(maxHeight, min(min(len(client.PagePlan(path, paths)), math.MaxUint16)+10, math.MaxUint16))
+		maxHeight = max(maxHeight, min(min(len(client.PagePlan(path, value, paths)), math.MaxUint16)+10, math.MaxUint16))
 		for _, childPath := range paths {
 			key := ""
 			if len(childPath) > 0 {
@@ -326,7 +326,7 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 	for _, control := range dialog.descriptors {
 		paths = append(paths, slices.Clone(control.path))
 	}
-	for _, row := range client.PagePlan(dialog.path, paths) {
+	for _, row := range client.PagePlan(dialog.path, dialog.current(), paths) {
 		switch row := row.(type) {
 		case client.PageRowGap:
 			blocks = append(blocks, setupRowBlock{start: at, index: -1, notes: []chat.Line{chat.RawLine("")}})

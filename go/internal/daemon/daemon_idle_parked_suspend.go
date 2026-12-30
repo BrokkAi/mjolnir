@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	idleParkedOrchestratorSuspendAfter = 24 * time.Hour
+	idleParkedOrchestratorSuspendAfter = 48 * time.Hour
 	idleParkedSweepInterval            = 5 * time.Minute
 	idleParkedInitialBackoff           = 15 * time.Minute
 	idleParkedMaxBackoff               = 24 * time.Hour

@@ -542,3 +542,65 @@ func TestManagedSetupSavesAKeyOnlyAgentWithoutAskingWhenTheEnvironmentHasTheKey(
 		})
 	}
 }
+
+func TestAgentProfilesSplitsDisabledBelowPrimaryInSettings(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	cfg := dashboard.config.Mut()
+	codex1 := cfg.Profiles["codex-1"]
+	codex1.Enabled = false
+	cfg.Profiles["codex-1"] = codex1
+
+	dashboard.beginSettingsSection("profiles", nil)
+	lines := drawn(dashboard, 100, 30)
+	rowOf := func(lines []string, needle string) int {
+		for i, line := range lines {
+			if strings.Contains(line, needle) {
+				return i
+			}
+		}
+		return -1
+	}
+	claudeRow := rowOf(lines, "claude-1")
+	codex2Row := rowOf(lines, "codex-2")
+	disabledRow := rowOf(lines, "Disabled")
+	codex1Row := rowOf(lines, "codex-1")
+	if claudeRow < 0 || codex2Row < 0 || disabledRow < 0 || codex1Row < 0 {
+		t.Fatalf("expected all rows and Disabled heading:\n%s", strings.Join(lines, "\n"))
+	}
+	if !(claudeRow < codex2Row && codex2Row+1 < disabledRow && disabledRow < codex1Row) {
+		t.Fatalf("wrong order: claude=%d codex-2=%d Disabled=%d codex-1=%d\n%s",
+			claudeRow, codex2Row, disabledRow, codex1Row, strings.Join(lines, "\n"))
+	}
+
+	// Opening the disabled profile, enabling it, and going back removes the Disabled section.
+	setupClickAt(dashboard, point(lines, "codex-1"), 100, 30)
+	if dialog := setupDialog(t, dashboard); !slices.Equal(dialog.path, []string{"profiles", "codex-1"}) {
+		t.Fatalf("opened path = %v, want [profiles codex-1]", dialog.path)
+	}
+	detailLines := drawn(dashboard, 100, 30)
+	setupClickAt(dashboard, point(detailLines, "Enabled"), 100, 30)
+	dashboard.HandleKey(key(tea.KeyEsc))
+	lines = drawn(dashboard, 100, 30)
+	if rowOf(lines, "Disabled") >= 0 {
+		t.Fatalf("Disabled heading remained with no disabled profiles:\n%s", strings.Join(lines, "\n"))
+	}
+	if focused, ok := setupDialog(t, dashboard).focusedPath(); !ok || !slices.Equal(focused, []string{"profiles", "codex-1"}) {
+		t.Fatalf("focused after re-enable = %v (%t), want [profiles codex-1]", focused, ok)
+	}
+
+	// Disabling an enabled profile and going back moves it below Disabled while keeping it focused.
+	setupClickAt(dashboard, point(lines, "codex-2"), 100, 30)
+	detailLines = drawn(dashboard, 100, 30)
+	setupClickAt(dashboard, point(detailLines, "Enabled"), 100, 30)
+	dashboard.HandleKey(key(tea.KeyEsc))
+	lines = drawn(dashboard, 100, 30)
+	disabledRow = rowOf(lines, "Disabled")
+	codex2Row = rowOf(lines, "codex-2")
+	if disabledRow < 0 || codex2Row <= disabledRow {
+		t.Fatalf("expected codex-2 below Disabled (Disabled=%d, codex-2=%d):\n%s",
+			disabledRow, codex2Row, strings.Join(lines, "\n"))
+	}
+	if focused, ok := setupDialog(t, dashboard).focusedPath(); !ok || !slices.Equal(focused, []string{"profiles", "codex-2"}) {
+		t.Fatalf("focused after disable = %v (%t), want [profiles codex-2]", focused, ok)
+	}
+}

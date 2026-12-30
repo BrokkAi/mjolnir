@@ -29,9 +29,9 @@ var RootGroups = []struct {
 	{"Privacy", []string{"telemetry"}},
 }
 
-// PageRow is a row of a settings page. The first page puts a heading above
-// each group and a blank line between them; every page below it is a plain
-// list.
+// PageRow is a row of a settings page. Grouped pages (the first page, and
+// Agent Profiles when disabled profiles exist) put a heading above each group
+// and a blank line between them; every other page is a plain list.
 //
 //sumtype:decl
 type PageRow interface {
@@ -51,13 +51,42 @@ func (PageRowSetting) isPageRow() {}
 
 // PagePlan is every row paths draws on the page path, in order.
 //
-// The first page groups its sections by heading.
-func PagePlan(path []string, paths [][]string) []PageRow {
-	return settingsHere().PagePlan(path, paths)
+// The first page groups its sections by heading. Agent Profiles splits
+// disabled profiles into a Disabled group below the enabled ones.
+func PagePlan(path []string, value any, paths [][]string) []PageRow {
+	return settingsHere().PagePlan(path, value, paths)
 }
 
 // PagePlan is PagePlan with its headings in s's language.
-func (s SettingsText) PagePlan(path []string, paths [][]string) []PageRow {
+func (s SettingsText) PagePlan(path []string, value any, paths [][]string) []PageRow {
+	if slices.Equal(path, []string{"profiles"}) {
+		var enabled, disabled []int
+		for index, child := range paths {
+			key := ""
+			if len(child) > 0 {
+				key = child[len(child)-1]
+			}
+			if profileDisabled(settingsGet(value, key)) {
+				disabled = append(disabled, index)
+			} else {
+				enabled = append(enabled, index)
+			}
+		}
+		plan := make([]PageRow, 0, len(paths)+2)
+		for _, index := range enabled {
+			plan = append(plan, PageRowSetting{Value: index})
+		}
+		if len(disabled) > 0 {
+			if len(enabled) > 0 {
+				plan = append(plan, PageRowGap{})
+			}
+			plan = append(plan, PageRowHeading{Value: s.loc.T("Disabled")})
+			for _, index := range disabled {
+				plan = append(plan, PageRowSetting{Value: index})
+			}
+		}
+		return plan
+	}
 	if len(path) > 0 {
 		plan := make([]PageRow, len(paths))
 		for index := range paths {
@@ -84,6 +113,12 @@ func (s SettingsText) PagePlan(path []string, paths [][]string) []PageRow {
 		plan = append(plan, PageRowSetting{Value: index})
 	}
 	return plan
+}
+
+// profileDisabled reports whether a profile draft entry is explicitly disabled.
+func profileDisabled(entry any) bool {
+	enabled, ok := settingsBool(settingsGet(entry, "enabled"))
+	return ok && !enabled
 }
 
 // rootGroup is the group heading a first-page row belongs under.
@@ -159,6 +194,17 @@ func VisibleKeys(path []string, value any) []string {
 			if key != "version" && !HiddenKey(path, value, key) {
 				keys = append(keys, key)
 			}
+		}
+		if slices.Equal(path, []string{"profiles"}) {
+			var enabled, disabled []string
+			for _, key := range keys {
+				if profileDisabled(settingsGet(value, key)) {
+					disabled = append(disabled, key)
+				} else {
+					enabled = append(enabled, key)
+				}
+			}
+			keys = append(enabled, disabled...)
 		}
 		return keys
 	}
