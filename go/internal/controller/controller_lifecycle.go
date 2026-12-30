@@ -573,19 +573,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								source := c
-								if attempt.move != nil {
-									// Move retains its accepted destination configuration.
-									// Compare and start the live source with the current
-									// settings used by PrepareMoveWorker on each pass.
-									config, err := store.LoadConfig()
-									if err != nil {
-										return err
-									}
-									source = &Controller{Config: config, State: c.State}
-									defer func() { c.State = source.State }()
-								}
-								if err := source.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, capture.selection.Exclusion, !checkedStop, func() {})(ctx); err != nil {
+								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, capture.selection.Exclusion, !checkedStop, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -71,15 +70,12 @@ func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOpera
 // accepted Move asked its worker for through LifecycleWorker.Request: the wake
 // of a parked session, a source checkpoint upgrade, or the Windows helper
 // for staging memory or reading a committed launch after a daemon upgrade.
-func (c *Controller) PrepareMoveWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+func (c *Controller) PrepareMoveWorker(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) *PreparedWorker {
+	sessionID := operation.Selection.SessionID
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked {
 		return c.PrepareWake(ctx, sessionID, executor)
 	}
-	operation, err := store.LoadMoveOperation(sessionID)
-	if err != nil {
-		return &PreparedWorker{Err: err}
-	}
-	if operation != nil && !operation.InPlace {
+	if !operation.InPlace {
 		return c.PrepareSuspendUpgradeWorker(ctx, sessionID, executor)
 	}
 	backend, _, err := c.workerPlacement(ctx, sessionID)

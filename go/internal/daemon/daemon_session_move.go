@@ -537,15 +537,32 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 // release gives back. The saved records are read again, because the session
 // was free in between.
 func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord, release func()) controller.LifecycleWorker {
+	accepted := func() (controller.Controller, error) {
+		return reloadAcceptedController(loaded)
+	}
+	loadOperation := func() (*core.MoveOperation, error) {
+		operation, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return nil, err
+		}
+		if operation == nil || operation.OperationID != operationID {
+			return nil, errors.New("Move changed during worker preparation")
+		}
+		return operation, nil
+	}
 	return controller.LifecycleWorker{Request: &lifecyclePreparation{
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
-				executor := newDaemonStageReportingExecutor(inner, r, id)
-				current, err := controller.ControllerLoad()
+				operation, err := loadOperation()
 				if err != nil {
 					return &controller.PreparedWorker{Err: err}, nil
 				}
-				return current.PrepareMoveWorker(ctx, id, &executor), nil
+				current, err := accepted()
+				if err != nil {
+					return &controller.PreparedWorker{Err: err}, nil
+				}
+				executor := newDaemonStageReportingExecutor(inner, r, id)
+				return current.PrepareMoveWorker(ctx, operation, &executor), nil
 			})
 		},
 		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
@@ -558,17 +575,11 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 					}
 				}
 			}()
-			accepted := func() (controller.Controller, error) {
-				return reloadAcceptedController(loaded)
-			}
 			outcome, err := state.moveControllerWork(ctx, id, control, accepted, func(ctx context.Context, current controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 				// The saved operation carries a cancel recorded during staging.
-				operation, err := store.LoadMoveOperation(id)
+				operation, err := loadOperation()
 				if err != nil {
 					return core.MoveOutcome{}, err
-				}
-				if operation == nil || operation.OperationID != operationID {
-					return core.MoveOutcome{}, errors.New("Move changed during worker preparation")
 				}
 				var next controller.LifecycleWorker
 				// A staging failure can also be stale. The controller checks

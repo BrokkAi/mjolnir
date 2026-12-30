@@ -912,6 +912,8 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			if worker != nil && worker.Request != nil {
 				return worker.Request
 			}
+			// Restart fallback only stops missing or unreachable targets.
+			// It has no live replacement request if the target reappears.
 			if prepared == nil || prepared.Launch == nil {
 				return errors.New("no replacement prepared for the live worker")
 			}

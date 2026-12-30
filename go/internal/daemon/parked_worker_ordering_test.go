@@ -692,7 +692,7 @@ func TestCancelledMoveReportsSettlementWait(t *testing.T) {
 // On a preparation hit only promotion may hold the session. A miss uses the
 // ordinary in-place installer when the restart needs the binary.
 func TestCheckpointWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"move", "suspend", "old-worker", "old-worker-failure", "upload-failure", "placement-changed", "fenced-cancel"} {
+	for _, mode := range []string{"move", "suspend", "old-worker", "old-worker-failure", "old-worker-child", "old-worker-child-failure", "old-worker-move", "upload-failure", "placement-changed", "fenced-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			if isolatedTestStore(t, daemonTestsModule) {
 				checkCheckpointWorkerUpload(t, mode, pinUploadedWorker(t))
