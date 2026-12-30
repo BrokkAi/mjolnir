@@ -413,6 +413,24 @@ func (a *TurnAssessment) InferredQuestion() *InferredQuestion {
 	return &InferredQuestion{TurnID: a.TurnID, CompletedOrdinal: a.CompletedOrdinal}
 }
 
+// ReasonDecisionCardOpen supersedes a turn's prose question when the same
+// turn opened an ordinary Decision Card that is still open: the card
+// carries the question, so the prose gets no request or alert of its own.
+const ReasonDecisionCardOpen = "decision_card_open"
+
+// DecisionCardOpen reports a question superseded by its turn's open card.
+// The turn still ended waiting for the person.
+func (a *TurnAssessment) DecisionCardOpen() bool {
+	return a.Status == StatusSuperseded && a.Reason == ReasonDecisionCardOpen
+}
+
+// AsksForInput reports whether the verdict reads the reply as a request for
+// the person, as opposed to a failure that also awaits input.
+func (a *TurnAssessment) AsksForInput() bool {
+	return (a.Glide != nil && a.Glide.Input.Probabilities.Required >= RequiredInput) ||
+		(a.Verdict != nil && a.Verdict.RequiresInput())
+}
+
 func (a *TurnAssessment) QuestionDismissed() bool {
 	return a.Status == StatusSuperseded && a.Reason == "question_dismissed"
 }

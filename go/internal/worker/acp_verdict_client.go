@@ -293,6 +293,8 @@ func (a *VerdictAttempt) diagnosticOutcome(outcome, reason string) (string, stri
 		return "deferred", "Authorized unfinished work remains; continuation awaits atomic worker admission."
 	case reason == "quota_resolution_required":
 		return "deferred", "Subscription quota reached; the controller will resolve the provider reset deadline."
+	case reason == core.ReasonDecisionCardOpen:
+		return "suppressed", "An open decision card already requests input for this turn."
 	case reason == "automatic_action_suppressed":
 		return "suppressed", "User input, pause, or a budget limit prevents automatic work."
 	case reason == "rating_only":

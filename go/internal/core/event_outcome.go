@@ -141,8 +141,13 @@ func turnOutcomeKindResult(kind TurnOutcomeKind) TurnResult {
 // of that turn. Harness questions remain authoritative when no usable
 // assessment exists.
 func (o *MaterializedTurnOutcome) RequiresInput(assessment *TurnAssessment) bool {
-	if assessment != nil && assessment.MatchesCompletion(o) && assessment.QuestionDismissed() {
-		return false
+	if assessment != nil && assessment.MatchesCompletion(o) {
+		if assessment.QuestionDismissed() {
+			return false
+		}
+		if assessment.DecisionCardOpen() {
+			return true
+		}
 	}
 	// A failed or interrupted turn can also need a person's intervention.
 	if assessment != nil && assessment.AppliesTo(o) && assessment.Action != nil && *assessment.Action == AssessmentActionAwaitInput {

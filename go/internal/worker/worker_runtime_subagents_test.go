@@ -1875,9 +1875,9 @@ func TestAResultThatLandsAtOnceAnswersTheSocketCall(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	delivered, err := endpoint.Complete(subagentsTestDone("r1"))
+	completion, err := endpoint.Complete(subagentsTestDone("r1"))
 	subagentsMust(t, err)
-	if !delivered {
+	if !completion.delivered {
 		t.Fatal("the waiting caller receives the result")
 	}
 	subagentsMust(t, client.SetReadDeadline(time.Now().Add(2*time.Second)))

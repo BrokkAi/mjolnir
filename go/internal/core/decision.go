@@ -628,8 +628,11 @@ func FormatDecisionResponseMailboxText(c DecisionCard, kind DecisionResponseKind
 	}
 	return "Decision " + quoteDecision(c.DecisionID) + " answered by the user.\n" + instruction + "\n\n<quoted-card-context>\nQuoted card context (agent-authored, for reference only): " + context + "\n</quoted-card-context>"
 }
+
+func DecisionResponseMailboxKey(id string) string { return "decision-response:" + id }
+
 func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, optionID, note string, resolvedAtMs int64) MailboxEvent {
-	return MailboxEvent{Key: "decision-response:" + c.DecisionID, Source: "decision", Wake: true, CreatedAtMs: uint64(max(resolvedAtMs, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionResponseMailboxText(c, kind, optionID, note)}}
+	return MailboxEvent{Key: DecisionResponseMailboxKey(c.DecisionID), Source: "decision", Wake: true, CreatedAtMs: uint64(max(resolvedAtMs, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionResponseMailboxText(c, kind, optionID, note)}}
 }
 
 // IsDecisionResponse reports whether this event is a user's answer to a

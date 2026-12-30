@@ -74,6 +74,12 @@ type RepliedVerdictState struct {
 	// mcodeStaleTurn is typed ACP evidence that belongs to this worker and
 	// is never journaled.
 	mcodeStaleTurn *string
+	// decisionTurn and decisions are the ordinary Decision Cards that one
+	// turn opened and did not withdraw, from the daemon's results under the
+	// relay writer. Only the assessment they decide is journaled: a
+	// restarted worker publishes that turn's prose question as before.
+	decisionTurn string
+	decisions    map[string]struct{}
 }
 
 // blocked names the foreground fact that keeps a completed-turn decision from
@@ -484,15 +490,63 @@ func (r *DurableRelay) storeAssessment(assessment core.TurnAssessment) error {
 	return err
 }
 
+// completeSubagentRequest stores the daemon's result for a queued request
+// and notes the Decision Card it opened or withdrew. It reports whether a
+// caller is still waiting for the result.
+func (r *DurableRelay) completeSubagentRequest(endpoint *SubagentEndpoint, result core.SubagentToolResult) (bool, error) {
+	stored, err := endpoint.Complete(result)
+	r.recordDecisionResult(stored.request, result)
+	return stored.delivered, err
+}
+
+func (r *DurableRelay) recordDecisionResult(request *core.SubagentToolRequest, result core.SubagentToolResult) {
+	if request == nil || result.IsError {
+		return
+	}
+	v := &r.repliedVerdict
+	if withdrawal, ok := request.Action.(core.SubagentToolActionWithdrawDecision); ok {
+		delete(v.decisions, withdrawal.DecisionID)
+		return
+	}
+	proposal, ok := request.Action.(core.SubagentToolActionProposeDecision)
+	if !ok || proposal.Proposal.IsReviewCheckin() || request.OriginatingCommandID == nil {
+		return
+	}
+	var card struct {
+		ID     string                  `json:"decision_id"`
+		Status core.DecisionCardStatus `json:"status"`
+	}
+	if json.Unmarshal([]byte(result.Message), &card) != nil || card.Status != core.DecisionCardStatusOpen || card.ID == "" {
+		return
+	}
+	if v.decisions == nil || v.decisionTurn != *request.OriginatingCommandID {
+		v.decisionTurn = *request.OriginatingCommandID
+		v.decisions = make(map[string]struct{})
+	}
+	v.decisions[card.ID] = struct{}{}
+}
+
+// hasOpenDecision reports whether turnID opened a card this worker has not
+// seen withdrawn or answered.
+func (r *DurableRelay) hasOpenDecision(turnID string) bool {
+	if r.repliedVerdict.decisionTurn != turnID {
+		return false
+	}
+	for id := range r.repliedVerdict.decisions {
+		if !r.snapshot.KnowsMailboxEvent(core.DecisionResponseMailboxKey(id)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *DurableRelay) questionLocatorRequest(revision uint64) *core.Request {
 	assessment := r.snapshot.Assessment
 	if assessment == nil {
 		return nil
 	}
-	requiresInput := (assessment.Glide != nil && assessment.Glide.Input.Probabilities.Required >= core.RequiredInput) ||
-		(assessment.Verdict != nil && assessment.Verdict.RequiresInput())
 	if assessment.Revision != revision || !assessment.Current() || assessment.Action == nil ||
-		*assessment.Action != core.AssessmentActionAwaitInput || !requiresInput {
+		*assessment.Action != core.AssessmentActionAwaitInput || !assessment.AsksForInput() {
 		return nil
 	}
 	if assessment.Evidence == nil || assessment.Evidence.Authorization == nil {
@@ -633,6 +687,9 @@ func (r *DurableRelay) applyTurnGlideAssessment(ordinal uint64, glide core.Proba
 	if suppressed {
 		a.Status = core.StatusSuperseded
 		reason = "automatic_action_suppressed"
+	} else if action == core.AssessmentActionAwaitInput && a.AsksForInput() && r.hasOpenDecision(a.TurnID) {
+		a.Status = core.StatusSuperseded
+		reason = core.ReasonDecisionCardOpen
 	} else {
 		switch action {
 		case core.AssessmentActionRetryProvider:

@@ -3054,3 +3054,95 @@ func TestGlideResumedReplyAfterForm(t *testing.T) {
 		})
 	}
 }
+
+// A turn's open ordinary Decision Card carries its prose question (#1915);
+// review check-ins, withdrawn or answered cards, failures and later turns
+// still publish it.
+func TestGlideDecisionCardQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                  string
+		review, withdraw, second, answer, failure, suppressed bool
+	}{
+		{name: "open", suppressed: true},
+		{name: "review", review: true},
+		{name: "withdrawn", withdraw: true},
+		{name: "one remains", withdraw: true, second: true, suppressed: true},
+		{name: "answered", answer: true},
+		{name: "failure", failure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			relay := settledClaudeRelay(t, dir)
+			defer func() { relay.Shutdown() }()
+			relay.setAcpReady(true)
+			id := "question-turn"
+			submitRelay(relay, id, prompt("Check results"))
+			journalTestClaim(t, relay)
+			endpoint, err := SubagentEndpointOpen(dir)
+			subagentsMust(t, err)
+			complete := func(key string, action core.SubagentToolAction, message string) {
+				t.Helper()
+				_, err := endpoint.enqueue(core.SubagentToolRequest{RequestID: key, OriginatingCommandID: &id, Action: action})
+				subagentsMust(t, err)
+				result := core.SubagentToolResult{RequestID: key, Message: message}
+				_, err = relay.completeSubagentRequest(endpoint, result)
+				subagentsMust(t, err)
+			}
+			complete("proposal", core.SubagentToolActionProposeDecision{Proposal: core.DecisionProposalInput{ReviewCheckin: tc.review}}, `{"decision_id":"one","status":"open"}`)
+			if tc.second {
+				complete("proposal-two", core.SubagentToolActionProposeDecision{}, `{"decision_id":"two","status":"open"}`)
+			}
+			if tc.withdraw {
+				complete("withdraw", core.SubagentToolActionWithdrawDecision{DecisionID: "one"}, `{"status":"withdrawn"}`)
+			}
+			if tc.answer {
+				event := core.DecisionResponseMailboxEvent(core.DecisionCard{DecisionID: "one"}, core.DecisionResponseKindDismiss, "", "", 1)
+				submitRelay(relay, "answer-command", core.RelayCommandDeliverMailboxEvent{Event: event})
+				_, count := drainMailboxForTest(t, relay, "answer-drain")
+				rtEqual(t, count, 1)
+			}
+			ask := func(turn string, failure bool) {
+				t.Helper()
+				settledReply(t, relay, "Which target?")
+				finishPrompt(relay, turn)
+				verdictPrepare(t, relay)
+				glide := verdictParse(t, verdictSample(t, "finished"))
+				if failure {
+					glide.Failure.Probabilities.None, glide.Failure.Probabilities.Other = 0, 1
+				} else {
+					glide.Input.Probabilities.None, glide.Input.Probabilities.Required = 0, 1
+				}
+				verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+			}
+			check := func(turn string, suppressed bool) {
+				t.Helper()
+				a := verdictAssessment(t, relay)
+				outcome := core.MaterializedTurnOutcome{CommandID: turn, CompletedOrdinal: a.CompletedOrdinal}
+				if a.Action == nil || *a.Action != core.AssessmentActionAwaitInput || !outcome.RequiresInput(&a) {
+					t.Fatalf("expected input for %s: %+v", turn, a)
+				}
+				stack := relay.snapshot.NotificationStack.Entries
+				request := relay.snapshot.Request
+				if suppressed {
+					if a.Status != core.StatusSuperseded || a.Reason != "decision_card_open" || request != nil || len(stack) != 0 {
+						t.Fatalf("expected card only, got %v %s request %+v stack %+v", a.Status, a.Reason, request, stack)
+					}
+				} else if request == nil || request.Question.TurnID != turn || len(stack) != 1 || stack[0].Kind != core.NotificationKindNeedsInput || stack[0].CompletedOrdinal != a.CompletedOrdinal {
+					t.Fatalf("expected prose question for %s, got request %+v stack %+v", turn, request, stack)
+				}
+			}
+			ask(id, tc.failure)
+			check(id, tc.suppressed)
+			if tc.name == "open" {
+				submitRelay(relay, "later-turn", prompt("Next task"))
+				journalTestClaim(t, relay)
+				ask("later-turn", false)
+				check("later-turn", false)
+			} else if tc.suppressed {
+				relay.Shutdown()
+				relay = settledReopen(t, dir)
+				check(id, true)
+			}
+		})
+	}
+}
