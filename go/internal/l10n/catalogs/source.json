@@ -10835,6 +10835,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Go and other native tool caches default to %s (%s free), on a different filesystem from the mbx cache in %s (%s free). mbx's budget does not cover them.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Go to Session": {
       "in": [
         "internal/tui/actions.go",
@@ -13454,6 +13459,11 @@
     "Native tool cache directory": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Native tool caches on this machine": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Need at least %d column.": {
@@ -18624,6 +18634,11 @@
     "Set (hidden)": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s`.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.": {

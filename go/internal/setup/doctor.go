@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -238,6 +239,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	results = append(results, machineRuntimeChecks(config, executor)...)
 	results = append(results, storageChecks(stored, reachability, executor)...)
 	results = append(results, buildCacheChecks(offered, reachability, executor)...)
+	results = append(results, toolCacheVolumeChecks(offered, executor)...)
 	if check, ok := buildCacheReleaseCheck(buildcache.RecentReleaseFailures()); ok {
 		results = append(results, check)
 	}
@@ -400,6 +402,37 @@ func buildCacheChecks(config configStatus, reachability *sshReachability, execut
 		}
 	}
 	return results
+}
+
+// toolCacheVolumeChecks warns when this machine's native tool caches default
+// to a filesystem other than the one mbx keeps its cache on, and says nothing
+// otherwise. A failure to compare them is not a finding of its own: the host
+// check above reports an mbx it cannot read.
+func toolCacheVolumeChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+	if config.Err != nil {
+		return []DoctorCheck{}
+	}
+	volumes, err := buildcache.LocalToolCacheVolumes(config.Value, executor)
+	if err != nil {
+		slog.Debug("native tool cache volume not compared with the mbx cache volume", "error", alternate(err))
+		return []DoctorCheck{}
+	}
+	if volumes == nil {
+		return []DoctorCheck{}
+	}
+	return []DoctorCheck{toolCacheVolumeCheck(*volumes)}
+}
+
+func toolCacheVolumeCheck(volumes buildcache.ToolCacheVolumes) DoctorCheck {
+	clean := "GOCACHE=" + core.PosixQuote(core.JoinForSSH(core.SshHostOsPosix, volumes.ToolsDirectory, "go")) + " go clean -cache"
+	return doctorCheckWarning(
+		doctorCheckID("build-cache.tools-volume", core.LocalMachineID),
+		l10n.T("Native tool caches on this machine"),
+		l10n.F("Go and other native tool caches default to %s (%s free), on a different filesystem from the mbx cache in %s (%s free). mbx's budget does not cover them.",
+			volumes.ToolsDirectory, core.FormatResourceBytes(volumes.ToolsFree), volumes.MbxDirectory, core.FormatResourceBytes(volumes.MbxFree)),
+		l10n.F("Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s`.",
+			volumes.MbxDirectory, clean),
+	)
 }
 
 func remoteBuildCacheChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {

@@ -2486,6 +2486,7 @@
     "Give skills distinct names even when ignoring case and check that their paths are accessible.": "Usa nombres de skills que se distingan incluso sin tener en cuenta las mayúsculas y minúsculas, y comprueba que sus rutas sean accesibles.",
     "Give the selected session your own title.": "Poner tu propio título a la sesión seleccionada.",
     "Go AFK": "Ausentarse",
+    "Go and other native tool caches default to %s (%s free), on a different filesystem from the mbx cache in %s (%s free). mbx's budget does not cover them.": "Las cachés de Go y de otras herramientas nativas usan por defecto %s (%s libres), en un sistema de archivos distinto del de la caché de mbx en %s (%s libres). El presupuesto de mbx no las cubre.",
     "Go to Session": "Ir a la sesión",
     "Go to the sub-agent whose question or permission request makes this session wait.": "Ir al subagente cuya pregunta o solicitud de permiso mantiene en espera esta sesión.",
     "Go, Gradle, Turbo and Bazel on local disk. Nx 23.2+ uses ~/.nx. Blank uses ~/.cache/mjolnir/build.": "Go, Gradle, Turbo y Bazel en el disco local. Nx 23.2+ usa ~/.nx. Vacío usa ~/.cache/mjolnir/build.",
@@ -3016,6 +3017,7 @@
     "Native session indexing did not finish successfully.": "No se pudo completar la indexación de las sesiones nativas.",
     "Native session parsed.": "Sesión nativa analizada.",
     "Native tool cache directory": "Directorio de la caché de herramientas nativas",
+    "Native tool caches on this machine": "Cachés de herramientas nativas en esta máquina",
     "Need at least %d column.": {
       "one": "Se necesita al menos %d columna.",
       "other": "Se necesitan al menos %d columnas."
@@ -4052,6 +4054,7 @@
     "Sessions: %d (%d destroyed or archived)": "Sesiones: %d (%d destruidas o archivadas)",
     "Set %s in the profile or target environment.": "Define %s en el entorno del perfil o del destino.",
     "Set (hidden)": "Definido (oculto)",
+    "Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s`.": "Define `[machines.local.build_cache].tools_directory` como un directorio en el sistema de archivos de %s. Para liberar el espacio que usa ahora la caché de Go, ejecuta `%s`.",
     "Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.": "Define `platform` en este destino %s para comprobar su binario de worker; la arquitectura remota se desconoce hasta el aprovisionamiento.",
     "Set either a local repository directory or a GitHub source for each repository.": "Define para cada repositorio un directorio de repositorio local o una fuente de GitHub.",
     "Set its tracking remote to %s.": "Establecer su remoto de seguimiento en %s.",
