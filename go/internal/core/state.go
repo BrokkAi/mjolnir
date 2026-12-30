@@ -3590,9 +3590,10 @@ func (r *SessionRecord) HasResumeSource(environmentOwnerID *string) bool {
 	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil) || keptTarget
 }
 
-// LatestRecoveryCopyAtMs is the time of the newest recovery copy, the
-// published mirror generation or the legacy archive, whichever is later;
-// Resume selects the same one.
+// LatestRecoveryCopyAtMs is the time of the newest recorded recovery copy,
+// the published mirror generation or the legacy archive, whichever is
+// later. Full restore can still prefer an older complete archive over a
+// newer history-only or partial mirror that is kept beside it.
 func (r *SessionRecord) LatestRecoveryCopyAtMs() *int64 {
 	var archive *int64
 	if r.Checkpoint != nil {
@@ -6442,6 +6443,47 @@ type RecoveryScan struct {
 	// unknown instance created them and the scan was not widened to all
 	// instances.
 	HiddenOtherInstances int `json:"hidden_other_instances"`
+}
+
+// OrphanScan keeps warnings in pieces until the caller's language is known.
+type OrphanScan struct {
+	Candidates           []RecoveryCandidate
+	Warnings             []l10n.Message
+	InstanceID           string
+	HiddenOtherInstances int
+}
+
+// In is the scan as the daemon answers it, with its warnings and the reasons
+// of its unread records worded in l's language. Both lists are empty rather
+// than nil, so the reply never holds null.
+func (s OrphanScan) In(l l10n.Localizer) RecoveryScan {
+	candidates := make([]RecoveryCandidate, len(s.Candidates))
+	for i, candidate := range s.Candidates {
+		if unread := candidate.Unread; unread != nil && unread.Cause != nil {
+			worded := *unread
+			worded.Reason = l.Reason(unread.Cause)
+			candidate.Unread = &worded
+		}
+		candidates[i] = candidate
+	}
+	warnings := make([]string, len(s.Warnings))
+	for i, warning := range s.Warnings {
+		warnings[i] = warning.In(l)
+	}
+	return RecoveryScan{
+		Candidates:           candidates,
+		Warnings:             warnings,
+		InstanceID:           s.InstanceID,
+		HiddenOtherInstances: s.HiddenOtherInstances,
+	}
+}
+
+// ValidateRecoveryDestroyConfirmation checks the destructive recovery consent.
+func ValidateRecoveryDestroyConfirmation(sessionID, confirmation string) error {
+	if confirmation != sessionID {
+		return RefusalUnusablef("refusing destructive recovery: --confirm must exactly match the session ID")
+	}
+	return nil
 }
 
 type ResumeRepositorySourceMismatch struct {

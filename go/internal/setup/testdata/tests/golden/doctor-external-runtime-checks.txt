@@ -64,3 +64,5 @@ MaxSessions 200
 This works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload "$(systemctl show -p Id --value sshd.service)"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.
 ready SSH server limits for target remote: MaxSessions 200, MaxStartups 100:30:300. Mj multiplexes worker relay sessions over shared SSH connections.
 Host-based Match rules were evaluated against the client address and may differ because UseDNS is enabled.
+warning Native tool caches on this machine: Go and other native tool caches default to /home/dev/.cache/mjolnir/build (3.0G free), on a different filesystem from the mbx cache in /mnt/fast/mbx-cache (900.0G free). mbx's budget does not cover them.
+  remediation: Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of /mnt/fast/mbx-cache.

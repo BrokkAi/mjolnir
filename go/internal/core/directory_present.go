@@ -16,6 +16,15 @@ var ErrPathNotDirectory = errors.New("not a directory")
 // the path stood for. Everything else is an error: a file, a link that leads
 // to no directory, a path below one of those, or a volume that is not there.
 func DirectoryPresent(path string) (bool, error) {
+	directory, err := NearestExistingDirectory(path)
+	return err == nil && directory == path, err
+}
+
+// NearestExistingDirectory is path when it is a directory, following links,
+// or else its deepest ancestor that exists, which must be a directory: where
+// the missing rest of path would go. It fails as DirectoryPresent does on a
+// file, a link that leads to no directory, or a volume that is not there.
+func NearestExistingDirectory(path string) (string, error) {
 	current := path
 	for {
 		info, err := os.Lstat(current)
@@ -23,24 +32,24 @@ func DirectoryPresent(path string) (bool, error) {
 			// A Windows junction is neither a directory nor a symlink here.
 			if ModeIsLink(info.Mode()) {
 				if info, err = os.Stat(current); err != nil {
-					return false, directoryLinkError(current, err)
+					return "", directoryLinkError(current, err)
 				}
 			}
 			if !info.IsDir() {
-				return false, fmt.Errorf("%s is %w", current, ErrPathNotDirectory)
+				return "", fmt.Errorf("%s is %w", current, ErrPathNotDirectory)
 			}
-			return current == path, nil
+			return current, nil
 		}
 		if IsPathNotDirectory(err) {
-			return false, fmt.Errorf("%w: %w", ErrPathNotDirectory, err)
+			return "", fmt.Errorf("%w: %w", ErrPathNotDirectory, err)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			return false, err
+			return "", err
 		}
 		// Windows also reports a path below a file as not existing.
 		parent := filepath.Dir(current)
 		if parent == current {
-			return false, fmt.Errorf("cannot inspect %s: %s is not available", path, current)
+			return "", fmt.Errorf("cannot inspect %s: %s is not available", path, current)
 		}
 		current = parent
 	}

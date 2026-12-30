@@ -12,7 +12,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -471,7 +470,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	defer fixture.Drop()
 	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
 	requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "fail-in-place-after-commit"), []byte("test"), 0o666))
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer connection.Close()
 	_, err = connection.Exec("CREATE TRIGGER reject_destination_session BEFORE UPDATE ON sessions WHEN NEW.last_profile = 'claude-destination' BEGIN SELECT RAISE(ABORT, 'injected destination write failure'); END;")
@@ -652,7 +651,7 @@ func TestReleasedReloadFailureKeepsItsRetryWhenTheNoticeWriteFails(t *testing.T)
 	operation.InPlaceState.MarkHandoffComplete()
 	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
 	requireNoError(t, store.SaveMoveOperation(&operation))
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer connection.Close()
 	_, err = connection.Exec("CREATE TRIGGER reject_notice BEFORE INSERT ON session_notices BEGIN SELECT RAISE(ABORT, 'notice write failed'); END")
@@ -1514,7 +1513,7 @@ func TestCommittedReloadRepairIsAtomic(t *testing.T) {
 			requireNoError(t, store.SaveMoveOperation(&op))
 			stagedWriteCommittedLaunchWithEnvironment(t, fixture.WorkerRoot, op.OperationID, map[string]string{"AWS_PROFILE": "accepted", "CLAUDE_CODE_USE_MANTLE": "1"})
 			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0600))
-			db, err := sql.Open("sqlite", store.DatabasePath())
+			db, err := openTestStoreDB()
 			requireNoError(t, err)
 			defer db.Close()
 			_, err = db.Exec(`CREATE TRIGGER reject_switch BEFORE UPDATE ON session_moves

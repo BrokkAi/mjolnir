@@ -437,3 +437,41 @@ func hasCheckpointWith(connection Queryer, sessionID string) (bool, error) {
 	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=?1 UNION ALL SELECT 1 FROM session_mirrors WHERE session_id=?1)", sessionID).Scan(&exists)
 	return exists, err
 }
+
+// retireArchive drops only the observed pointer. The startup archive sweep
+// owns files, including references held independently by Move and Restart.
+// The seal retires an archive only when the mirror it seals, published at
+// publishedAt, is not older than it.
+func retireArchive(tx Queryer, id string, archive *core.CheckpointMetadata, publishedAt string) (bool, error) {
+	published, valid := core.ParseChronoRFC3339(publishedAt)
+	created, ok := core.ParseChronoRFC3339(archive.CreatedAt)
+	if !valid || !ok || created.After(published) {
+		return false, nil
+	}
+	move, err := loadMoveOperationWith(tx, id)
+	if err != nil || move != nil && !move.IsResolved() {
+		return false, err
+	}
+	changed, err := changedRows(tx.Exec(`DELETE FROM session_checkpoints
+ WHERE session_id=?1 AND archive_path=?2 AND sha256=?3 AND created_at=?4
+ AND NOT EXISTS (SELECT 1 FROM session_restart_intents WHERE session_id=?1)`,
+		id, checkpointArchiveBlob(archive.ArchivePath, configuredSessionsRoot()), archive.Sha256, archive.CreatedAt))
+	return changed != 0, err
+}
+
+// RecoveryRetirement names the archive a verified Suspend seal supersedes.
+// Its zero value leaves the archive alone.
+type RecoveryRetirement struct {
+	Archive        *core.CheckpointMetadata
+	OnCommit       func(id string)
+	retiredArchive bool
+}
+
+// finish runs on the caller after the writer has acknowledged the commit,
+// while the lifecycle still holds the session's sync exclusion.
+func (r RecoveryRetirement) finish(id string, commitErr error) error {
+	if commitErr == nil && r.OnCommit != nil && r.retiredArchive {
+		r.OnCommit(id)
+	}
+	return commitErr
+}

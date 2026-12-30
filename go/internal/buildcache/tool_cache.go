@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -40,37 +41,12 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	if !ok {
 		return nil, errors.New("cache target disappeared")
 	}
-	// Apple's runtime mounts supplemental directories read-only from its own
-	// VM, so there is no host directory to share, locally or over SSH; EC2
-	// copies the directory instead of mounting it.
-	switch template.(type) {
-	case core.TargetTemplateAwsEc2, core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer,
-		// A sandbox is a VM with no way to mount a host directory.
-		core.TargetTemplateSshNitro:
+	settings, ok := toolCacheSettings(config, templateID, template)
+	if !ok {
 		return nil, nil
-	default:
 	}
-	// Windows hosts cannot bind these directories into a container. A local
-	// container's HostOS describes the guest, so check the controller too.
 	hostOS := template.HostOS()
 	container := template.Container() != nil
-	if container && (hostOS.IsWindows() || (template.SSHConnection() == nil && runtime.GOOS == "windows")) {
-		return nil, nil
-	}
-	// Use the same mapping as configuration serialization, including implicit
-	// local machines and raw SSH runtimes whose template has no cache fields.
-	machines := maps.Clone(config.Machines)
-	if machines == nil {
-		machines = map[core.MachineID]core.Machine{}
-	}
-	stored := core.StoredTargetOf(templateID, template, machines)
-	var settings *core.TargetBuildCache
-	if machine, ok := machines[stored.Machine()]; ok {
-		settings = machine.BuildCache()
-	}
-	if settings != nil && settings.Enabled != nil && !*settings.Enabled {
-		return nil, nil
-	}
 	if hostOS.IsWindows() && settings != nil && settings.ToolsDirectory != nil && !core.IsWindowsAbsolute(*settings.ToolsDirectory) {
 		return nil, fmt.Errorf("Windows build cache tools_directory %q must be an absolute path with a drive letter", *settings.ToolsDirectory)
 	}
@@ -93,13 +69,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	if homeErr != nil {
 		return nil, homeErr
 	}
-	var directory string
-	if settings != nil && settings.ToolsDirectory != nil {
-		directory = core.TextForSSH(hostOS, *settings.ToolsDirectory)
-	} else {
-		directory = core.JoinForSSH(hostOS, home, ".cache/mjolnir/build")
-	}
-	nxHome := core.JoinForSSH(hostOS, home, ".nx")
+	directory, nxHome := nativeToolCachePaths(hostOS, home, configuredToolsDirectory(settings))
 	placement := &core.ToolCachePlacement{Host: host.Key(), Directory: directory, NxHome: nxHome}
 	if platform == HostPlatformWindows {
 		// The bare worker creates the directories natively. Neither POSIX
@@ -145,8 +115,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return nil, err
 	}
 	for index, filesystem := range filesystems[:min(len(filesystems), len(caches))] {
-		if reason, ok := core.OverlayUnsupportedFilesystem(filesystem); ok &&
-			(reason == "network filesystem" || reason == "FUSE filesystem") {
+		if _, unsupported := unsupportedCacheFilesystem(filesystem); unsupported {
 			return nil, fmt.Errorf("native build cache %s needs a local filesystem; configure build_cache.tools_directory on this machine", caches[index][0])
 		}
 	}
@@ -160,4 +129,109 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		}
 	}
 	return placement, nil
+}
+
+// toolCacheSettings is the build cache settings that sessions on the target
+// templateID names read for native tool caches, nil for the defaults, and
+// false when they get no native tool caches: the target cannot mount a host
+// directory, or its machine turns the build cache off.
+func toolCacheSettings(config *core.Config, templateID string, template core.TargetTemplate) (*core.TargetBuildCache, bool) {
+	// Apple's runtime mounts supplemental directories read-only from its own
+	// VM, so there is no host directory to share, locally or over SSH; EC2
+	// copies the directory instead of mounting it.
+	switch template.(type) {
+	case core.TargetTemplateAwsEc2, core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer,
+		// A sandbox is a VM with no way to mount a host directory.
+		core.TargetTemplateSshNitro:
+		return nil, false
+	default:
+	}
+	// Windows hosts cannot bind these directories into a container. A local
+	// container's HostOS describes the guest, so check the controller too.
+	if template.Container() != nil && (template.HostOS().IsWindows() || (template.SSHConnection() == nil && runtime.GOOS == "windows")) {
+		return nil, false
+	}
+	// Use the same mapping as configuration serialization, including implicit
+	// local machines and raw SSH runtimes whose template has no cache fields.
+	machines := maps.Clone(config.Machines)
+	if machines == nil {
+		machines = map[core.MachineID]core.Machine{}
+	}
+	stored := core.StoredTargetOf(templateID, template, machines)
+	var settings *core.TargetBuildCache
+	if machine, ok := machines[stored.Machine()]; ok {
+		settings = machine.BuildCache()
+	}
+	if settings != nil && settings.Enabled != nil && !*settings.Enabled {
+		return nil, false
+	}
+	return settings, true
+}
+
+// configuredToolsDirectory is the tools_directory settings names, or nil
+// when the machine keeps native tool caches in the default directory.
+func configuredToolsDirectory(settings *core.TargetBuildCache) *string {
+	if settings == nil {
+		return nil
+	}
+	return settings.ToolsDirectory
+}
+
+// nativeToolCachePaths is where a host whose login home is home keeps native
+// tool caches: the configured tools directory, or the default under home,
+// and the Nx home.
+func nativeToolCachePaths(hostOS core.SshHostOs, home string, configured *string) (directory, nxHome string) {
+	if configured != nil {
+		directory = core.TextForSSH(hostOS, *configured)
+	} else {
+		directory = core.JoinForSSH(hostOS, home, ".cache/mjolnir/build")
+	}
+	return directory, core.JoinForSSH(hostOS, home, ".nx")
+}
+
+// unsupportedCacheFilesystem is whether sessions refuse to keep a shared
+// cache on filesystem, as `stat -f -c %T` names it, and why: a network or
+// FUSE filesystem, whose file locks are unreliable. The other reasons
+// OverlayUnsupportedFilesystem gives are about stacking an overlay, which a
+// plain read-write bind mount does not do.
+func unsupportedCacheFilesystem(filesystem string) (l10n.Text, bool) {
+	reason, ok := core.OverlayUnsupportedFilesystem(filesystem)
+	return reason, ok && (reason == "network filesystem" || reason == "FUSE filesystem")
+}
+
+// GoEnvFile is the file `go env -w` writes, as Go itself resolves it from
+// environment (cmd/go/internal/cfg.EnvFile over os.UserConfigDir), without
+// running go. It is "" when Go has no such file: GOENV=off, or no usable
+// configuration directory. A relative result is returned as is; Go resolves
+// it against each command's working directory.
+func GoEnvFile(environment map[string]string) string {
+	if path, _ := core.LookupEnvironment(environment, "GOENV"); path != "" {
+		if path == "off" {
+			return ""
+		}
+		return path
+	}
+	var dir string
+	switch runtime.GOOS {
+	case "windows":
+		dir, _ = core.LookupEnvironment(environment, "APPDATA")
+	case "darwin":
+		if home := environment["HOME"]; home != "" {
+			dir = filepath.Join(home, "Library", "Application Support")
+		}
+	default:
+		if xdg := environment["XDG_CONFIG_HOME"]; xdg != "" {
+			// os.UserConfigDir refuses a relative XDG_CONFIG_HOME.
+			if !filepath.IsAbs(xdg) {
+				return ""
+			}
+			dir = xdg
+		} else if home := environment["HOME"]; home != "" {
+			dir = filepath.Join(home, ".config")
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "go", "env")
 }

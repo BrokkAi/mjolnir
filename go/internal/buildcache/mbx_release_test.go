@@ -23,7 +23,14 @@ import (
 // BuildStateRelease::for_target: the release of a session's own target.
 func buildStateReleaseForTarget(session *core.SessionRecord, backend *core.TargetsTargetLocator, config *core.Config) *BuildStateRelease {
 	placement := store.EnvironmentPlacementFromSession(session)
-	return BuildStateReleaseForEnvironment(session.ID, &placement, backend, config)
+	return BuildStateReleaseForEnvironment(session.ID, &WorkspacePlacement{
+		ProjectDirectory:   placement.ProjectDirectory,
+		ManagedWorktree:    placement.ManagedWorktree,
+		ContainerWorkspace: placement.ContainerWorkspace,
+		BuildCache:         placement.BuildCache,
+		Repositories:       placement.Repositories,
+		BundleID:           placement.BundleID,
+	}, backend, config)
 }
 
 // releaseSandbox is a directory with a test-only `mbx` that logs each

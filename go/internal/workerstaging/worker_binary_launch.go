@@ -38,6 +38,9 @@ type WorkerFilePreparation struct {
 	// BinaryInstalled means this operation already installed its current
 	// worker. Otherwise staging installs it before changing any live file.
 	BinaryInstalled bool
+	// CacheInstalled means this operation already published the session's mbx
+	// and its configuration, so a refresh does not stage them again.
+	CacheInstalled bool
 	// Only an unpark retaining its profile may reuse verified project memory.
 	CheckMemoryReplica bool
 	Kind               WorkerFilePreparationKind

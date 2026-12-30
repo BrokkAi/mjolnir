@@ -11,7 +11,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -517,7 +516,7 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 		}
 	}
 	if name == "suspend_recovery_preserves_durable_suspend" {
-		connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		connection, err := openTestStoreDB("rw")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -652,7 +651,7 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 	session := runtimeTestSession(id, workspace.ID, core.SessionStateClosing)
 	session.Target = nil
 	resumeSaveSession(t, &session)
-	connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	connection, err := openTestStoreDB("rw")
 	if err != nil {
 		t.Fatal(err)
 	}

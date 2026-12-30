@@ -572,6 +572,12 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			}
 		}
 	}
+	// A parent test can have the worker report a failed harness preparation.
+	if body, err := os.ReadFile(filepath.Join(root, "preparation.json")); err == nil {
+		preparation, err := core.UnmarshalHarnessPreparationJSON(body)
+		standInMust(err, "decode the harness preparation")
+		response.Body = withStandInPreparation(response.Body, preparation, filepath.Join(root, "active-user-shell.json"))
+	}
 	disconnected := core.WriteRelayFrame(writer, response) != nil
 	bufferedTurn := filepath.Join(root, "idle-suspend-buffered-turn")
 	if reservation, ok := response.Body.(core.RelayResponseBodyOk); ok && standInExists(bufferedTurn) {

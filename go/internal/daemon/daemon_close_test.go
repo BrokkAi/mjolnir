@@ -437,7 +437,7 @@ func TestAnUnstartedAutomaticRecreationIsCancelledOnDaemonRecovery(t *testing.T)
 	if _, err := store.BeginSessionRestart("session-1", "legacy-automatic", new(atomic.Bool), true); err != nil {
 		t.Fatal(err)
 	}
-	database, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	database, err := openTestStoreDB("rw")
 	if err != nil {
 		t.Fatal(err)
 	}

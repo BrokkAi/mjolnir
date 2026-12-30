@@ -16,7 +16,6 @@ package sessionruntime
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -134,7 +133,7 @@ func (a *smSubmissionActor) finish(t *testing.T) {
 
 func smSetCloseKind(t *testing.T, value any) {
 	t.Helper()
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := openTestStoreDB("rwc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +766,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { connection.Close(); <-peer }()
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB("rwc")
 	if err != nil {
 		t.Fatal(err)
 	}

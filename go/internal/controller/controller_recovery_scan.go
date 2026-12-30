@@ -74,40 +74,12 @@ type AdoptionInstall struct {
 	handoff *core.UpgradeWork
 }
 
-// OrphanScan keeps warnings in pieces until the caller's language is known.
-type OrphanScan struct {
-	Candidates           []core.RecoveryCandidate
-	Warnings             []l10n.Message
-	InstanceID           string
-	HiddenOtherInstances int
-	// unplaced is the bare SSH workers that settleBareWorkspaces left out
-	// because no usable workspace is known for them.
+// orphanScan is a scan as the controller works on it: the answer, and the
+// bare SSH workers that settleBareWorkspaces left out because no usable
+// workspace is known for them, which only the controller reads.
+type orphanScan struct {
+	core.OrphanScan
 	unplaced []core.RecoveryCandidate
-}
-
-// In is the scan as the daemon answers it, with its warnings and the reasons
-// of its unread records worded in l's language. Both lists are empty rather
-// than nil, so the reply never holds null.
-func (s OrphanScan) In(l l10n.Localizer) core.RecoveryScan {
-	candidates := make([]core.RecoveryCandidate, len(s.Candidates))
-	for i, candidate := range s.Candidates {
-		if unread := candidate.Unread; unread != nil && unread.Cause != nil {
-			worded := *unread
-			worded.Reason = l.Reason(unread.Cause)
-			candidate.Unread = &worded
-		}
-		candidates[i] = candidate
-	}
-	warnings := make([]string, len(s.Warnings))
-	for i, warning := range s.Warnings {
-		warnings[i] = warning.In(l)
-	}
-	return core.RecoveryScan{
-		Candidates:           candidates,
-		Warnings:             warnings,
-		InstanceID:           s.InstanceID,
-		HiddenOtherInstances: s.HiddenOtherInstances,
-	}
 }
 
 // Find managed resources which are not represented by the controller's
@@ -117,12 +89,12 @@ func (s OrphanScan) In(l l10n.Localizer) core.RecoveryScan {
 // Unless `all_instances` is set, only workers stamped with this
 // instance's identity are listed: a QA instance sharing a host with a
 // production instance must never see the production workers as its own.
-func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstances bool) OrphanScan {
-	scan := OrphanScan{Candidates: []core.RecoveryCandidate{}}
+func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstances bool) core.OrphanScan {
+	scan := orphanScan{OrphanScan: core.OrphanScan{Candidates: []core.RecoveryCandidate{}}}
 	identity, err := store.OwnershipIdentity()
 	if err != nil {
 		scan.Warnings = append(scan.Warnings, l10n.Msg("cannot resolve this daemon's ownership identity: %s", err))
-		return scan
+		return scan.OrphanScan
 	}
 	scan.InstanceID = identity.String()
 	var found []core.RecoveryCandidate
@@ -134,9 +106,9 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		}
 		found = append(found, candidates...)
 	}
-	if err := c.filterOrphanCandidates(&scan, found); err != nil {
+	if err := c.filterOrphanCandidates(&scan.OrphanScan, found); err != nil {
 		scan.Warnings = append(scan.Warnings, l10n.Msg("%s", err))
-		return scan
+		return scan.OrphanScan
 	}
 	c.finishOrphanScan(&scan, allInstances)
 	// Only the listing warns about every worker: a command for one worker
@@ -147,7 +119,7 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 			scan.Warnings = append(scan.Warnings, warning)
 		}
 	}
-	return scan
+	return scan.OrphanScan
 }
 
 // unreadWarning is the warning that the scan could not read a worker's
@@ -219,8 +191,15 @@ func recoveryAWSProfile(template core.TargetTemplateAwsEc2) string {
 // ScanOrphanWorkersOnTarget scans one configured target, returning its scan
 // error rather than only a warning, for a caller that must prepare the host
 // of a discovered orphan before admission.
-func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.CommandExecutor, allInstances bool) (OrphanScan, error) {
-	scan := OrphanScan{Candidates: []core.RecoveryCandidate{}}
+func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.CommandExecutor, allInstances bool) (core.OrphanScan, error) {
+	scan, err := c.scanOrphanWorkersOnTarget(targetID, executor, allInstances)
+	return scan.OrphanScan, err
+}
+
+// scanOrphanWorkersOnTarget is ScanOrphanWorkersOnTarget with the workers it
+// left out, for an adoption or a destroy that names one of them.
+func (c *Controller) scanOrphanWorkersOnTarget(targetID string, executor core.CommandExecutor, allInstances bool) (orphanScan, error) {
+	scan := orphanScan{OrphanScan: core.OrphanScan{Candidates: []core.RecoveryCandidate{}}}
 	if _, ok := c.Config.Targets[targetID]; !ok {
 		return scan, core.RefusalUnusablef("target %s is not configured", targetID)
 	}
@@ -233,7 +212,7 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 	if err != nil {
 		return scan, l10n.NewError("target %s: %s", targetID, err)
 	}
-	if err := c.filterOrphanCandidates(&scan, candidates); err != nil {
+	if err := c.filterOrphanCandidates(&scan.OrphanScan, candidates); err != nil {
 		return scan, err
 	}
 	c.finishOrphanScan(&scan, allInstances)
@@ -247,7 +226,7 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 //
 // The Move ownership is read after the engines answered, so a Move that started
 // during a slow scan already counts.
-func (c *Controller) filterOrphanCandidates(scan *OrphanScan, candidates []core.RecoveryCandidate) error {
+func (c *Controller) filterOrphanCandidates(scan *core.OrphanScan, candidates []core.RecoveryCandidate) error {
 	moves, err := store.LoadMoveOperations()
 	if err != nil {
 		return l10n.NewError("cannot read Move resource ownership: %s", err)
@@ -311,7 +290,7 @@ func recoveryWorkerName(candidate *core.RecoveryCandidate) any {
 	return l10n.Msg("the worker")
 }
 
-func (c *Controller) finishOrphanScan(scan *OrphanScan, allInstances bool) {
+func (c *Controller) finishOrphanScan(scan *orphanScan, allInstances bool) {
 	slices.SortStableFunc(scan.Candidates, func(left, right core.RecoveryCandidate) int {
 		if order := strings.Compare(left.SessionID, right.SessionID); order != 0 {
 			return order
@@ -320,9 +299,9 @@ func (c *Controller) finishOrphanScan(scan *OrphanScan, allInstances bool) {
 	})
 	scan.Candidates = mergeRecoveryEC2(scan.Candidates, &c.Config)
 	if !allInstances {
-		restrictToInstance(scan)
+		restrictToInstance(&scan.OrphanScan)
 	}
-	dropMisnamedContainers(scan)
+	dropMisnamedContainers(&scan.OrphanScan)
 	c.settleBareWorkspaces(scan)
 }
 
@@ -330,7 +309,7 @@ func (c *Controller) finishOrphanScan(scan *OrphanScan, allInstances bool) {
 // but not one of its names, which no session record can name. A tracked
 // session's container upgrade renames the container it replaces, and owns it,
 // so only another one is reported.
-func dropMisnamedContainers(scan *OrphanScan) {
+func dropMisnamedContainers(scan *core.OrphanScan) {
 	scan.Candidates = slices.DeleteFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
 		_, _, container, isContainer := candidate.Locator.CpuContainerScope()
 		if !isContainer {
@@ -366,7 +345,7 @@ func dropMisnamedContainers(scan *OrphanScan) {
 // Only an adoption asks whether a worker belongs elsewhere: a destroy gives
 // every named worker's command through targetID whatever the answer, so it asks
 // no other target.
-func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, resource *string, allInstances, removes bool, executor core.CommandExecutor) (core.RecoveryCandidate, error) {
+func (c *Controller) chooseOrphan(scan *orphanScan, sessionID, targetID string, resource *string, allInstances, removes bool, executor core.CommandExecutor) (core.RecoveryCandidate, error) {
 	var none core.RecoveryCandidate
 	var refused error
 	var found, elsewhere []core.RecoveryCandidate
@@ -573,7 +552,7 @@ func recoveryEC2Rank(row core.RecoveryCandidate) int {
 // A worker without a usable workspace is left out, into scan.unplaced: no
 // command can choose it and report its unread records itself, so the listing
 // and noManagedOrphan report them beside the prefix's warning (#3113).
-func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
+func (c *Controller) settleBareWorkspaces(scan *orphanScan) {
 	type refusal struct {
 		reason  error
 		workers int
@@ -814,7 +793,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}
 		if adopted := core.RecoveryResource(existing.Target); request.Resource != nil && *request.Resource != adopted {
 			if adopted == "" {
-				return noManagedOrphan(&OrphanScan{}, sessionID, targetID, request.Resource)
+				return noManagedOrphan(&orphanScan{}, sessionID, targetID, request.Resource)
 			}
 			return core.RefusalPreconditionf(
 				"Session %s is already being adopted with %s, so it cannot be adopted with %s too. Nothing was changed. To finish that adoption, run the command again with --resource %s. To delete %s and its files instead, run: %s",
@@ -827,11 +806,11 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		*failureOwner = &owner
 		record, newlyAdopted = existing, false
 	} else {
-		scan, err := c.ScanOrphanWorkersOnTarget(targetID, executor, true)
+		scan, err := c.scanOrphanWorkersOnTarget(targetID, executor, true)
 		if err != nil {
 			return err
 		}
-		if err := unreadAdoptionRefusal(&scan, sessionID, request.Resource, allInstances); err != nil {
+		if err := unreadAdoptionRefusal(&scan.OrphanScan, sessionID, request.Resource, allInstances); err != nil {
 			return err
 		}
 		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances, false, executor)
@@ -1258,7 +1237,7 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 			record.ID, record.TargetTemplateID, record.TargetTemplateID)
 	}
 	words := l10n.Msg("Mjolnir already has session %s, in state %s. Nothing was changed.", record.ID, record.State.AsStr())
-	scan, err := c.ScanOrphanWorkersOnTarget(request.TargetID, executor, true)
+	scan, err := c.scanOrphanWorkersOnTarget(request.TargetID, executor, true)
 	// The warnings are reported below for every outcome, not only where a missing
 	// worker's error would carry them.
 	warnings := scan.Warnings
@@ -1446,14 +1425,6 @@ func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorAr
 	return errorArg
 }
 
-// ValidateRecoveryDestroyConfirmation checks the destructive recovery consent.
-func ValidateRecoveryDestroyConfirmation(sessionID, confirmation string) error {
-	if confirmation != sessionID {
-		return core.RefusalUnusablef("refusing destructive recovery: --confirm must exactly match the session ID")
-	}
-	return nil
-}
-
 // ValidateRecoveryResource refuses a blank resource, which names nothing but
 // would match a bare machine's worker, whose resource is empty.
 func ValidateRecoveryResource(resource *string) error {
@@ -1466,13 +1437,13 @@ func ValidateRecoveryResource(resource *string) error {
 // DestroyOrphanWorker takes the context carrying the session's worker permit
 // (Rust: the caller's worker-lifecycle scope), which its blocking work runs under.
 func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, resource *string, confirmation string, allInstances bool, executor core.CommandExecutor) (core.RecoveryDestroyOutcome, error) {
-	if err := ValidateRecoveryDestroyConfirmation(sessionID, confirmation); err != nil {
+	if err := core.ValidateRecoveryDestroyConfirmation(sessionID, confirmation); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
 	if err := ValidateRecoveryResource(resource); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	scan, err := c.ScanOrphanWorkersOnTarget(targetID, executor, true)
+	scan, err := c.scanOrphanWorkersOnTarget(targetID, executor, true)
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
@@ -1601,7 +1572,7 @@ func sameResource(left core.TargetLocator, right core.TargetLocator) bool {
 
 // Drop candidates another or an unknown instance created, counting them so
 // the user learns that `--all-instances` would show more.
-func restrictToInstance(scan *OrphanScan) {
+func restrictToInstance(scan *core.OrphanScan) {
 	before := len(scan.Candidates)
 	instance := scan.InstanceID
 	scan.Candidates = slices.DeleteFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
@@ -1640,7 +1611,7 @@ func requestedOrphan(candidate *core.RecoveryCandidate, sessionID string, resour
 // before chooseOrphan, whose advice (another flag, a resource, another target)
 // cannot help such an adoption. When every one of them was created by another
 // instance, it also says that the command needs --all-instances.
-func unreadAdoptionRefusal(scan *OrphanScan, sessionID string, resource *string, allInstances bool) error {
+func unreadAdoptionRefusal(scan *core.OrphanScan, sessionID string, resource *string, allInstances bool) error {
 	var unread []core.RecoveryCandidate
 	for _, candidate := range scan.Candidates {
 		if !requestedOrphan(&candidate, sessionID, resource) {
@@ -2303,7 +2274,7 @@ func (e noOrphanError) Unwrap() error { return e.Refusal }
 // noManagedOrphan says that a scan of one target did not find the worker, with
 // the scan's warnings, which can be the reason. A requested worker that the
 // scan left out for its workspace also gets its unread records named.
-func noManagedOrphan(scan *OrphanScan, sessionID, targetID string, resource *string) error {
+func noManagedOrphan(scan *orphanScan, sessionID, targetID string, resource *string) error {
 	message := l10n.Msg("no managed orphan %s was found on target %q", sessionID, targetID)
 	if resource != nil {
 		message = l10n.Msg("no managed orphan %s with the resource %q was found on target %q", sessionID, *resource, targetID)

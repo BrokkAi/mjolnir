@@ -449,3 +449,38 @@ func TestRetainedNativeHistoryRepairIgnoresInvalidMirrorCheckout(t *testing.T) {
 		t.Fatalf("expected native repair to reach worker preparation, got %v", err)
 	}
 }
+
+func TestRetainedNativeHistoryRepairRefusesRollbackAfterClear(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, "0123456789abcdef0123456789abcdef")
+	archive := WriteCheckpointArchiveWithNativeState(directory, session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	session.NativeSessionID = ctlStr("native-session")
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+	controller.Config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	// The worker changed conversations after the last handoff. The archive
+	// and the session row still agree on the conversation that was cleared.
+	publishDamagedConversationMirror(t, session.ID, 1, "other-thread")
+	requireMirrorSource(t, verifiedNativeHistory(t, &session, &controller.Config))
+
+	_, err := controller.recoverMissingParentData(t.Context(), session.ID, resumeRepair{},
+		&RefusingExecutor{Value: "a mismatched mirror must not touch the target"}, LifecycleWorker{})
+	if err == nil || !isMissingNativeHistoryError(err) {
+		t.Fatalf("expected a visible native history refusal, got %v", err)
+	}
+	message := alternateErrorText(err)
+	if !strings.Contains(message, "native session other-thread") || !strings.Contains(message, "expects native session native-session") {
+		t.Fatalf("expected both native session IDs in %q", message)
+	}
+	stored, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if stored == nil || stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != message {
+		t.Fatalf("expected persisted mismatch refusal, got %+v", stored)
+	}
+}

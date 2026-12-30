@@ -227,7 +227,11 @@ func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID st
 		return fail(err)
 	}
 	if boot != "" && (before == nil || boot != *before) {
-		return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerLive{}, resume, executor, LifecycleWorker{}, holds)
+		// The new boot is observed before any yield, as in Resume's own live
+		// repair.
+		live := prep
+		live.Request = nil
+		return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerLive{}, resume, executor, live, holds)
 	}
 	if err := holds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 		return fail(err)

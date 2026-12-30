@@ -1473,11 +1473,15 @@ func TestControllerStoreLockSubprocessProbe(t *testing.T) {
 	}
 }
 
+func openTestStoreDB() (*sql.DB, error) {
+	return sql.Open("sqlite", core.SQLiteFileURI(store.DatabasePath(), "mode=rwc&_pragma=busy_timeout(5000)"))
+}
+
 // execDatabase runs a statement against the isolated child's store, as the
 // Rust tests do with a second rusqlite connection.
 func execDatabase(t *testing.T, statement string) {
 	t.Helper()
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer connection.Close()
 	if _, err := connection.Exec(statement); err != nil {
@@ -1488,7 +1492,7 @@ func execDatabase(t *testing.T, statement string) {
 // countSessionRows is `SELECT count(*) FROM sessions WHERE session_id = ?1`.
 func countSessionRows(t *testing.T, sessionID string) int {
 	t.Helper()
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer connection.Close()
 	var count int

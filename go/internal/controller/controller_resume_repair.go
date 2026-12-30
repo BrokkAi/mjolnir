@@ -396,7 +396,11 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 	return true, nil
 }
 
-// A live worker needs a hold check only if repair must restart it.
+// A live worker needs a hold check only if repair must restart it. It is
+// observed before any yield, so a healthy one reconnects with no preparation.
+// A durable repair that must restart one yields prep.CheckoutRequest until the
+// lifecycle has prepared the replacement, and then restarts it under the
+// permit without uploading.
 func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
@@ -438,6 +442,8 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			return &commandID, nil
 		}
 		var attached *sessionruntime.StandaloneSession
+		// The prepared replacement of a live worker that must restart.
+		var liveReplacement *PreparedWorker
 		if _, live := workerState.(retainedWorkerLive); live {
 			// A lost handshake cannot prove death. Replace a live worker
 			// only if it confirms that this boot cannot run a harness.
@@ -476,6 +482,17 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 					return core.MaterializedSession{}, err
 				}
+				// A durable Resume replays its intent after a yield, so it
+				// requires the full replacement before the restart has any
+				// effect: no notice, no restart record, no stop. Callers
+				// without a replay (CheckoutRequest nil) restart in place.
+				if resume.durable != nil && prep.CheckoutRequest != nil {
+					live := prep.forLiveCheckout()
+					if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, live); err != nil {
+						return core.MaterializedSession{}, err
+					}
+					liveReplacement = live.Prepared
+				}
 				executor.NotifyNotice(restartNotice)
 				intent, err := store.LoadWorkerRestart(sessionID)
 				if err != nil {
@@ -508,9 +525,15 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := executor.EndResumableWork("recover missing parent native history"); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				if swapping {
+				switch {
+				case swapping:
 					err = prep.Prepared.stopCheckoutParent(executor, root)
-				} else {
+				case liveReplacement != nil:
+					// The private pin stops the live worker: the installed hel
+					// is still the old one, and stopping with it could stage a
+					// control worker under the permit.
+					err = liveReplacement.stopCheckoutParent(executor, root)
+				default:
 					err = workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, root)
 				}
 				if err != nil {
@@ -546,7 +569,19 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			var settings []byte
 			var stagedAWS **string
 			var replacement *PreparedWorker
-			if swapping {
+			var refresh func(*installedWorkerRestart) error
+			// The launch a staged profile starts: its settings and AWS
+			// profile, and the launch the current state describes.
+			useStaged := func(staged *workerlaunch.StagedWorkerProfile) error {
+				settings, stagedAWS = staged.Settings, &staged.AwsProfile
+				state := c.State
+				state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
+				var err error
+				launch, err = workerlaunch.CurrentWorkerLaunchConfig(&c.Config, &state, sessionID, &backend)
+				return err
+			}
+			switch {
+			case swapping:
 				// Like Restart, retain the live profile and its credential pushes.
 				replacement = prep.Prepared
 				if replacement == nil || replacement.Launch == nil {
@@ -557,7 +592,28 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := workerlaunch.RequestGoalResume(session, &launch); err != nil {
 					return core.MaterializedSession{}, err
 				}
-			} else {
+			case liveReplacement != nil:
+				// The live worker still runs: change none of its files before
+				// the restart stops it. Its private pin and mbx are installed
+				// after the stop, and only then is the profile restaged.
+				replacement = liveReplacement
+				refresh = func(restart *installedWorkerRestart) error {
+					staged, err := c.prepareWorkerFilesFor(ctx, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparation{
+						Kind:                    workerstaging.WorkerFilePreparationRefreshProfile,
+						BinaryInstalled:         true,
+						CacheInstalled:          true,
+						WindowsMemorySeedRunner: liveReplacement.Seed,
+					}, workerstaging.LaunchHistoryStored{})
+					if err != nil {
+						return err
+					}
+					if err := useStaged(&staged); err != nil {
+						return err
+					}
+					restart.Launch, restart.Settings, restart.StagedAwsProfile = &launch, settings, stagedAWS
+					return nil
+				}
+			default:
 				var staged *workerlaunch.StagedWorkerProfile
 				if installed, ok := workerState.(retainedWorkerInstalled); ok {
 					staged = installed.value
@@ -567,15 +623,11 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 						return core.MaterializedSession{}, err
 					}
 				}
-				settings, stagedAWS = staged.Settings, &staged.AwsProfile
-				state := c.State
-				state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
-				launch, err = workerlaunch.CurrentWorkerLaunchConfig(&c.Config, &state, sessionID, &backend)
-				if err != nil {
+				if err := useStaged(staged); err != nil {
 					return core.MaterializedSession{}, err
 				}
 			}
-			if !swapping && !recovered {
+			if !swapping && !recovered && liveReplacement == nil {
 				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
 				if err != nil {
 					return core.MaterializedSession{}, err
@@ -594,17 +646,23 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			// The restart gives the reservation up; nothing else holds it.
 			taken := swapAdmission
 			swapAdmission = nil
+			launchBeforeStart := &launch
+			if refresh != nil {
+				// Refresh stages it after the stop.
+				launchBeforeStart = nil
+			}
 			restarted, err := c.restartWorkerWithInstalledBinary(ctx, sessionID, executor, installedWorkerRestart{
 				Backend:              &backend,
 				WorkerRoot:           root,
 				Reconnect:            &reconnect,
-				Launch:               &launch,
+				Launch:               launchBeforeStart,
 				Prepared:             true,
 				DiscardQueuedPrompts: discard,
 				StagedAwsProfile:     stagedAWS,
 				Settings:             settings,
 				SwapAdmission:        taken,
 				Replacement:          replacement,
+				Refresh:              refresh,
 				Messages:             &repair,
 			})
 			if err != nil {
@@ -643,6 +701,11 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		return snapshot.Materialized, nil
 	}()
 	if err != nil {
+		// A request for the replacement only ends this pass: the lifecycle
+		// prepares it and replays the intent, so nothing is recorded.
+		if prep.CheckoutRequest != nil && errors.Is(err, prep.CheckoutRequest) {
+			return core.MaterializedSession{}, err
+		}
 		// Checkout recovery settles the whole swap, including admission.
 		if reservation != nil {
 			return core.MaterializedSession{}, err
@@ -1098,6 +1161,40 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 	return nil
 }
 
+// A completed native repair owns its notice even after the copy is replaced.
+// Before source receipts, only legacy archives could supply that history.
+// An empty notice ID falls back to the restored relay seed.
+func completedParentNotice(session *core.SessionRecord, backend *core.TargetsTargetLocator, root, prefix string, executor core.CommandExecutor) (createdAt, noticeID string, err error) {
+	receipt, present, err := readWire[string](backend, session.ID, root, "resume-parent-recovery-source.json", executor)
+	if err != nil {
+		return "", "", err
+	}
+	if !present {
+		if archive := session.Checkpoint; archive != nil {
+			return archive.CreatedAt, prefix + "-" + archive.Sha256, nil
+		}
+		return "", "", nil
+	}
+	if rest, legacy := strings.CutPrefix(receipt, "legacy:"); legacy {
+		if sha, createdAt, ok := strings.Cut(rest, ":"); ok && sha != "" && createdAt != "" {
+			return createdAt, prefix + "-" + sha, nil
+		}
+		return "", recoveryNoticeIDForKey(prefix, receipt), nil
+	}
+	mirror, err := store.LoadPublishedGeneration(session.ID)
+	if err != nil {
+		return "", "", err
+	}
+	// The inventory can supply the date. A completed repair no longer needs
+	// the payloads, and even a missing inventory must not block its notice.
+	if mirror != nil {
+		if _, digest, err := mirror.ReadManifest(); err == nil && restoreSourceIdReceiptKey(restoreSourceIdMirror{buildDir: mirror.BuildDir, manifestSHA256: digest}) == receipt {
+			return mirror.PublishedAt, recoveryNoticeIDForKey(prefix, receipt), nil
+		}
+	}
+	return "", recoveryNoticeIDForKey(prefix, receipt), nil
+}
+
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
 	var connected *sessionruntime.StandaloneSession
 	recorded := false
@@ -1141,7 +1238,8 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			relay = connected
 		}
 		recordCheckpoint := session.Checkpoint
-		var parentSource restoreSource
+		var words l10n.Message
+		var noticeID string
 		if kind == "partial" {
 			command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, []string{"cat", root + "/" + filename}, "read completed parent recovery")
 			if err != nil {
@@ -1156,41 +1254,18 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				return false, err
 			}
 			if !spec.RestoreNative {
-				recordCheckpoint = nil
+				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			} else {
-				selection, err := selectRestoreSource(session, &c.Config, restoreScopeNativeHistory, nil)
+				var createdAt string
+				createdAt, noticeID, err = completedParentNotice(session, backend, root, prefix, executor)
 				if err != nil {
 					return false, err
 				}
-				parentSource, err = selection.intoSource()
-				if err != nil {
-					return false, err
+				if createdAt != "" {
+					words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", createdAt)
+				} else {
+					words = l10n.Msg("Native history was restored from the recovery copy where it was missing; files are current, existing native files and live children were kept.")
 				}
-			}
-		}
-		parentMirror, isMirror := parentSource.(restoreSourceMirror)
-		if isMirror {
-			command, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				backend,
-				sessionID,
-				[]string{"cat", root + "/resume-parent-recovery-source.json"},
-				"read parent recovery source receipt",
-			)
-			if err != nil {
-				return false, err
-			}
-			stored, err := targets.ExecuteChecked(executor, command)
-			if err != nil {
-				return false, err
-			}
-			var receipt string
-			if err := json.Unmarshal(stored.Stdout, &receipt); err != nil {
-				return false, err
-			}
-			sourceID := resumeRestoreSourceId(parentSource)
-			if sourceID == nil || restoreSourceIdReceiptKey(sourceID) != receipt {
-				return false, errors.New("the session's checkpoint changed; run Resume again")
 			}
 		}
 		var checkoutSelection *restoreSelection
@@ -1208,7 +1283,6 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				}
 			}
 		}
-		var seed *core.RestoredRelaySeed
 		if kind == "partial" {
 			command, err := core.CommandOnLocator(
 				core.SshTrafficClassControl,
@@ -1224,17 +1298,19 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if err != nil {
 				return false, err
 			}
-			var decoded core.RestoredRelaySeed
-			if err := json.Unmarshal(stored.Stdout, &decoded); err != nil {
+			var seed core.RestoredRelaySeed
+			if err := json.Unmarshal(stored.Stdout, &seed); err != nil {
 				return false, err
 			}
-			seed = &decoded
+			if noticeID == "" {
+				noticeID = "resume-parent-store-" + seed.EventFrontierDigest
+			}
 			if discardQueue {
 				// A retry can clear the queue after the receipt was written.
 				// The worker still retains the interrupted quota input.
 				seed.QueuedPrompts = nil
 			}
-			groups, err := parentAttachments(seed)
+			groups, err := parentAttachments(&seed)
 			if err != nil {
 				return false, err
 			}
@@ -1242,17 +1318,6 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				if err := group.reportMissing(ctx, sessionID, executor, relay, seed.EventFrontierDigest); err != nil {
 					return false, err
 				}
-			}
-		}
-		var words l10n.Message
-		if kind == "partial" {
-			switch {
-			case isMirror:
-				words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", parentMirror.value.PublishedAt)
-			case recordCheckpoint != nil:
-				words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", recordCheckpoint.CreatedAt)
-			default:
-				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			}
 		} else if checkoutSource == nil {
 			words = l10n.Msg("Checkout recovery completed; any current files and parent history were kept.")
@@ -1273,27 +1338,12 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				words = l10n.Msg("Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept.", createdAt)
 			}
 		}
-		var noticeID string
-		switch {
-		case kind == "checkout-partial":
+		if kind == "checkout-partial" {
 			key := recovery.CheckpointSha256
 			if _, legacy := checkoutSource.(restoreSourceLegacyArchive); legacy {
 				key = restoreSourceIdReceiptKey(resumeRestoreSourceId(checkoutSource))
 			}
 			noticeID = recoveryNoticeIDForKey(prefix, key)
-		case isMirror:
-			sourceID := resumeRestoreSourceId(parentSource)
-			if sourceID == nil {
-				return false, errors.New("recovery copy disappeared")
-			}
-			noticeID = recoveryNoticeID(prefix, sourceID)
-		case recordCheckpoint != nil:
-			noticeID = prefix + "-" + recordCheckpoint.Sha256
-		default:
-			if seed == nil {
-				return false, errors.New("parent recovery queue disappeared")
-			}
-			noticeID = "resume-parent-store-" + seed.EventFrontierDigest
 		}
 		executor.NotifyNotice(words)
 		if _, err := relay.Submit(ctx, noticeID, core.RecordNoticeOf(words)); err != nil {

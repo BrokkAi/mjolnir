@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -109,9 +108,9 @@ func (b *terminalRecorder) TerminalTranscribeAudio(ctx context.Context, preferre
 	return "heard", nil
 }
 
-func (b *terminalRecorder) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error) {
+func (b *terminalRecorder) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.OrphanScan, error) {
 	b.note("scan_recovery(%t)", request.AllInstances)
-	return controller.OrphanScan{Candidates: []core.RecoveryCandidate{}, Warnings: []l10n.Message{l10n.Msg("Settings")}, InstanceID: "qa", HiddenOtherInstances: 2}, nil
+	return core.OrphanScan{Candidates: []core.RecoveryCandidate{}, Warnings: []l10n.Message{l10n.Msg("Settings")}, InstanceID: "qa", HiddenOtherInstances: 2}, nil
 }
 
 func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdentityConflict(t *testing.T) {

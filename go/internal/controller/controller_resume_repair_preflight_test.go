@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -184,4 +185,82 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 			t.Errorf("web: %v", err)
 		}
 	})
+}
+
+func TestRetainedResumeAcceptsNewerMirrorReceiptWithMissingGitBlob(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	c, id, _, remote, _ := mirroredRawHost(t)
+	generation, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	manifest, _, err := readPublishedManifest(generation)
+	requireNoError(t, err)
+	manifest.Files = append(manifest.Files, mirrorConversationFile(t, id))
+	preflightPublishManifest(t, id, 2, "two", manifest)
+	session := c.State.Sessions.GetMut(id)
+	profile, target := session.LastProfile, session.TargetTemplateID
+	c.Config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 0)
+	archive.CreatedAt = "2020-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(session))
+
+	var admitted atomic.Bool
+	git := preflightStopAfterAdmission(&admitted, remote)
+	probe := func(directory, root string) *ctlTestExecutor {
+		return &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Program == "git" || admitted.Load() {
+				return git.Execute(cmd)
+			}
+			var answer string
+			switch cmd.Purpose {
+			case "probe Mjolnir worker daemon liveness":
+				answer = "dead"
+			case "probe retained environment directory":
+				answer = directory
+			case "probe Mjolnir worker root":
+				answer = root
+			}
+			return core.CommandOutput{Stdout: []byte(answer)}, nil
+		}}
+	}
+
+	// Preflight sees an absent environment. Its concrete receipt pins the
+	// mirror identity even if the checkout reappears before admission.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result, err := c.PreflightResumeRepositorySources(ctx, id, nil, target, probe("absent", "absent"))
+	requireNoError(t, err)
+	ready, ok := result.(core.ResumeRepositorySourcePreflightReady)
+	if !ok || !strings.HasPrefix(ready.Value.CheckpointSha256, "mirror:two:") {
+		t.Fatalf("expected the newer mirror receipt, got %#v", result)
+	}
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	requireNoError(t, os.Remove(filepath.Join(root, "fixture-"+HostCheckoutRepository+"-metadata.json")))
+	full, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if full.Archive == nil || len(full.MissingRepositories) != 0 {
+		t.Fatal("a full restore should have a complete older archive")
+	}
+
+	// The checkout survives but its parent runtime needs repair. Preflight
+	// now gives advisory clearance. Admission must still honor the earlier
+	// receipt because losing Git data did not change the native history.
+	executor := probe("present", "partial")
+	requireNoError(t, c.PreflightResumeRepair(ctx, id, nil, target, executor))
+	result, err = c.PreflightResumeRepositorySourcesWithToken(ctx, id, nil, target, nil, executor)
+	requireNoError(t, err)
+	if advisory, ok := result.(core.ResumeRepositorySourcePreflightReady); !ok || advisory.Value.CheckpointSha256 != "" {
+		t.Fatalf("expected advisory clearance for retained checkout, got %#v", result)
+	}
+	reachable, err := ClassifyTargetLoss(c, id, preflightProbe(0))
+	requireNoError(t, err)
+	_, err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+		materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, profile, target, store.SessionResumeOptions{}, &ready.Value, reachable, executor, func() { admitted.Store(true); cancel() }, nil, LifecycleWorker{}, nil)
+		return preflightResumeOutcome{materialized: materialized, err: err}
+	}).unpack()
+	if !admitted.Load() {
+		t.Fatalf("retained Resume rejected the mirror receipt: %v", err)
+	}
 }

@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,7 +224,7 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 		if err != nil || configure == nil {
 			t.Fatalf("the configure step: %v, %v", configure, err)
 		}
-		database, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		database, err := openTestStoreDB("rw")
 		if err != nil {
 			t.Fatal(err)
 		}

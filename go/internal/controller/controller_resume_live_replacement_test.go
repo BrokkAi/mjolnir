@@ -1,0 +1,575 @@
+//go:build !windows
+
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// liveRepairExecutor records, per pass, the commands the lifecycle runs under
+// its worker permit and the notices it shows. Commands that run between
+// passes (the preparation) are recorded apart.
+type liveRepairExecutor struct {
+	*idleRecoveryExecutor
+	mutex    sync.Mutex
+	admitted bool
+	passes   [][]string
+	notices  [][]string
+	between  []string
+	// afterLaunch runs once a launch is published, as the restarted worker
+	// would no longer report the failure.
+	afterLaunch func()
+	// failStop makes the stop under the worker permit exit non-zero.
+	failStop bool
+	// stops are the stop commands run under the permit, as one line each.
+	stops []string
+}
+
+func (e *liveRepairExecutor) beginPass() {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	e.admitted = true
+	e.passes = append(e.passes, nil)
+	e.notices = append(e.notices, nil)
+}
+
+func (e *liveRepairExecutor) endPass() {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	e.admitted = false
+}
+
+func (e *liveRepairExecutor) record(purpose string) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	if e.admitted {
+		e.passes[len(e.passes)-1] = append(e.passes[len(e.passes)-1], purpose)
+	} else {
+		e.between = append(e.between, purpose)
+	}
+}
+
+func (e *liveRepairExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.record(command.Purpose)
+	if command.Purpose == stopPurpose {
+		e.mutex.Lock()
+		e.stops = append(e.stops, command.Program+" "+strings.Join(command.Args, " "))
+		fail := e.failStop
+		e.mutex.Unlock()
+		if fail {
+			return core.CommandOutput{Status: 1, Stderr: []byte("stop refused")}, nil
+		}
+	}
+	return e.idleRecoveryExecutor.Execute(command)
+}
+
+func (e *liveRepairExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	e.record(command.Purpose)
+	output, err := e.idleRecoveryExecutor.ExecuteWithStdin(command, input)
+	if err == nil && slices.Contains(command.Args, "publish-launch") && e.afterLaunch != nil {
+		e.afterLaunch()
+	}
+	return output, err
+}
+
+func (e *liveRepairExecutor) NotifyNotice(notice l10n.Message) {
+	e.mutex.Lock()
+	if e.admitted {
+		e.notices[len(e.notices)-1] = append(e.notices[len(e.notices)-1], notice.English())
+		e.passes[len(e.passes)-1] = append(e.passes[len(e.passes)-1], noticeMarker+notice.English())
+	}
+	e.mutex.Unlock()
+	e.idleRecoveryExecutor.NotifyNotice(notice)
+}
+
+const stopPurpose = "stop Mjolnir worker daemon"
+
+// A notice shown during a pass is listed among its purposes, in order.
+const noticeMarker = "notice: "
+
+// The purposes that put a worker binary or a managed harness on the target.
+// Under the worker permit they hold up every other operation on the session
+// for as long as the upload takes.
+var workerUploadPurposes = []string{
+	"stage replacement Mjolnir worker",
+	"replace installed Mjolnir worker",
+	"link shared Mjolnir worker into session",
+	"prepare exact managed harness",
+	"prepare exact managed harness before worker startup",
+}
+
+func uploadsIn(purposes []string) []string {
+	var found []string
+	for _, purpose := range purposes {
+		if slices.Contains(workerUploadPurposes, purpose) {
+			found = append(found, purpose)
+		}
+	}
+	return found
+}
+
+type liveWorkerKind int
+
+const (
+	liveHealthy liveWorkerKind = iota
+	liveCheckpointOnly
+	liveHarnessFailed
+)
+
+// liveRepairFixture is a session in Error whose retained worker is alive.
+type liveRepairFixture struct {
+	c           *Controller
+	fixture     InPlaceFixture
+	inner       *idleRecoveryExecutor
+	executor    *liveRepairExecutor
+	before      *core.SessionRecord
+	options     store.SessionResumeOptions
+	relayRoot   string
+	preparation string
+	holds       AccountHolds
+	// pin is the private executable of the replacement the restart prepared.
+	pin string
+	// beforeReplay runs after the preparation, before the replayed pass.
+	beforeReplay func()
+}
+
+func newLiveRepairFixture(t *testing.T, kind liveWorkerKind) *liveRepairFixture {
+	t.Helper()
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	t.Cleanup(fixture.Drop)
+	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, relayRoot)
+	tbSeedSessionError(t, &fixture, ctlStr("worker is unusable"))
+	requireNoError(t, os.Symlink(relayRoot, filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")))
+	// The restarted worker serves the latch relay.
+	installLatchRestartWorker(t)
+	f := &liveRepairFixture{fixture: fixture, relayRoot: relayRoot, preparation: filepath.Join(relayRoot, "preparation.json")}
+	recorder := newRestartCheckpointExecutor()
+	recorder.executeWithStdin = core.ProcessExecutor{}.ExecuteWithStdin
+	f.inner = &idleRecoveryExecutor{fenceFixtureExecutor: newFenceFixtureExecutor(t, recorder)}
+	f.inner.publishFiles = true
+	f.executor = &liveRepairExecutor{idleRecoveryExecutor: f.inner}
+	switch kind {
+	case liveHealthy:
+	case liveCheckpointOnly:
+		// The fixture's executor drops this variable once a launch publishes
+		// the harness.
+		t.Setenv(core.LatchCheckpointOnly, "1")
+	case liveHarnessFailed:
+		failed, err := core.SerdeJSON(core.HarnessPreparationFailed{Step: "prepare", Error: "broken harness", AtMs: 1})
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(f.preparation, failed, 0o666))
+		f.executor.afterLaunch = func() { requireNoError(t, os.Remove(f.preparation)) }
+	}
+	f.c = &f.fixture.Controller
+	f.before = tbLoadSession(t)
+	f.options = store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: "resume-operation", Origin: store.SessionResumeOriginOrdinary}}
+	return f
+}
+
+// pass is one run of Resume under the worker permit, as the lifecycle makes
+// it.
+func (f *liveRepairFixture) pass(t *testing.T, prep LifecycleWorker) error {
+	f.executor.beginPass()
+	defer f.executor.endPass()
+	return store.WorkerTestScopeAsync(t.Context(), core.LatchRelaySession, func(ctx context.Context) error {
+		_, err := f.c.ResumeSessionWithConfirmedLoss(ctx, core.LatchRelaySession, f.before.LastProfile, f.before.TargetTemplateID, f.options, nil, nil, f.executor, func() {}, nil, prep, f.holds)
+		return err
+	})
+}
+
+// run drives Resume the way the daemon's lifecycle does: a first pass, the
+// preparation it asks for outside the permit, and a replay of the same
+// durable intent. It returns the number of passes.
+func (f *liveRepairFixture) run(t *testing.T) (int, error) {
+	t.Helper()
+	// The daemon passes both requests: one for a worker that is not running,
+	// and one for the replacement of a live worker.
+	resumeRequest := errors.New("prepare the resume worker")
+	replacementRequest := errors.New("prepare the replacement worker")
+	err := f.pass(t, LifecycleWorker{Request: resumeRequest, CheckoutRequest: replacementRequest})
+	if !errors.Is(err, replacementRequest) {
+		return 1, err
+	}
+	// The yield is not a failure: nothing is recorded and nothing has run
+	// against the live worker.
+	if now := tbLoadSession(t); now.State != f.before.State || !optionalStringsEqual(now.LastError, f.before.LastError) {
+		t.Errorf("the yield changed the session: %v %q, was %v %q", now.State, optionalString(now.LastError), f.before.State, optionalString(f.before.LastError))
+	}
+	if intent, err := store.LoadWorkerRestart(core.LatchRelaySession); err != nil || intent != nil {
+		t.Errorf("the yield recorded a worker restart: %+v, %v", intent, err)
+	}
+	f.executor.mutex.Lock()
+	yielded, notices := slices.Clone(f.executor.passes[0]), slices.Clone(f.executor.notices[0])
+	f.executor.mutex.Unlock()
+	for _, purpose := range yielded {
+		if strings.HasPrefix(purpose, "stop ") || strings.HasPrefix(purpose, "start ") || strings.Contains(purpose, "install") {
+			t.Errorf("the yielded pass ran %q against the live worker", purpose)
+		}
+	}
+	for _, notice := range notices {
+		if strings.Contains(notice, "Restarting") {
+			t.Errorf("the yielded pass announced a restart: %q", notice)
+		}
+	}
+	p := f.c.PrepareRestartWorker(t.Context(), core.LatchRelaySession, f.executor)
+	defer p.Close()
+	requireNoError(t, p.Err)
+	pin, err := p.Candidate.Executable()
+	requireNoError(t, err)
+	f.pin = pin
+	if f.beforeReplay != nil {
+		f.beforeReplay()
+	}
+	return 2, f.pass(t, LifecycleWorker{Prepared: p, CheckoutRequest: replacementRequest})
+}
+
+// A live worker that can only serve checkpoints must be restarted with its
+// harness. The worker and harness it restarts on are prepared between the
+// passes, not while the lifecycle holds the worker permit.
+func TestResumeOfALiveCheckpointOnlyWorkerPreparesItsReplacementBeforeTheWorkerPermit(t *testing.T) {
+	checkResumeOfABrokenLiveWorker(t, liveCheckpointOnly)
+}
+
+// The same holds when the live worker reports that its harness preparation
+// failed.
+func TestResumeOfALiveWorkerWhoseHarnessFailedPreparesItsReplacementBeforeTheWorkerPermit(t *testing.T) {
+	checkResumeOfABrokenLiveWorker(t, liveHarnessFailed)
+}
+
+func checkResumeOfABrokenLiveWorker(t *testing.T, kind liveWorkerKind) {
+	t.Helper()
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, kind)
+	passes, err := f.run(t)
+	requireNoError(t, err)
+	if passes != 2 || !slices.Contains(f.executor.between, "prepare exact managed harness") {
+		t.Errorf("the replacement must be prepared between two passes: passes=%d prepared=%q", passes, f.executor.between)
+	}
+	for number, purposes := range f.executor.passes {
+		if uploads := uploadsIn(purposes); len(uploads) != 0 {
+			t.Errorf("pass %d ran uploads while the lifecycle held the worker permit: %q", number+1, uploads)
+		}
+	}
+	last := f.executor.passes[len(f.executor.passes)-1]
+	stop := slices.Index(last, stopPurpose)
+	start := slices.Index(last, "start detached Mjolnir worker")
+	if stop < 0 || start <= stop || !slices.Equal(f.inner.modes, []core.WorkerRunMode{core.WorkerRunModeHarness}) {
+		t.Errorf("the worker must stop and start once with its harness: stop=%d start=%d modes=%v", stop, start, f.inner.modes)
+	}
+	if after := tbLoadSession(t); after.State != core.SessionStateRunning {
+		t.Errorf("the session is %v after Resume", after.State)
+	}
+}
+
+// A healthy live worker reconnects without any preparation: no pass ends
+// asking for one and nothing is uploaded or restarted.
+func TestResumeOfAHealthyLiveWorkerReconnectsWithoutPreparation(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveHealthy)
+	passes, err := f.run(t)
+	requireNoError(t, err)
+	purposes := f.executor.passes[0]
+	if passes != 1 || len(f.executor.between) != 0 || len(uploadsIn(purposes)) != 0 ||
+		slices.Contains(purposes, stopPurpose) || slices.Contains(purposes, "start detached Mjolnir worker") {
+		t.Errorf("a healthy live worker must reconnect in one pass without preparing or restarting: passes=%d between=%q pass=%q", passes, f.executor.between, purposes)
+	}
+	if after := tbLoadSession(t); after.State != core.SessionStateRunning {
+		t.Errorf("the session is %v after Resume", after.State)
+	}
+}
+
+// Resume discards the prompts queued when it starts. A prompt queued while
+// the replacement is prepared, between the yielded pass and its replay, is
+// not Resume's to discard: the replay submits the clear under the same
+// command ID, so the relay journal drops it.
+func TestResumeOfALiveWorkerKeepsAPromptQueuedWhileItsReplacementIsPrepared(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveHarnessFailed)
+	f.options.DiscardQueue = true
+	ctx := t.Context()
+	backend, root, err := f.c.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	plan, err := targets.ReconnectPlan(&backend, core.LatchRelaySession)
+	requireNoError(t, err)
+	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], core.LatchRelaySession, stagedMoveExecutor(), &backend, root, 10*time.Second)
+	requireNoError(t, err)
+	defer connection.Close()
+	queue := func(commandID string) {
+		_, err := connection.Submit(ctx, commandID, core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
+			{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: commandID}},
+		}})
+		requireNoError(t, err)
+	}
+	queue("queued-before")
+	resumeRequest := errors.New("prepare the resume worker")
+	replacementRequest := errors.New("prepare the replacement worker")
+	err = f.pass(t, LifecycleWorker{Request: resumeRequest, CheckoutRequest: replacementRequest})
+	if !errors.Is(err, replacementRequest) {
+		t.Fatalf("the first pass ended with %v, not a request for the replacement", err)
+	}
+	if ids := queuedPromptIDs(t, connection); len(ids) != 0 {
+		t.Fatalf("the yielded pass left %v queued", ids)
+	}
+	queue("queued-while-preparing")
+	p := f.c.PrepareRestartWorker(ctx, core.LatchRelaySession, f.executor)
+	defer p.Close()
+	requireNoError(t, p.Err)
+	requireNoError(t, f.pass(t, LifecycleWorker{Prepared: p, CheckoutRequest: replacementRequest}))
+	restarted, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], core.LatchRelaySession, stagedMoveExecutor(), &backend, root, 10*time.Second)
+	requireNoError(t, err)
+	defer restarted.Close()
+	if ids := queuedPromptIDs(t, restarted); !slices.Equal(ids, []string{"queued-while-preparing"}) {
+		t.Fatalf("the queue after the replay is %v", ids)
+	}
+}
+
+// A live worker whose native profile directory is gone is stopped before the
+// parent's data is recovered, so it too is replaced only after its
+// replacement was prepared: the yielded pass leaves the worker running, and
+// the replayed pass stops it and installs the prepared worker without
+// uploading. The fixture's worker still reports itself alive, so the pass
+// ends at the liveness refusal, before the recovery's own Install staging.
+func TestResumeOfALiveWorkerWithoutItsNativeDirectoryPreparesItsReplacementFirst(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveCheckpointOnly)
+	ctx := t.Context()
+	session := f.c.State.Sessions.GetMut(core.LatchRelaySession)
+	native := "native-session"
+	session.NativeSessionID = &native
+	requireNoError(t, store.SaveSession(session))
+	backend, _, err := f.c.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	profile, err := f.c.Config.NamedProfile(session.LastProfile)
+	requireNoError(t, err)
+	home := targets.TargetProfileHome(&backend, core.LatchRelaySession, &profile)
+	requireNoError(t, os.RemoveAll(home))
+	passes, err := f.run(t)
+	// The fixture's worker reports itself alive after the stop, so recovery
+	// ends at its first check, which is after the stop and the install.
+	if err == nil || !strings.Contains(err.Error(), "Cannot recover parent files while its worker may be live") || passes != 2 {
+		t.Fatalf("passes=%d, err=%v", passes, err)
+	}
+	for number, purposes := range f.executor.passes {
+		if uploads := uploadsIn(purposes); len(uploads) != 0 {
+			t.Errorf("pass %d ran uploads while the lifecycle held the worker permit: %q", number+1, uploads)
+		}
+	}
+	if !slices.Contains(f.executor.passes[1], stopPurpose) {
+		t.Errorf("the replayed pass never stopped the worker: %q", f.executor.passes[1])
+	}
+	requireStoppedWithThePin(t, f)
+}
+
+// A held account refuses a live worker's restart before anything is prepared
+// for it: the pass neither yields nor touches the worker.
+func TestResumeOfABrokenLiveWorkerOnAHeldAccountPreparesNothing(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveCheckpointOnly)
+	f.holds = AccountHolds(func(profile string) (l10n.Message, bool) {
+		return l10n.Msg("run `mj quota --profile %s`", profile), true
+	})
+	err := f.pass(t, LifecycleWorker{Request: errors.New("prepare the resume worker"), CheckoutRequest: errors.New("prepare the replacement worker")})
+	if !isAccountHold(err) || len(f.executor.between) != 0 {
+		t.Fatalf("held account: err=%v prepared=%q", err, f.executor.between)
+	}
+	for _, purpose := range f.executor.passes[0] {
+		if strings.HasPrefix(purpose, "stop ") || strings.HasPrefix(purpose, "start ") {
+			t.Errorf("the refused repair ran %q against the live worker", purpose)
+		}
+	}
+	if after := tbLoadSession(t); after.State != core.SessionStateError || after.Target == nil {
+		t.Errorf("the refused repair left the session %v, target kept %v", after.State, after.Target != nil)
+	}
+}
+
+// The live worker is stopped with the replacement's private executable. The
+// installed hel is still the old one, and stopping with it could stage a
+// control worker under the permit.
+func requireStoppedWithThePin(t *testing.T, f *liveRepairFixture) {
+	t.Helper()
+	if f.pin == "" || len(f.executor.stops) != 1 || !strings.HasPrefix(f.executor.stops[0], f.pin+" worker stop ") {
+		t.Errorf("the stop must run the private pin %q once: %q", f.pin, f.executor.stops)
+	}
+}
+
+// Everything that changes the worker's launchers, profile or settings.
+var liveFileChangePurposes = []string{
+	"install the prepared Mjolnir worker",
+	"replace profile configuration while retaining native state",
+	"create local bare worker directory",
+	"install local worker ownership marker",
+	"install local worker peer metadata",
+	"publish project memory seed",
+	"publish the prepared session mbx",
+	"remove marked mbx shims after cache verification failed",
+	"replace installed Mjolnir worker",
+	"publish shared Mjolnir worker",
+}
+
+// A live worker's files change only after it stopped: the pass stops it with
+// the private pin, then installs the pin, publishes the prepared mbx and
+// restages the profile, and then starts the worker.
+func TestResumeOfALiveWorkerStopsItBeforeAnyOfItsFilesChange(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveCheckpointOnly)
+	_, err := f.run(t)
+	requireNoError(t, err)
+	last := f.executor.passes[len(f.executor.passes)-1]
+	stop := slices.Index(last, stopPurpose)
+	install := slices.Index(last, "install the prepared Mjolnir worker")
+	refresh := slices.Index(last, "replace profile configuration while retaining native state")
+	start := slices.Index(last, "start detached Mjolnir worker")
+	if stop < 0 || install <= stop || refresh <= install || start <= refresh {
+		t.Errorf("want stop < install < profile refresh < start: %d %d %d %d in %q", stop, install, refresh, start, last)
+	}
+	for number, purpose := range last {
+		if number < stop && slices.Contains(liveFileChangePurposes, purpose) {
+			t.Errorf("%q changed the live worker before it stopped", purpose)
+		}
+	}
+	requireStoppedWithThePin(t, f)
+}
+
+// A stop that fails leaves the live worker as it was: hel, the profile, the
+// settings and mbx are untouched, and the worker still serves.
+func TestResumeOfALiveWorkerWhoseStopFailsChangesNoneOfItsFiles(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveCheckpointOnly)
+	f.executor.failStop = true
+	ctx := t.Context()
+	session := f.c.State.Sessions.Index(core.LatchRelaySession)
+	backend, root, err := f.c.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	profile, err := f.c.Config.NamedProfile(session.LastProfile)
+	requireNoError(t, err)
+	var before string
+	f.beforeReplay = func() {
+		before = liveWorkerFiles(t, root, targets.TargetProfileHome(&backend, core.LatchRelaySession, &profile))
+	}
+	passes, err := f.run(t)
+	if err == nil || !strings.Contains(err.Error(), "stop refused") || passes != 2 {
+		t.Fatalf("passes=%d, err=%v", passes, err)
+	}
+	last := f.executor.passes[len(f.executor.passes)-1]
+	for _, purpose := range last {
+		if slices.Contains(liveFileChangePurposes, purpose) || purpose == "start detached Mjolnir worker" {
+			t.Errorf("%q ran although the stop failed: %q", purpose, last)
+		}
+	}
+	if after := liveWorkerFiles(t, root, targets.TargetProfileHome(&backend, core.LatchRelaySession, &profile)); after != before {
+		t.Errorf("the live worker's files changed although the stop failed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if len(f.inner.modes) != 0 {
+		t.Errorf("a launch was published although the stop failed: %v", f.inner.modes)
+	}
+	plan, err := targets.ReconnectPlan(&backend, core.LatchRelaySession)
+	requireNoError(t, err)
+	old, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], core.LatchRelaySession, stagedMoveExecutor(), &backend, root, 10*time.Second)
+	requireNoError(t, err)
+	defer old.Close()
+	if !old.OperationalState().CheckpointOnly {
+		t.Error("the worker that still serves is not the old, checkpoint-only one")
+	}
+}
+
+// Path, size and content of every file the repair could replace.
+func liveWorkerFiles(t *testing.T, root, profileHome string) string {
+	t.Helper()
+	var lines []string
+	for _, base := range []string{filepath.Join(root, "hel"), profileHome, filepath.Join(root, "bin"), filepath.Join(root, "mbx"), filepath.Join(root, "launch.json")} {
+		err := filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				lines = append(lines, path+"/")
+				return nil
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				return err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(path)
+				lines = append(lines, path+" -> "+target)
+				return err
+			}
+			body, err := os.ReadFile(path)
+			lines = append(lines, fmt.Sprintf("%s %v %x", path, info.Mode(), sha256.Sum256(body)))
+			return err
+		})
+		requireNoError(t, err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// The session's mbx is prepared between the passes and published once, after
+// the stop. Refreshing the profile does not stage it a second time under the
+// permit. The fixture's bare target cannot take the build cache, so the one
+// publication reports that it is unavailable, and each one shows a notice.
+func TestResumeOfALiveWorkerPublishesThePreparedMbxOnceAfterTheStop(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveCheckpointOnly)
+	session := f.c.State.Sessions.GetMut(core.LatchRelaySession)
+	session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: "/srv/mbx-cache"}
+	requireNoError(t, store.SaveSession(session))
+	_, err := f.run(t)
+	requireNoError(t, err)
+	if !slices.Contains(f.executor.between, "remove stale private mbx staging") {
+		t.Errorf("the mbx was not prepared between the passes: %q", f.executor.between)
+	}
+	last := f.executor.passes[len(f.executor.passes)-1]
+	stop := slices.Index(last, stopPurpose)
+	var published []int
+	for number, purpose := range last {
+		if purpose == "remove stale private mbx staging" || purpose == "verify the staged mbx inside the session container" {
+			t.Errorf("%q staged the mbx under the permit", purpose)
+		}
+		if strings.HasPrefix(purpose, noticeMarker+"The Rust build cache is unavailable") {
+			published = append(published, number)
+		}
+	}
+	if len(published) != 1 || published[0] < stop {
+		t.Errorf("the prepared mbx must be published once, after the stop at %d: %v in %q", stop, published, last)
+	}
+}

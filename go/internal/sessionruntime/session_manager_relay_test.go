@@ -37,6 +37,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
+func openTestStoreDB(mode string) (*sql.DB, error) {
+	return sql.Open("sqlite", core.SQLiteFileURI(store.DatabasePath(), "mode="+mode+"&_pragma=busy_timeout(5000)"))
+}
+
 // smRunInIsolatedChild runs the test alone, in a child of this binary with
 // its own data and configuration directories.
 func smRunInIsolatedChild(t *testing.T, marker string, test string) {
@@ -1194,7 +1198,7 @@ func (p projectionPeer) replay(steps [3]string) error {
 	case "abort":
 		// Flush has written steering inside the transaction by the time
 		// this frontier update runs. Abort both writes together.
-		abortDB, err = sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		abortDB, err = openTestStoreDB("rw")
 		if err != nil {
 			return err
 		}

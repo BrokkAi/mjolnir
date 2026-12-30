@@ -1200,7 +1200,7 @@ seal:
 			if !hasReceipt {
 				return nil, errors.New("final sync receipt is missing")
 			}
-			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
+			if _, err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
 				failure = err
 				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, false)
 			} else {
@@ -2189,7 +2189,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 				return err
 			}
 			defer syncExclusion.Release()
-			_, _, err = c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, consent.ConfirmNoCheckpoint, executor)
+			_, err = c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, consent.ConfirmNoCheckpoint, executor)
 			return err
 		}(); err != nil {
 			return false, err
@@ -3192,7 +3192,8 @@ func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *stor
 	if terminated {
 		use = portableSuspendMirror
 	}
-	return verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
+	_, err := verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
+	return err
 }
 
 func (c *Controller) interruptedCleanupFailure(sessionID string, settled error) error {
@@ -3800,51 +3801,39 @@ func (c *Controller) StopWithoutCheckpoint(ctx context.Context, sessionID string
 }
 
 func (c *Controller) EnsureWithoutCheckpointAllowed(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
-	_, _, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
+	_, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
 	return err
 }
 
-func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor) (*core.CheckpointMetadata, cloneRetirementPrerequisite, error) {
+func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor) (cloneRetirementPrerequisite, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return nil, cloneRetirementPrerequisiteNone, fmt.Errorf("unknown session %s", sessionID)
+		return cloneRetirementPrerequisiteNone, fmt.Errorf("unknown session %s", sessionID)
 	}
 	if !session.State.IsActive() {
-		return nil, cloneRetirementPrerequisiteNone, fmt.Errorf("session %s is already inactive", sessionID)
+		return cloneRetirementPrerequisiteNone, fmt.Errorf("session %s is already inactive", sessionID)
 	}
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
 	if err != nil {
-		return nil, cloneRetirementPrerequisiteNone, err
+		return cloneRetirementPrerequisiteNone, err
 	}
 	hasVerifiedSource := workspaceRecoveryTimestamp(&selection) != nil
-	var verifiedCheckpoint *core.CheckpointMetadata
 	clonePrerequisite := cloneRetirementPrerequisiteNone
-	switch source := selection.Source.(type) {
-	case restoreSourceMirror:
-		if session.Checkpoint != nil {
-			checkpointCopy := *session.Checkpoint
-			verifiedCheckpoint = &checkpointCopy
-		}
-	case restoreSourceLegacyArchive:
-		checkpointCopy := source.value
-		if hasVerifiedSource {
-			clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy)
-		}
-		verifiedCheckpoint = &checkpointCopy
-	case restoreSourceNone:
+	if source, ok := selection.Source.(restoreSourceLegacyArchive); ok && hasVerifiedSource {
+		clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&source.value)
 	}
 	if !hasVerifiedSource && !confirmNoCheckpoint {
-		return nil, cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
+		return cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
 			"No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
 		).Final()
 	}
-	return verifiedCheckpoint, clonePrerequisite, nil
+	return clonePrerequisite, nil
 }
 
 func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, deleteKeep bool, persist func(*core.SessionRecord) error) (SuspendWithoutCheckpointOutcome, error) {
-	verifiedCheckpoint, clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
+	clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
 	if err != nil {
 		return SuspendWithoutCheckpointOutcome{}, err
 	}
@@ -3879,7 +3868,6 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		}
 		record := c.State.Sessions.GetMut(sessionID)
 		record.State = core.SessionStateStopped
-		record.Checkpoint = verifiedCheckpoint
 		if !deferred && !cleanupFailed {
 			record.Target = nil
 			if record.TargetRuntime == nil {
@@ -3940,33 +3928,39 @@ func (c *Controller) suspendTeardownResult(sessionID string, deferred bool, err 
 	return false, withLifecycleFailureReason(err, reason)
 }
 
+// Clear the controller snapshot's archive after the seal deleted its row.
+func (c *Controller) recoveryRetired(id string) {
+	c.State.Sessions.GetMut(id).Checkpoint = nil
+}
+
 func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
 	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
-func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
+func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) (archiveVerdict, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+		return archiveVerdict{}, fmt.Errorf("unknown session %s", sessionID)
 	}
 	intent, err := store.LoadSuspendGeneration(sessionID)
 	if err != nil {
-		return err
+		return archiveVerdict{}, err
 	}
 	if intent == nil {
-		return fmt.Errorf("refusing to destroy session %s: suspend generation intent is missing", sessionID)
+		return archiveVerdict{}, fmt.Errorf("refusing to destroy session %s: suspend generation intent is missing", sessionID)
 	}
 	mirror, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
-		return err
+		return archiveVerdict{}, err
 	}
 	if mirror == nil || mirror.Generation != generation || intent.Generation != generation {
-		return errors.New("refusing to destroy session: suspend generation is stale or no longer published")
+		return archiveVerdict{}, errors.New("refusing to destroy session: suspend generation is stale or no longer published")
 	}
-	if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor); err != nil {
-		return fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
+	verdict, err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor)
+	if err != nil {
+		return archiveVerdict{}, fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
 	}
-	return nil
+	return verdict, nil
 }
 
 // Finish an interrupted Move capture without reopening its source harness.
@@ -4022,7 +4016,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err := capture.hold(ctx, executor, sessionID); err != nil {
 		return err
 	}
-	if err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
+	if _, err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
 		return err
 	}
 	parked := attempt.alreadyQuiescent()
@@ -4074,7 +4068,7 @@ func saveMoveSourceCut(operation *core.MoveOperation, source *core.SessionRecord
 }
 
 func (c *Controller) destroyAfterVerifiedGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation, settlement: settlement}, executor, nil, settlement.IsSuspendLike())
 }
 
 func (c *Controller) settleFinalGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
@@ -4102,13 +4096,22 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 				return false, fmt.Errorf("refusing to destroy session %s: verified checkpoint gate is stale", sessionID)
 			}
 		case verifiedSuspendSourceMirror:
-			cleanup := core.SourceCutMachineCleanupOf(
-				c.verifySuspendGeneration(sessionID, verified.value, executor),
+			verdict, err := c.verifySuspendGeneration(sessionID, verified.value, executor)
+			cleanup := core.SourceCutMachineCleanupOf(err,
 				func(err error) error { return err },
 			)
 			if cleanup.Refuse {
 				return false, cleanup.Error
 			}
+			// The seal is the only place a legacy archive is retired. It
+			// keeps the archive whenever it cannot show the mirror replaces it.
+			retire := store.RecoveryRetirement{OnCommit: c.recoveryRetired}
+			if verdict.retires() {
+				retire.Archive = current.Checkpoint
+			} else {
+				slog.Debug("keeping the legacy archive at the suspend seal", "session_id", sessionID, "reason", verdict.kept.Error())
+			}
+			persist = verified.settlement.sealing(retire)
 		}
 		if session.State == core.SessionStateClosing {
 			record := c.State.Sessions.GetMut(sessionID)
@@ -5570,23 +5573,55 @@ const (
 	portableSuspendMirror
 )
 
-func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) error {
+// archiveVerdict says whether a verified Suspend mirror replaces the legacy
+// archive. kept is why it does not; nil means it does.
+type archiveVerdict struct{ kept error }
+
+func (v archiveVerdict) retires() bool { return v.kept == nil }
+
+func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) (archiveVerdict, error) {
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
-		return err
+		return archiveVerdict{}, err
 	}
 	verified, err := verifyPublishedMirror(context.Background(), mirror, restoreScopeFullRestore)
 	if err != nil {
-		return err
+		return archiveVerdict{}, err
 	}
 	terminated, err := sessionRecordedEc2Terminated(record)
 	if err != nil {
-		return err
+		return archiveVerdict{}, err
 	}
 	if terminated {
 		use = portableSuspendMirror
 	}
-	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use)
+	git, err := readSuspendMirrorGit(record.ID, verified)
+	if err != nil {
+		return archiveVerdict{}, err
+	}
+	if err := validateSuspendManifestWith(record, config, verified, git, historyOnly, executor, projection, use); err != nil {
+		return archiveVerdict{}, err
+	}
+	if historyOnly {
+		// The user chose to keep only history; export does not fall back to the old zip.
+		return archiveVerdict{}, nil
+	}
+	// A full seal replaces the archive only when it is a fresh, complete
+	// Git capture that any host can restore.
+	if _, captured := verified.Manifest().Git.(core.GitCaptureCaptured); !captured {
+		return archiveVerdict{kept: errors.New("the seal did not capture Git")}, nil
+	}
+	for _, repo := range git {
+		if repo.metadata.WorkingStateSkipped || slices.ContainsFunc(repo.metadata.Worktrees, func(tree core.SnapshotWorktree) bool { return tree.WorkingStateSkipped }) {
+			return archiveVerdict{kept: fmt.Errorf("the seal skipped working state in %s", repo.id)}, nil
+		}
+	}
+	if use != portableSuspendMirror {
+		if err := validateSuspendManifestWith(record, config, verified, git, false, executor, projection, portableSuspendMirror); err != nil {
+			return archiveVerdict{kept: err}, nil
+		}
+	}
+	return archiveVerdict{}, nil
 }
 
 func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, git []mirrorGitRepository, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
@@ -5618,11 +5653,29 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 }
 
 func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
+	git, err := readSuspendMirrorGit(record.ID, verified)
+	if err != nil {
+		return err
+	}
+	return validateSuspendManifestWith(record, config, verified, git, historyOnly, executor, projection, use)
+}
+
+// Read the verified mirror's Git metadata once for every check of a seal.
+func readSuspendMirrorGit(sessionID string, verified *verifiedMirror) ([]mirrorGitRepository, error) {
+	manifest := verified.Manifest()
+	primary := ""
+	if manifest.PrimaryRepository != nil {
+		primary = *manifest.PrimaryRepository
+	}
+	return readMirrorGitPreflight(context.Background(), core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, ""), manifest, primary)
+}
+
+func validateSuspendManifestWith(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, git []mirrorGitRepository, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
 	manifest := verified.Manifest()
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
 	}
-	if err := validateRecoveryMirror(record, config, manifest, nil, verified.fields, projection, use, executor); err != nil {
+	if err := validateRecoveryMirror(record, config, manifest, git, verified.fields, projection, use, executor); err != nil {
 		return err
 	}
 	if !historyOnly {
@@ -5644,7 +5697,8 @@ type verifiedSuspendSourceArchive struct {
 }
 
 type verifiedSuspendSourceMirror struct {
-	value int64
+	settlement SuspendSettlement
+	value      int64
 }
 
 func (verifiedSuspendSourceArchive) isVerifiedSuspendSource() {}
@@ -5722,13 +5776,15 @@ func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 }
 
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
-	switch s {
-	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
-		return store.SaveClosedSessionWithCloseKind(record, s.CloseKind())
-	case SuspendSettlementTemporaryStop:
-		return store.SaveTemporaryClose(record)
+	return s.sealing(store.RecoveryRetirement{})(record)
+}
+
+// sealing persists the close; a verified Suspend seal also retires the
+// archive that it supersedes.
+func (s SuspendSettlement) sealing(retire store.RecoveryRetirement) func(*core.SessionRecord) error {
+	return func(record *core.SessionRecord) error {
+		return retire.SaveSelectedClose(record, s.IsSuspendLike(), s.CloseKind())
 	}
-	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
 // Whether an owning session has no workspace to archive. A record still

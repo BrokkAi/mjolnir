@@ -41,6 +41,8 @@ func toolCacheTestEnvironment(root, checkout string) map[string]string {
 		{"MJ_TOOL_CACHE_HOME", filepath.Join(root, "workers", filepath.Base(checkout))},
 		{"MJ_NX_HOME_DIR", filepath.Join(root, "home/.nx")},
 		{"XDG_CONFIG_HOME", filepath.Join(root, "home/.config")},
+		// Go's own settings file, so the host's never leaks into a fixture.
+		{"GOENV", filepath.Join(root, "home/.config/go/env")},
 		{"MBX_CACHE_DIR", filepath.Join(root, "mbx")},
 		{"MBX_SHIMS_DIR", filepath.Join(root, "shims", filepath.Base(checkout))},
 	} {
@@ -149,9 +151,7 @@ func init() {
 	if tools := os.Getenv("MJ_TEST_BUILD_TOOLS"); tools == "" || !launcherSamePath(filepath.Dir(os.Args[0]), tools) {
 		return
 	}
-	if strings.EqualFold(filepath.Base(os.Args[0]), "go.exe") {
-		fmt.Println("off")
-	} else if slices.Contains(os.Args, "--show-path") {
+	if slices.Contains(os.Args, "--show-path") {
 		fmt.Print(os.Getenv("PATH"))
 	} else {
 		for _, arg := range os.Args[1:] {
@@ -498,7 +498,6 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		tools := filepath.Join(root, "tools")
 		toolCacheMust(t, os.MkdirAll(tools, 0o777))
 		env := toolCacheTestEnvironment(root, checkout)
-		installTestBuildTool(t, env, tools, "go", "printf 'off\\n'\n")
 		toolCacheMust(t, os.MkdirAll(env["HOME"], 0o777))
 		env["PATH"] = tools
 		return env
@@ -521,6 +520,19 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("preserves_explicitly_empty_turbo_cache", func(t *testing.T) {
+		root := core.ShortTempDir(t)
+		checkout := filepath.Join(root, "checkout")
+		toolCacheMust(t, os.MkdirAll(checkout, 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "turbo.json"), nil, 0o666))
+		env := newEnv(root, checkout)
+		env["TURBO_CACHE_DIR"] = ""
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if got, set := env["TURBO_CACHE_DIR"]; !set || got != "" {
+			t.Fatalf("TURBO_CACHE_DIR = %q (set %v), want the launch's empty value", got, set)
+		}
+	})
 
 	t.Run("preserves_explicit_go_settings", func(t *testing.T) {
 		root := core.ShortTempDir(t)
@@ -551,8 +563,9 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		toolCacheMust(t, core.InstallDirectoryLink(outside, filepath.Join(checkout, "linked")))
 		env := newEnv(root, checkout)
 		toolCacheMust(t, toolCachePrepare(checkout, env))
-		if _, set := env["GOCACHE"]; set {
-			t.Fatalf("unexpected GOCACHE = %q", env["GOCACHE"])
+		// Every checkout shares GOCACHE; only a Go project gets -trimpath.
+		if want := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go"); env["GOCACHE"] != want {
+			t.Fatalf("GOCACHE = %q, want %q", env["GOCACHE"], want)
 		}
 		if _, set := env["GOFLAGS"]; set {
 			t.Fatalf("unexpected GOFLAGS = %q", env["GOFLAGS"])
@@ -625,6 +638,180 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
 		}
 	})
+}
+
+const goSettingsAbsent = "<unset>"
+
+// A goSettingsCase is one launch through toolCachePrepare. The fixture's
+// GOENV names the settings file unless env or unset says otherwise.
+type goSettingsCase struct {
+	name      string
+	goProject bool              // the checkout has a go.mod
+	file      string            // settings file under the fixture root; "" writes none
+	saved     string            // what `go env -w` left in the file
+	env       map[string]string // launch environment; $FILE and $ROOT expand
+	unset     []string          // fixture variables the launch lacks
+	wantCache string            // $SHARED is the shared Go cache
+	wantFlags string
+	wantWarn  bool
+}
+
+func runGoSettingsCases(t *testing.T, cases []goSettingsCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			checkout := filepath.Join(root, "checkout")
+			toolCacheMust(t, os.MkdirAll(checkout, 0o777))
+			toolCacheMust(t, os.MkdirAll(filepath.Join(root, "home"), 0o777))
+			if tc.goProject {
+				toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go.mod"), nil, 0o666))
+			}
+			env := toolCacheTestEnvironment(root, checkout)
+			file := ""
+			if tc.file != "" {
+				file = filepath.Join(root, tc.file)
+				toolCacheMust(t, os.MkdirAll(filepath.Dir(file), 0o777))
+				toolCacheMust(t, os.WriteFile(file, []byte(tc.saved), 0o666))
+				env["GOENV"] = file
+			}
+			for _, name := range tc.unset {
+				delete(env, name)
+			}
+			expand := strings.NewReplacer("$FILE", file, "$ROOT", root)
+			for name, value := range tc.env {
+				env[name] = expand.Replace(value)
+			}
+			// Go resolves a relative settings path in the command's directory.
+			t.Chdir(root)
+			var logs bytes.Buffer
+			t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
+			toolCacheMust(t, toolCachePrepare(checkout, env))
+			shared := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
+			for name, want := range map[string]string{
+				"GOCACHE": strings.ReplaceAll(tc.wantCache, "$SHARED", shared),
+				"GOFLAGS": tc.wantFlags,
+			} {
+				got, set := env[name]
+				if want == goSettingsAbsent {
+					if set {
+						t.Errorf("%s = %q, want it unset", name, got)
+					}
+				} else if got != want {
+					t.Errorf("%s = %q (set %v), want %q", name, got, set, want)
+				}
+			}
+			if warned := strings.Contains(logs.String(), "could not read Go settings"); warned != tc.wantWarn {
+				t.Errorf("read warning = %v, want %v; log %q", warned, tc.wantWarn, logs.String())
+			}
+		})
+	}
+}
+
+func TestToolCacheReadsSavedGoSettings(t *testing.T) {
+	// Where Go keeps its settings by default under a relative HOME, and the
+	// configuration directory that XDG_CONFIG_HOME replaces.
+	homeConfig := filepath.Join("relhome", ".config")
+	if runtime.GOOS == "darwin" {
+		homeConfig = filepath.Join("relhome", "Library", "Application Support")
+	}
+	cases := []goSettingsCase{
+		{
+			name: "saved_settings_without_manifest_apply_only_to_cache", file: "settings",
+			saved:     "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n",
+			wantCache: "/saved", wantFlags: goSettingsAbsent,
+		},
+		{
+			name: "saved_settings_with_manifest", goProject: true, file: "settings",
+			saved:     "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n",
+			wantCache: "/saved", wantFlags: "-mod=vendor -trimpath",
+		},
+		{
+			name: "saved_trimpath_false_is_kept", goProject: true, file: "settings",
+			saved:     "GOFLAGS=-trimpath=false\n",
+			wantCache: "$SHARED", wantFlags: "-trimpath=false",
+		},
+		{
+			name: "last_line_wins", goProject: true, file: "settings",
+			saved:     "GOCACHE=/first\nGOFLAGS=-mod=mod\nGOCACHE=/second\nGOFLAGS=-mod=vendor\n",
+			wantCache: "/second", wantFlags: "-mod=vendor -trimpath",
+		},
+		{
+			name: "later_empty_value_clears_earlier_line", goProject: true, file: "settings",
+			saved:     "GOCACHE=/first\nGOFLAGS=-mod=vendor\nGOCACHE=\nGOFLAGS=\n",
+			wantCache: "$SHARED", wantFlags: "-trimpath",
+		},
+		{
+			name: "saved_off_cache_is_kept", file: "settings",
+			saved:     "GOCACHE=off\n",
+			wantCache: "off", wantFlags: goSettingsAbsent,
+		},
+		{
+			name: "launch_empty_cache_counts_as_unset", file: "settings",
+			saved: "GOCACHE=/saved\n", env: map[string]string{"GOCACHE": ""},
+			wantCache: "/saved", wantFlags: goSettingsAbsent,
+		},
+		{
+			name: "launch_empty_cache_without_saved_gets_shared_cache", file: "settings",
+			env:       map[string]string{"GOCACHE": ""},
+			wantCache: "$SHARED", wantFlags: goSettingsAbsent,
+		},
+		{
+			name: "launch_cache_wins_but_saved_flags_still_apply", goProject: true, file: "settings",
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n", env: map[string]string{"GOCACHE": "/launch"},
+			wantCache: "/launch", wantFlags: "-mod=vendor -trimpath",
+		},
+		{
+			name: "launch_trimpath_false_wins_over_saved_flags", goProject: true, file: "settings",
+			saved: "GOFLAGS=-mod=vendor\n", env: map[string]string{"GOFLAGS": "-trimpath=false"},
+			wantCache: "$SHARED", wantFlags: "-trimpath=false",
+		},
+		{
+			name: "launch_cache_without_manifest_ignores_the_file", file: "settings",
+			saved: "GOCACHE=/saved\n", env: map[string]string{"GOCACHE": "/launch"},
+			wantCache: "/launch", wantFlags: goSettingsAbsent,
+		},
+		{
+			name: "goenv_off_ignores_the_default_file", goProject: true, file: "home/.config/go/env",
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n", env: map[string]string{"GOENV": "off"},
+			wantCache: "$SHARED", wantFlags: "-trimpath",
+		},
+		{
+			name: "unreadable_settings_warn_and_use_defaults", goProject: true,
+			env:       map[string]string{"GOENV": "$ROOT"}, // a directory
+			wantCache: "$SHARED", wantFlags: "-trimpath", wantWarn: true,
+		},
+		{
+			name: "relative_goenv_leaves_both_untouched", goProject: true, file: "rel/env",
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n", env: map[string]string{"GOENV": "rel/env"},
+			wantCache: goSettingsAbsent, wantFlags: goSettingsAbsent,
+		},
+	}
+	if runtime.GOOS != "windows" {
+		cases = append(cases, goSettingsCase{
+			name: "relative_home_leaves_both_untouched", goProject: true,
+			file:  filepath.Join(homeConfig, "go", "env"),
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n",
+			env:   map[string]string{"HOME": "relhome"}, unset: []string{"GOENV", "XDG_CONFIG_HOME"},
+			wantCache: goSettingsAbsent, wantFlags: goSettingsAbsent,
+		})
+	}
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		cases = append(cases, goSettingsCase{
+			name: "relative_xdg_config_home_ignores_the_file", goProject: true,
+			file:  "relxdg/go/env",
+			saved: "GOCACHE=/saved\nGOFLAGS=-mod=vendor\n",
+			env:   map[string]string{"XDG_CONFIG_HOME": "relxdg"}, unset: []string{"GOENV"},
+			wantCache: "$SHARED", wantFlags: "-trimpath",
+		}, goSettingsCase{
+			name: "xdg_config_home_names_the_default_file", goProject: true,
+			file:  "xdg/go/env",
+			saved: "GOCACHE=/saved\n",
+			env:   map[string]string{"XDG_CONFIG_HOME": "$ROOT/xdg"}, unset: []string{"GOENV"},
+			wantCache: "/saved", wantFlags: "-trimpath",
+		})
+	}
+	runGoSettingsCases(t, cases)
 }
 
 func TestRawLexicallyEnters(t *testing.T) {
@@ -1593,21 +1780,17 @@ func TestToolCacheFreezesRelativeToolPaths(t *testing.T) {
 	sub := filepath.Join(checkout, "sub")
 	toolCacheMust(t, os.Mkdir(tools, 0o755))
 	toolCacheMust(t, os.MkdirAll(sub, 0o755))
-	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go.mod"), nil, 0o644))
 	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "MODULE.bazel"), nil, 0o644))
 	env := toolCacheTestEnvironment(root, checkout)
 	env["PATH"] = "tools"
-	installTestBuildTool(t, env, tools, "go", "echo off\n")
 	installTestBuildTool(t, env, tools, "bazel", "printf '<%s>\\n' \"$@\"\n")
-	for _, name := range []string{"go", "bazel"} {
-		real, found, err := findBuildTool(name, env)
-		toolCacheMust(t, err)
-		if !found || !filepath.IsAbs(real) {
-			t.Fatalf("%s resolved to %q, found %v", name, real, found)
-		}
+	real, found, err := findBuildTool("bazel", env)
+	toolCacheMust(t, err)
+	if !found || !filepath.IsAbs(real) {
+		t.Fatalf("bazel resolved to %q, found %v", real, found)
 	}
-	// The Go probe runs at the volume root. The Bazel launcher runs below
-	// the checkout, where the original relative PATH cannot find the tool.
+	// The Bazel launcher runs below the checkout, where the original
+	// relative PATH cannot find the tool.
 	toolCacheMust(t, toolCachePrepare(checkout, env))
 	output, err := toolCacheTestRun(sub, env, "bazel", "build")
 	toolCacheMust(t, err)
@@ -1663,6 +1846,15 @@ func TestToolCacheRejectedFilesystemIsNotGranted(t *testing.T) {
 			}
 			if _, ok := env[rejected]; ok {
 				t.Fatalf("%s still configured", rejected)
+			}
+			if rejected == "MJ_TOOL_CACHE_DIR" {
+				// Without the shared cache, Go keeps its own default location.
+				toolCacheMust(t, os.MkdirAll(filepath.Join(root, "home"), 0o777))
+				toolCacheMust(t, os.WriteFile(filepath.Join(root, "go.mod"), nil, 0o666))
+				toolCacheMust(t, toolCachePrepare(root, env))
+				if got, set := env["GOCACHE"]; set {
+					t.Fatalf("GOCACHE = %q after the shared cache was rejected", got)
+				}
 			}
 			grants := resolveSessionDirectoriesWithHostMbx(&core.WorkerLaunchConfig{}, env, false)
 			want := []string{nx}

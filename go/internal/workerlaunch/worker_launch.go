@@ -612,8 +612,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		// a started parked Move, including from a legacy root with no boot
 		// snapshot. The caller still receives the new settings bytes.
 		launchPath = ""
-		if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {
-			return fail(fmt.Errorf("stage the session's mbx and configuration: %w", err))
+		if !preparation.CacheInstalled {
+			if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {
+				return fail(fmt.Errorf("stage the session's mbx and configuration: %w", err))
+			}
 		}
 		if err := workerstaging.UnlinkHostBareProfileHome(executor, backend, sessionID, targetProfileHome); err != nil {
 			return fail(err)

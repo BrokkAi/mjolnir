@@ -5,7 +5,6 @@ package controller
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -991,7 +990,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 			t.Errorf("%s: rows %q, want %q, warnings %q", name, rows, test.rows, scan.Warnings)
 		}
 
-		named, err := controller.ScanOrphanWorkersOnTarget("a", engine, true)
+		named, err := controller.scanOrphanWorkersOnTarget("a", engine, true)
 		requireNoError(t, err)
 		var resource *string
 		if test.resource != "" {
@@ -1048,7 +1047,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		if !strings.Contains(err.Error(), "only when --resource names it") {
 			t.Errorf("%s: the destroy refusal does not ask for --resource: %v", name, err)
 		}
-		again, scanErr := controller.ScanOrphanWorkersOnTarget(destroyOn, engine, true)
+		again, scanErr := controller.scanOrphanWorkersOnTarget(destroyOn, engine, true)
 		requireNoError(t, scanErr)
 		for _, container := range destroys {
 			if command := RecoveryDestroyCommand(sessionID, destroyOn, &container, false); !strings.Contains(err.Error(), command) {
@@ -1103,7 +1102,7 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 		full := controller.ScanOrphanWorkers(executor, true)
 		one, err := controller.ScanOrphanWorkersOnTarget("local", executor, true)
 		requireNoError(t, err)
-		for _, scan := range []OrphanScan{full, one} {
+		for _, scan := range []core.OrphanScan{full, one} {
 			var rows []string
 			for _, candidate := range scan.Candidates {
 				rows = append(rows, candidate.Resource())
@@ -1176,7 +1175,7 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 	requireNoError(t, err)
 	body, err := json.Marshal(sealed)
 	requireNoError(t, err)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := openTestStoreDB()
 	requireNoError(t, err)
 	defer db.Close()
 	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES ('earlier',?1,?2,'[]','now',?3)", sessionID, string(body), environment.ID)
@@ -1373,7 +1372,7 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 			t.Errorf("%s: the refusal does not suggest only %q: %v", name, command, err)
 		}
 		// The suggested command must be one that `recover destroy` acts on.
-		scan, err := controller.ScanOrphanWorkersOnTarget(request.TargetID, engine, true)
+		scan, err := controller.scanOrphanWorkersOnTarget(request.TargetID, engine, true)
 		requireNoError(t, err)
 		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances, true, engine); err != nil || chosen.Resource() != test.destroys {
 			t.Errorf("%s: recover destroy would act on %q: %v", name, chosen.Resource(), err)
@@ -1751,7 +1750,7 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			// An adoption or a destroy that finds nothing says why, but
 			// names no other session's worker.
 			adoption := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
-			named, err := controller.ScanOrphanWorkersOnTarget("box", host, true)
+			named, err := controller.scanOrphanWorkersOnTarget("box", host, true)
 			requireNoError(t, err)
 			_, destroy := controller.chooseOrphan(&named, sessionID, "box", nil, false, true, host)
 			for _, err := range []error{adoption, destroy} {
@@ -2417,7 +2416,7 @@ aws_secret_access_key = fixture
 			if test.absent {
 				hosts.markers[sessionID] = ""
 			}
-			var scan OrphanScan
+			var scan core.OrphanScan
 			if test.namedScan {
 				var err error
 				scan, err = controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
@@ -2461,7 +2460,7 @@ aws_secret_access_key = fixture
 				t.Errorf("unexpected warnings: %q", scan.Warnings)
 			}
 			if !strings.Contains(test.denyDescribe, "fixture") {
-				named, err := controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
+				named, err := controller.scanOrphanWorkersOnTarget("a", hosts.executor(t), false)
 				requireNoError(t, err)
 				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, hosts.executor(t))
 				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) || err == nil && chosen.Resource() != named.Candidates[0].Resource() {
@@ -2572,7 +2571,7 @@ func recoveryCandidate(sessionID string, instanceID *string) core.RecoveryCandid
 
 // Hard-won: 18de1bb4: default orphan scan exposed resources belonging to other or unstamped instances
 func TestDefaultScanScopeHidesOtherAndUnknownInstances(t *testing.T) {
-	scan := OrphanScan{
+	scan := core.OrphanScan{
 		Candidates: []core.RecoveryCandidate{
 			recoveryCandidate("mine", ctlStr("qa")),
 			recoveryCandidate("theirs", ctlStr("prod")),
@@ -2768,7 +2767,7 @@ func TestRecoveryAwsScanUsesExactTaggedInstanceAndAddress(t *testing.T) {
 func TestRecoveryWarningsAndMissingOrphanInFrench(t *testing.T) {
 	fr := l10n.For("fr")
 	warning := moveHeldNote(&core.RecoveryCandidate{TargetTemplateID: "host", Locator: core.TargetLocatorLocalBare{}}, &store.MoveHeldEnvironment{SessionID: "abc"})
-	scan := OrphanScan{Warnings: []l10n.Message{warning}}
+	scan := orphanScan{OrphanScan: core.OrphanScan{Warnings: []l10n.Message{warning}}}
 	const want = "cible host : le worker a été écarté car un déplacement inachevé de la session abc en a encore besoin. Attendez la fin du déplacement ou réessayez."
 	if got := scan.In(fr).Warnings[0]; got != want {
 		t.Errorf("French warning = %q", got)
@@ -2954,9 +2953,9 @@ func TestAWorkerWhoseMarkerCouldNotBeReadIsListedButNotAdopted(t *testing.T) {
 		t.Fatalf("scan of this instance: %+v", hidden)
 	}
 	// A destroy needs no marker, so it is told to widen the scope.
-	scan, err = controller.ScanOrphanWorkersOnTarget("local", executor, true)
+	named, err := controller.scanOrphanWorkersOnTarget("local", executor, true)
 	requireNoError(t, err)
-	_, err = controller.chooseOrphan(&scan, sessionID, "local", &own, false, true, executor)
+	_, err = controller.chooseOrphan(&named, sessionID, "local", &own, false, true, executor)
 	if err == nil || !strings.Contains(err.Error(), "pass --all-instances") || !strings.Contains(err.Error(), "running containers") || strings.Contains(err.Error(), "older build") {
 		t.Fatalf("destroy without all instances: %v", err)
 	}
