@@ -10137,7 +10137,6 @@
     },
     "FUSE filesystem": {
       "in": [
-        "internal/buildcache/mbx.go",
         "internal/buildcache/tool_cache.go",
         "internal/core/targets.go"
       ]
@@ -27914,7 +27913,6 @@
     },
     "network filesystem": {
       "in": [
-        "internal/buildcache/mbx.go",
         "internal/buildcache/tool_cache.go",
         "internal/core/targets.go"
       ]

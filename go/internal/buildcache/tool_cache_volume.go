@@ -2,17 +2,12 @@ package buildcache
 
 import (
 	"fmt"
-	"maps"
 	"path/filepath"
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
-
-// defaultToolsDirectory is where a machine that names no tools_directory
-// keeps its native tool caches, under the login home. prepareChecked joins
-// the same path.
-const defaultToolsDirectory = ".cache/mjolnir/build"
 
 // ToolCacheVolumes is this machine's default native tool cache directory and
 // native mbx's cache directory, which are on different filesystems, with the
@@ -44,7 +39,22 @@ type volume struct {
 // compared.
 func LocalToolCacheVolumes(config *core.Config, executor core.CommandExecutor) (*ToolCacheVolumes, error) {
 	// Only Linux compares the filesystems, so other platforms ask nothing.
-	if runtime.GOOS != "linux" || !localTargetUsesDefaultToolsDirectory(config) {
+	if runtime.GOOS != "linux" {
+		return nil, nil
+	}
+	// Whether a local target's sessions would use the default directory is
+	// prepareChecked's decision, asked of it target by target.
+	usesDefault := false
+	for id, template := range config.Targets {
+		if template.SSHConnection() != nil {
+			continue
+		}
+		if settings, ok := toolCacheSettings(config, id, template); ok && configuredToolsDirectory(settings) == nil {
+			usesDefault = true
+			break
+		}
+	}
+	if !usesDefault {
 		return nil, nil
 	}
 	// Without a usable mbx there is nothing to compare with, so nothing else
@@ -71,7 +81,7 @@ func LocalToolCacheVolumes(config *core.Config, executor core.CommandExecutor) (
 	if err != nil {
 		return nil, err
 	}
-	tools := filepath.Join(home, defaultToolsDirectory)
+	tools, nxHome := nativeToolCachePaths(core.SshHostOsPosix, home, nil)
 	toolsVolume, err := localVolume(tools)
 	if err != nil {
 		return nil, err
@@ -85,39 +95,20 @@ func LocalToolCacheVolumes(config *core.Config, executor core.CommandExecutor) (
 		return nil, err
 	}
 	// Sessions keep neither mbx's cache nor native tool caches on a network
-	// or FUSE filesystem: with the tools there, sessions run without them
-	// and say so when they start, and mbx's is no place to move them to.
-	for _, directory := range []string{toolsVolume.directory, mbxVolume.directory} {
-		if _, unusable, err := unusableFilesystem(host, directory, executor); err != nil || unusable {
-			return nil, err
+	// or FUSE filesystem. With either tool cache there, sessions run without
+	// both and say so when they start; mbx's is no place to move them to.
+	nxDirectory, err := core.NearestExistingDirectory(nxHome)
+	if err != nil {
+		return nil, err
+	}
+	filesystems, err := targets.ProbeFilesystemTypes(host.SSH, []string{toolsVolume.directory, nxDirectory, mbxVolume.directory}, executor)
+	if err != nil {
+		return nil, err
+	}
+	for _, filesystem := range filesystems {
+		if _, unsupported := unsupportedCacheFilesystem(filesystem); unsupported {
+			return nil, nil
 		}
 	}
 	return &ToolCacheVolumes{ToolsDirectory: tools, ToolsFree: toolsVolume.free, MbxDirectory: mbx, MbxFree: mbxVolume.free}, nil
-}
-
-// localTargetUsesDefaultToolsDirectory is whether sessions on a local target
-// would keep native tool caches in the default directory: the target's
-// machine does not turn its build cache off or name a tools_directory. The
-// settings are read as prepareChecked reads them, one target at a time, so a
-// legacy target's own settings apply to that target alone.
-func localTargetUsesDefaultToolsDirectory(config *core.Config) bool {
-	for id, template := range config.Targets {
-		switch template.(type) {
-		case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker:
-		default:
-			continue
-		}
-		machines := maps.Clone(config.Machines)
-		if machines == nil {
-			machines = map[core.MachineID]core.Machine{}
-		}
-		var settings *core.TargetBuildCache
-		if machine, ok := machines[core.StoredTargetOf(id, template, machines).Machine()]; ok {
-			settings = machine.BuildCache()
-		}
-		if settings == nil || ((settings.Enabled == nil || *settings.Enabled) && settings.ToolsDirectory == nil) {
-			return true
-		}
-	}
-	return false
 }

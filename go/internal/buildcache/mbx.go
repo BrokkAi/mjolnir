@@ -1434,11 +1434,7 @@ func unusableFilesystem(host CacheHost, directory string, executor core.CommandE
 	if len(filesystems) == 0 {
 		return "", false, errors.New("the filesystem probe named no filesystem")
 	}
-	// OverlayUnsupportedFilesystem already groups virtiofs and 9p with the
-	// network filesystems. The other reasons it gives are about stacking an
-	// overlay, which a plain read-write bind mount does not do.
-	reason, ok := core.OverlayUnsupportedFilesystem(filesystems[0])
-	if ok && (reason == "network filesystem" || reason == "FUSE filesystem") {
+	if reason, unsupported := unsupportedCacheFilesystem(filesystems[0]); unsupported {
 		return string(reason), true, nil
 	}
 	return "", false, nil

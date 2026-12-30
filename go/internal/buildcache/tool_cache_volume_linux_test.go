@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -49,8 +51,13 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 		return []probeAnswer{
 			{`$resolved" --version`, 0, currentNativeMbx()},
 			{"mbx cache dir --json", 0, `{"version":1,"store":"` + directory + `/actions"}`},
-			{"stat -f -c %T", 0, "tmpfs\n"},
+			{"hel-filesystem", 0, "tmpfs\ntmpfs\ntmpfs\n"},
 		}
+	}
+	// filesystems answers the probe of the tools, Nx and mbx directories, in
+	// that order, ahead of mbxStore's local answer.
+	filesystems := func(types string, answers []probeAnswer) []probeAnswer {
+		return append([]probeAnswer{{"hel-filesystem", 0, types}}, answers...)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -58,6 +65,8 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 		machines map[core.MachineID]core.Machine
 		// mjolnir creates the home's .cache/mjolnir, when set.
 		mjolnir func(path string) error
+		// nx creates the home's .nx, when set.
+		nx      func(path string) error
 		answers func(home string) []probeAnswer
 		// warn is whether the volumes differ; probed is whether mbx is asked;
 		// fails is whether the comparison is an error.
@@ -71,16 +80,30 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 		{
 			// Sessions run without native tool caches there.
 			name: "the home on a network filesystem", targets: localBare,
-			answers: func(home string) []probeAnswer {
-				return append([]probeAnswer{{"hel-filesystem " + home, 0, "nfs\n"}}, mbxStore("/dev/mbx-cache")...)
+			answers: func(string) []probeAnswer {
+				return filesystems("nfs\ntmpfs\ntmpfs\n", mbxStore("/dev/mbx-cache"))
 			},
 			probed: true,
+		},
+		{
+			// Sessions refuse both tool caches when either is there, and
+			// tools_directory does not move the Nx home.
+			name: "the Nx home on a FUSE filesystem", targets: localBare, nx: func(nx string) error { return os.Mkdir(nx, 0o700) },
+			answers: func(string) []probeAnswer {
+				return filesystems("tmpfs\nfuse.sshfs\ntmpfs\n", mbxStore("/dev/mbx-cache"))
+			},
+			probed: true,
+		},
+		{
+			name: "a file at the Nx home", targets: localBare, nx: file,
+			answers: func(string) []probeAnswer { return mbxStore("/dev/mbx-cache") },
+			fails:   true,
 		},
 		{
 			// Sessions keep no cache there, so it is no place to move to.
 			name: "mbx elsewhere on a network filesystem", targets: localBare,
 			answers: func(string) []probeAnswer {
-				return withAnswer(mbxStore("/dev/mbx-cache"), "stat -f -c %T", 0, "nfs\n")
+				return filesystems("tmpfs\ntmpfs\nnfs\n", mbxStore("/dev/mbx-cache"))
 			},
 			probed: true,
 		},
@@ -162,6 +185,11 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 					t.Fatal(err)
 				}
 			}
+			if tc.nx != nil {
+				if err := tc.nx(filepath.Join(home, ".nx")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			config := core.DefaultConfig()
 			config.Targets = tc.targets
 			config.Machines = tc.machines
@@ -187,6 +215,12 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 			}
 			if volumes == nil {
 				t.Fatal("the volumes differ but were not reported")
+			}
+			// The filesystems are those of the nearest existing directories
+			// of the tools directory, the Nx home and mbx's cache.
+			probe := "hel-filesystem " + filepath.Join(home, ".cache") + " " + home + " /dev"
+			if !slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.HasSuffix(line, probe) }) {
+				t.Fatalf("no filesystem probe of %q in %q", probe, probes.ran())
 			}
 			if want := filepath.Join(home, ".cache", "mjolnir", "build"); volumes.ToolsDirectory != want || volumes.MbxDirectory != "/dev/mbx-cache" {
 				t.Fatalf("reported %+v, want tools %s", *volumes, want)
