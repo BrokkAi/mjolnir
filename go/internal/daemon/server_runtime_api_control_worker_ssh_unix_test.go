@@ -17,10 +17,10 @@ import (
 
 // On an SSH host the shell, not the daemon, reports a worker that could not
 // start, and its status does not say why: a missing `hel` and an installed
-// one that cannot start both exit 127. Only a worker that is
-// absent, or that rejects the command line with clap's usage error, is
-// replaced by the staged control worker; any other failure is the installed
-// worker's own and is reported.
+// one that cannot start both exit 127 (or 126 under macOS /bin/sh `exec "$@"`
+// for a dangling link). Only a worker that is absent, or that rejects the
+// command line with clap's usage error, is replaced by the staged control
+// worker; any other failure is the installed worker's own and is reported.
 func TestAnSSHWorkerCommandStagesOnlyWhenTheRootsWorkerCouldNotRunIt(t *testing.T) {
 	home := t.TempDir()
 	// The host's sshd runs the command line under sh in the account's home.
@@ -43,14 +43,14 @@ func TestAnSSHWorkerCommandStagesOnlyWhenTheRootsWorkerCouldNotRunIt(t *testing.
 		hel string
 		// dangling installs a `hel` that cannot start: a link to nothing.
 		dangling bool
-		// reported is what the error says when nothing is staged.
-		reported string
+		// reported is any accepted substring of the error when nothing is staged.
+		reported []string
 	}{
 		{name: "absent"},
 		{name: "older, without the option", hel: "echo \"error: unexpected argument '--session-git-environment' found\" >&2\nexit 2\n"},
 		{name: "older, without the subcommand", hel: "echo \"error: unrecognized subcommand 'bundle'\" >&2\nexit 2\n"},
-		{name: "installed, cannot start", dangling: true, reported: "status 127"},
-		{name: "installed, crashed", hel: "echo 'panic: boom' >&2\nexit 2\n", reported: "panic: boom"},
+		{name: "installed, cannot start", dangling: true, reported: []string{"status 127", "status 126"}},
+		{name: "installed, crashed", hel: "echo 'panic: boom' >&2\nexit 2\n", reported: []string{"panic: boom"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := filepath.Join(home, root)
@@ -72,7 +72,7 @@ func TestAnSSHWorkerCommandStagesOnlyWhenTheRootsWorkerCouldNotRunIt(t *testing.
 			stager := controlStager{script: "#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n", staged: count, home: home}
 			result, err := workerCommandStaging(t.Context(), layout, workerCommandTestSession, []string{"bundle"}, "session bundle", nil, stager)
 			want := int64(1)
-			if test.reported == "" {
+			if len(test.reported) == 0 {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -82,8 +82,17 @@ func TestAnSSHWorkerCommandStagesOnlyWhenTheRootsWorkerCouldNotRunIt(t *testing.
 			} else {
 				want = 0
 				var failed server.ExportErrorFailed
-				if !errors.As(err, &failed) || !strings.Contains(err.Error(), test.reported) {
-					t.Errorf("the installed worker's failure was not reported as a failure naming %q: %#v", test.reported, err)
+				matched := false
+				if errors.As(err, &failed) {
+					for _, wantText := range test.reported {
+						if strings.Contains(err.Error(), wantText) {
+							matched = true
+							break
+						}
+					}
+				}
+				if !matched {
+					t.Errorf("the installed worker's failure was not reported as a failure naming one of %q: %#v", test.reported, err)
 				}
 			}
 			if staged := count.Load(); staged != want {

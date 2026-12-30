@@ -5498,7 +5498,7 @@ func TestRelinkWorktreesInfersTheRegistrationWhenARelativePointerNamesAnotherDir
 	live := filepath.Join(r.temp, "live")
 	snapGit(r.checkout, "worktree", "add", "--detach", live)
 	admin := snapGit(live, "rev-parse", "--absolute-git-dir")
-	pointer := snapMust(filepath.Rel(live, admin))
+	pointer := snapMust(filepath.Rel(snapMust(core.Canonicalize(live)), admin))
 	snapMustDo(os.WriteFile(filepath.Join(live, ".git"), []byte("gitdir: "+filepath.ToSlash(pointer)+"\n"), 0o644))
 	moved := filepath.Join(r.temp, "deeper", "live")
 	snapMustDo(os.MkdirAll(filepath.Dir(moved), 0o755))
