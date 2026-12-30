@@ -192,6 +192,9 @@ func checkViewerPanicLog(t *testing.T, log string, events []telemetry.Event, fra
 		!strings.Contains(log, frame) || len(events) != 1 {
 		t.Fatalf("want one panic stack and event, got %s and %d events", log, len(events))
 	}
+	if key := events[0].Fingerprint; len(key) != 3 || key[0] != "log" || key[1] != "internal/daemon" || !strings.Contains(key[2], frame) {
+		t.Errorf("want panic fingerprint naming %s, got %q", frame, key)
+	}
 }
 
 func TestJoinViewerTaskPanic(t *testing.T) {

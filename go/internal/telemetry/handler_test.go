@@ -74,6 +74,54 @@ func TestHandlerPrivacy(t *testing.T) {
 	}
 }
 
+//go:noinline
+func panicSiteAlpha(line *int) string {
+	_, _, *line, _ = runtime.Caller(0)
+	panic("alpha")
+}
+
+//go:noinline
+func panicSiteBeta(line *int) string {
+	_, _, *line, _ = runtime.Caller(0)
+	return strings.Repeat("x", -1)
+}
+
+func TestHandlerReportsOriginalTaskPanicSites(t *testing.T) {
+	var events []Event
+	h := NewHandler(slog.NewTextHandler(&bytes.Buffer{}, nil), func(e Event) {
+		events = append(events, e)
+	}, core.BuildIdentity{}, "daemon")
+	previous := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	check := func(fn string, line int, err error) {
+		t.Helper()
+		if err == nil || len(events) != 1 {
+			t.Fatalf("%s: join error %v, events %+v", fn, err, events)
+		}
+		e := events[0]
+		const pkg = "internal/telemetry"
+		if e.Message != pkg+"."+fn || !slices.Equal(e.Fingerprint, []string{"log", pkg, fn}) {
+			t.Errorf("%s: message %q, fingerprint %v", fn, e.Message, e.Fingerprint)
+		}
+		if site := e.Contexts.Mj; site.File != "handler_test.go" || site.Line != line {
+			t.Errorf("%s: got %s:%d, want handler_test.go:%d", fn, site.File, site.Line, line)
+		}
+		events = nil
+		slog.Error("action failed", "error", fmt.Errorf("action failed: %w", err))
+		if len(events) != 0 {
+			t.Fatalf("%s: duplicate events %+v", fn, events)
+		}
+	}
+
+	var line int
+	_, err := core.SpawnBlocking(func() string { return panicSiteAlpha(&line) }).Join(t.Context())
+	check("panicSiteAlpha", line+1, err)
+	_, err = core.SpawnOffAsyncWorkers(func(context.Context) string { return panicSiteBeta(&line) }).Join(t.Context())
+	check("panicSiteBeta", line+1, err)
+}
+
 func TestHandlerReportsTaskPanicOnlyAtRecovery(t *testing.T) {
 	var output bytes.Buffer
 	var events []Event
