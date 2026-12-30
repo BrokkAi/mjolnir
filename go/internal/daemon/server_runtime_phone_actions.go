@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 const maxConcurrentBundleCreations int = 4
@@ -30,15 +31,14 @@ const maxConcurrentPreflights int = 4
 // How one phone action ended when it did not succeed.
 //
 // The session records the whole error chain in detail. A refusal gives
-// the caller specific guidance. The lifecycle may already have logged
-// the failure even when the stored result carries no reference.
+// the caller specific guidance. Only an ERROR from the lifecycle can
+// supply a reference in place of the phone's own.
 type phoneActionFailure struct {
-	unavailable       *l10n.Message
-	cause             error
-	detail            string
-	refusal           *core.Refusal
-	loggedByLifecycle bool
-	loggedReference   string
+	unavailable     *l10n.Message
+	cause           error
+	detail          string
+	refusal         *core.Refusal
+	loggedReference string
 }
 
 // Rust: `PhoneActionFailure::of`.
@@ -48,24 +48,35 @@ func phoneActionFailureOf(errorArg error) phoneActionFailure {
 	if worded, ok := errorArg.(l10n.Worded); ok && errors.As(errorArg, &selection) && selection.Kind == sessionruntime.GithubBundleSelectionErrorKindProvider {
 		words := worded.Words()
 		failure.unavailable = &words
+		return failure
 	}
-	if rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](errorArg); ok && rebuilt.loggedReference != "" {
-		failure.loggedByLifecycle = true
+	if rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](errorArg); ok {
 		failure.loggedReference = rebuilt.loggedReference
-	} else if logged, ok := errors.AsType[*lifecycleLoggedError](errorArg); ok {
-		failure.loggedByLifecycle = true
+		if rebuilt.loggedReference == "" && rebuilt.viewerRefusal != nil {
+			failure.refusal = rebuilt.viewerRefusal
+			return failure
+		}
+	} else if logged, ok := errors.AsType[*lifecycleLoggedError](errorArg); ok && logged.reference != "" {
 		failure.loggedReference = logged.reference
 	}
-	if failure.unavailable == nil {
-		if refusal, ok := server.ExpectedFailureRefusal(errorArg); ok {
-			failure.refusal = &refusal
+	if created, ok := errors.AsType[store.CreateEndFailed](errorArg); ok {
+		// The store reports current session state. Its diagnostic belongs
+		// in the launch alert, not in the HTTP refusal.
+		refusal := core.RefusalPreconditionf("The session could not start.")
+		if created.Missing {
+			refusal = core.RefusalPreconditionf("That session no longer exists.")
+		} else if created.FailedLaunch {
+			refusal = refusal.WithCode(core.CreateRecordKeptCode)
 		}
+		failure.refusal = &refusal
+	} else if refusal, ok := server.ExpectedFailureRefusal(errorArg); ok {
+		failure.refusal = &refusal
 	}
 	return failure
 }
 
 func (p *phoneActionFailure) log(actionID uint64, sessionID *string) {
-	if p.unavailable != nil || p.refusal != nil || p.loggedByLifecycle {
+	if p.unavailable != nil || p.refusal != nil || p.loggedReference != "" {
 		return
 	}
 	cause := p.cause

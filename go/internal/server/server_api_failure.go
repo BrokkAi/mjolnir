@@ -291,6 +291,9 @@ func ExpectedFailureRefusal(err error) (core.Refusal, bool) {
 			return core.RefusalOf(RefusalFromFailure(failure, l10n.Message{}))
 		}
 	}
+	if errors.Is(err, core.ErrRetryScheduled) {
+		return core.RefusalPreconditionf("Cleanup after the failed launch did not finish. Mjolnir will retry it automatically."), true
+	}
 	if core.IsExpectedOperationError(err) {
 		return core.RefusalPreconditionf("operation cancelled"), true
 	}

@@ -1017,6 +1017,7 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 type lifecycleFailure struct {
 	raw                        error
 	loggedReference            string
+	viewerRefusal              *core.Refusal
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
@@ -1104,6 +1105,14 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 	return lifecycleFailure{detail: detail}
 }
 
+// A lifecycle reported below ERROR can give the viewer guidance without
+// changing the error other waiters see or replacing a more specific refusal.
+func (l *lifecycleFailure) refuseViewer(refusal core.Refusal) {
+	if l.refusal == nil {
+		l.viewerRefusal = &refusal
+	}
+}
+
 // Rebuild the error a waiter sees, with the refusal and reason still
 // attached.
 func (l *lifecycleFailure) intoError() error {
@@ -1113,6 +1122,7 @@ func (l *lifecycleFailure) intoError() error {
 	var rebuilt error = &rebuiltLifecycleFailure{
 		detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason,
 		noPendingSuspension: l.noPendingSuspension, raw: l.raw, loggedReference: l.loggedReference,
+		viewerRefusal: l.viewerRefusal,
 	}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
@@ -1132,6 +1142,7 @@ type rebuiltLifecycleFailure struct {
 	noPendingSuspension bool
 	raw                 error
 	loggedReference     string
+	viewerRefusal       *core.Refusal
 }
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }

@@ -533,4 +533,72 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 			t.Fatalf("%s answers the dashboard %#v, want the kept record's code with final %v", settled.id, answer, final)
 		}
 	}
+
+	phoneFailure := func(id string) phoneActionFailure {
+		t.Helper()
+		outcome := state.waitCreateOutcome(ctx, id)
+		wait, ok := outcome.(createWaitFailed)
+		if !ok {
+			t.Fatalf("expected failed wait for %s, got %#v", id, outcome)
+		}
+		return phoneActionFailureOf(wait.value)
+	}
+	logs, captured := captureFailureEvents(t)
+	couldNotStart := core.RefusalPrecondition("The session could not start.")
+	for _, tc := range []struct {
+		id     string
+		detail string
+		want   core.Refusal
+	}{
+		{"no-such-session", "no-such-session", core.RefusalPrecondition("That session no longer exists.")},
+		{"wait-fails", cloneRefused, couldNotStart.WithCode(core.CreateRecordKeptCode)},
+		{"ran-then-failed", "ran-then-failed failure", couldNotStart},
+	} {
+		failure := phoneFailure(tc.id)
+		if !strings.Contains(failure.detail, tc.detail) {
+			t.Fatalf("%s lost the original detail: %q", tc.id, failure.detail)
+		}
+		failure.log(71, &tc.id)
+		done := failure.outcome(actionReference(71))
+		start := server.ActionOutcomeAccepted{ID: &tc.id}
+		for _, startFirst := range []bool{false, true} {
+			var replies pendingActionReplies
+			reply, answer := async.NewOneshot[server.ActionOutcome]()
+			replies.accept(71, newAction(), reply, nil)
+			first, second := done, server.ActionOutcome(start)
+			if startFirst {
+				first, second = second, first
+			}
+			replies.resolve(71, first)
+			if len(replies.value) != 0 {
+				t.Fatal("first resolution left a pending reply")
+			}
+			replies.resolve(71, second)
+			got, pending, err := answer.TryRecv()
+			if pending || err != nil {
+				t.Fatalf("%s phone reply pending=%v, err=%v", tc.id, pending, err)
+			}
+			if startFirst {
+				if accepted, ok := got.(server.ActionOutcomeAccepted); !ok || accepted.ID == nil || *accepted.ID != tc.id {
+					t.Fatalf("completion changed acceptance for %s: %#v", tc.id, got)
+				}
+			} else {
+				checkViewerActionFailure(t, got, &tc.want)
+			}
+		}
+	}
+	if logs.String() != "" || len(captured()) != 0 {
+		t.Fatalf("stored outcomes reached ERROR or telemetry: %s %+v", logs.String(), captured())
+	}
+
+	// A broken read of the isolated store is a new daemon failure.
+	movesRawExec(t, "ALTER TABLE session_create_intents RENAME TO unavailable_intents")
+	failure := phoneFailure(dropped.ID)
+	failure.log(72, &dropped.ID)
+	ref := checkViewerActionFailure(t, failure.outcome(actionReference(72)), nil)
+	log := logs.String()
+	if ref != actionReference(72) || strings.Count(log, "level=ERROR") != 1 || !strings.Contains(log, "reference="+ref) ||
+		!strings.Contains(log, "session_create_intents") || len(captured()) != 1 {
+		t.Fatalf("store read failure reference %q, log %q, events %+v", ref, log, captured())
+	}
 }

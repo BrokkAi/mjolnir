@@ -54,7 +54,8 @@ func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 	}{
 		{context.Canceled, cancelled}, {core.ErrOperationCancelled, cancelled},
 		{stopped, cancelled}, {async.ErrAborted, cancelled},
-		{core.PreparationCancelled{}, cancelled}, {core.RetryScheduled(fs.ErrPermission), cancelled},
+		{core.PreparationCancelled{}, cancelled},
+		{core.RetryScheduled(fs.ErrPermission), core.RefusalPrecondition("Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.")},
 		{busy.Wrap(fs.ErrPermission), busy}, {handoff, handoff},
 		{server.ApiFailureBadRequest("invalid"), core.RefusalUnusable("invalid")},
 		{apiHandoff, core.RefusalPrecondition(apiHandoff.Message).WithCode(server.DaemonHandoffCode)},

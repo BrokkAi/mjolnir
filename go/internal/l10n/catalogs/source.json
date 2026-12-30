@@ -6731,7 +6731,10 @@
     },
     "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.": {
       "in": [
-        "internal/controller/controller_provisioning.go"
+        "internal/controller/controller_provisioning.go",
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_lifecycle.go",
+        "internal/server/server_api_failure.go"
       ]
     },
     "Cleanup failures warn about remaining resources; the session is still removed.": {
@@ -20213,6 +20216,7 @@
     },
     "That session no longer exists.": {
       "in": [
+        "internal/daemon/server_runtime_phone_actions.go",
         "internal/tui/resume.go"
       ]
     },
@@ -21294,6 +21298,7 @@
     },
     "The session could not start.": {
       "in": [
+        "internal/daemon/server_runtime_phone_actions.go",
         "internal/tui/dialogs.go"
       ]
     },
@@ -28359,12 +28364,14 @@
         "internal/cli/dashboard_io_spawn.go",
         "internal/cli/main.go",
         "internal/daemon/daemon_container_upgrade.go",
+        "internal/daemon/daemon_lifecycle.go",
         "internal/server/server_api_failure.go"
       ]
     },
     "operation observation is unavailable; check session status": {
       "in": [
-        "internal/cli/pollers.go"
+        "internal/cli/pollers.go",
+        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "oracle session %s (%s)": {
@@ -31691,6 +31698,7 @@
     },
     "the server is shutting down": {
       "in": [
+        "internal/daemon/daemon_lifecycle.go",
         "internal/server/server_api_failure.go"
       ]
     },

@@ -43,10 +43,6 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	previous := slog.Default()
-	logs := &lifecycleLogBuffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
 	tests := []struct {
 		name                   string
 		kind                   lifecycleKind
@@ -67,6 +63,7 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLifecycleLogs(t)
 			id := strings.ReplaceAll(tc.name, " ", "-")
 			session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
 			if err := store.SaveSession(&session); err != nil {
@@ -118,10 +115,32 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.workErr.Error()) {
 				t.Fatalf("caller error = %v, want %v", err, tc.workErr)
 			}
+			rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](err)
+			if !ok {
+				t.Fatalf("expected rebuilt lifecycle failure, got %T", err)
+			}
+			failure := phoneActionFailureOf(err)
+			failure.log(71, &id)
+			outcome := failure.outcome(actionReference(71))
+			wantErrors := 0
+			if tc.wantLevel == "ERROR" {
+				wantErrors = 1
+				if rebuilt.loggedReference == "" || outcome != (server.ActionOutcomeFailed{Reference: rebuilt.loggedReference}) {
+					t.Errorf("lifecycle reference %q, phone outcome %#v", rebuilt.loggedReference, outcome)
+				}
+			} else if _, refused := outcome.(server.ActionOutcomeRefused); !refused || rebuilt.loggedReference != "" || (rebuilt.viewerRefusal == nil && rebuilt.refusal == nil) {
+				t.Errorf("want refusal without reference, got %+v and %#v", rebuilt, outcome)
+			}
+			if got := strings.Count(logs.String(), "level=ERROR"); got != wantErrors {
+				t.Errorf("got %d ERROR lines, want %d:\n%s", got, wantErrors, logs.String())
+			}
 			found := false
 			for _, line := range strings.Split(logs.String(), "\n") {
 				if strings.Contains(line, "session_id="+id) && strings.Contains(line, "msg=\""+tc.wantMessage+"\"") && strings.Contains(line, "level="+tc.wantLevel) {
 					found = true
+					if tc.wantLevel == "ERROR" && !slices.Contains(strings.Fields(line), "reference="+rebuilt.loggedReference) {
+						t.Errorf("missing lifecycle reference %q in %s", rebuilt.loggedReference, line)
+					}
 				}
 				if tc.wantLevel == "DEBUG" && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
 					t.Errorf("unexpected warning or error: %s", line)

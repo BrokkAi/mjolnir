@@ -1551,16 +1551,12 @@ func (t *lifecycleTask) run() {
 	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
-	// The outcome and the result share the failure unless the result was
-	// replaced. Mark only the outcome we report, leaving archive batches
-	// and unsaved store-stopped wakes to their requesters.
-	// All requesters share the same cancellation log level (#1989, #2050).
-	if outcomeFailed && kind != lifecycleKindArchiveStopped && !(storeStoppedWake && !savedWake) {
-		outcomeFailure.loggedReference = t.operationReference
-	}
+	// Only an ERROR gives the viewer a log reference. Archive batches
+	// and unsaved store-stopped wakes leave reporting to the requester.
 	if handedOff {
 		attrs := []any{"session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference}
 		if outcomeFailed {
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("the server is shutting down"))
 			attrs = append(attrs, "error", outcomeFailure.detail)
 		}
 		slog.Info("lifecycle operation yielded to the replacement daemon", attrs...)
@@ -1578,30 +1574,39 @@ func (t *lifecycleTask) run() {
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelledForFailure || suspendCancelErr != nil:
+			outcomeFailure.loggedReference = t.operationReference
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.logError())
 		case deadHostInterrupted && outcomeFailure.cancellationOnly:
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("operation cancelled"))
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("Cleanup after the failed launch did not finish. Mjolnir will retry it automatically."))
 			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
 		case outcomeFailure.reason != nil && *outcomeFailure.reason == sessiontypes.LifecycleFailureReasonSuspendPending:
 			// The suspension stays pending and recovery reconciles it,
 			// whether or not a cancel preceded it.
+			outcomeFailure.refuseViewer(core.RefusalPreconditionMsg(outcomeFailure.reason.Words()))
 			slog.Warn("lifecycle operation left a suspension pending", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "reason", *outcomeFailure.reason, "error", outcomeFailure.detail)
 		case cancelled && outcomeFailure.cancellationOnly:
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("operation cancelled"))
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelled:
-			// A person's cancellation stays below ERROR even if cleanup failed (#2050).
+			// A person's cancellation stays below ERROR even if cleanup failed (#1989, #2050).
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("operation cancelled"))
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case stopped:
 			// Daemon exit stopped the work. Whatever the work returned is
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("the server is shutting down"))
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
 		case storeStoppedWake && savedWake:
+			outcomeFailure.refuseViewer(core.RefusalPreconditionf("operation observation is unavailable; check session status"))
 			slog.Warn("a started session wake could not use the daemon's store; the session's actor finishes it", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		case storeStoppedWake:
 			slog.Debug("a session wake could not use the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
+			outcomeFailure.loggedReference = t.operationReference
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.logError())
 		}
 	}

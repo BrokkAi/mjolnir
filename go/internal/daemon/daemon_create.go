@@ -1835,6 +1835,9 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					}
 					if pending.State.Sessions.GetShared(sessionID).State == core.SessionStateStartupCleanup {
 						if err := state.cleanupFailedStartup(ctx, pending, sessionID, control, &core.FailureLog{}); err != nil {
+							if errors.Is(err, core.ErrRetryScheduled) {
+								return core.RefusalPreconditionf("Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.").Wrap(err)
+							}
 							return err
 						}
 					}
@@ -2308,13 +2311,13 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 			if outcome.FailedLaunch {
 				code = core.CreateRecordKeptCode
 			}
-			cause := errors.New(outcome.Message)
+			var cause error = outcome
 			if outcome.Final {
 				// The stored text is the refusal's, so a client offers no
 				// retry and says to follow it.
 				cause = core.RefusalPrecondition(outcome.Message).Final()
 			}
-			return createWaitFailed{value: &lifecycleLoggedError{err: cause}, code: code}
+			return createWaitFailed{value: cause, code: code}
 		case store.CreateEndUnfinished:
 		}
 		waitStarted := time.Now()
