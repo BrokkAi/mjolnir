@@ -1,0 +1,17 @@
+SESSION  TITLE  STATUS   REASON
+0               skipped  Session state is suspended
+a        Build  planned  -
+b               skipped  Active turn
+c               skipped  Queued commands
+d               skipped  Would stop sub-agents
+e               skipped  Requires a target or harness change
+f               skipped  owner unavailable
+g               planned  -
+h               planned  -
+i               planned  -
+j               planned  -
+k               skipped  Requires recovery or retry
+l               planned  -
+m               planned  -
+n               skipped  Requires recovery or retry
+a → b  planned 7  moved 0  skipped 8  failed 0  ambiguous 0  not started 0

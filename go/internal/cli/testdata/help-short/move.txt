@@ -1,6 +1,6 @@
 Move a session to another configured profile and/or target
 
-Usage: mj move [OPTIONS] --session <SESSION>
+Usage: mj move [OPTIONS]
 
 Options:
       --cancel
@@ -57,5 +57,9 @@ Options:
           Print exactly one structured outcome to stdout
       --clear-resources
           Remove inherited container sizing: use a fixed host's resources, or the destination's default size for a container
+      --from-profile <FROM_PROFILE>
+          Move idle sessions from this profile in place
+      --to-profile <TO_PROFILE>
+          Destination profile for --from-profile
   -h, --help
           Print help

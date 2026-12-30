@@ -351,6 +351,9 @@ func (args *daemonStopArgs) bind(cmd *cobra.Command, run func() error) {
 //
 // The group "destination" holds target, profile and cpus.
 type moveArgs struct {
+	// fromProfile and toProfile move every session on fromProfile that can
+	// move in place without interruption to toProfile (move_profile.go).
+	fromProfile, toProfile *string
 	// cancel cancels a dormant Move whose lifecycle is no longer running. A
 	// Move that already released dispatch finishes rather than cancelling.
 	cancel bool
@@ -408,7 +411,7 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.abortOperation, "abort_operation", "Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be moved and what would be lost without changing anything")
 	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple(), pathValue())
-	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), required())
+	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), requiredUnlessPresent("from_profile"))
 	meta.option("target", "Destination target template. Omit to retain the current target", storeOptional(&args.target))
 	meta.option("profile", "Destination profile. Omit to retain the current profile", storeOptional(&args.profile))
 	meta.option("cpus", "Container CPU limit for the destination, with --memory-gib. Omit both to keep the source size, or to take the destination host's remembered size (else 4 CPUs) when the source has none. Given alone, they resize the container on the target the session already names", storeU64(&args.cpus, 1), requires("memory_gib"), conflictsWith("clear_resources"))
@@ -421,6 +424,17 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.yes, "yes", "Confirm interruption and run without an interactive prompt")
 	meta.flag(&args.json, "json", "Print exactly one structured outcome to stdout")
 	meta.flag(&args.clearResources, "clear_resources", "Remove inherited container sizing: use a fixed host's resources, or the destination's default size for a container")
+	// All Move options except the reporting and confirmation flags above are single-session.
+	var single []string
+	for _, arg := range meta.args {
+		switch arg.id {
+		case "dry_run", "yes", "json":
+		default:
+			single = append(single, arg.id)
+		}
+	}
+	meta.option("from_profile", "Move idle sessions from this profile in place", storeOptional(&args.fromProfile), requires("to_profile"), conflictsWith(single...))
+	meta.option("to_profile", "Destination profile for --from-profile", storeOptional(&args.toProfile), requires("from_profile"))
 	meta.group("destination", false, true, "target", "profile", "cpus")
 	leaf(cmd, run)
 }
@@ -1557,6 +1571,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if args.json {
 		// The outcome a program reads carries the text of the errors.
 		speakEnglish()
+	}
+	if args.fromProfile != nil {
+		return moveProfileSessions(ctx, args)
 	}
 	if args.cancel {
 		daemon, err := ConnectOrStart(ctx)

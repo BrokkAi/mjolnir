@@ -4008,6 +4008,11 @@
         "internal/core/state.go"
       ]
     },
+    "%s → %s  planned %d  moved %d  skipped %d  failed %d  ambiguous %d  not started %d": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "%s%s hourly / %s%s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
@@ -4429,6 +4434,16 @@
     "--forget-uncertain requires a local record": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "--from-profile and --to-profile name the same profile": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "--from-profile and --to-profile need a profile name": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "--keep-s3 cannot be combined with --keep-bucket off": {
@@ -5020,6 +5035,11 @@
     "Active sessions keep working; Mjolnir reattaches to them on your next invocation.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Active turn": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Active work will be interrupted and restored into a fresh environment.": {
@@ -8889,6 +8909,11 @@
     "Destination is live; retry queue admission on this same destination. Already accepted work may have effects.": {
       "in": [
         "internal/controller/controller_move_session.go"
+      ]
+    },
+    "Destination profile for --from-profile": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Destination profile. Omit to retain the current profile": {
@@ -13109,6 +13134,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move cancelled": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Move cancelled for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -13155,6 +13185,11 @@
         "internal/core/state_session_move.go"
       ]
     },
+    "Move idle sessions from this profile in place": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Move interrupted for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -13173,6 +13208,11 @@
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
+      ]
+    },
+    "Move may still be running. Check the session before retrying. %s": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Move needs a profile and a target template.": {
@@ -15881,6 +15921,11 @@
         "internal/chat/chat_submissions.go"
       ]
     },
+    "Queued commands": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
@@ -16745,6 +16790,21 @@
     "Required only for current-v1 workers created before ownership markers": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Requires a target or harness change": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "Requires container or workspace changes": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
+    "Requires recovery or retry": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Resets %s": {
@@ -17645,6 +17705,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "SESSION\tTITLE\tSTATUS\tREASON": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "SESSIONS": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18458,6 +18523,11 @@
         "internal/cli/dashboard_attachment.go"
       ]
     },
+    "Session or profile changed": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Session order": {
       "in": [
         "internal/client/settings_schema.go"
@@ -18488,6 +18558,11 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "Session state is %s": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Session stopped": {
       "in": [
         "internal/tui/combined.go"
@@ -18496,6 +18571,11 @@
     "Session to move. The session identity is retained by the operation": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Session unchanged": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Session whose existing container should be inspected or upgraded": {
@@ -19131,6 +19211,11 @@
     "Some models or efforts could not be loaded: %s": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "Some moves failed or could not be confirmed": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
@@ -23790,6 +23875,11 @@
       ],
       "other": "Would reclaim %s of %s (%d of %d sessions)"
     },
+    "Would stop sub-agents": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Writable directories": {
       "in": [
         "internal/client/settings_schema.go"
@@ -24681,6 +24771,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "ambiguous": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "among the `from_env` entries in `environment` sorted by key, entries %s of %d name variables with no value where Mjolnir starts. Check the names, set the variables and run `%s`": {
       "in": [
         "internal/core/config_secrets.go"
@@ -25460,7 +25555,8 @@
     },
     "connect to move daemon: %w": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "connection lost: %v": {
@@ -26471,7 +26567,8 @@
     },
     "failed": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "failed startup cleanup": {
@@ -27821,6 +27918,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "moved": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "moving session %s": {
       "in": [
         "internal/store/database_session_restart.go"
@@ -28377,7 +28479,8 @@
     },
     "non-interactive moves require --yes": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "none": {
@@ -28420,6 +28523,11 @@
       "in": [
         "internal/cli/telemetry_status.go",
         "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "not started": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "note: %d worker created by other or unknown instances were not listed; pass --all-instances to include them": {
@@ -28852,6 +28960,11 @@
     "pinned": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "planned": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "premature end of input": {
@@ -30632,7 +30745,8 @@
     },
     "skipped": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/move_profile.go"
       ]
     },
     "slack · ~%d%% unused": {
