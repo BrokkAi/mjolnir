@@ -453,10 +453,11 @@ in the commit body.
   replaced file (#1490); on macOS, also on Claude Code reading that file when
   the Keychain has no item for the session's config directory (#1491). Also
   verify SDK/CLI pairing, review turn-lifecycle diffs against negotiated AIR
-  capabilities, exercise isolated live lifecycle cases (concurrent background
-  completions, an autonomous turn before output, Escape during an autonomous
-  turn, a queued prompt, and a worker restart followed by an autonomous cycle
-  before the first prompt), and use the `responseTap` in
+  capabilities, run `python3 tests/e2e/claude_live_lifecycle.py` on Linux (it
+  drives the isolated live lifecycle cases against a fake API: concurrent
+  background completions, an autonomous turn before output, Escape during an
+  autonomous turn, a queued prompt, and a worker restart followed by an
+  autonomous cycle before the first prompt), and use the `responseTap` in
   `go/internal/worker/acp_drive.go` for decisions at the ordered response
   boundary. Mjolnir must not inject
   `instructionFiles` for Claude (the worker excludes `$HOME/.claude/CLAUDE.md`
