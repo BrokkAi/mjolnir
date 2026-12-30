@@ -483,23 +483,4 @@ func claudeBlockText(content *any) string {
 	return ""
 }
 
-// claudeRedactStrings is the value with every string in it redacted.
-func claudeRedactStrings(value any) any {
-	switch value := value.(type) {
-	case string:
-		return Redact(value)
-	case []any:
-		out := make([]any, len(value))
-		for i, element := range value {
-			out[i] = claudeRedactStrings(element)
-		}
-		return out
-	case jsonvalue.Object:
-		out := make(jsonvalue.Object, len(value))
-		for i, member := range value {
-			out[i] = jsonvalue.Member{Key: member.Key, Value: claudeRedactStrings(member.Value)}
-		}
-		return out
-	}
-	return value
-}
+func claudeRedactStrings(value any) any { return redactJSONStrings(value) }

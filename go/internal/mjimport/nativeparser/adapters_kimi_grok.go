@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -86,27 +84,7 @@ func kgContentText(value any) string {
 	return ""
 }
 
-// kgRedactJSON is `redact_json` on a copy: every string in the value
-// redacted.
-func kgRedactJSON(value any) any {
-	switch v := value.(type) {
-	case string:
-		return Redact(v)
-	case []any:
-		out := make([]any, len(v))
-		for i, element := range v {
-			out[i] = kgRedactJSON(element)
-		}
-		return out
-	case jsonvalue.Object:
-		out := make(jsonvalue.Object, len(v))
-		for i, member := range v {
-			out[i] = jsonvalue.Member{Key: member.Key, Value: kgRedactJSON(member.Value)}
-		}
-		return out
-	}
-	return value
-}
+func kgRedactJSON(value any) any { return redactJSONStrings(value) }
 
 // kgTrackFile is `track_file`: a regular file joins files, a missing one is
 // normal, anything else marks the listing partial.

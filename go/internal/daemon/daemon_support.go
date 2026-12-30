@@ -214,11 +214,12 @@ func (d *daemonStageReportingExecutor[E]) StageFinished(stage core.ProvisionStag
 	}
 }
 
-// Rust: `CommandExecutor::shutdown_interrupted`.
+// Commands stopped. Leave the durable record for the replacement daemon
+// or the destroy taking over the session.
 func (d *daemonStageReportingExecutor[E]) ShutdownInterrupted() bool {
 	return withOwner(d.state, func(owner *runtimeStateOwner) bool {
 		active, ok := owner.lifecycle[d.sessionID]
-		return ok && d.operationID != nil && *d.operationID == active.operationID && active.control.StoppedForShutdown()
+		return ok && d.operationID != nil && *d.operationID == active.operationID && active.control.commandsInterrupted()
 	})
 }
 

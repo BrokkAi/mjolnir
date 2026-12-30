@@ -197,10 +197,12 @@ func ValidateAbsoluteInput(path string) error {
 	// A drive or network path names a Windows target's directory; the target
 	// checks it again once it is known (`ValidateBareProjectPath`).
 	if !IsProjectAbsolute(path) {
-		needs, err := NeedsHome(path)
+		// Read by POSIX separators on every machine, so a draft with a
+		// Windows target's `~\` takes the branch below on Windows too.
+		needs, err := NeedsHomeForSSH(SshHostOsPosix, path)
 		if err != nil {
-			// So does a Windows target's `~\`, read by that target's
-			// separators.
+			// `~\` names a Windows target's directory as well, read by that
+			// target's separators.
 			if windowsHome, _ := NeedsHomeForSSH(SshHostOsWindows, path); !windowsHome {
 				return err
 			}

@@ -3380,7 +3380,13 @@ func TestAStalledSessionDoesNotKeepAnotherSessionFromBeingRenewedOnALaterCycle(t
 	if exists(filepath.Join(stuckRoot, "aws")) {
 		t.Fatal("the stuck session was given credentials")
 	}
+	// Its cycle ends once it has written to its folder, which the test removes.
 	mustWrite(t, release, "")
+	waitForResult(t, coordinator, 20*time.Second, "the released session's renewal ended", func(result core.CredentialSyncResult) bool {
+		return result.Partial && slices.ContainsFunc(result.Outcomes, func(outcome core.CredentialSyncOutcome) bool {
+			return outcome.SessionID == "stuck-session"
+		})
+	})
 }
 
 // A triggered session's renewal can stall in STS or behind its actor. The

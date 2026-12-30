@@ -729,6 +729,17 @@ func (e noExportExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reade
 //
 // Rust: #[cfg(unix)]
 func batchedSuspendProbeAnswer(command *core.CommandSpec, file func(name string) ([]byte, bool), workerAlive func() bool, origin string) (core.CommandOutput, bool) {
+	return batchedSuspendProbeAnswerReading(command, func(name string) targets.ProbeFixture {
+		if bytes, ok := file(name); ok {
+			return targets.ProbeFixture{Name: name, Status: 0, Stdout: core.LossyUTF8(bytes), Stderr: ""}
+		}
+		return targets.ProbeFixture{Name: name, Status: 44, Stdout: "", Stderr: ""}
+	}, workerAlive, origin)
+}
+
+// batchedSuspendProbeAnswerReading is batchedSuspendProbeAnswer for a target
+// that can also hold a file its shell cannot read: read gives the frame.
+func batchedSuspendProbeAnswerReading(command *core.CommandSpec, read func(name string) targets.ProbeFixture, workerAlive func() bool, origin string) (core.CommandOutput, bool) {
 	if command.Purpose == "probe retained environment directory" {
 		return core.CommandOutput{Stdout: []byte("present")}, true
 	}
@@ -746,12 +757,6 @@ func batchedSuspendProbeAnswer(command *core.CommandSpec, file func(name string)
 			}
 		}
 		return tokens, true
-	}
-	read := func(name string) targets.ProbeFixture {
-		if bytes, ok := file(name); ok {
-			return targets.ProbeFixture{Name: name, Status: 0, Stdout: core.LossyUTF8(bytes), Stderr: ""}
-		}
-		return targets.ProbeFixture{Name: name, Status: 44, Stdout: "", Stderr: ""}
 	}
 	var frames []targets.ProbeFixture
 	if arguments, ok := after("mj-read-suspend-records"); ok {

@@ -73,7 +73,10 @@ func TestCrashHelper(t *testing.T) {
 var crashPanicValue = "test panic"
 
 //go:noinline
-func crashOuter(inner func()) { inner() }
+func crashOuter(inner func()) {
+	growCrashStack()
+	inner()
+}
 
 // Only tiny should inline, leaving independently verifiable callers on
 // either side of the physical frame that contains it.
@@ -95,6 +98,18 @@ func nilPointer() *int { return nil }
 func crashNil() {
 	p := nilPointer()
 	*p = 1
+}
+
+// growCrashStack leaves the goroutine's stack with room below the caller's
+// frame. Windows delivers a fault on the faulting goroutine's own stack, and
+// its record does not fit a fresh stack on a processor with AMX, where the Go
+// runtime then dies instead of panicking (golang/go#81238).
+//
+//go:noinline
+func growCrashStack() byte {
+	var room [64 << 10]byte
+	room[len(os.Args)] = 1
+	return room[len(room)-1]
 }
 
 func crashWithRecovery() {

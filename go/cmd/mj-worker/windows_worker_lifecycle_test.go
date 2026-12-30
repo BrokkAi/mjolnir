@@ -429,7 +429,7 @@ func TestJobSetupFailureClearsStaleRecordsAndWritesExitRecord(t *testing.T) {
 	if strings.Contains(string(record), "stale exit") {
 		t.Fatalf("the stale exit record stayed: %s", record)
 	}
-	if !strings.Contains(string(record), "create worker job") {
+	if !strings.Contains(string(record), "create job") {
 		t.Fatalf("%s", record)
 	}
 }

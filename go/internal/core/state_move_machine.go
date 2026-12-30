@@ -756,8 +756,11 @@ const (
 // can cancel it and `admit` waits for it instead of cancelling it.
 //
 // A park is short and never cancellable: it ends with the worker stopped and
-// the record written, so a close that wants the child waits for it. A failed
-// startup's teardown must finish. A close or a Restart admitted on a record
+// the record written, so a close that wants the child waits for it. A
+// failed startup's teardown and a deferred cleanup cannot be cancelled; only
+// an interruption stops their commands (daemon shutdown, EC2 host fencing,
+// or a destroy that takes the session over), and their durable record stays
+// for whoever finishes them. A close or a Restart admitted on a record
 // that already says `Destroying` was past its point of no return before this
 // daemon started: its checkpoint is sealed, or a child's final conversation is
 // durable, and stopping cleanup now only strands the target.

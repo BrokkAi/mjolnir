@@ -932,7 +932,8 @@ func TestAnInPlaceLegacyRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutRep
 	for _, name := range inPlaceRestoreCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			temp := t.TempDir()
+			// The refusal names paths as Git resolves them.
+			temp := checkpointMust(filepath.EvalSymlinks(t.TempDir()))(t)
 			spec, _ := checkpointFixture(t, temp)
 			repo := filepath.Join(spec.WorkspaceRoot, "app")
 			gitLine(repo, "worktree", "add", "-b", "lane", filepath.Join(repo, ".mj", "lanes", "a"))

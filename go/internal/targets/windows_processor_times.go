@@ -44,5 +44,5 @@ func windowsCPUPercent(first, second windowsSystemTimes) (uint8, error) {
 	if idle >= total {
 		return 0, nil
 	}
-	return uint8(float64(total-idle)/float64(total)*100 + 0.5), nil
+	return uint8(float64(float64(total-idle)/float64(total)*100) + 0.5), nil
 }

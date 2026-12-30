@@ -384,7 +384,7 @@ func kimiSessionSummaryFor(sessionPath string, indexedWorkDir *string) (kimiSess
 	title := ""
 	normalized := false
 	if hasTitle {
-		title, normalized = core.NormalizeSessionTitle(rawTitle)
+		title, normalized = normalizeNativeTitle(rawTitle)
 	}
 	var cwd *string
 	if recorded, ok := kimiFirstText(text, "workDir", "cwd"); ok && core.IsAbsoluteOnHostOrTarget(recorded) {

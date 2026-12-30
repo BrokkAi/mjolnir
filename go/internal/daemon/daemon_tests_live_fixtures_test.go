@@ -41,12 +41,15 @@ func serveLiveSession(t *testing.T, relayRoot string, running bool) (*sessionrun
 		t.Fatalf("the stand-in relay session: %v", err)
 	}
 	recovery := channels.Control.SessionGate
-	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		t.Fatalf("load the controller: %v", err)
 	}
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
+	// Nobody acts on the upgrade observations: the stand-in relay reports no
+	// build, so its session would always get an upgrade, and a swap cannot
+	// replace a stand-in.
+	observations, _ := core.NewObservationChannel[WorkerUpgradeObservation]()
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, &WorkerUpgradeObserver{observations: observations}, controller.ControllerLoad)
 	return channels, state
 }
 

@@ -1832,6 +1832,9 @@ func parkedMoveFixture(t *testing.T) *InPlaceFixture {
 	session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: name}
 	session.ProjectDirectory = nil
 	c.Config.Bundles[session.BundleID] = store.LocalBundle(fixture.Checkout)
+	for id, profile := range c.Config.Profiles {
+		c.Config.Profiles[id] = withoutHostKeychain(profile)
+	}
 	requireNoError(t, c.Config.Save())
 	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
 	session.State = core.SessionStateParked
@@ -1941,7 +1944,7 @@ func TestMoveRetryUsesSealedSSHConversionWithPinnedMirror(t *testing.T) {
 	workspace, err := core.NewContainerWorkspace(id)
 	requireNoError(t, err)
 	want := core.RawConversionPreview{
-		Checkout: checkout, Destination: core.Join(workspace, "destination"), Branch: fixtureStr("captured"),
+		Checkout: *pinned.ProjectDirectory, Destination: core.Join(workspace, "destination"), Branch: fixtureStr("captured"),
 		FetchURL: FixtureFetchURL, PushURLs: []string{}, DefaultBranch: "master", UnpushedCommits: 1,
 		HostCheckoutRetained: true, UnstagedFiles: 1,
 	}

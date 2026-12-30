@@ -690,8 +690,7 @@ func (p *museProjection) call(call any, ts *time.Time) {
 	var callID *string
 	if id != nil {
 		if text, ok := jsStr(*id); ok {
-			redacted := Redact(text)
-			callID = &redacted
+			callID = &text
 		}
 	}
 	p.messages = append(p.messages, NewToolCallMessage(ts, ToolCall{ID: callID, Name: Redact(name), Args: args}))
@@ -712,8 +711,7 @@ func (p *museProjection) result(result any, ts *time.Time) {
 	var callID *string
 	if id != nil {
 		if idText, ok := jsStr(*id); ok {
-			redacted := Redact(idText)
-			callID = &redacted
+			callID = &idText
 		}
 	}
 	isError, _ := jsBool(jsIndex(result, "is_error"))
@@ -783,30 +781,7 @@ func museIntentText(payload any) (string, bool) {
 	return "", false
 }
 
-// museRedactJSONStrings is the value with every string redacted; it never
-// writes into its argument.
-func museRedactJSONStrings(value any) any {
-	switch v := value.(type) {
-	case string:
-		return Redact(v)
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = museRedactJSONStrings(item)
-		}
-		return out
-	case jsonvalue.Object:
-		if v == nil {
-			return v
-		}
-		out := make(jsonvalue.Object, len(v))
-		for i, member := range v {
-			out[i] = jsonvalue.Member{Key: member.Key, Value: museRedactJSONStrings(member.Value)}
-		}
-		return out
-	}
-	return value
-}
+func museRedactJSONStrings(value any) any { return redactJSONStrings(value) }
 
 func museIsWriteOperation(name string) bool {
 	lower := strings.Map(func(r rune) rune {

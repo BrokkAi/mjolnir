@@ -325,7 +325,7 @@ func TestASubmoduleWhoseBranchHasNoCommitIsRefusedByName(t *testing.T) {
 				{"raw capture", "workspace:", raw},
 				{"live capture", "", live},
 			} {
-				named := fmt.Sprintf(test.named, capture.repository)
+				named := filepath.FromSlash(fmt.Sprintf(test.named, capture.repository))
 				switch message := fmt.Sprint(capture.err); {
 				case capture.err == nil:
 					t.Errorf("%s: captured a submodule with no commit to record", capture.name)
@@ -369,9 +369,8 @@ func TestCloneCaptureUnbornBranchBesideTagNamedLikeFullRef(t *testing.T) {
 func TestReadHeadUsesRefBackendCaseSemantics(t *testing.T) {
 	t.Parallel()
 	checkout := newSnapRepo(t).checkout
-	// Rename through a temporary name so case-insensitive filesystems do not
-	// reject renaming main to Main as an existing branch.
-	snapGit(checkout, "branch", "-m", "tmp")
+	// Git refuses to change only a branch's case where files ignore case.
+	snapGit(checkout, "branch", "-m", "renamed")
 	snapGit(checkout, "branch", "-m", "Main")
 	snapGit(checkout, "symbolic-ref", "HEAD", "refs/heads/main")
 	// A loose Main resolves as main only on case-insensitive filesystems.

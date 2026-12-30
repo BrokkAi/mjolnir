@@ -74,6 +74,51 @@ type RepliedVerdictState struct {
 	// mcodeStaleTurn is typed ACP evidence that belongs to this worker and
 	// is never journaled.
 	mcodeStaleTurn *string
+	// cards is the ordinary Decision Cards that one turn opened. Only the
+	// assessment it decides is journaled: a restarted worker publishes that
+	// turn's prose question as before.
+	cards decisionCards
+}
+
+// decisionCards is the ordinary Decision Cards the latest turn that opened or
+// answered one has left open, owned by the relay writer. A card's state comes
+// from three writer-side events during that running turn: the daemon's
+// proposal result opens it, and the daemon's withdraw result or the person's
+// answer closes it. A closed card never reopens, so an answer that beats its
+// proposal result still wins. Nothing changes the slot once its turn has
+// ended, because every change names the turn that is running; the turn's
+// verdict therefore reads what the turn left.
+type decisionCards struct {
+	turn string
+	open map[string]bool // Card ID to whether it is still open.
+}
+
+// bind makes the slot the running turn's, discarding an earlier turn's.
+func (c *decisionCards) bind(turn string) {
+	if c.turn != turn {
+		*c = decisionCards{turn: turn, open: make(map[string]bool)}
+	}
+}
+
+func (c *decisionCards) opened(turn, id string) {
+	c.bind(turn)
+	if _, seen := c.open[id]; !seen {
+		c.open[id] = true
+	}
+}
+
+func (c *decisionCards) closed(turn, id string) {
+	c.bind(turn)
+	c.open[id] = false
+}
+
+func (c *decisionCards) anyOpen() bool {
+	for _, open := range c.open {
+		if open {
+			return true
+		}
+	}
+	return false
 }
 
 // blocked names the foreground fact that keeps a completed-turn decision from
@@ -484,15 +529,62 @@ func (r *DurableRelay) storeAssessment(assessment core.TurnAssessment) error {
 	return err
 }
 
+// completeSubagentRequest stores the daemon's result for a queued request
+// and notes the Decision Card it opened or withdrew. It reports whether a
+// caller is still waiting for the result.
+func (r *DurableRelay) completeSubagentRequest(endpoint *SubagentEndpoint, result core.SubagentToolResult) (bool, error) {
+	stored, err := endpoint.Complete(result)
+	r.recordDecisionResult(stored.request, result)
+	return stored.delivered, err
+}
+
+func (r *DurableRelay) recordDecisionResult(request *core.SubagentToolRequest, result core.SubagentToolResult) {
+	if request == nil || result.IsError {
+		return
+	}
+	if withdrawal, ok := request.Action.(core.SubagentToolActionWithdrawDecision); ok {
+		r.closeDecision(withdrawal.DecisionID)
+		return
+	}
+	proposal, ok := request.Action.(core.SubagentToolActionProposeDecision)
+	if !ok || proposal.Proposal.IsReviewCheckin() || request.OriginatingCommandID == nil {
+		return
+	}
+	var card struct {
+		ID     string                  `json:"decision_id"`
+		Status core.DecisionCardStatus `json:"status"`
+	}
+	if json.Unmarshal([]byte(result.Message), &card) != nil || card.Status != core.DecisionCardStatusOpen || card.ID == "" {
+		return
+	}
+	// A result for an earlier turn, delivered late, says nothing about the
+	// turn that runs now.
+	if active, running := r.originatingCommandID(); running && active == *request.OriginatingCommandID {
+		r.repliedVerdict.cards.opened(active, card.ID)
+	}
+}
+
+// closeDecision records that a card was withdrawn or answered during the
+// running turn.
+func (r *DurableRelay) closeDecision(id string) {
+	if active, running := r.originatingCommandID(); running {
+		r.repliedVerdict.cards.closed(active, id)
+	}
+}
+
+// hasOpenDecision reports whether the turn, which has ended, left an ordinary
+// card it opened open.
+func (r *DurableRelay) hasOpenDecision(turnID string) bool {
+	cards := &r.repliedVerdict.cards
+	return cards.turn == turnID && cards.anyOpen()
+}
+
 func (r *DurableRelay) questionLocatorRequest(revision uint64) *core.Request {
 	assessment := r.snapshot.Assessment
 	if assessment == nil {
 		return nil
 	}
-	requiresInput := (assessment.Glide != nil && assessment.Glide.Input.Probabilities.Required >= core.RequiredInput) ||
-		(assessment.Verdict != nil && assessment.Verdict.RequiresInput())
-	if assessment.Revision != revision || !assessment.Current() || assessment.Action == nil ||
-		*assessment.Action != core.AssessmentActionAwaitInput || !requiresInput {
+	if assessment.Revision != revision || assessment.InferredQuestion() == nil || !assessment.AsksForInput() {
 		return nil
 	}
 	if assessment.Evidence == nil || assessment.Evidence.Authorization == nil {
@@ -634,6 +726,12 @@ func (r *DurableRelay) applyTurnGlideAssessment(ordinal uint64, glide core.Proba
 		a.Status = core.StatusSuperseded
 		reason = "automatic_action_suppressed"
 	} else {
+		if action == core.AssessmentActionAwaitInput && a.AsksForInput() && r.hasOpenDecision(a.TurnID) {
+			// The turn's open card carries the question: the turn still waits
+			// for the person, but the prose gets no request or alert (#1915).
+			carried := core.AssessmentAttentionDecisionCard
+			a.Attention = &carried
+		}
 		switch action {
 		case core.AssessmentActionRetryProvider:
 			a.Status = core.StatusScheduled

@@ -100,6 +100,8 @@ func TestAnImportedConversationResumesInAManagedClone(t *testing.T) {
 	mustMkdirAll(t, nested)
 	resumeCheckoutGit(t, project, "init", "-q", "-b", "main")
 	mustWrite(t, filepath.Join(nested, "tracked"), []byte("base\n"), 0o644)
+	// Git for Windows would check the clone's file out with CRLF.
+	mustWrite(t, filepath.Join(project, ".gitattributes"), []byte("* -text\n"), 0o644)
 	resumeCheckoutGit(t, project, "add", ".")
 	resumeCheckoutGit(t, project, "commit", "-qm", "base")
 	mustWrite(t, filepath.Join(nested, "tracked"), []byte("edited\n"), 0o644)

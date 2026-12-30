@@ -406,11 +406,21 @@ func TurnAssessmentFinalFailure(reason string) bool {
 	return reason == "classifier_rejected"
 }
 
+// InferredQuestion is the open request this verdict raises: none when the
+// turn's own open Decision Card carries the question.
 func (a *TurnAssessment) InferredQuestion() *InferredQuestion {
-	if !a.Current() || a.Action == nil || *a.Action != AssessmentActionAwaitInput {
+	if !a.Current() || a.Action == nil || *a.Action != AssessmentActionAwaitInput ||
+		(a.Attention != nil && *a.Attention == AssessmentAttentionDecisionCard) {
 		return nil
 	}
 	return &InferredQuestion{TurnID: a.TurnID, CompletedOrdinal: a.CompletedOrdinal}
+}
+
+// AsksForInput reports whether the verdict reads the reply as a request for
+// the person, as opposed to a failure that also awaits input.
+func (a *TurnAssessment) AsksForInput() bool {
+	return (a.Glide != nil && a.Glide.Input.Probabilities.Required >= RequiredInput) ||
+		(a.Verdict != nil && a.Verdict.RequiresInput())
 }
 
 func (a *TurnAssessment) QuestionDismissed() bool {

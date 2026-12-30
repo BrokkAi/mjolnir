@@ -60,6 +60,9 @@ type NoticePublication struct {
 	CreationNoticeIDs []uint64
 	// StagingWarning remains visible until a publication clears it.
 	StagingWarning string
+	// StartupDiagnostics is what the daemon found wrong while it started;
+	// a surface reports each once (RuntimeNoticeCursor).
+	StartupDiagnostics []wiretypes.StartupDiagnostic
 }
 
 // QuotaCycles is how many quota cycles one daemon has finished. Every daemon

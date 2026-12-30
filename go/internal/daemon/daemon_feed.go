@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -931,6 +932,11 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.Metadata.StagingWarningWords = words
 		full.Metadata.StagingWarning = words.English()
 	}
+	r.startupDiagnostics.With(func(diagnostics *[]l10n.Message) {
+		for _, words := range *diagnostics {
+			full.Metadata.StartupDiagnostics = append(full.Metadata.StartupDiagnostics, wiretypes.StartupDiagnostic{Text: words.English(), Words: &words})
+		}
+	})
 	r.notices.With(func(notices *[]surfaceNotice) {
 		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
 		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
