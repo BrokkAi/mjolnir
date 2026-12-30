@@ -76,7 +76,7 @@ func AssessPublication(ctx context.Context, session *core.SessionRecord, checkou
 	case mirror != nil && !mirror.IsSealed:
 		reason = "live mirror was not sealed at suspension"
 	default:
-		copies, failures := verifiedRecoveryCopies(context.Background(), session, config, restoreScopeFullRestore, mirror, true)
+		copies, failures := verifiedRecoveryCopies(context.Background(), session, config, restoreScopePublication, mirror, true)
 		switch {
 		case len(failures) != 0:
 			reason = failures.text()

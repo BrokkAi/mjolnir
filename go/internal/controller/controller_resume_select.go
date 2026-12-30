@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -64,17 +63,19 @@ func restoreSourceIdKey(self restoreSourceId) string {
 	panic(fmt.Sprintf("unknown restore source id %T", self))
 }
 
+func mirrorPrimary(session *core.SessionRecord, manifest *checkpoint.Manifest, bundle *core.ProjectBundle) string {
+	if manifest.PrimaryRepository != nil {
+		return *manifest.PrimaryRepository
+	}
+	if _, attached := session.RecordCheckout().ProjectDirectory(); !attached && bundle != nil {
+		return bundle.PrimaryRepo
+	}
+	return HostCheckoutRepository
+}
+
 func mirrorMissingRepositories(session *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest) []string {
 	bundle := session.ProjectBundle(config)
-	var primary string
-	switch {
-	case manifest.PrimaryRepository != nil:
-		primary = *manifest.PrimaryRepository
-	case bundle != nil:
-		primary = bundle.PrimaryRepo
-	default:
-		primary = HostCheckoutRepository
-	}
+	primary := mirrorPrimary(session, manifest, bundle)
 	hasGitParts := func(id string) bool {
 		metadata, checkout := false, false
 		for index := range manifest.Files {
@@ -100,7 +101,7 @@ func mirrorMissingRepositories(session *core.SessionRecord, config *core.Config,
 	}
 	var covered []string
 	if coversPrimaryByDefault {
-		covered = []string{bundle.PrimaryRepo}
+		covered = []string{primary}
 	} else {
 		covered = slices.Clone(manifest.RepositoriesCovered)
 	}
@@ -273,10 +274,10 @@ func verifyMirrorContents(ctx context.Context, generation *store.SessionMirrorRe
 	if manifest.HistoryOnly && holdsCopiedGit(&manifest) {
 		return nil, errors.New("history-only mirror contains Git data")
 	}
-	if scope == restoreScopeGitOnly && manifest.HistoryOnly {
+	if scope.gitOnly() && manifest.HistoryOnly {
 		return nil, errHistoryOnlyMirrorHasNoGit
 	}
-	if scope == restoreScopeGitOnly {
+	if scope.gitOnly() {
 		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(generation.SessionID, "")
@@ -285,7 +286,7 @@ func verifyMirrorContents(ctx context.Context, generation *store.SessionMirrorRe
 		return nil, fmt.Errorf("verify published mirror files: %w", err)
 	}
 	result := &verifiedMirror{VerifiedPublishedMirror: verified, selected: newSelectedMirror(generation, digest)}
-	if scope == restoreScopeFullRestore {
+	if !scope.gitOnly() {
 		fields, err := readMirrorWorkerFields(directory, verified.Manifest())
 		if err != nil {
 			return nil, err
@@ -310,6 +311,7 @@ type restoreCandidate struct {
 	missing []string
 	archive *verifiedResumeArchive
 	mirror  *checkpoint.VerifiedPublishedMirror
+	git     []mirrorGitRepository
 	fields  *core.SyncWorkerFields
 }
 
@@ -335,6 +337,9 @@ func verifiedRecoveryCopies(ctx context.Context, session *core.SessionRecord, co
 	var failures restoreFailures
 	if archive := session.Checkpoint; archive != nil && includeArchive {
 		candidate, err := archiveRestoreCandidate(ctx, session, config, archive)
+		if err == nil && scope == restoreScopeExport {
+			_, err = primaryRepository(&candidate.archive.Manifest)
+		}
 		if err != nil {
 			failures = append(failures, restoreFailure{copy: "archive " + archive.ArchivePath, err: err})
 		} else {
@@ -370,7 +375,7 @@ func portableRecoveryCopies(session *core.SessionRecord, config *core.Config, ca
 				return nil, nil, err
 			}
 			failure.copy = "mirror " + candidate.source.(restoreSourceMirror).value.BuildDir
-			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, portableSuspendMirror, nil)
+			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.git, candidate.fields, projection, portableSuspendMirror, nil)
 		} else {
 			failure.copy = "archive " + candidate.source.(restoreSourceLegacyArchive).value.ArchivePath
 			manifest := &candidate.archive.Manifest
@@ -440,9 +445,6 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 	})
 	if len(candidates) > 0 {
 		best := candidates[len(candidates)-1]
-		if best.mirror != nil {
-			retainRestoreRepositories(session, config, best.mirror, best.missing)
-		}
 		var historyOnlyFallback bool
 		if best.archive != nil && mirror != nil && slices.ContainsFunc(failures, func(f restoreFailure) bool {
 			return errors.Is(f.err, errHistoryOnlyMirrorHasNoGit)
@@ -457,6 +459,7 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 			Failures:            failures,
 			Archive:             best.archive,
 			Mirror:              best.mirror,
+			mirrorGit:           best.git,
 			MirrorFields:        best.fields,
 		}, nil
 	}
@@ -529,10 +532,40 @@ func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, co
 		return restoreCandidate{}, err
 	}
 	var missing []string
-	if verified.Manifest().HistoryOnly && scope == restoreScopeFullRestore {
+	if verified.Manifest().HistoryOnly && !scope.gitOnly() {
 		missing = []string{}
 	} else {
 		missing = mirrorMissingRepositories(session, config, verified.Manifest())
+	}
+	manifest := verified.Manifest()
+	var git []mirrorGitRepository
+	if scope != restoreScopePublication {
+		// Only the repositories Resume can use participate in preflight.
+		// Publication must inspect the original, unfiltered inventory.
+		retainRestoreRepositories(session, config, verified.VerifiedPublishedMirror, missing)
+		directory := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+		git, err = readMirrorGitPreflight(directory, manifest, mirrorPrimary(session, manifest, session.ProjectBundle(config)))
+		if err != nil {
+			return restoreCandidate{}, err
+		}
+	}
+	if scope == restoreScopeExport {
+		if _, borrowed := manifest.Git.(core.GitCaptureBorrowed); borrowed {
+			return restoreCandidate{}, errors.New("mirror has no repository payload for export")
+		}
+		if !isPlainProjectDirectory(session) {
+			// Synthesis uses the checkout's primary, even for older manifests
+			// that named the attached checkout with the synthetic project ID.
+			id := HostCheckoutRepository
+			if _, attached := session.RecordCheckout().ProjectDirectory(); !attached {
+				if bundle := session.ProjectBundle(config); bundle != nil {
+					id = bundle.PrimaryRepo
+				}
+			}
+			if slices.Contains(missing, id) || !slices.ContainsFunc(git, func(repo mirrorGitRepository) bool { return repo.id == id }) {
+				return restoreCandidate{}, fmt.Errorf("mirror lacks primary repository %s", id)
+			}
+		}
 	}
 	instant, err := chronoRFC3339Error("invalid mirror publication time", mirror.PublishedAt)
 	if err != nil {
@@ -543,21 +576,14 @@ func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, co
 		source:  restoreSourceMirror{value: verified.selected},
 		missing: missing,
 		mirror:  verified.VerifiedPublishedMirror,
+		git:     git,
 		fields:  verified.fields,
 	}, nil
 }
 
 func retainRestoreRepositories(session *core.SessionRecord, config *core.Config, verified *checkpoint.VerifiedPublishedMirror, missing []string) {
 	bundle := session.ProjectBundle(config)
-	var primary string
-	switch {
-	case verified.Manifest().PrimaryRepository != nil:
-		primary = *verified.Manifest().PrimaryRepository
-	case bundle != nil:
-		primary = bundle.PrimaryRepo
-	default:
-		primary = HostCheckoutRepository
-	}
+	primary := mirrorPrimary(session, verified.Manifest(), bundle)
 	attached := session.ProjectDirectory != nil || session.ManagedWorktree != nil
 	missingGit := slices.Clone(missing)
 	if attached && bundle != nil && slices.Contains(missing, bundle.PrimaryRepo) {
@@ -593,6 +619,9 @@ func retainRestoreRepositories(session *core.SessionRecord, config *core.Config,
 		}
 		return bundle != nil && slices.ContainsFunc(bundle.Repositories, func(repo core.ProjectRepository) bool { return repo.ID == id })
 	})
+	if len(manifest.RepositoriesCovered) == 0 && !holdsCopiedGit(manifest) {
+		manifest.GitOrdinal = nil
+	}
 }
 
 func moveRecoverySourceOf(controller *Controller, sessionID string) (MoveRecoverySource, error) {
@@ -654,52 +683,81 @@ func mirrorGitParts(manifest *checkpoint.Manifest, primary string) (map[string]*
 	return parts, nil
 }
 
-func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *mirrorCheckoutOwner, ownerName string, executor core.CommandExecutor) error {
-	primary := ""
-	if manifest.PrimaryRepository != nil {
-		primary = *manifest.PrimaryRepository
-	}
+type mirrorGitRepository struct {
+	id           string
+	metadata     *core.WorkspaceSnapshotMetadata
+	subdirectory *string
+}
+
+// Verify the copy itself before ranking it. Probing the destination requires
+// a chosen host, so carry the checked metadata to that step.
+func readMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, primary string) ([]mirrorGitRepository, error) {
 	parts, err := mirrorGitParts(manifest, primary)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, id := range manifest.RepositoriesCovered {
 		if _, ok := parts[id]; !ok {
-			return fmt.Errorf("mirror Git metadata is incomplete for %s", id)
+			return nil, fmt.Errorf("mirror Git metadata is incomplete for %s", id)
 		}
 	}
 	if manifest.GitOrdinal != nil && len(parts) == 0 {
-		return errors.New("mirror Git metadata is incomplete")
+		return nil, errors.New("mirror Git metadata is incomplete")
 	}
 	ids := make([]string, 0, len(parts))
 	for id := range parts {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	repos := make([]mirrorGitRepository, 0, len(ids))
 	for _, id := range ids {
 		entry := parts[id]
 		if entry.metadata == nil || entry.checkout == nil {
-			return fmt.Errorf("mirror Git metadata is incomplete for %s", id)
-		}
-		checkoutBytes, err := readPublishedFile(sessionDir, entry.checkout)
-		if err != nil {
-			return err
+			return nil, fmt.Errorf("mirror Git metadata is incomplete for %s", id)
 		}
 		var checkout struct {
 			CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 		}
-		if err := json.Unmarshal(checkoutBytes, &checkout); err != nil {
-			return err
+		if err := readPublishedMirrorJSON(sessionDir, entry.checkout, &checkout); err != nil {
+			return nil, err
 		}
 		if checkout.CheckoutSubdirectory != nil {
 			if _, err := core.ArchivePathText(*checkout.CheckoutSubdirectory); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		metadata, err := readMirrorGitMetadata(sessionDir, entry.metadata)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		if metadata.OriginURL != nil {
+			if core.OriginContainsCredentials(*metadata.OriginURL) {
+				return nil, errors.New("mirror origin contains credentials")
+			}
+			if _, err := checkpoint.ResolveRecordedOrigin(*metadata.OriginURL, ""); err != nil {
+				return nil, err
+			}
+		}
+		repos = append(repos, mirrorGitRepository{id, metadata, checkout.CheckoutSubdirectory})
+	}
+	return repos, nil
+}
+
+func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *mirrorCheckoutOwner, ownerName string, executor core.CommandExecutor) error {
+	primary := ""
+	if manifest.PrimaryRepository != nil {
+		primary = *manifest.PrimaryRepository
+	}
+	git, err := readMirrorGitPreflight(sessionDir, manifest, primary)
+	if err != nil {
+		return err
+	}
+	return validateMirrorOrigins(manifest, git, worktree, destination, retainedOwner, ownerName, executor)
+}
+
+func validateMirrorOrigins(manifest *checkpoint.Manifest, git []mirrorGitRepository, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *mirrorCheckoutOwner, ownerName string, executor core.CommandExecutor) error {
+	for _, repo := range git {
+		metadata := repo.metadata
 		if metadata.OriginURL != nil {
 			origin := *metadata.OriginURL
 			// An attached checkout on its own host supplies the files. Check
@@ -710,9 +768,6 @@ func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest
 				}
 			} else if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin, objectFormat: metadata.ObjectFormat}, metadata.Prerequisites, worktree, destination, executor); err != nil {
 				return err
-			}
-			if core.OriginContainsCredentials(origin) {
-				return errors.New("mirror origin contains credentials")
 			}
 		}
 	}
@@ -731,26 +786,11 @@ func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest
 }
 
 func readMirrorGitMetadata(sessionDir string, file *checkpoint.ManifestFile) (*core.WorkspaceSnapshotMetadata, error) {
-	data, err := readPublishedFile(sessionDir, file)
-	if err != nil {
-		return nil, err
-	}
 	var metadata core.WorkspaceSnapshotMetadata
-	if err := json.Unmarshal(data, &metadata); err != nil {
+	if err := readPublishedMirrorJSON(sessionDir, file, &metadata); err != nil {
 		return nil, err
 	}
 	return &metadata, nil
-}
-
-// Rust: `serde_json::from_reader(open_published_file(..)?)` reads the whole
-// file; the caller decodes it.
-func readPublishedFile(sessionDir string, file *checkpoint.ManifestFile) ([]byte, error) {
-	reader, err := checkpoint.OpenPublishedFile(sessionDir, file)
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-	return io.ReadAll(reader)
 }
 
 type mirrorCheckoutOwner struct {
@@ -786,7 +826,7 @@ func mirrorOwnerTarget(session *core.SessionRecord, config *core.Config) core.Ma
 	return mirrorTarget(config, session.TargetTemplateID)
 }
 
-func validateMirrorLocation(session *core.SessionRecord, config *core.Config, checkout core.Checkout, destination core.ManagedWorktreeTarget, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
+func validateMirrorLocation(session *core.SessionRecord, config *core.Config, checkout core.Checkout, destination core.ManagedWorktreeTarget, manifest *checkpoint.Manifest, git []mirrorGitRepository, executor core.CommandExecutor) error {
 	var owner *mirrorCheckoutOwner
 	if path, raw := checkout.ProjectDirectory(); raw {
 		if target := mirrorOwnerTarget(session, config); target != nil {
@@ -794,7 +834,10 @@ func validateMirrorLocation(session *core.SessionRecord, config *core.Config, ch
 		}
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
-	return validateMirrorGitPreflight(directory, manifest, checkout.Effective().ManagedWorktree(), destination, owner, session.TargetTemplateID, executor)
+	if git == nil {
+		return validateMirrorGitPreflight(directory, manifest, checkout.Effective().ManagedWorktree(), destination, owner, session.TargetTemplateID, executor)
+	}
+	return validateMirrorOrigins(manifest, git, checkout.Effective().ManagedWorktree(), destination, owner, session.TargetTemplateID, executor)
 }
 
 func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {

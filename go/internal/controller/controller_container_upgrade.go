@@ -543,20 +543,17 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if !ok {
 		return errors.New("session missing")
 	}
-	selection, err := selectRestoreSource(&record, &c.Config, restoreScopeFullRestore, nil)
+	selection, err := c.repairSelection(resume, &record)
 	if err != nil {
 		return err
 	}
-	source, err := selection.intoSource()
-	if err != nil {
-		return err
-	}
-	if legacy, ok := source.(restoreSourceLegacyArchive); ok {
-		if _, err := verifyResumeCheckpoint(sessionID, &legacy.value); err != nil {
+	// A session that names no native conversation needs nothing from a copy, so
+	// a copy that failed verification does not stop its repair;
+	// recoverMissingParentData reports the failures once the container is back.
+	if _, none := selection.Source.(restoreSourceNone); none && !(forResume && record.NativeSessionID == nil) {
+		if _, err := selection.intoSource(); err != nil {
 			return err
 		}
-	}
-	if _, none := source.(restoreSourceNone); none && !(forResume && record.NativeSessionID == nil) {
 		return errors.New("The retained workspace was kept but no recovery copy holds the missing parent history. Supply a recovery archive and retry Resume.")
 	}
 	configured, err := SessionTarget(&c.Config, record.BundleID, record.TargetTemplateID, executor)
@@ -696,8 +693,12 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		return errors.New("retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept")
 	}
 	// Only the recreated container can show which account the Move committed.
-	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
+	changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
+	if err != nil {
 		return c.settleRepairFailure(sessionID, executor, err)
+	}
+	if changed {
+		resume.selection = nil
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
 	if err := accountHolds.Refusal(record.LastProfile); err != nil {

@@ -426,7 +426,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if moveOperation != nil && moveOperation.RecoverySession != nil {
 			recoveryOwner = moveOperation.RecoverySession
 		}
-		if err := validateMirrorRestoreLocation(recoveryOwner, &c.Config, targetID, selection.Mirror.Manifest(), executor); err != nil {
+		if err := validateMirrorRestoreLocation(recoveryOwner, &c.Config, targetID, &selection, executor); err != nil {
 			return none, err
 		}
 	}
@@ -525,6 +525,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation))) {
 				executor.NotifyNotice(l10n.Msg("Resume keeps the existing container resources and attached directories. Use Move after repair to change them."))
 			}
+		}
+		// A repair of the retained environment reads the copy this Resume
+		// selected, unless a pinned generation or a Move's own archive made that
+		// selection answer a different question.
+		if observation == observationRetained && pinnedGeneration == nil && (moveOperation == nil || moveOperation.Checkpoint == nil) {
+			resume.selection = &selection
 		}
 		switch environment := condition.(type) {
 		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing:

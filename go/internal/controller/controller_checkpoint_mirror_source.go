@@ -396,7 +396,7 @@ func (c *Controller) CheckpointForExport(ctx context.Context, record *core.Sessi
 		return nil, record.KeptCheckoutRefusal()
 	}
 	exported := ExportCheckpoint{Record: *record}
-	selection, err := selectRestoreSourceContext(ctx, &exported.Record, &c.Config, restoreScopeGitOnly, nil)
+	selection, err := selectRestoreSourceContext(ctx, &exported.Record, &c.Config, restoreScopeExport, nil)
 	if err != nil {
 		return nil, err
 	}

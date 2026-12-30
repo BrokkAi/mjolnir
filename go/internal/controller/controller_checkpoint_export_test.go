@@ -687,6 +687,54 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 	}
 }
 
+// A plain directory's mirror holds no Git parts, so export must still select
+// it and then refuse as a directory without a committed checkout.
+func TestPlainDirectoryMirrorExportIsRefusedAsADirectoryWithoutACommittedCheckout(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := plainDirectories(t)["folder"]
+	project := acceptPlainDirectory(t, "folder", directory)
+	session := RawSessionOn("local-bare", directory)
+	session.Project = &project
+	session.State = core.SessionStateStopped
+	id := session.ID
+	controller := preflightController(ResumeCompatibilityConfig(), session)
+	requireNoError(t, store.SaveState(&controller.State))
+	projection := core.MaterializedSessionEmpty(id)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	encoded, err := core.SerdeJSON(&checkpoint.Manifest{
+		Files:   []checkpoint.ManifestFile{},
+		Trigger: "test",
+		Git:     core.GitCaptureCaptured{},
+	})
+	requireNoError(t, err)
+	_, err = store.PublishTestGeneration(id, 1, 0, "one", string(encoded), false)
+	requireNoError(t, err)
+
+	guard, err := core.NewRecoveryGate().ProjectMemorySyncSlot(id).Checkpoint(ctx)
+	requireNoError(t, err)
+	defer guard.Release()
+	source, err := controller.CheckpointForExport(ctx, controller.State.Sessions.GetShared(id), guard)
+	requireNoError(t, err)
+	stored, ok := source.(ExportSourceStoredCopy)
+	if !ok || stored.Checkpoint.Archive == nil {
+		t.Fatalf("export selected %T, want the plain directory's mirror as a stored copy", source)
+	}
+	defer stored.Checkpoint.Archive.Close()
+
+	_, err = MaterializeScratchCheckout(&stored.Checkpoint.Record, core.ProcessExecutor{}, nil)
+	var refused CheckpointExportErrorRefused
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if !strings.Contains(refused.Error(), "a directory without a committed Git checkout") {
+		t.Fatalf("refusal = %q", refused.Error())
+	}
+}
+
 func TestAStoppedSessionExportsABundleOfItsCommitsWithoutItsStashOrEdits(t *testing.T) {
 	fixture := newExportFixture(t, true)
 	// One commit is already on origin, a second is not, a stash holds one

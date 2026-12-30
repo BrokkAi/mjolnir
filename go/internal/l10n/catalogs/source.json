@@ -20938,6 +20938,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The live checkpoint could not be verified. A verified archive from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "The local Git URL for %s is invalid. Use a `file://` URL with an absolute UTF-8 path and no NUL bytes, then try again.": {
       "in": [
         "internal/checkpoint/snapshot.go"

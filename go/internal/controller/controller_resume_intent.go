@@ -28,6 +28,19 @@ type resumeRepair struct {
 	// durable is nil where no daemon accepted the Resume durably: restart
 	// recovery, container upgrade, and callers that make no such record.
 	durable *durableRepair
+	// selection is the full-restore selection this Resume already verified for
+	// a retained environment. It is nil where nothing selected one: replay,
+	// restart recovery and container upgrade. repairSelection selects then.
+	selection *restoreSelection
+}
+
+// repairSelection is the recovery copy a repair of record restores from: the
+// one this Resume verified, or a fresh full-restore selection.
+func (c *Controller) repairSelection(resume resumeRepair, record *core.SessionRecord) (restoreSelection, error) {
+	if resume.selection != nil {
+		return *resume.selection, nil
+	}
+	return selectRestoreSource(record, &c.Config, restoreScopeFullRestore, nil)
 }
 
 // withoutQueueClear is the repair of a worker whose queue the caller already

@@ -537,16 +537,19 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	id := "recover-suspend-unusable"
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateClosing
-	projectDirectory := "/project"
+	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+	projectDirectory := t.TempDir()
 	session.ProjectDirectory = &projectDirectory
-	state := core.NewStateState()
-	state.Sessions.Insert(id, session)
-	controller := Controller{Config: core.DefaultConfig(), State: state}
+	controller := lifecycleCController(lifecycleCLocalBareConfig(session.TargetTemplateID), id, session)
 	PersistControllerFixture(&controller)
+	if owns, _ := controller.State.OwnsEnvironment(id); !owns {
+		t.Fatal("expected session to own the local target")
+	}
 	_, err := store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
@@ -556,45 +559,41 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	requireNoError(t, err)
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
+	defer shutdownLatchSessionManager(ctx, t, manager)
 	admission := store.SessionAdmission(id)
-	_, err = controller.RecoverInterruptedCloseManaged(
-		ctx,
-		&admission,
-		id,
-		core.ProcessExecutor{},
-		&manager.Control,
-		&core.SuspendConsent{},
-		nil,
-		SuspendSettlementSuspend,
-	)
+	retry := func(withoutCheckpoint bool) error {
+		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{},
+			&manager.Control, &core.SuspendConsent{WithoutCheckpoint: withoutCheckpoint}, nil, SuspendSettlementSuspend)
+		return err
+	}
+	checkPending := func() {
+		t.Helper()
+		record, err := store.ReadDurableSessionRecord(id)
+		requireNoError(t, err)
+		if record == nil || record.State != core.SessionStateDestroying || record.Target == nil {
+			t.Fatalf("expected pending cleanup, got %+v", record)
+		}
+		pin, err := store.LoadSuspendGeneration(id)
+		requireNoError(t, err)
+		if pin == nil || pin.Generation != 1 || pin.HistoryOnly {
+			t.Fatalf("suspend generation = %+v, want original generation 1", pin)
+		}
+	}
+	err = retry(false)
 	if err == nil {
 		t.Fatal("the recovery succeeded")
 	}
 	if !strings.Contains(alternateErrorText(err), "no verified checkpoint archive exists") {
 		t.Fatalf("%v", alternateErrorText(err))
 	}
-	if got := controller.State.Sessions.Index(id).State; got != core.SessionStateDestroying {
-		t.Fatalf("state = %v", got)
-	}
-	generation, err := store.LoadSuspendGeneration(id)
-	requireNoError(t, err)
-	if want := (&store.SuspendGeneration{Generation: 1, HistoryOnly: false}); !reflect.DeepEqual(generation, want) {
-		t.Fatalf("suspend generation = %+v, want %+v", generation, want)
-	}
+	checkPending()
+
 	directory := t.TempDir()
 	archive := WriteCheckpointGateArchive(directory, id, 7)
 	createdAt := archive.CreatedAt
 	controller.State.Sessions.GetMut(id).Checkpoint = &archive
-	_, err = controller.RecoverInterruptedCloseManaged(
-		ctx,
-		&admission,
-		id,
-		core.ProcessExecutor{},
-		&manager.Control,
-		&core.SuspendConsent{},
-		nil,
-		SuspendSettlementSuspend,
-	)
+	requireNoError(t, store.SaveSession(controller.State.Sessions.Index(id)))
+	err = retry(false)
 	if err == nil {
 		t.Fatal("the recovery succeeded")
 	}
@@ -605,7 +604,48 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	if !strings.Contains(message, "mj destroy will remove the session") {
 		t.Fatalf("%v", message)
 	}
-	shutdownLatchSessionManager(ctx, t, manager)
+	checkPending()
+
+	// A complete older archive offers a way out without silently accepting
+	// the loss of work since it was written.
+	archive = WriteNetworkCheckpointArchive(directory, id, 7)
+	controller.State.Sessions.GetMut(id).Checkpoint = &archive
+	requireNoError(t, store.SaveSession(controller.State.Sessions.Index(id)))
+	err = retry(false)
+	if err == nil {
+		t.Fatal("automatic recovery discarded a newer checkout")
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !refusal.IsFinal() {
+		t.Fatalf("no public recovery offer: %v", err)
+	}
+	message = refusal.Message()
+	for _, want := range []string{archive.CreatedAt, "mj suspend --session " + id + " --without-checkpoint", "mj resume --session " + id} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("recovery instructions %q lack %q", message, want)
+		}
+	}
+	checkPending()
+
+	// Consent cannot substitute for a copy that disappeared after the offer.
+	path := archive.ArchivePath
+	requireNoError(t, os.Rename(path, path+".away"))
+	if err := retry(true); err == nil {
+		t.Fatal("suspended without a verified copy or discard confirmation")
+	}
+	checkPending()
+	requireNoError(t, os.Rename(path+".away", path))
+	requireNoError(t, retry(true))
+	stopped, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if stopped == nil || stopped.State != core.SessionStateStopped || !reflect.DeepEqual(stopped.Checkpoint, &archive) {
+		t.Fatalf("expected stopped session with selected archive, got %+v", stopped)
+	}
+	pin, err := store.LoadSuspendGeneration(id)
+	requireNoError(t, err)
+	if pin != nil {
+		t.Fatalf("stopped session retained pin %+v", pin)
+	}
 }
 
 // Hard-won: 7a98e860d: an invalid final mirror could lead to target teardown.

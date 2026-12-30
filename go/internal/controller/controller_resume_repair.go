@@ -788,7 +788,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	selection, err := selectRestoreSource(&record, &c.Config, restoreScopeFullRestore, nil)
+	selection, err := c.repairSelection(resume, &record)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
