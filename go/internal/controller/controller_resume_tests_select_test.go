@@ -548,6 +548,21 @@ func requireVerificationRefusal(t *testing.T, selection restoreSelection) {
 	}
 }
 
+func invalidCheckoutMirrorFiles(t *testing.T, sessionID string) []checkpoint.ManifestFile {
+	t.Helper()
+	files := MirrorGitParts(sessionID, []string{"project"})
+	// The published checksum matches. Only Git preflight rejects the path.
+	for i, part := range files {
+		if part.Path == "git/project/checkout.json" {
+			data := []byte(`{"checkout_subdirectory":"../outside"}`)
+			root := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+			requireNoError(t, os.WriteFile(filepath.Join(root, part.Storage), data, 0o666))
+			files[i] = wholeFileManifestEntry(part.Path, part.Storage, data)
+		}
+	}
+	return files
+}
+
 func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -702,8 +717,57 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	if len(preferred.MissingRepositories) != 0 {
 		t.Fatalf("missing = %v", preferred.MissingRepositories)
 	}
+	t.Run("invalid mirror checkout falls back to archive", func(t *testing.T) {
+		complete := manifest
+		complete.Git = core.GitCaptureCaptured{}
+		complete.PrimaryRepository = ctlStr("project")
+		complete.Files = invalidCheckoutMirrorFiles(t, session.ID)
+		publishTestGeneration(t, session.ID, 6, "invalid-checkout", mustMarshalManifest(t, &complete))
+		selected, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+	})
+
+	primary := config.Bundles[session.BundleID].Repositories[0]
+	secondRepository := primary
+	secondRepository.ID = "second"
+	secondRepository.Destination = "second"
+	bundle := config.Bundles[session.BundleID]
+	bundle.Repositories = append(slices.Clone(bundle.Repositories), secondRepository)
+	config.Bundles[session.BundleID] = bundle
+	t.Run("export prefers partial archive with primary", func(t *testing.T) {
+		secondary := manifest
+		secondary.Git = core.GitCaptureCaptured{}
+		secondary.PrimaryRepository = ctlStr("project")
+		secondary.RepositoriesCovered = []string{"second"}
+		secondary.Files = MirrorGitParts(session.ID, secondary.RepositoriesCovered)
+		publishTestGeneration(t, session.ID, 7, "secondary-only", mustMarshalManifest(t, &secondary))
+
+		record := session
+		record.State = core.SessionStateLost
+		state := core.NewStateState()
+		state.Sessions.Insert(record.ID, record)
+		state.EnvironmentOwners.Insert(record.ID, record.ID)
+		controller := &Controller{Config: config, State: state}
+		guard, err := core.NewRecoveryGate().ProjectMemorySyncSlot(record.ID).Checkpoint(t.Context())
+		requireNoError(t, err)
+		defer guard.Release()
+		source, err := controller.CheckpointForExport(t.Context(), &record, guard)
+		requireNoError(t, err)
+		stored, ok := source.(ExportSourceStoredCopy)
+		if !ok {
+			t.Fatalf("export selected %T", source)
+		}
+		if stored.Checkpoint.Archive != nil {
+			defer stored.Checkpoint.Archive.Close()
+		}
+		if got := stored.Checkpoint.Record.Checkpoint; got == nil || got.Sha256 != archive.Sha256 {
+			t.Fatalf("export selected %+v, want archive containing project", got)
+		}
+	})
+
 	// Put an undecodable candidate back so the diagnostic names both sources.
-	publishTestGeneration(t, session.ID, 6, "bad-again", "{")
+	publishTestGeneration(t, session.ID, 8, "bad-again", "{")
 
 	requireNoError(t, os.WriteFile(archive.ArchivePath, []byte("corrupt"), 0o666))
 	failed, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
@@ -715,17 +779,10 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	}
 
 	session.Checkpoint = nil
-	primary := config.Bundles[session.BundleID].Repositories[0]
-	secondRepository := primary
-	secondRepository.ID = "second"
-	secondRepository.Destination = "second"
-	bundle := config.Bundles[session.BundleID]
-	bundle.Repositories = append(slices.Clone(bundle.Repositories), secondRepository)
-	config.Bundles[session.BundleID] = bundle
 	manifest.Files = MirrorGitParts(session.ID, []string{"project"})
 	manifest.RepositoriesCovered = []string{"project", "second"}
 	manifest.Git = core.GitCaptureCaptured{}
-	publishTestGeneration(t, session.ID, 7, "partial", mustMarshalManifest(t, &manifest))
+	publishTestGeneration(t, session.ID, 9, "partial", mustMarshalManifest(t, &manifest))
 	selected, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selected)
@@ -1107,4 +1164,48 @@ func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {
 			t.Fatal("the resume was accepted")
 		}
 	})
+}
+
+func TestFullRestorePrefersWorkspaceOverUnsealedHistoryOnly(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() { requireNoError(t, writer.Shutdown()) })
+	session := store.CheckpointTestSession(preflightSessionID)
+	config := core.DefaultConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	generation := int64(1)
+	publishTestGeneration(t, session.ID, generation, "history", mustMarshalManifest(t, &checkpoint.Manifest{
+		Files:       MirrorGitParts(session.ID, nil),
+		Trigger:     "test",
+		Git:         core.GitCaptureCaptured{},
+		HistoryOnly: true,
+	}))
+
+	selectSource := func(scope restoreScope, exact *int64) restoreSelection {
+		t.Helper()
+		selected, err := selectRestoreSource(&session, &config, scope, exact)
+		requireNoError(t, err)
+		if len(selected.Failures) != 0 {
+			t.Fatalf("verification failures: %v", selected.Failures)
+		}
+		return selected
+	}
+	requireLegacyArchiveSource(t, selectSource(restoreScopeFullRestore, nil))
+	requireMirrorSource(t, selectSource(restoreScopeNativeHistory, nil))
+	requireMirrorSource(t, selectSource(restoreScopeFullRestore, &generation))
+
+	sealed, err := store.DatabaseWriterExecute(writer.Writer(), "seal test mirror", func(conn *store.Connection) (bool, error) {
+		return store.SealPublishedGeneration(conn, session.ID, generation)
+	})
+	requireNoError(t, err)
+	if !sealed {
+		t.Fatal("mirror was not sealed")
+	}
+	requireMirrorSource(t, selectSource(restoreScopeFullRestore, nil))
 }

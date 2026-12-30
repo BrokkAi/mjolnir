@@ -788,7 +788,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	selection, err := selectRestoreSource(&record, &c.Config, restoreScopeFullRestore, nil)
+	selection, err := c.repairSelection(resume, &record)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1143,7 +1143,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if !spec.RestoreNative {
 				recordCheckpoint = nil
 			} else {
-				selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+				selection, err := selectRestoreSource(session, &c.Config, restoreScopeNativeHistory, nil)
 				if err != nil {
 					return false, err
 				}

@@ -5,10 +5,10 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -166,7 +166,7 @@ func (cut *mirrorCut) restoredQueue(fields *core.SyncWorkerFields, mailbox *core
 	return queued
 }
 
-func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
+func readMirrorWorkerFields(ctx context.Context, sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
 	var file *checkpoint.ManifestFile
 	for index := range manifest.Files {
 		if manifest.Files[index].Path == "fields.json" {
@@ -177,17 +177,8 @@ func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (c
 	if file == nil {
 		return core.SyncWorkerFields{}, errors.New("mirror worker fields are missing")
 	}
-	reader, err := checkpoint.OpenPublishedFile(sessionDir, file)
-	if err != nil {
-		return core.SyncWorkerFields{}, err
-	}
-	defer reader.Close()
 	var fields core.SyncWorkerFields
-	data, err := io.ReadAll(reader)
-	if err == nil {
-		err = json.Unmarshal(data, &fields)
-	}
-	if err != nil {
+	if err := readPublishedMirrorJSON(ctx, sessionDir, file, &fields); err != nil {
 		return core.SyncWorkerFields{}, fmt.Errorf("read mirror worker fields: %w", err)
 	}
 	if fields.Ordinal != manifest.WorkerFieldsOrdinal {

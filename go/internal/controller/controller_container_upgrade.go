@@ -173,13 +173,17 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	// replacement connection.
 	var lease *IdleWorkspaceLease
 	defer func() { dropIdleWorkspaceLease(lease) }()
+	ensureSourceRunning := func() error {
+		recovery, err := targets.TargetRecoveryPlan(backend, sessionID)
+		if err != nil {
+			return err
+		}
+		_, err = targets.EnsureRecoveryTargetRunning(executor, recovery)
+		return err
+	}
 	if source {
 		if recovering {
-			recovery, err := targets.TargetRecoveryPlan(backend, sessionID)
-			if err != nil {
-				return false, err
-			}
-			if _, err := targets.EnsureRecoveryTargetRunning(executor, recovery); err != nil {
+			if err := ensureSourceRunning(); err != nil {
 				return false, err
 			}
 		}
@@ -188,11 +192,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		if worker.Prepared == nil {
 			return false, worker.Request
 		}
-		liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, root)
+		liveness, err := worker.containerControl(owner, backend, executor, "liveness", source)
 		if err != nil {
-			return false, err
-		}
-		if _, err := targets.CheckOutput(&core.CommandSpec{Purpose: "read worker liveness"}, liveness); err != nil {
 			return false, fmt.Errorf("cannot establish source worker liveness; container retained: %w", err)
 		}
 		if strings.TrimSpace(string(liveness.Stdout)) == "dead" {
@@ -262,7 +263,10 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		return false, nil
 	}
 	if source {
-		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, backend, sessionID, root); err != nil {
+		if err := ensureSourceRunning(); err != nil {
+			return false, fmt.Errorf("restore Mjolnir worker target: %w", err)
+		}
+		if _, err := worker.containerControl(owner, backend, executor, "stop", source); err != nil {
 			return false, err
 		}
 		// The source and the committed intent survive handoff.
@@ -270,6 +274,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		if err := executor.BeginResumableWork(); err != nil {
 			return false, err
 		}
+		// Discard the source pin before archiving the stopped worker root.
+		worker.Prepared.closeSourceControl()
 		if err := plan.CaptureControlState(executor); err != nil {
 			return false, err
 		}
@@ -287,7 +293,7 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err := executor.BeginResumableWork(); err != nil {
 		return false, err
 	}
-	liveness, err := worker.replacementControl(owner, backend, executor, "liveness")
+	liveness, err := worker.containerControl(owner, backend, executor, "liveness", false)
 	if err != nil {
 		return false, fmt.Errorf("cannot establish replacement worker liveness; environment retained: %w", err)
 	}
@@ -363,10 +369,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 // executable even if the installed file has the expected digest.
 var ErrContainerControlNeedsPreparation = errors.New("container worker control needs preparation")
 
-// A retained root may still have the old architecture's hel. Only status 78
-// proves no command ran. Use the replacement pin directly in that case,
-// keeping it private for the launch even if the store did not survive.
-func (worker LifecycleWorker) replacementControl(owner *store.WorkerPermit, backend *core.TargetsTargetLocator, executor core.CommandExecutor, subcommand string) (core.CommandOutput, error) {
+// Only status 78 proves no command ran. Retry with a private pin for the
+// container serving this command. The replacement's pin also serves launch.
+func (worker LifecycleWorker) containerControl(owner *store.WorkerPermit, backend *core.TargetsTargetLocator, executor core.CommandExecutor, subcommand string, source bool) (core.CommandOutput, error) {
 	sessionID := owner.SessionID()
 	root, err := core.WorkerRoot(backend, sessionID)
 	if err != nil {
@@ -382,7 +387,7 @@ func (worker LifecycleWorker) replacementControl(owner *store.WorkerPermit, back
 		installed = workerstaging.StopWorkerCommand(backend, root).UnstagedCommand()
 		purpose = "stop failed replacement worker"
 	default:
-		return core.CommandOutput{}, fmt.Errorf("unknown replacement control %q", subcommand)
+		return core.CommandOutput{}, fmt.Errorf("unknown container control %q", subcommand)
 	}
 	output, err := executor.Execute(&installed)
 	if err != nil {
@@ -394,9 +399,15 @@ func (worker LifecycleWorker) replacementControl(owner *store.WorkerPermit, back
 	if worker.Prepared == nil {
 		return output, ErrContainerControlNeedsPreparation
 	}
-	staging, err := worker.containerReplacementCandidate(backend, sessionID, executor)
-	if err != nil {
-		return output, err
+	var staging *workerstaging.PreparedWorkerBinary
+	if source {
+		staging = worker.Prepared.sourceControl
+		purpose = "run source worker " + subcommand
+	} else {
+		staging, err = worker.containerReplacementCandidate(backend, sessionID, executor)
+		if err != nil {
+			return output, err
+		}
 	}
 	if staging == nil {
 		return output, ErrContainerControlNeedsPreparation
@@ -443,7 +454,7 @@ func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.Wo
 		if err := executor.EndResumableWork("stop failed container worker"); err != nil {
 			return err
 		}
-		if _, err := worker.replacementControl(owner, backend, executor, "stop"); err != nil {
+		if _, err := worker.containerControl(owner, backend, executor, "stop", false); err != nil {
 			return err
 		}
 		if err := executor.BeginResumableWork(); err != nil {
@@ -543,20 +554,17 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if !ok {
 		return errors.New("session missing")
 	}
-	selection, err := selectRestoreSource(&record, &c.Config, restoreScopeFullRestore, nil)
+	selection, err := c.repairSelection(resume, &record)
 	if err != nil {
 		return err
 	}
-	source, err := selection.intoSource()
-	if err != nil {
-		return err
-	}
-	if legacy, ok := source.(restoreSourceLegacyArchive); ok {
-		if _, err := verifyResumeCheckpoint(sessionID, &legacy.value); err != nil {
+	// A session that names no native conversation needs nothing from a copy, so
+	// a copy that failed verification does not stop its repair;
+	// recoverMissingParentData reports the failures once the container is back.
+	if _, none := selection.Source.(restoreSourceNone); none && !(forResume && record.NativeSessionID == nil) {
+		if _, err := selection.intoSource(); err != nil {
 			return err
 		}
-	}
-	if _, none := source.(restoreSourceNone); none && !(forResume && record.NativeSessionID == nil) {
 		return errors.New("The retained workspace was kept but no recovery copy holds the missing parent history. Supply a recovery archive and retry Resume.")
 	}
 	configured, err := SessionTarget(&c.Config, record.BundleID, record.TargetTemplateID, executor)
@@ -696,8 +704,12 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		return errors.New("retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept")
 	}
 	// Only the recreated container can show which account the Move committed.
-	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
+	changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
+	if err != nil {
 		return c.settleRepairFailure(sessionID, executor, err)
+	}
+	if changed {
+		resume.selection = nil
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
 	if err := accountHolds.Refusal(record.LastProfile); err != nil {

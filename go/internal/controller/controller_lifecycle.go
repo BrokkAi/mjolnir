@@ -3175,6 +3175,16 @@ func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *stor
 	return verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
 }
 
+func (c *Controller) interruptedCleanupFailure(sessionID string, settled error) error {
+	// Cleanup cannot silently discard work since an older copy; Suspend owns
+	// copy selection and asks for --yes when no copy can restore the workspace.
+	return core.RefusalPreconditionf(
+		"The live checkpoint could not be verified. Run `%s` to keep the session with the newest copy that still verifies (pass `--yes` if no copy can restore the workspace; later work may not be restored), or `%s` to remove the session.",
+		core.MjCommand("suspend --session "+sessionID+" --without-checkpoint"),
+		core.MjCommand("destroy --session "+sessionID),
+	).Final().Wrap(settled)
+}
+
 // The recovery itself, under the session's worker permit. Nested in
 // `recover_interrupted_close_managed_reserved` in Rust (the `run_admitted`
 // block).
@@ -3270,10 +3280,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		settled := c.verifyPinnedClose(c.State.Sessions.Index(sessionID), intent, current, terminated, executor)
 		if state == core.SessionStateDestroying {
 			if settled != nil {
-				if archive := c.State.Sessions.Index(sessionID).Checkpoint; archive != nil && verifyInstalledCheckpointGate(sessionID, archive) == nil {
-					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; %s will remove the session: %w", archive.CreatedAt, core.MjCommand("destroy"), settled)
-				}
-				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use %s to remove the session: %w", core.MjCommand("destroy"), settled)
+				return false, c.interruptedCleanupFailure(sessionID, settled)
 			}
 			if current.Generation > generation {
 				generation = current.Generation
@@ -5562,7 +5569,7 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use)
 }
 
-func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
+func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, git []mirrorGitRepository, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
 	var destination core.ManagedWorktreeTarget
 	if use == acceptedSuspendMirror {
 		destination = mirrorOwnerTarget(record, config)
@@ -5587,7 +5594,7 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 	if projection.AppliedEventOrdinal < fields.Ordinal {
 		return errors.New("mirror projection does not cover worker fields")
 	}
-	return validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor)
+	return validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, git, executor)
 }
 
 func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
@@ -5595,7 +5602,7 @@ func validateSuspendManifest(record *core.SessionRecord, config *core.Config, ve
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
 	}
-	if err := validateRecoveryMirror(record, config, manifest, verified.fields, projection, use, executor); err != nil {
+	if err := validateRecoveryMirror(record, config, manifest, nil, verified.fields, projection, use, executor); err != nil {
 		return err
 	}
 	if !historyOnly {
