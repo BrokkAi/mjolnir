@@ -445,6 +445,10 @@ type RuntimeState struct {
 	nextNoticeID atomic.Uint64
 	// Unlike notices this warning stays until the disk inventory clears it.
 	stagingWarning atomic.Pointer[l10n.Message]
+	// What startup found wrong before any client could attach
+	// (warnAtStartup). A notice pushed then would be passed over by every
+	// surface, which starts after the notices already published.
+	startupDiagnostics async.Mutex[[]l10n.Message]
 	// Dashboard requests made on the person's behalf (`mj ui`).
 	uiRequests async.Mutex[uiRequestBoard]
 	// What the quota poller last published, and how to wake it. The poller

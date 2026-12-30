@@ -1206,6 +1206,9 @@ type RuntimeMetadata struct {
 	Notices             []RuntimeNotice                    `json:"notices"`
 	StagingWarning      string                             `json:"staging_warning,omitempty"`
 	StagingWarningWords *l10n.Message                      `json:"-"`
+	// StartupDiagnostics is what the daemon found wrong while it started,
+	// in the order found. Older daemons omit it.
+	StartupDiagnostics []StartupDiagnostic `json:"startup_diagnostics,omitempty"`
 	// CreationNoticeIDs lists only notices still in Notices that report what
 	// session creation changed. Older daemons omit it.
 	CreationNoticeIDs []uint64 `json:"creation_notice_ids,omitempty"`
@@ -2581,6 +2584,12 @@ func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
 	m.Notices = NoticesIn(m.Notices, l)
 	if m.StagingWarningWords != nil {
 		m.StagingWarning = m.StagingWarningWords.In(l)
+	}
+	if slices.ContainsFunc(m.StartupDiagnostics, func(d StartupDiagnostic) bool { return d.Words != nil }) {
+		m.StartupDiagnostics = slices.Clone(m.StartupDiagnostics)
+		for i := range m.StartupDiagnostics {
+			m.StartupDiagnostics[i] = m.StartupDiagnostics[i].In(l)
+		}
 	}
 	if slices.ContainsFunc(m.AlertEvents, func(event AlertEvent) bool { return event.Words != nil }) {
 		m.AlertEvents = slices.Clone(m.AlertEvents)
