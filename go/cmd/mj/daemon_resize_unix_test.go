@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,9 +43,9 @@ memory_hard_limit = true
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
 	session.AdditionalMounts, session.Checkpoint = nil, nil
 	session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 4 << 30}
-	runtime := core.TargetRuntimeSettingsFromTemplate(cfg.Targets["podman"])
-	runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: session.ResourceAllocation}
-	session.TargetRuntime = &runtime
+	targetRuntime := core.TargetRuntimeSettingsFromTemplate(cfg.Targets["podman"])
+	targetRuntime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: session.ResourceAllocation}
+	session.TargetRuntime = &targetRuntime
 	if err := store.SaveSessionTo(db, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +64,11 @@ memory_hard_limit = true
 		t.Fatal(err)
 	}
 	core.InstallScriptOnlyFake(storage.path(), "podman", string(script))
+	if runtime.GOOS == "darwin" {
+		// Provide enough simulated host capacity for the 3 CPU / 8 GiB fixture
+		// on 7 GiB macOS CI runners, just as podman is faked above.
+		core.InstallScriptOnlyFake(storage.path(), "sysctl", "#!/bin/sh\ncase \"$*\" in\n\"-n hw.memsize\") echo 34359738368 ;;\n\"-n hw.logicalcpu\") echo 8 ;;\n*) exec /usr/sbin/sysctl \"$@\" ;;\nesac\n")
+	}
 	start := func(cmd *exec.Cmd, dir, mode string) client.DaemonMetadata {
 		t.Helper()
 		if err := os.Mkdir(path(dir), 0700); err != nil {
