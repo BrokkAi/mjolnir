@@ -46,6 +46,16 @@ func (c *Controller) repairSelection(resume resumeRepair, record *core.SessionRe
 	return selectRestoreSource(record, &c.Config, restoreScopeNativeHistory, nil)
 }
 
+// A parent that names a native conversation can recover without a copy,
+// but cannot ignore a copy that failed verification without a usable fallback.
+func (c *Controller) parentRecoverySelection(resume resumeRepair, record *core.SessionRecord) (restoreSelection, error) {
+	selection, err := c.repairSelection(resume, record)
+	if err == nil && record.NativeSessionID != nil {
+		_, err = selection.intoSource()
+	}
+	return selection, err
+}
+
 // withoutQueueClear is the repair of a worker whose queue the caller already
 // cleared.
 func (r resumeRepair) withoutQueueClear() resumeRepair {
@@ -225,6 +235,18 @@ func (c *Controller) continueCheckoutRepair(ctx context.Context, sessionID strin
 			return core.MaterializedSession{}, err
 		}
 		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
+	}
+	if resume.replacement != nil {
+		// Decide before yielding for preparation, clearing the queue or
+		// stopping a live worker. Recovery uses this same verified selection.
+		if resume.durable == nil {
+			return fail(errors.New("a directory change needs a durable Resume"))
+		}
+		selection, err := c.parentRecoverySelection(resume, c.State.Sessions.Index(sessionID))
+		if err != nil {
+			return fail(err)
+		}
+		resume.selection = &selection
 	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {

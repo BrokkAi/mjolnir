@@ -411,18 +411,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err != nil {
 			return none, err
 		}
-		// Earlier interrupted repairs can leave just a marker. Read only
-		// the optional handoff and its binding, not a complete restore spec.
-		type parentReceipt struct {
-			WorkspaceRoot    string                 `json:"workspace_root"`
-			DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff"`
-		}
-		spec, _, err := readWire[parentReceipt](&backend, sessionID, root, "resume-parent-recovery.json", executor)
+		resume.directoryChange, err = parentDirectoryHandoff(&previous, &backend, root, executor)
 		if err != nil {
 			return none, err
-		}
-		if spec.WorkspaceRoot == restoreTargetPath(&backend, *previous.ProjectDirectory) {
-			resume.directoryChange = spec.DirectoryHandoff
 		}
 	}
 	if published {
@@ -481,11 +472,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		pinnedGeneration = &generation
 	}
 	observation := resumeObservationOf(condition)
-	scope := observation.restoreScope()
-	if observation == observationMissingCheckout && replacement != nil {
-		// The chosen directory supplies its own files. Only history is restored.
-		scope = restoreScopeNativeHistory
-	}
+	scope := observation.restoreScope(replacement != nil)
 	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scope, pinnedGeneration)
 	if err != nil {
 		return none, err
@@ -573,7 +560,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
 					_, live = condition.(resumeEnvironmentLiveWorker)
 					observation = resumeObservationOf(condition)
-					selection, err = selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
+					selection, err = selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(replacement != nil), pinnedGeneration)
 					if err != nil {
 						return none, c.settleRepairFailure(sessionID, executor, err)
 					}

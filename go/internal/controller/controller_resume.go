@@ -397,8 +397,10 @@ func (o resumeObservation) repairsInPlace() bool {
 	return o == observationRetained || o == observationMissingCheckout
 }
 
-func (o resumeObservation) restoreScope() restoreScope {
-	if o == observationRetained {
+func (o resumeObservation) restoreScope(replacingDirectory bool) restoreScope {
+	// A replacement directory supplies its own files, even if an in-place
+	// Move changed the profile and Resume has to select the copy again.
+	if o == observationRetained || (o == observationMissingCheckout && replacingDirectory) {
 		return restoreScopeNativeHistory
 	}
 	return o.repositoryScope()

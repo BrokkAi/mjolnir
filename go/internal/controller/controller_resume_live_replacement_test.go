@@ -358,23 +358,12 @@ func TestResumeOfALiveWorkerKeepsAPromptQueuedWhileItsReplacementIsPrepared(t *t
 	f := newLiveRepairFixture(t, liveHarnessFailed)
 	f.options.DiscardQueue = true
 	ctx := t.Context()
-	backend, root, err := f.c.workerPlacement(ctx, core.LatchRelaySession)
-	requireNoError(t, err)
-	plan, err := targets.ReconnectPlan(&backend, core.LatchRelaySession)
-	requireNoError(t, err)
-	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], core.LatchRelaySession, stagedMoveExecutor(), &backend, root, 10*time.Second)
-	requireNoError(t, err)
+	connection, queue := f.connectLiveWorker(t)
 	defer connection.Close()
-	queue := func(commandID string) {
-		_, err := connection.Submit(ctx, commandID, core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
-			{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: commandID}},
-		}})
-		requireNoError(t, err)
-	}
 	queue("queued-before")
 	resumeRequest := errors.New("prepare the resume worker")
 	replacementRequest := errors.New("prepare the replacement worker")
-	err = f.pass(t, LifecycleWorker{Request: resumeRequest, CheckoutRequest: replacementRequest})
+	err := f.pass(t, LifecycleWorker{Request: resumeRequest, CheckoutRequest: replacementRequest})
 	if !errors.Is(err, replacementRequest) {
 		t.Fatalf("the first pass ended with %v, not a request for the replacement", err)
 	}
@@ -386,11 +375,29 @@ func TestResumeOfALiveWorkerKeepsAPromptQueuedWhileItsReplacementIsPrepared(t *t
 	defer p.Close()
 	requireNoError(t, p.Err)
 	requireNoError(t, f.pass(t, LifecycleWorker{Prepared: p, CheckoutRequest: replacementRequest}))
-	restarted, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], core.LatchRelaySession, stagedMoveExecutor(), &backend, root, 10*time.Second)
-	requireNoError(t, err)
+	restarted, _ := f.connectLiveWorker(t)
 	defer restarted.Close()
 	if ids := queuedPromptIDs(t, restarted); !slices.Equal(ids, []string{"queued-while-preparing"}) {
 		t.Fatalf("the queue after the replay is %v", ids)
+	}
+}
+
+// connectLiveWorker connects to the session's worker and returns the
+// connection with a function that queues a prompt on it.
+func (f *liveRepairFixture) connectLiveWorker(t *testing.T) (*sessionruntime.StandaloneSession, func(commandID string)) {
+	t.Helper()
+	ctx := t.Context()
+	backend, root, err := f.c.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	plan, err := targets.ReconnectPlan(&backend, core.LatchRelaySession)
+	requireNoError(t, err)
+	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], core.LatchRelaySession, stagedMoveExecutor(), &backend, root, 10*time.Second)
+	requireNoError(t, err)
+	return connection, func(commandID string) {
+		_, err := connection.Submit(ctx, commandID, core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
+			{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: commandID}},
+		}})
+		requireNoError(t, err)
 	}
 }
 
@@ -443,6 +450,13 @@ func TestReplayedDirectoryRebindStopsACheckpointOnlyBoot(t *testing.T) {
 
 func TestReplayedDirectoryRebindStopsABootWhoseHarnessFailed(t *testing.T) {
 	checkReplayedDirectoryRebind(t, liveHarnessFailed, "success")
+}
+
+// The replacement directory is deleted too after the first rebind published
+// and its start failed: a fresh Resume in a third directory still discards
+// the conversation the first one named, though the record no longer holds it.
+func TestReplayedDirectoryRebindOfAReplacementDeletedAfterAFailedStart(t *testing.T) {
+	checkReplayedDirectoryRebind(t, liveHealthy, "again")
 }
 
 func TestReplayedDirectoryRebindStopFails(t *testing.T) {
@@ -530,7 +544,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if passes != 2 {
 		t.Fatalf("passes=%d err=%v", passes, err)
 	}
-	if end != "success" {
+	if end != "success" && end != "again" {
 		if restored {
 			t.Fatal("unexpected relay restore")
 		}
@@ -585,6 +599,28 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if entries, err := os.ReadDir(replacement); err != nil || len(entries) != 0 {
 		t.Errorf("the replacement directory was changed: %v, %v", entries, err)
 	}
+	if end != "again" {
+		return
+	}
+	third := t.TempDir()
+	requireNoError(t, os.Remove(replacement))
+	requireNoError(t, store.DeleteSessionResumeIntent(id, f.options.Durable.OperationID))
+	f.options.ProjectDirectory = &third
+	f.options.Durable.OperationID = "resume-again"
+	f.options.Durable.RequestJSON, err = json.Marshal(map[string]string{"project_directory": third})
+	requireNoError(t, err)
+	f.before = tbLoadSession(t)
+	f.executor.beforeRestore = func() {}
+	err = f.pass(t, LifecycleWorker{})
+	if err == nil || !strings.Contains(err.Error(), "injected replacement start failure") {
+		t.Fatalf("the second rebind ended with %v", err)
+	}
+	var retry core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(f.inner.settings, &retry))
+	if move := retry.ParkedMove; retry.Cwd != third || move == nil || move.OperationID != f.options.Durable.OperationID || optionalString(move.DiscardNativeSessionID) != native {
+		t.Fatalf("cwd=%q move=%+v", retry.Cwd, move)
+	}
+	requireRebindDirectory(t, third, environment)
 }
 
 // A held account refuses a live worker's restart before anything is prepared
@@ -837,31 +873,61 @@ func requireRebindDirectory(t *testing.T, path string, environment *store.Enviro
 }
 
 // A directory change cannot bypass a failed verification when a retained
-// session still names a native conversation.
+// session still names a native conversation. The refusal comes before the
+// queue is cleared or the worker stopped, whether the copy was already broken
+// or breaks while the replacement is prepared.
 func TestReplayedDirectoryRebindWithAnUnverifiableCopyRefuses(t *testing.T) {
-	for _, live := range []bool{true, false} {
-		t.Run(fmt.Sprintf("live=%v", live), func(t *testing.T) {
+	for _, tc := range []string{"live", "dead", "breaks before replay"} {
+		t.Run(tc, func(t *testing.T) {
 			if !stagedIsolated(t) {
 				return
 			}
-			f := newLiveRepairFixture(t, liveHealthy)
-			breakRecoveryCopy(t, &f.fixture)
+			f := newLiveRepairFixture(t, liveHarnessFailed)
+			f.options.DiscardQueue = true
+			wantPasses := 1
+			if tc == "breaks before replay" {
+				wantPasses = 2
+				f.beforeReplay = func() { breakRecoveryCopy(t, &f.fixture) }
+			} else {
+				breakRecoveryCopy(t, &f.fixture)
+			}
 			original, _, environment := f.replaceDirectory(t, f.c.State.Sessions.GetMut(core.LatchRelaySession))
 			f.executor.beforeRestore = func() { t.Error("restored the relay") }
 			var err error
-			if live {
-				_, err = f.run(t)
-			} else {
+			if tc == "dead" {
 				f.executor.workerDead = true
 				err = f.pass(t, LifecycleWorker{})
+			} else {
+				connection, queue := f.connectLiveWorker(t)
+				// The relay promotes the first prompt to the active turn.
+				queue("active-prompt")
+				queue("queued-before")
+				before := queuedPromptIDs(t, connection)
+				connection.Close()
+				if !slices.Equal(before, []string{"queued-before"}) {
+					t.Fatalf("the prompt is not queued before Resume: %v", before)
+				}
+				var passes int
+				passes, err = f.run(t)
+				if passes != wantPasses {
+					t.Errorf("Resume took %d passes, want %d", passes, wantPasses)
+				}
+				after, _ := f.connectLiveWorker(t)
+				defer after.Close()
+				if ids := queuedPromptIDs(t, after); !slices.Equal(ids, before) {
+					t.Errorf("the refused Resume left the queue %v", ids)
+				}
 			}
 			want := restoreFailures{{copy: "archive", err: errors.New("does not verify")}}.refusal()
 			if refusal, ok := core.RefusalOf(err); !ok || !refusal.Equal(want) {
 				t.Errorf("Resume ended with %v, want the refusal %q", err, want.Message())
 			}
 			requireRebindDirectory(t, original, environment)
-			if len(f.inner.modes) != 0 {
-				t.Errorf("the refused Resume launched a worker: %v", f.inner.modes)
+			if got := optionalString(tbLoadSession(t).NativeSessionID); got != rebindNativeID {
+				t.Errorf("the refused Resume changed the native conversation to %q", got)
+			}
+			if len(f.inner.modes) != 0 || len(f.executor.stops) != 0 {
+				t.Errorf("the refused Resume stopped %q or launched %v", f.executor.stops, f.inner.modes)
 			}
 		})
 	}

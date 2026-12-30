@@ -868,7 +868,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	selection, err := c.repairSelection(resume, &record)
+	selection, err := c.parentRecoverySelection(resume, &record)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -882,9 +882,6 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		// Only probe the home if the worker has a native ID to load.
 		if record.NativeSessionID == nil {
 			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartHandoff, selection.Failures.text())
-		}
-		if len(selection.Failures) != 0 {
-			return core.MaterializedSession{}, selection.Failures.refusal()
 		}
 		if resume.directoryChange != nil {
 			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartHandoff, "")
@@ -2784,6 +2781,23 @@ func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalS
 	return missing, nil
 }
 
+// An interrupted repair can leave just a marker, or a receipt staged for
+// a directory that was never published. Only the current binding owns it.
+func parentDirectoryHandoff(session *core.SessionRecord, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (*core.ParkedMoveLaunch, error) {
+	if session.ProjectDirectory == nil {
+		return nil, nil
+	}
+	type parentReceipt struct {
+		WorkspaceRoot    string                 `json:"workspace_root"`
+		DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff"`
+	}
+	receipt, present, err := readWire[parentReceipt](backend, session.ID, root, "resume-parent-recovery.json", executor)
+	if err != nil || !present || receipt.WorkspaceRoot != restoreTargetPath(backend, *session.ProjectDirectory) {
+		return nil, err
+	}
+	return receipt.DirectoryHandoff, nil
+}
+
 func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, resume resumeRepair, executor core.CommandExecutor, prep LifecycleWorker, recovery parentRecoveryCopy, restart parentRestartContext, unverified string) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -2825,12 +2839,20 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	// a failed stage or a cancelled preparation must leave the old binding.
 	staging := *c
 	if resume.replacement != nil {
-		if resume.durable == nil {
-			return core.MaterializedSession{}, errors.New("a directory change needs a durable Resume")
-		}
 		next := staging.State.Sessions.GetMut(sessionID)
 		applyResumeDirectory(next, resume.replacement)
 		resume.directoryChange.DiscardNativeSessionID = next.NativeSessionID
+		if next.NativeSessionID == nil {
+			// A prior rebind may have cleared the record before the worker
+			// could discard the old conversation from its journal.
+			previous, err := parentDirectoryHandoff(session, &backend, root, executor)
+			if err != nil {
+				return core.MaterializedSession{}, err
+			}
+			if previous != nil {
+				resume.directoryChange.DiscardNativeSessionID = previous.DiscardNativeSessionID
+			}
+		}
 		next.NativeSessionID = nil
 	}
 	workspace, err := resumeCheckoutDirectory(&staging, sessionID, &backend)
