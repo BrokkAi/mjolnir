@@ -971,6 +971,15 @@ func joinNotices(notices []l10n.Message) l10n.Message {
 	return joined
 }
 
+// warnAtStartup records a warning startup found before clients could attach.
+// Every snapshot of this daemon carries it, and each surface reports it once
+// (wiretypes.RuntimeNoticeCursor.TakeStartupDiagnostics). It never reaches
+// the browser: like an ordinary notice it can name private paths.
+func (r *RuntimeState) warnAtStartup(words l10n.Message) {
+	r.startupDiagnostics.With(func(diagnostics *[]l10n.Message) { *diagnostics = append(*diagnostics, words) })
+	r.publishRevision()
+}
+
 // pushNoticeWithPublicTextf pushes a notice that belongs to no session, in
 // the words each client's language gives it: words is the notice and public
 // the text a browser may see in its place.

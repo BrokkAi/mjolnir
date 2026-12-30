@@ -824,6 +824,9 @@ func init() {
 	}
 	command := strings.Join(os.Args[1:], " ")
 	switch {
+	case command == strings.Join(core.PodmanConnectionListArgs, " "):
+		// Podman uses a machine on macOS and Windows; this one has none.
+		fmt.Println("[]")
 	case strings.Contains(command, "worker build-id"):
 		fmt.Println(core.WorkerBuildID())
 	case strings.Contains(command, "mj-mbx-sweep"):

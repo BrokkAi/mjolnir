@@ -34,7 +34,13 @@ type TurnRelevance struct {
 // AssessmentAttention is the worker's decision to publish an update.
 type AssessmentAttention string
 
-const AssessmentAttentionImportant AssessmentAttention = "important"
+const (
+	AssessmentAttentionImportant AssessmentAttention = "important"
+	// AssessmentAttentionDecisionCard marks an await-input assessment whose
+	// question the turn's own open Decision Card carries: the card is the
+	// request, so the prose reply publishes no request or alert (#1915).
+	AssessmentAttentionDecisionCard AssessmentAttention = "decision_card"
+)
 
 // NotificationKind is the two notification levels whose card shows a
 // message from the agent.

@@ -522,12 +522,7 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 		panic(fmt.Sprintf("lock the observer registry: %v", err))
 	}
 	defer observer.Children.Unlock()
-	var ownExe *string
-	if exe, err := os.Executable(); err == nil {
-		// A replaced executable reads back with this suffix.
-		exe = strings.TrimSuffix(exe, " (deleted)")
-		ownExe = &exe
-	}
+	ownExe := ownExecutablePath()
 	// The launch is loaded once, before the table: a harness restart
 	// during the scan stores a new record, and mixing two launches'
 	// readiness and root would judge provenance against neither.

@@ -3869,6 +3869,11 @@ func (e *SubagentEndpoint) answerDaemonUnavailable(ctx context.Context, requestI
 	panic(fmt.Sprintf("unhandled unavailable reply %T", reply))
 }
 
+type subagentCompletion struct {
+	delivered bool
+	request   *core.SubagentToolRequest // Set only for a newly stored result.
+}
+
 // Complete records the daemon's result for a request it claimed. It reports
 // whether a caller is still waiting for the reply.
 //
@@ -3876,23 +3881,24 @@ func (e *SubagentEndpoint) answerDaemonUnavailable(ctx context.Context, requestI
 // is no longer outstanding was withdrawn, and its caller already told to
 // retry, so it is dropped. Storing it would hold an admission slot no caller
 // would ever release.
-func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (bool, error) {
+func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (subagentCompletion, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
 	if _, ok := state.completions[result.RequestID]; ok {
-		return true, nil
+		return subagentCompletion{delivered: true}, nil
 	}
-	if _, queued := state.requests[result.RequestID]; !queued {
+	request, queued := state.requests[result.RequestID]
+	if !queued {
 		slog.Debug("dropping a result for a withdrawn sub-agent request", "request_id", result.RequestID)
-		return false, nil
+		return subagentCompletion{}, nil
 	}
 	_, answered := state.answeredWithoutAck[result.RequestID]
 	if err := e.storeResult(state, result); err != nil {
-		return false, err
+		return subagentCompletion{}, err
 	}
 	e.completed.SendReplace(struct{}{})
-	return !answered, nil
+	return subagentCompletion{delivered: !answered, request: &request}, nil
 }
 
 // completeLocal completes a request this worker answered without ever

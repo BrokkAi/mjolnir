@@ -327,7 +327,7 @@ func grokListingMetadata(sessionPath string) (title *string, cwd *string) {
 		}
 	}
 	if text, ok := importJSONStr(importJSONGet(summary, "session_summary")); ok {
-		if normalized, ok := core.NormalizeSessionTitle(text); ok {
+		if normalized, ok := normalizeNativeTitle(text); ok {
 			title = &normalized
 		}
 	}

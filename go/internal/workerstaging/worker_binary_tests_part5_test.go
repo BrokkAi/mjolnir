@@ -1448,27 +1448,33 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 }
 
 func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
-	// The target is POSIX even when the controller runs on Windows. Verify
-	// its cleanup boundary without using the controller's host filesystem.
+	// The target is a container, so POSIX even when the controller runs on
+	// Windows. Verify its cleanup boundary without using the controller's
+	// host filesystem.
 	targetRoot := "/var/lib/hel/workers/test-session"
-	target := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: targetRoot}
-	recorder := newMbxStagingRecorder("unused")
+	target := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container", WorkerRoot: targetRoot}
+	var commands []core.CommandSpec
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "inspect worker launch state" {
+			return commandOutputOf(1, "absent\n", ""), nil
+		}
+		commands = append(commands, *command)
+		return commandOutputOf(0, "", ""), nil
+	}}
 	for _, unsafeID := range []string{"..", "/", "", "../worker", "a/b", "a\\b"} {
-		if err := RemoveReloadCandidate(recorder.executor(), &target, targetRoot, unsafeID); err == nil {
+		if err := RemoveReloadCandidate(executor, &target, targetRoot, unsafeID); err == nil {
 			t.Fatalf("removed %q", unsafeID)
 		}
 	}
-	if len(recorder.commands) != 0 {
-		t.Fatalf("an unsafe candidate ran %v", recorder.commands)
+	if len(commands) != 0 {
+		t.Fatalf("an unsafe candidate ran %v", commands)
 	}
-	if err := RemoveReloadCandidate(recorder.executor(), &target, targetRoot, "candidate"); err != nil {
+	if err := RemoveReloadCandidate(executor, &target, targetRoot, "candidate"); err != nil {
 		t.Fatal(err)
 	}
-	recorder.mu.Lock()
-	commands := slices.Clone(recorder.commands)
-	recorder.mu.Unlock()
-	if len(commands) != 1 || commands[0].Program != "rm" ||
-		!slices.Equal(commands[0].Args, []string{"-rf", "--", "/var/lib/hel/workers/test-session/reload-candidates/candidate"}) {
+	remove := []string{"rm", "-rf", "--", "/var/lib/hel/workers/test-session/reload-candidates/candidate"}
+	if len(commands) != 1 || commands[0].Program != "docker" ||
+		!slices.Equal(commands[0].Args[max(0, len(commands[0].Args)-len(remove)):], remove) {
 		t.Fatalf("commands %v", commands)
 	}
 

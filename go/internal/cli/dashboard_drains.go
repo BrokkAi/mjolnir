@@ -103,10 +103,12 @@ func (c *dashboardContext) cancelBackgroundWork() {
 	c.usageReport.cancel()
 	c.cancelChatOpen()
 	c.criticalOperations.CancelAll()
-	// CancelAll stopped any path completion and project discovery in flight;
-	// without their handles, their cancelled answers are dropped.
+	// CancelAll stopped any path completion in flight; without its handle, its
+	// cancelled answer is dropped.
 	c.completions = nil
-	c.discoveryJob = nil
+	// The discovery's handle cancels it whether or not its request has ended,
+	// as a newer discovery and closing the picker do.
+	c.trackDiscovery(nil)
 	c.cancelSessionPreflight()
 	if active := c.activeImport; active != nil {
 		active.cancelled.Store(true)
@@ -359,8 +361,18 @@ func (c *dashboardContext) drainRuntimeNotices() {
 		return
 	}
 	c.dashboard.SetStagingWarning(latest.StagingWarning)
+	showStartupDiagnostics(c.dashboard, &c.reportedNotices, latest)
 	for _, notice := range c.reportedNotices.TakeNew(latest.Incarnation, latest.Notices) {
 		c.showRuntimeNotice(latest.Incarnation, notice)
+	}
+}
+
+// showStartupDiagnostics reports what the daemon found wrong while it
+// started, once per daemon, however the surface reached it: attaching after
+// startup, polling, or following a daemon replacement.
+func showStartupDiagnostics(dashboard *tui.DashboardState, cursor *wiretypes.RuntimeNoticeCursor, publication daemonfeed.NoticePublication) {
+	for _, diagnostic := range cursor.TakeStartupDiagnostics(publication.Incarnation, publication.StartupDiagnostics) {
+		dashboard.SetSessionNotice("", diagnostic.Text, chat.NoticeKey{})
 	}
 }
 

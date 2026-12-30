@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 	"golang.org/x/sys/windows"
 )
@@ -423,6 +424,13 @@ func TestWindowsLauncherIdentityUsesLoginBudgetBeforeStore(t *testing.T) {
 	t.Setenv("MJ_TEST_GIT_IDENTITY_STALL", gitMarker)
 	t.Setenv("MJ_TEST_GIT_PIN_HELPER", "1")
 	t.Setenv("MJ_TEST_STORE_COMMAND_MARKER", storeMarker)
+	// The account's own PATH, or one an earlier test left in the cache, would
+	// lead to the machine's real Git.
+	previous := loginEnvironmentResolve
+	loginEnvironmentResolve = func(context.Context) (harnessinstall.LoginEnvironmentEnvironment, error) {
+		return harnessinstall.LoginEnvironmentEnvironment{"PATH": os.Getenv("PATH")}, nil
+	}
+	t.Cleanup(func() { loginEnvironmentResolve = previous })
 	launch := launchConfig(root)
 	launch.WindowsWorkerStore = filepath.Join(root, "store")
 	launch.NoGithubCredentials = true

@@ -272,12 +272,83 @@ func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) 
 		}
 	}
 	secret := "sk-abcdef012345678901234567890123"
+	splitSecret := secret[:9] + "\x1b[31m" + secret[9:] + "\x1b[0m"
 	call := &unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"command": strings.Repeat("x", 240) + " " + secret})}
 	if got := ToolCommandPreview(call); got == nil || strings.Contains(*got, "sk-abcdef") {
 		t.Fatalf("preview = %v", got)
 	}
+	for _, tc := range []struct {
+		name  string
+		input map[string]any
+		want  string
+	}{
+		{"shell split secret", map[string]any{"command": "echo " + strings.Repeat("x", 240) + " " + splitSecret}, "echo [redacted:credential]"},
+		{"argv split secret", map[string]any{"cmd": []string{"echo", strings.Repeat("x", 240), splitSecret}}, "echo [redacted:credential]"},
+		{"argv colored filename and OSC", map[string]any{"cmd": []string{"ls", "\x1b[31mfile\x1b[0m", "\x1b]0;hidden\x07x"}}, "ls file x"},
+		{"argv escaped flag", map[string]any{"cmd": []string{"bash", "-c", "deploy", "--tok\x1b[31men", " leading space"}}, "bash [redacted:credential]"},
+		{"path split secret", map[string]any{"path": "/tmp/" + strings.Repeat("x", 240) + "/" + splitSecret}, ""},
+	} {
+		call := &unstable.ToolCall{RawInput: actionJSON(t, tc.input)}
+		got := ToolCommandPreview(call)
+		if got == nil || strings.Contains(*got, "sk-abcdef") || strings.Contains(*got, "[31m") || strings.Contains(*got, "hidden") || strings.ContainsRune(*got, '\x1b') {
+			t.Fatalf("%s preview = %v", tc.name, stringValue(got))
+		}
+		if tc.want != "" && *got != tc.want {
+			t.Fatalf("%s preview = %q, want %q", tc.name, *got, tc.want)
+		}
+	}
+	if got := ToolCommandPreview(&unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": []string{"\x1b[31m\x1b[0m", "arg"}})}); got != nil {
+		t.Fatalf("escape-only argv[0] preview = %q, want nil", *got)
+	}
 	if got, ok := ToolErrorSnippet(`{"message":"` + strings.Repeat("x", 108) + ` ` + secret + `"}`); !ok || strings.Contains(got, "sk-abcdef") {
 		t.Fatalf("snippet = %q, %v", got, ok)
+	}
+	if got, ok := ToolErrorSnippet(strings.Repeat("x", 108) + " " + splitSecret); !ok || strings.Contains(got, "sk-abcdef") || strings.Contains(got, "[31m") {
+		t.Fatalf("split snippet = %q, %v", got, ok)
+	}
+	for _, raw := range []string{"\x1b]0;t\nhidden\x07 rest", "\x1b]0;t\r\nhidden\x07 rest"} {
+		got, ok := ToolErrorSnippet(raw)
+		want, wantOK := ToolErrorSnippet(core.SanitizeTerminalText(raw))
+		if !ok || !wantOK || got != want {
+			t.Fatalf("multiline OSC %q: got (%q,%v), want (%q,%v)", raw, got, ok, want, wantOK)
+		}
+	}
+	for _, prefix := range []string{"", "[ERROR] ", "{error} ", `"prefix" `} {
+		if got, ok := ToolErrorSnippet(prefix + "curl --password \"alpha beta\ngamma\""); !ok || got != prefix+"curl [redacted:credential]" {
+			t.Fatalf("multiline quoted credential (%q) = %q, %v", prefix, got, ok)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"json string then plain", "\"curl --password \\\"alpha beta\\\"\"\nplain text", `"curl [redacted:credential]"`},
+		{"json string then cr plain", "\n\"curl --password \\\"alpha beta\\\"\"\rplain text", `"curl [redacted:credential]"`},
+		{"json object then plain", "{\"cause\":\"curl --password \\\"alpha beta\\\"\"}\nplain text", `{"cause":"curl [redacted:credential]"}`},
+		{"json array then plain", "[\"curl --password \\\"alpha beta\\\"\"]\nplain text", `["curl [redacted:credential]"]`},
+		{"duplicate key plain token", `{"cause":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}`, `{"cause":"ok"}`},
+		{"duplicate key escaped ansi token", `{"cause":"ghp_` + strings.Repeat("A", 16) + `\u001b[31m` + strings.Repeat("B", 16) + `","cause":"ok"}`, `{"cause":"ok"}`},
+		{"duplicate key opaque password", `{"password":"opaque-secret","password":"[redacted:credential]"}`, `{"password":"[redacted:credential]"}`},
+		{"nested escaped duplicate key", `{"outer":{"ca\u0075se":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}}`, `{"outer":{"cause":"ok"}}`},
+		{"duplicate key then plain line", "{\"cause\":\"ghp_" + strings.Repeat("A", 16) + "\\u001b[31m" + strings.Repeat("B", 16) + "\",\"cause\":\"ok\"}\nplain text", `{"cause":"ok"}`},
+	} {
+		if got, ok := ToolErrorSnippet(tc.input); !ok || got != tc.want {
+			t.Fatalf("%s = (%q, %v), want (%q, true)", tc.name, got, ok, tc.want)
+		}
+	}
+	if got, ok := ToolErrorSnippet("\x1b[31m{\"message\":\"unwrapped\"}\x1b[0m"); !ok || got != "unwrapped" {
+		t.Fatalf("CSI-wrapped JSON = %q, %v", got, ok)
+	}
+	if got, ok := ToolErrorSnippet("first\rsecond"); !ok || got != "first" {
+		t.Fatalf("lone CR = %q, %v", got, ok)
+	}
+	params := string(core.HistorySpawnParams(actionJSON(t, map[string]any{
+		"pass\x1b[31mword": "opaque-secret",
+		"instructions":     "use " + splitSecret,
+	})))
+	if strings.Contains(params, "opaque-secret") || strings.Contains(params, "sk-abcdef") || strings.Contains(params, "[31m") || !strings.Contains(params, `"password":"[redacted:credential]"`) {
+		t.Fatalf("HistorySpawnParams leaked escaped key or secret: %s", params)
 	}
 }
 

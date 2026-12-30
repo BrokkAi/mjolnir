@@ -164,11 +164,32 @@ func NoticesIn(notices []RuntimeNotice, l l10n.Localizer) []RuntimeNotice {
 	return worded
 }
 
+// StartupDiagnostic is a warning the daemon found while it started, before
+// any client could attach. Every snapshot of that daemon carries it, so a
+// surface that attaches later still reports it (#2870).
+type StartupDiagnostic struct {
+	// Text is the warning in English, which an older client and the log read.
+	Text string `json:"text"`
+	// Words is Text in pieces, worded for each client as RuntimeNotice.Words
+	// is. Not on the wire.
+	Words *l10n.Message `json:"-"`
+}
+
+// In is the diagnostic with its text in l's language.
+func (d StartupDiagnostic) In(l l10n.Localizer) StartupDiagnostic {
+	if d.Words != nil {
+		d.Text = d.Words.In(l)
+	}
+	return d
+}
+
 // RuntimeNoticeCursor is the newest notice a surface has reported, or the
-// newest present when it attached, which it must not replay.
+// newest present when it attached, which it must not replay, and how many of
+// that daemon's startup diagnostics it has reported.
 type RuntimeNoticeCursor struct {
 	incarnation string
 	id          uint64
+	diagnosed   int
 }
 
 // RuntimeNoticeCursorAfter starts after every notice incarnation has already
@@ -197,6 +218,22 @@ func (c *RuntimeNoticeCursor) TakeNew(incarnation string, notices []RuntimeNotic
 	for _, notice := range fresh {
 		c.id = max(c.id, notice.ID)
 	}
+	return fresh
+}
+
+// TakeStartupDiagnostics is the startup diagnostics incarnation published
+// that are not yet reported, advancing past them. A daemon only adds to its
+// list, so each is reported once. Unlike notices, attaching does not pass
+// them: they hold for as long as that daemon runs.
+func (c *RuntimeNoticeCursor) TakeStartupDiagnostics(incarnation string, diagnostics []StartupDiagnostic) []StartupDiagnostic {
+	if incarnation != c.incarnation {
+		*c = RuntimeNoticeCursor{incarnation: incarnation}
+	}
+	if len(diagnostics) <= c.diagnosed {
+		return nil
+	}
+	fresh := diagnostics[c.diagnosed:]
+	c.diagnosed = len(diagnostics)
 	return fresh
 }
 

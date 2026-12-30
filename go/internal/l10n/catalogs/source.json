@@ -2575,6 +2575,7 @@
         "internal/core/transcript.go",
         "internal/daemon/daemon_continuation_quota.go",
         "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_ec2_admission.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
         "internal/daemon/review_host_selection.go",
@@ -14765,6 +14766,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "Other containers may be able to connect to the daemon container, because Mjolnir could not tell from `podman info` whether Podman runs rootless: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "Other subagents": {
       "in": [
         "internal/core/usage_report.go"
@@ -20944,6 +20950,11 @@
       ]
     },
     "The daemon container uses Docker's default network, where other containers can connect to it. Mjolnir moves it to a network of its own when the daemon starts while nothing runs in the container.": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "The daemon container uses Podman's default network, where other containers can connect to it, because Podman runs rootful. Use rootless Podman to keep other containers out.": {
       "in": [
         "internal/cli/daemon_container.go"
       ]

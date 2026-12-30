@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestPrepareLaunchProjectKeepsHiddenCanonicalUntilRegistration(t *testing.T) {
@@ -304,6 +302,7 @@ func checkLaunchRecovery(t *testing.T, local bool) {
 		return
 	}
 	installIsolatedWriter(t)
+	providePortableLinuxWorker(t)
 	config := registrationConfig()
 	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	sources := []string{"https://github.com/org/discovered.git"}
@@ -384,12 +383,8 @@ func checkLaunchRecovery(t *testing.T, local bool) {
 		return loaded.RunCreate(ctx, saved.ID, executor, false, true, func() error { panic("unexpected commit") }, func() bool { return false })
 	})
 	// Reaching Podman preflight requires recovering the project from the snapshot.
-	wantPreflight := "podman --version"
-	if runtime.GOOS == "darwin" {
-		wantPreflight = targets.PodmanUnsupportedOnMacosMessage
-	}
-	if err == nil || !strings.Contains(err.Error(), wantPreflight) {
-		t.Fatalf("expected Podman preflight failure (%q), got %v", wantPreflight, err)
+	if err == nil || !strings.Contains(err.Error(), "local Podman is not ready") {
+		t.Fatalf("expected Podman preflight failure, got %v", err)
 	}
 }
 
