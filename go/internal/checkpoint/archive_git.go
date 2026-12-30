@@ -3209,6 +3209,10 @@ func forgetMissingWorktrees(runner GitCommandRunner, repository string, session 
 	if err != nil {
 		return err
 	}
+	common, err = core.Canonicalize(common)
+	if err != nil {
+		return err
+	}
 	matched, err := registrationsNaming(common, paths)
 	if err != nil {
 		return err

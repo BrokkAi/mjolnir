@@ -65,6 +65,18 @@ type failedBootJournal struct {
 	nextBootStarts bool
 }
 
+// withoutHostKeychain gives a fake Claude profile an API key, so that on macOS
+// it never consults the host's Claude Keychain.
+func withoutHostKeychain(profile core.HarnessProfile) core.HarnessProfile {
+	resolved := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
+	if resolved == nil {
+		resolved = map[string]string{}
+	}
+	resolved["ANTHROPIC_API_KEY"] = "test-only-key"
+	profile.Environment = core.EnvironmentFromMap(resolved)
+	return profile
+}
+
 // Target command boundaries are controlled; the store and relay journal
 // are real. A detached launch must already have its active record and intent.
 //
@@ -210,6 +222,12 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 			if labels := core.UpgradeActiveLabels(); !slices.Contains(labels, "stop unclaimed parked Move worker") {
 				w.t.Errorf("stop without global guard: %v", labels)
 			}
+		}
+		// A stopped worker holds its journal no longer, and neither may the
+		// process that stands in for it: closing the journal removes its WAL
+		// under whoever reads it next.
+		if err := worker.StopStandInRelay(w.relayRoot); err != nil {
+			return core.CommandOutput{}, err
 		}
 		w.deadBeforeStart.Store(true)
 		return core.CommandOutput{}, nil
@@ -368,6 +386,11 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 				}
 				mode = "export-events"
 			}
+			// Wait for any retiring stand-in relay daemon to finish closing
+			// SQLite so its WAL removal cannot race with InspectRoot.
+			if err := worker.WaitStandInRelayDaemonStopped(w.relayRoot); err != nil {
+				return core.CommandOutput{}, err
+			}
 			data, err := worker.InspectRoot(w.relayRoot, mode, nil)
 			return core.CommandOutput{Stdout: data}, err
 		}
@@ -505,7 +528,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	child.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(child))
 	// The child's worker is the stand-in relay, journaling under root.
-	relay := parkedWorkerRelay(root, running)
+	relay := parkedWorkerRelay(t, root, running)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	switch currentParkPlacement(t) {
@@ -811,14 +834,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	if crossHarness {
 		destination := controller.Config.Profiles["destination"]
 		destination.Kind = core.HarnessKindClaude
-		// The fake destination must never consult a host's Claude Keychain.
-		resolved := maps.Clone(destination.Environment.Resolved(core.ThisMachineOS()))
-		if resolved == nil {
-			resolved = map[string]string{}
-		}
-		resolved["ANTHROPIC_API_KEY"] = "test-only-key"
-		destination.Environment = core.EnvironmentFromMap(resolved)
-		controller.Config.Profiles["destination"] = destination
+		controller.Config.Profiles["destination"] = withoutHostKeychain(destination)
 	}
 	operation := SourceRecoveryOperation(&previous)
 	operation.InPlace = true

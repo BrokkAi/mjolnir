@@ -353,11 +353,13 @@ const windowsEmptyProgram = "hel-run-empty"
 const windowsDigestBranch = " (echo " + windowsMissingProgram + ") else for %I in ("
 
 // SSHWindowsStoreDigestCommand inspects an entry without executing it.
-// certutil cannot hash an empty file, so cmd reports that case directly.
+// certutil cannot hash an empty file, so cmd reports that case directly. cmd
+// echoes the body of a `for` it runs from its command line unless the body
+// starts with `@`, and the echo would hide that report.
 func SSHWindowsStoreDigestCommand(ssh *SshTarget, entry string) CommandSpec {
 	path, err := WindowsDirectCommandLine([]string{entry})
 	direct := "if not exist " + path + windowsDigestBranch + path +
-		`) do if "%~zI"=="0" (echo ` + windowsEmptyProgram + `) else "%SystemRoot%\System32\certutil.exe" -hashfile ` + path + " SHA256"
+		`) do @if "%~zI"=="0" (echo ` + windowsEmptyProgram + `) else "%SystemRoot%\System32\certutil.exe" -hashfile ` + path + " SHA256"
 	line, err := windowsLineInHome(direct, err)
 	return windowsSSHCommand(SshTrafficClassControl, ssh, windowsDirect(line, err))
 }

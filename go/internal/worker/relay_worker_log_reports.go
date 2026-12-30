@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -16,6 +17,52 @@ import (
 
 // workerLogIOHook runs before each report read and removal in tests.
 var workerLogIOHook atomic.Pointer[func()]
+
+type workerLogReportKey struct {
+	root string
+	id   string
+}
+
+// workerLogRemovals serializes concurrent removals of the same report within
+// this worker without blocking unrelated reports. On macOS and Windows,
+// overlapping removals of the same regular file can both report success,
+// which would double-acknowledge a single report.
+var workerLogRemovals struct {
+	mu       sync.Mutex
+	inFlight map[workerLogReportKey]chan struct{}
+}
+
+func claimWorkerLogRemoval(ctx context.Context, root, id string) (func(), error) {
+	key := workerLogReportKey{root: filepath.Clean(root), id: id}
+	for {
+		workerLogRemovals.mu.Lock()
+		wait := workerLogRemovals.inFlight[key]
+		if wait == nil {
+			if err := ctx.Err(); err != nil {
+				workerLogRemovals.mu.Unlock()
+				return nil, err
+			}
+			done := make(chan struct{})
+			if workerLogRemovals.inFlight == nil {
+				workerLogRemovals.inFlight = make(map[workerLogReportKey]chan struct{})
+			}
+			workerLogRemovals.inFlight[key] = done
+			workerLogRemovals.mu.Unlock()
+			return func() {
+				workerLogRemovals.mu.Lock()
+				delete(workerLogRemovals.inFlight, key)
+				close(done)
+				workerLogRemovals.mu.Unlock()
+			}, nil
+		}
+		workerLogRemovals.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
 
 // Worker log I/O is optional, so the worker's exit never waits for it: a
 // stalled read or removal is abandoned when the connection or worker stops.
@@ -50,10 +97,12 @@ func workerLogReports(ctx context.Context, root string, envelope core.RelayRespo
 		if hook := workerLogIOHook.Load(); hook != nil {
 			(*hook)()
 		}
-		if err := ctx.Err(); err != nil {
+		release, err := claimWorkerLogRemoval(ctx, root, id)
+		if err != nil {
 			return false, err
 		}
-		err := dir.RemoveRegularFile(id + ".json")
+		defer release()
+		err = dir.RemoveRegularFile(id + ".json")
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("could not retire worker log report, will retry on attachment", "error", err)
 		}

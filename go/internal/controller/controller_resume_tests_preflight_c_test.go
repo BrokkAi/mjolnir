@@ -58,6 +58,16 @@ func preflightLostHostSession(t *testing.T, checkout string) core.SessionRecord 
 	return session
 }
 
+// posixHostPath is where a path of this machine lies on a stand-in POSIX host:
+// the path itself on Unix, and on Windows the same path without its drive.
+func posixHostPath(path string) string {
+	return filepath.ToSlash(path[len(filepath.VolumeName(path)):])
+}
+
+// mirroredRawHost is a session on a lost POSIX SSH host whose attached checkout
+// has a published mirror, with the local directory that stands in for that
+// checkout, its remote and its captured commit. The session records the
+// checkout as posixHostPath of the directory.
 func mirroredRawHost(t *testing.T) (*Controller, string, string, string, string) {
 	t.Helper()
 	installIsolatedWriter(t)
@@ -71,7 +81,7 @@ func mirroredRawHost(t *testing.T) (*Controller, string, string, string, string)
 	store.TestGit(checkout, []string{"commit", "-m", "captured"})
 	expected := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
 	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("tracked edit\n"), 0o666))
-	session := preflightLostHostSession(t, checkout)
+	session := preflightLostHostSession(t, posixHostPath(checkout))
 	mirroredAt := int64(1)
 	session.PublishedMirrorAtMs = &mirroredAt
 	bundle := store.LocalBundle(checkout)
