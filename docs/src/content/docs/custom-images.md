@@ -32,6 +32,11 @@ package manager, bake `git` and `gh` into the image yourself. Either way,
 `gh` is what lets HTTPS Git pushes work using the GitHub token Mjolnir syncs into
 the session (see [Container targets](/containers/)).
 
+Git 2.39.5 or later is required inside the container, as on the controller and
+on SSH bare targets. The auto-install takes whatever Git the image's package
+manager offers, so base the image on a distribution that ships Git 2.39.5 or
+later (Debian 12 or newer, for example), or install a newer Git yourself.
+
 Mjolnir gives the harness its Git settings through a worker-owned configuration
 file, named by `GIT_CONFIG_GLOBAL`. That file includes the session user's own
 global configuration first, so image and user settings still apply, and then
