@@ -1201,7 +1201,7 @@ type resumeEnvironmentParentDataMissing struct{}
 
 type resumeEnvironmentRetainedContainerMissing struct{}
 
-type resumeEnvironmentCheckoutMissing struct{}
+type resumeEnvironmentCheckoutMissing struct{ live bool }
 
 type resumeEnvironmentAbsent struct{}
 
@@ -1854,7 +1854,7 @@ func (checkout resumeCheckoutEvidence) classify(controller *Controller, sessionI
 		if checkout.present {
 			return resumeEnvironmentLiveWorker{}, nil
 		}
-		return resumeEnvironmentCheckoutMissing{}, nil
+		return resumeEnvironmentCheckoutMissing{live: true}, nil
 	}
 	switch checkout.recovery {
 	case "partial", "checkout-partial":

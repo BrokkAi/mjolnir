@@ -746,7 +746,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	if history.UntrackedCount() != 0 {
 		t.Fatalf("untracked count = %d", history.UntrackedCount())
 	}
-	fixed, err := controller.ResolveSuspendBlockers(sessionID, core.ProcessExecutor{})
+	fixed, err := controller.ResolveSuspendBlockers(sessionID, nil, core.ProcessExecutor{})
 	requireNoError(t, err)
 	if len(fixed.ClearedHiddenPaths) != 1 {
 		t.Fatalf("cleared hidden paths = %q", fixed.ClearedHiddenPaths)

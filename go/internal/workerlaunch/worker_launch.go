@@ -187,6 +187,63 @@ func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core
 	return stagedProfile, nil
 }
 
+// RequestGoalResume gives a native Codex session a fresh goal recovery request
+// whether Resume restages its profile or replaces a live parent in place.
+func RequestGoalResume(session *core.SessionRecord, launch *core.WorkerLaunchConfig) error {
+	if session.NativeSessionID != nil && launch.Harness == core.HarnessKindCodex {
+		request, err := core.NewSessionID()
+		if err != nil {
+			return err
+		}
+		launch.GoalResumeRequest = &request
+	}
+	return nil
+}
+
+// AdmitWorkerProfile checks placement and profile eligibility even when a
+// live replacement retains the profile already on the target.
+func AdmitWorkerProfile(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator) (core.LaunchSite, error) {
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return core.LaunchSite{}, err
+	}
+	session := state.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.LaunchSite{}, fmt.Errorf("unknown session %s", sessionID)
+	}
+	target := session.Target
+	if target == nil {
+		return core.LaunchSite{}, errors.New("worker preparation has no committed placement")
+	}
+	if err := owner.VerifyTarget(target); err != nil {
+		return core.LaunchSite{}, err
+	}
+	if err := store.AdmitEnvironmentWorker(sessionID, target); err != nil {
+		return core.LaunchSite{}, err
+	}
+	profile, ok := config.Profiles[session.LastProfile]
+	if !ok {
+		return core.LaunchSite{}, errors.New("session profile is missing")
+	}
+	runtime, err := session.TargetRuntimeSettings(config)
+	if err != nil {
+		return core.LaunchSite{}, err
+	}
+	targetEnvironment, err := runtime.LaunchEnvironment()
+	if err != nil {
+		return core.LaunchSite{}, err
+	}
+	// The launch's own site: the target's environment is part of what the
+	// harness reads, so it can supply what the profile needs, and the
+	// session's GitHub credential policy decides what the worker removes
+	// from it.
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
+	if reason, refused := profile.RefusalAt(session.LastProfile, site); refused {
+		return core.LaunchSite{}, core.ProfileRefusal(session.LastProfile, reason)
+	}
+	return site, nil
+}
+
 // StageWorkerFilesFor returns the pending harness preflight (the launch
 // configuration, nil when there is none) so a new checkout can finish first,
 // and the AWS profile and login identity staged for the worker. ctx must
@@ -197,44 +254,14 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	fail := func(err error) (*core.WorkerLaunchConfig, StagedWorkerProfile, error) {
 		return nil, StagedWorkerProfile{}, err
 	}
-	owner, err := store.Require(ctx, sessionID)
+	site, err := AdmitWorkerProfile(ctx, config, state, sessionID, backend)
 	if err != nil {
 		return fail(err)
 	}
 	session := state.Sessions.GetShared(sessionID)
-	if session == nil {
-		return fail(fmt.Errorf("unknown session %s", sessionID))
-	}
+	targetEnvironment := site.Environment
 	target := session.Target
-	if target == nil {
-		return fail(errors.New("worker preparation has no committed placement"))
-	}
-	if err := owner.VerifyTarget(target); err != nil {
-		return fail(err)
-	}
-	if err := store.AdmitEnvironmentWorker(sessionID, target); err != nil {
-		return fail(err)
-	}
-	profile, ok := config.Profiles[session.LastProfile]
-	if !ok {
-		return fail(errors.New("session profile is missing"))
-	}
-	runtime, err := session.TargetRuntimeSettings(config)
-	if err != nil {
-		return fail(err)
-	}
-	targetEnvironment, err := runtime.LaunchEnvironment()
-	if err != nil {
-		return fail(err)
-	}
-	// The launch's own site: the target's environment is part of what the
-	// harness reads, so it can supply what the profile needs, and the
-	// session's GitHub credential policy decides what the worker removes
-	// from it.
-	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
-	if reason, refused := profile.RefusalAt(session.LastProfile, site); refused {
-		return fail(core.ProfileRefusal(session.LastProfile, reason))
-	}
+	profile := config.Profiles[session.LastProfile]
 	awsSource, err := targets.Source(&profile, backend, targetEnvironment)
 	if err != nil {
 		return fail(err)
@@ -244,12 +271,8 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		return fail(err)
 	}
 
-	if session.NativeSessionID != nil && profile.Kind == core.HarnessKindCodex {
-		request, err := core.NewSessionID()
-		if err != nil {
-			return fail(err)
-		}
-		launch.GoalResumeRequest = &request
+	if err := RequestGoalResume(session, &launch); err != nil {
+		return fail(err)
 	}
 	candidate := preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate
 	if candidate {
