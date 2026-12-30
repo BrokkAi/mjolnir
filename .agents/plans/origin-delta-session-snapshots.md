@@ -958,7 +958,7 @@ The Git commands at the heart of capture and restore, shown for one managed chec
 
 ## Interfaces and Dependencies
 
-No new external dependencies. Git 2.30 or newer (Debian 11's version) is the minimum on targets. Every command in this plan must work there: no `rev-list --disk-usage` (2.31), and no reliance on `rev-list --missing=print` reporting missing starting tips (2.45). The existing harness images ship newer Git.
+No new external dependencies. Git 2.39.5 or newer (Debian 12's version) is the minimum on targets: `core.MinimumGitVersion`, which `mj doctor` checks and `install.md` and `targets.md` state. Every command in this plan must work there: no reliance on `rev-list --missing=print` reporting missing starting tips (2.45). The existing harness images ship newer Git.
 
 `mj-checkpoint/src/snapshot.rs` exposes the following (Milestone 1 as built; Milestone 1's Plan of Work describes the behavior):
 
