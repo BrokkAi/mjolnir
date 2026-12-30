@@ -66,9 +66,13 @@ const forceDestroyPreemptTimeout time.Duration = 8 * time.Second
 // is the one owner of whether the operation itself can still be cancelled,
 // and the operation's executor reads [`Self::cancelled`], which is set only
 // when a cancel is accepted, so a committed operation never sees its
-// commands fail as cancelled (#1218). Daemon shutdown ([`Self::interrupt`])
-// and confirmed EC2 host loss ([`Self::interruptForDeadHost`]) are the
-// exceptions.
+// commands fail as cancelled (#1218). Daemon shutdown ([`Self::interrupt`]),
+// confirmed EC2 host loss ([`Self::interruptForDeadHost`]) and a destroy that
+// takes over a durable cleanup ([`Self::interruptForDestroy`]) are the
+// exceptions. After shutdown or such a destroy the work leaves its durable
+// record to that next owner without saving an outcome; only
+// [`Self::cancelledForShutdown`] decides that a replacement daemon builds a
+// create again.
 //
 // Rust derives: Clone, Default
 type LifecycleControl struct {
@@ -85,6 +89,11 @@ type LifecycleControl struct {
 	// shutdownCancel is the cancel function of `shutdown`; Rust's
 	// CancellationToken is both at once.
 	shutdownCancel context.CancelFunc
+	// Stops the operation's commands, its shutdown-only ones included. It
+	// is a child of `shutdown`, and only [`Self::interruptForDestroy`] ends
+	// it alone.
+	commandStop  context.Context
+	stopCommands context.CancelFunc
 }
 
 // NewLifecycleControl is `LifecycleControl::default()`: open, not cancelled,
@@ -92,6 +101,7 @@ type LifecycleControl struct {
 // of one made here share its state, as Rust's Clone does.
 func NewLifecycleControl() LifecycleControl {
 	shutdown, cancel := context.WithCancel(context.Background())
+	commandStop, stopCommands := context.WithCancel(shutdown)
 	return LifecycleControl{
 		state:            new(atomic.Uint32),
 		hostLost:         new(atomic.Bool),
@@ -99,6 +109,8 @@ func NewLifecycleControl() LifecycleControl {
 		cancelCauseField: async.NewMutex[*string](nil),
 		shutdown:         shutdown,
 		shutdownCancel:   cancel,
+		commandStop:      commandStop,
+		stopCommands:     stopCommands,
 	}
 }
 
@@ -201,10 +213,11 @@ func (l *LifecycleControl) shutdownStopped(ctx context.Context) {
 	}
 }
 
-// The operation's executor. Its commands stop for a person's cancel or
-// for shutdown; its shutdown-only view stops for shutdown alone.
+// The operation's executor. Its commands stop for a person's cancel, for
+// shutdown, and for a destroy that takes over a durable cleanup; its
+// shutdown-only view ignores a person's cancel.
 func (l *LifecycleControl) executor() core.CancellableProcessExecutor {
-	return core.NewCancellableProcessExecutor(l.Cancelled).WithShutdownCancellation(l.shutdown)
+	return core.NewCancellableProcessExecutor(l.Cancelled).WithShutdownCancellation(l.commandStop)
 }
 
 // Commit the operation, unless a cancel was accepted first. Only the
@@ -251,10 +264,22 @@ func (l *LifecycleControl) interruptCancelledCleanup() {
 	l.shutdownCancel()
 }
 
+// Stop the operation's commands for a destroy that takes over its session.
+// Like [`Self::interrupt`] it leaves the commit decision alone, but it is not
+// shutdown: nothing hands the operation to a replacement daemon.
+func (l *LifecycleControl) interruptForDestroy() {
+	l.stopCommands()
+	l.Cancelled.Store(true)
+}
+
+// Whether shutdown or a destroy stopped the operation's commands.
+func (l *LifecycleControl) commandsInterrupted() bool {
+	return l.commandStop.Err() != nil
+}
+
 // Whether daemon shutdown is what stopped the operation's commands, so a
 // failure can say so instead of only that an operation was cancelled
-// (#1321). Only [`Self::interrupt`] and [`Self::interruptForDeadHost`] stop a
-// committed operation's commands.
+// (#1321). A destroy's interruption is not shutdown.
 func (l *LifecycleControl) StoppedForShutdown() bool {
 	return l.shutdown.Err() != nil
 }
@@ -888,6 +913,26 @@ func (a *activeLifecycle) isVisible() bool {
 	}
 	_, deferred := completed.value.Value.(daemonLifecycleResultDeferredCleanup)
 	return deferred
+}
+
+// Whether this operation starts again from its durable record: a handoff
+// interrupts it instead of waiting, and a destroy may take it over.
+func (l lifecycleKind) restartsFromDurableRecord() bool {
+	return l == lifecycleKindCreate || l == lifecycleKindCleanup || l == lifecycleKindStartupCleanup
+}
+
+// Stop the commands of an operation a destroy has waited for, when all it
+// still does is clean up from a durable record that the destroy's own
+// teardown removes: failed-startup or deferred cleanup, or the rollback of a
+// create whose cancel was accepted. Committed work is never interrupted.
+func (a *activeLifecycle) interruptForDestroy(sessionID string) bool {
+	if !a.isRunning() || !a.kind.restartsFromDurableRecord() ||
+		(a.kind == lifecycleKindCreate && !a.control.cancelAccepted()) {
+		return false
+	}
+	a.control.interruptForDestroy()
+	slog.Info("lifecycle interrupted by destroy", "session_id", sessionID, "kind", a.kind.logLabel(), "reference", a.operationID)
+	return true
 }
 
 func (a *activeLifecycle) interruptForDeadHost(sessionID, cause string) bool {

@@ -208,6 +208,12 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
 		store.TestGit(w.real, []string{"update-ref", "refs/heads/master", "master^", w.upstream})
 	}
+	// urlRule is one insteadOf rule as Git's configuration file spells it, where
+	// a backslash starts an escape.
+	urlRule := func(url, insteadOf string) string {
+		escape := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
+		return "[url \"" + escape(url) + "\"]\n\tinsteadOf = \"" + escape(insteadOf) + "\"\n"
+	}
 	cases := []struct {
 		name string
 		// global puts the rule in the user's configuration.
@@ -469,9 +475,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 				config := filepath.Join(w.project, ".git", "config")
 				file, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0)
 				requireNoError(t, err)
-				_, err = file.WriteString("[url \"" + bad + "\"]\n\tinsteadOf = /unrelated/\n" +
-					"[url \"" + w.real + "\"]\n\tinsteadOf = " + w.alias + "\n" +
-					"[url \"" + bad + "\"]\n\tinsteadOf = " + w.alias + "\n")
+				_, err = file.WriteString(urlRule(bad, "/unrelated/") + urlRule(w.real, w.alias) + urlRule(bad, w.alias))
 				requireNoError(t, err)
 				requireNoError(t, file.Close())
 			},
@@ -491,9 +495,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 				config := filepath.Join(w.project, ".git", "config")
 				file, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0)
 				requireNoError(t, err)
-				_, err = file.WriteString("[url \"" + w.real + "\"]\n\tinsteadOf = /unrelated/\n" +
-					"[url \"" + bad + "\"]\n\tinsteadOf = " + w.alias + "\n" +
-					"[url \"" + w.real + "\"]\n\tinsteadOf = " + w.alias + "\n")
+				_, err = file.WriteString(urlRule(w.real, "/unrelated/") + urlRule(bad, w.alias) + urlRule(w.real, w.alias))
 				requireNoError(t, err)
 				requireNoError(t, file.Close())
 			},

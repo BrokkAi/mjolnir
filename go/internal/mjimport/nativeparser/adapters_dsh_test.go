@@ -28,7 +28,7 @@ func TestBridgeMessagesToolsMetadataAndRedaction(t *testing.T) {
 			}},
 			cdaObject{"role": "assistant", "content": "I will edit it", "reasoning_content": "private reasoning", "tool_calls": []any{
 				cdaObject{"id": "call1", "type": "function", "function": cdaObject{
-					"name": "edit_file", "arguments": "{\"path\":\"src/search.rs\",\"new_text\":\"fixed\"}",
+					"name": "edit_file", "arguments": "{\"path\":\"src/search.rs\",\"new_text\":\"fixed ghp_123456\\u001b[31m789012345678901234\"}",
 				}},
 			}},
 			cdaObject{"role": "tool", "tool_call_id": "call1", "content": "failed sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ"},
@@ -93,11 +93,16 @@ func TestBridgeMessagesToolsMetadataAndRedaction(t *testing.T) {
 		"private reasoning",
 		"not submitted yet",
 		"sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ",
+		"ghp_123456",
+		"[31m",
 		"data:ignored",
 	} {
 		if strings.Contains(serialized, excluded) {
 			t.Fatalf("included %s", excluded)
 		}
+	}
+	if !strings.Contains(serialized, "[redacted:github]") {
+		t.Fatalf("expected redacted github token in bridge args: %s", serialized)
 	}
 }
 

@@ -346,7 +346,7 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 				return client.WikiHitTranscript{}, fmt.Errorf("indexed message %d is not one of the session's messages", highlighted.id)
 			}
 			// Redact before removing highlight markers so offsets always refer to served text.
-			marked := nativeparser.Redact(highlighted.marked)
+			marked := core.RedactHistorySecrets(highlighted.marked)
 			var text strings.Builder
 			start := -1
 			var ranges [][2]int

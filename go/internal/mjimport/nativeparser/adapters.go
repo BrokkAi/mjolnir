@@ -332,9 +332,12 @@ func Report(adapter Adapter) *StoreReport {
 // not store one. First user message that is not harness boilerplate wins.
 func titleFromMessages(messages []Message) string {
 	for _, message := range messages {
-		if message.Role == RoleUser &&
-			!strings.HasPrefix(strings.TrimLeftFunc(message.Text, unicode.IsSpace), "<") &&
-			strings.TrimSpace(message.Text) != "" {
+		if message.Role != RoleUser {
+			continue
+		}
+		drawn := core.SanitizeTerminalText(message.Text)
+		if !strings.HasPrefix(strings.TrimLeftFunc(drawn, unicode.IsSpace), "<") &&
+			strings.TrimSpace(drawn) != "" {
 			return redactedTruncate(message.Text, 80)
 		}
 	}
@@ -354,7 +357,7 @@ const maxToolOutputBytes = 8 * 1024
 // splitting a UTF-8 code point. Redacting before truncation keeps credential
 // detection intact.
 func boundedRedactedOutput(text string) string {
-	redacted := Redact(text)
+	redacted := redactJSONOutput(text)
 	end := min(len(redacted), maxToolOutputBytes)
 	for end > 0 && end < len(redacted) && !utf8.RuneStart(redacted[end]) {
 		end--

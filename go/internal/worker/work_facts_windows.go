@@ -8,6 +8,7 @@ package worker
 import (
 	"errors"
 	"fmt"
+	"os"
 	"unsafe"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -17,6 +18,14 @@ import (
 // windowsStartResolutionMs is how coarse a process's creation time and the
 // wall clock can be: the longest interval of the system timer, 15.625 ms.
 const windowsStartResolutionMs = 16
+
+func ownExecutablePath() *string {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	return &exe
+}
 
 // readTable lists the members of the worker's job object. Windows does not
 // show another process's environment, so the session's marker cannot be read.
