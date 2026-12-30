@@ -69,6 +69,14 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 			warn:    true, probed: true,
 		},
 		{
+			// Sessions run without native tool caches there.
+			name: "the home on a network filesystem", targets: localBare,
+			answers: func(home string) []probeAnswer {
+				return append([]probeAnswer{{"hel-filesystem " + home, 0, "nfs\n"}}, mbxStore("/dev/mbx-cache")...)
+			},
+			probed: true,
+		},
+		{
 			// Sessions keep no cache there, so it is no place to move to.
 			name: "mbx elsewhere on a network filesystem", targets: localBare,
 			answers: func(string) []probeAnswer {

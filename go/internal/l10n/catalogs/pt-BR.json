@@ -4056,7 +4056,7 @@
     "Sessions: %d (%d destroyed or archived)": "Sessões: %d (%d destruídas ou arquivadas)",
     "Set %s in the profile or target environment.": "Defina %s no ambiente do perfil ou do destino.",
     "Set (hidden)": "Definido (oculto)",
-    "Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s` (or `go clean -cache` inside a session with Go).": "Defina `[machines.local.build_cache].tools_directory` como um diretório no sistema de arquivos de %s. Para liberar o espaço que o cache do Go usa agora, execute `%s` (ou `go clean -cache` dentro de uma sessão com Go).",
+    "Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s.": "Defina `[machines.local.build_cache].tools_directory` como um diretório no sistema de arquivos de %s.",
     "Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.": "Defina `platform` neste destino %s para verificar o binário do worker dele; a arquitetura remota é desconhecida até o provisionamento.",
     "Set either a local repository directory or a GitHub source for each repository.": "Defina para cada repositório um diretório de repositório local ou uma origem do GitHub.",
     "Set its tracking remote to %s.": "Definir o remoto de rastreamento dela como %s.",
