@@ -4589,8 +4589,8 @@ type connectionRuntime struct {
 	// antigravityRefresh sends idle reservations' refresh requests to the
 	// relay coordinator; nil where no coordinator serves them.
 	antigravityRefresh *antigravityRefreshChannel
-	// observer looks at the worker's processes for a park reservation; nil
-	// where none is hosted, which refuses the park.
+	// observer looks at the worker's processes for a reservation nobody
+	// asked for; nil where none is hosted, which refuses it.
 	observer      *WorkObserver
 	projectMemory projectMemoryEndpoint
 	// commands is the ACP coordinator's command channel, or nil once the
@@ -5691,7 +5691,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				if message, unavailable := preparationError(&prepSnapshot, "background-task controls"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else {
-					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay, requestStopMonitor)
+					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay, requestStopMonitor, prepSnapshot.state)
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -5752,6 +5752,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				reservationCommandID, isReservation, suspendReservation = reserve.CommandID, true, true
 			default:
 			}
+			// A reservation nobody asked for waits for the look at the
+			// processes, as decidePark decides it. The ones left are those
+			// somebody asked for, which end the processes by design, and
+			// suspend.
 			if park != nil {
 				response = decidePark(ctx, relay, envelope, *park, attachPreparation, runtime.observer, antigravityRefresh, scanProcesses)
 				if ctx.Err() != nil {

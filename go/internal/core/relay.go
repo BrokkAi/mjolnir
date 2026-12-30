@@ -426,7 +426,10 @@ const (
 	RelayWorkerLogReportsProtocol uint32 = 134
 	// A bulk connection can report work completed before its final sync reply.
 	RelayLiveSyncProgressProtocol uint32 = 135
-	RelayProtocolVersion                 = RelayLiveSyncProgressProtocol
+	// RelayUnrequestedProcessCheckProtocol adds atomic process checks for
+	// unrequested reservations and conditional background task stops.
+	RelayUnrequestedProcessCheckProtocol uint32 = 136
+	RelayProtocolVersion                        = RelayUnrequestedProcessCheckProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

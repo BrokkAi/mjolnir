@@ -3591,8 +3591,8 @@ func (s *delayedNativeSession) RespondElicitation(ctx context.Context, id string
 	return s.delegate.RespondElicitation(ctx, id, response)
 }
 
-func (s *delayedNativeSession) StopBackgroundTask(ctx context.Context, id string) error {
-	return s.delegate.StopBackgroundTask(ctx, id)
+func (s *delayedNativeSession) StopBackgroundTask(ctx context.Context, id string, ifIdle *core.StopBackgroundTaskIfIdle) error {
+	return s.delegate.StopBackgroundTaskIfIdle(ctx, id, ifIdle)
 }
 
 func (s *delayedNativeSession) Reviewer(ctx context.Context, _ *string, action client.ReviewerAction) (client.ReviewerOutcome, error) {

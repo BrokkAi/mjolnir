@@ -154,8 +154,8 @@ func (h *ClientSessionHandle) RespondElicitation(ctx context.Context, elicitatio
 	return h.Handle.RespondElicitation(ctx, elicitationID, response)
 }
 
-func (h *ClientSessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	return h.Handle.StopBackgroundTask(ctx, backgroundTaskID)
+func (h *ClientSessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
+	return h.Handle.StopBackgroundTaskIfIdle(ctx, backgroundTaskID, ifIdle)
 }
 
 func (h *ClientSessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {

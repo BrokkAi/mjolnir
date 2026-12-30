@@ -279,7 +279,9 @@ func (s *parkingScriptedSession) EnqueueSync(context.Context) (client.PendingRel
 func (s *parkingScriptedSession) RespondElicitation(context.Context, string, core.ElicitationResponse) error {
 	return nil
 }
-func (s *parkingScriptedSession) StopBackgroundTask(context.Context, string) error { return nil }
+func (s *parkingScriptedSession) StopBackgroundTask(context.Context, string, *core.StopBackgroundTaskIfIdle) error {
+	return nil
+}
 func (s *parkingScriptedSession) Reviewer(context.Context, *string, client.ReviewerAction) (client.ReviewerOutcome, error) {
 	return nil, errors.New("no reviewer in this fake")
 }

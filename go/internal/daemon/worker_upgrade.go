@@ -65,6 +65,8 @@ type WorkerUpgradeObservation struct {
 	// a synced snapshot. The swap takes its idle reservation without
 	// syncing (see Controller.UpgradeSessionWorkerUnverified).
 	Unverified bool
+	// Completed turn with tracked background commands in the quiet view.
+	stopAt *uint64
 }
 
 // Reports session activity to the upgrade coordinator.
@@ -317,7 +319,20 @@ func attemptWorkerUpgrade(sessionManager sessionruntime.SessionManagerControl) w
 		if observation.runtime != nil {
 			executor.OnNotice = observation.runtime.sessionNotices(sessionID)
 		}
-		if observation.runtime != nil && !observation.skipPark && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID()) {
+		outdated := observation.runtime != nil && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID())
+		// Both the alternative park and the swap scan for live processes.
+		// Stop unneeded commands before either reservation, including on
+		// the retry after a refused park.
+		if outdated && observation.stopAt != nil {
+			ctx, finish := core.CommandExecutorCancellationContext(context.Background(), executor, "automatic worker upgrade")
+			idle := core.NewIdleContext(session.HarnessKind, core.WorkerReplacementAutomaticUpgrade)
+			observation.runtime.stopIdleBackgroundTasks(ctx, sessionID, *observation.stopAt, &idle)
+			finish(&err)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if outdated && !observation.skipPark {
 			park := observation.runtime.offerReplacementPark(context.Background(), &upgradeController, sessionID, session.Target, controller.IdleParkInsteadOfUpgrade, executor)
 			if attempt.Cancelled() {
 				// What needs the session now decides about it: a check that was

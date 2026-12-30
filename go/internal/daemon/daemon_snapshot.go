@@ -48,6 +48,8 @@ type backgroundPolicyState struct {
 	// Why the worker is not replaceable while the session is otherwise idle;
 	// empty otherwise. Kept to log a change once, not on every view.
 	idleReplacementBlockers []string
+	// Completed turn with tracked background commands in the quiet view.
+	stopAt *uint64
 }
 
 type removedHostObservation struct {
@@ -86,6 +88,7 @@ func (r *RuntimeState) observeBackgroundPolicy(session *core.SessionRecord, conf
 	if policy.quiet {
 		r.workerUpgradeObserver.Observe(WorkerUpgradeObservation{
 			runtime:     r,
+			stopAt:      policy.stopAt,
 			Session:     *session,
 			Config:      *config,
 			WorkerBuild: policy.workerBuild,
@@ -621,6 +624,10 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 				idleReplacementBlockers: idleReplacementBlockers,
 				quiet:                   upgradeQuiet,
 				workerBuild:             snapshot.WorkerBuild,
+			}
+			if last := snapshot.Materialized.LastTurnOutcome; upgradeQuiet && last != nil && len(operational.BackgroundCommands) > 0 {
+				ordinal := last.CompletedOrdinal
+				policy.stopAt = &ordinal
 			}
 			config := owner.configSnapshot
 			r.observeBackgroundPolicy(session, &config, &policy)

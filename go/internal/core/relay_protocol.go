@@ -1250,6 +1250,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestFileAttachmentPresent, RelayRequestInstallFileAttachment, RelayRequestReadFileAttachment:
 		return RelayFileAttachmentProtocol
 	case RelayRequestStopBackgroundTask:
+		if request.IfIdle != nil {
+			return RelayUnrequestedProcessCheckProtocol
+		}
 		return 9
 	case RelayRequestSubagentRequests, RelayRequestCompleteSubagentRequest:
 		return 12
@@ -2933,17 +2936,16 @@ func (v RelayRequestAckMailbox) MarshalJSONTo(enc *jsontext.Encoder) error {
 // Uses the existing barrier journal and connection-disconnect cleanup.
 type RelayRequestReserveIdle struct {
 	CommandID string `json:"command_id"`
-	// Unrequested: nobody asked for the replacement this reservation is for:
-	// an automatic upgrade, or the parking of an idle sub-agent. A worker
-	// refuses it while a session terminal's shell is live or a wakeup or
-	// cron job of the utility service is pending. Sent, and
-	// understood, from RelaySessionTerminalProtocol on; an older worker
-	// hosts no terminal.
+	// Unrequested marks an automatic upgrade or a finished child's park
+	// from RelaySessionTerminalProtocol on. A live terminal shell or a
+	// pending utility wakeup or cron job blocks the reservation. Protocol
+	// 136 adds an atomic process check unless the agent never ran. For
+	// older workers the daemon can only observe managed children's reported
+	// liveness. Top-level sessions take their first upgrade without a scan.
 	Unrequested bool `json:"unrequested,omitempty"`
-	// Park: the reservation is for stopping the worker because its session is
-	// idle, and nobody asked for that. The worker decides under stricter
-	// rules than for a replacement, whatever Unrequested says, and answers a
-	// command ID only once. Protocol RelayIdleParkProtocol.
+	// Park requests stricter idle parking rules regardless of Unrequested.
+	// These include a process check since RelayIdleParkProtocol, even before
+	// protocol 136. The worker answers each command ID only once.
 	Park *IdleParkTerms `json:"park,omitempty"`
 }
 
@@ -3556,10 +3558,19 @@ func (v RelayRequestRespondElicitation) MarshalJSONTo(enc *jsontext.Encoder) err
 	return relayWriteAdjacent(enc, "method", "params", "respond_elicitation", plain(v))
 }
 
+// StopBackgroundTaskIfIdle conditions a stop on the relay's own idle state.
+type StopBackgroundTaskIfIdle struct {
+	// ExpectedCompletedOrdinal identifies the turn the caller judged. The
+	// worker refuses if it accepted a prompt or started a turn since then.
+	ExpectedCompletedOrdinal uint64 `json:"expected_completed_ordinal"`
+	RequireUnneeded          bool   `json:"require_unneeded,omitempty"`
+}
+
 // Stop one task from the current process-local background-work level.
 // The opaque id must come from RelayOperationalState.BackgroundCommands.
 type RelayRequestStopBackgroundTask struct {
-	BackgroundTaskID string `json:"background_task_id"`
+	IfIdle           *StopBackgroundTaskIfIdle `json:"if_idle,omitempty"`
+	BackgroundTaskID string                    `json:"background_task_id"`
 }
 
 func (RelayRequestStopBackgroundTask) isRelayRequest() {}

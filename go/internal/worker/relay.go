@@ -497,9 +497,11 @@ type DurableRelay struct {
 	// parkToolBlocker is why this launch's agent cannot answer the park
 	// question by itself, "" when it can. Nil while no agent is connected.
 	parkToolBlocker *string
-	// parkQuestionGranted is the park question the writer has just found
-	// askable, set only while that decision submits it.
-	parkQuestionGranted string
+	// parkGranted is the command whose park decision the writer has just
+	// granted: the park question found askable, or a reservation nobody asked
+	// for whose processes were listed. It is set only while that decision
+	// submits the command, so no other path admits one.
+	parkGranted string
 	// The worker remembers observed answer calls even if the journal
 	// later has to replace an oversized update with a warning.
 	parkAnswerCalls core.ParkToolCalls
@@ -514,7 +516,8 @@ type DurableRelay struct {
 	// the last work the journal does not show (endUnjournaledWork).
 	idleFloorMs int64
 	// unjournaledAdmissions counts every admission of work the journal does
-	// not show: a terminal, a monitor, a reviewer. Such
+	// not show: a terminal, a reviewer, and background work of any kind, a
+	// monitor and an AIR task included (noteBackgroundWork). Such
 	// work can start and end, and leave a process behind, without moving the
 	// latest ordinal, so a park compares this count as well.
 	unjournaledAdmissions uint64
@@ -3568,7 +3571,6 @@ func (r *DurableRelay) registerMonitor(taskID, description string) (bool, error)
 		r.knownBackgroundWork = previousWork
 		return false, err
 	}
-	r.unjournaledAdmissions++
 	return true, nil
 }
 

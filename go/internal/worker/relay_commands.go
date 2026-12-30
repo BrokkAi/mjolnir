@@ -1077,7 +1077,7 @@ func (r *DurableRelay) submitPeerMailbox(commandID string, event core.MailboxEve
 // snapshot, including any text the previous step asked us to flush.
 func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCommand, insertAtFront bool, stage func(*core.RelaySnapshot)) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 	var event core.DispatchEvent = core.DispatchEventSubmit{
-		CommandID: commandID, Command: command, Codex: r.isCodex(), Quiesced: r.isQuiesced(), ParkQuestionGranted: r.parkQuestionGranted,
+		CommandID: commandID, Command: command, Codex: r.isCodex(), Quiesced: r.isQuiesced(), ParkQuestionGranted: r.parkGranted,
 	}
 	for {
 		machine := core.DispatchMachineBorrowed(&r.snapshot)

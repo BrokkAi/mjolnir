@@ -743,27 +743,13 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			break
 		}
 		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
-		// Monitors and reviewer work are part of the one idle verdict. A
-		// repeated command id confirms a barrier already accepted without
-		// asking again whether the session is idle, but live monitors and
-		// reviewer work still refuse it.
-		var refusedIdle bool
-		if alreadyAccepted {
-			context := core.IdleContext{}.WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
-			refusedIdle = context.WorkerAdmissionsBlock()
-		} else if r.verdictHarness == nil {
-			// Without a harness there is no replacement verdict.
-			refusedIdle = true
-		} else {
-			refusedIdle = !r.workerIdleVerdict(false, harnessPreparation, nil).IsIdle()
-		}
-		// A shell a person holds open is work a replacement nobody asked for
-		// must not end because it cannot be started again.
-		if request.Unrequested && r.sessionTerminals > 0 {
-			refusedIdle = true
-		}
-		if refusedIdle {
+		if r.reserveIdleRefused(request.CommandID, request.Unrequested, harnessPreparation) {
 			payload = core.RelayResponsePayloadIdleReservation{}
+		} else if request.Unrequested && !alreadyAccepted && !r.hasNoLiveHarness(harnessPreparation) &&
+			!r.isQuiesced() && r.parkGranted != request.CommandID {
+			// A quiesced relay admits no new command, and says so below.
+			// Otherwise nobody has looked at the worker's processes.
+			payload = core.RelayResponsePayloadIdleReservation{Refused: stringPointer("this worker did not look at its processes")}
 		} else {
 			var priorCommand core.RelayCommand
 			if dispatch, ok := r.snapshot.Dispatches[request.CommandID]; ok && alreadyAccepted {
@@ -1167,6 +1153,27 @@ func relayIsCharBoundary(text string, index int) bool {
 func (r *DurableRelay) hasNoLiveHarness(preparation core.HarnessPreparation) bool {
 	_, failed := preparation.(core.HarnessPreparationFailed)
 	return r.checkpointOnly || failed
+}
+
+// reserveIdleRefused is whether the relay's own state refuses an idle
+// reservation: the session is not idle, or holds work a replacement nobody
+// asked for must not end.
+func (r *DurableRelay) reserveIdleRefused(commandID string, unrequested bool, preparation core.HarnessPreparation) bool {
+	// A shell a person holds open is work a replacement nobody asked for
+	// must not end because it cannot be started again.
+	if unrequested && r.sessionTerminals > 0 {
+		return true
+	}
+	// Monitors and reviewer work are part of the one idle verdict. A
+	// repeated command id confirms a barrier already accepted without
+	// asking again whether the session is idle, but live monitors and
+	// reviewer work still refuse it.
+	if r.hasHandledCommand(commandID) {
+		context := core.IdleContext{}.WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
+		return context.WorkerAdmissionsBlock()
+	}
+	// Without a harness there is no replacement verdict.
+	return r.verdictHarness == nil || !r.workerIdleVerdict(false, preparation, nil).IsIdle()
 }
 
 // reservationBarrierLive is whether the barrier of an accepted reservation is

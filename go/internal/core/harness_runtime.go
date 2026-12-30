@@ -1248,19 +1248,30 @@ type HarnessPin struct {
 	DisplayVersion string
 	Entrypoint     string
 	CLIEntrypoint  string
-	// LazyHelpers are the base names of executables this harness spawns
+	// LazyHelpers are the executables this harness spawns
 	// lazily for itself (on first use, after its session is configured),
 	// from inside this install. The work-facts scan trusts only these
 	// names as provenance that a late process is the harness's own; an
 	// agent shell can exec any other installed binary (a nested
 	// `codex exec`) and that stays the agent's work.
-	LazyHelpers []string
+	LazyHelpers []LazyHelper
 }
 
-// LazyHelperExecutables are the declared lazy-helper executable base
-// names for this harness (see HarnessPin.LazyHelpers); nil for harnesses
-// with none known.
-func (kind HarnessKind) LazyHelperExecutables() []string {
+// LazyHelper is a long-lived executable a harness starts for itself after
+// its session is configured.
+type LazyHelper struct {
+	// Exe is the executable's base name, without a Windows ".exe".
+	Exe string
+	// Parent, when set, is the base name of the only executable that
+	// starts it. A helper that is also the name of the harness's own
+	// binary needs it: an agent can run that binary too, and the process is
+	// told apart only by who started it.
+	Parent string
+}
+
+// LazyHelpers are the declared lazy helpers for this harness (see
+// HarnessPin.LazyHelpers); nil for harnesses with none known.
+func (kind HarnessKind) LazyHelpers() []LazyHelper {
 	return Pin(kind).LazyHelpers
 }
 
@@ -1271,14 +1282,20 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindAntigravity:
 		return HarnessPin{InstallID: "antigravity-1.6.1", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
-		return HarnessPin{InstallID: "muse-acp-0.29.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.29.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+		// LazyHelpers: muse-acp starts its read-only reviewer host, another
+		// `muse serve` with --no-session-log, at a session's first turn and
+		// restarts it, and restarts the main host the same way; both are
+		// children of the muse-acp binary. The same binary is the sandbox
+		// wrapper of a tool command and the agent can run it, so only a
+		// `muse` that muse-acp itself started counts.
+		return HarnessPin{InstallID: "muse-acp-0.29.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.29.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse", LazyHelpers: []LazyHelper{{Exe: "muse", Parent: "muse-acp"}}}
 	case HarnessKindMuseNative:
 		return HarnessPin{InstallID: "muse-native-1.4.28-R10562.1", DisplayVersion: "Muse Code 1.4.28-R10562.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
 		// pkg2: require a runnable CLI even when npm reports success.
 		// LazyHelpers: codex spawns its code-mode host beside the CLI on
 		// the first exec tool call, long after configuration.
-		return HarnessPin{InstallID: "brokkai-codex-acp-1.16.0_codex-0.177.1_pkg2", DisplayVersion: "@brokkai/codex-acp 1.16.0 + codex 0.177.1", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint, LazyHelpers: []string{"codex-code-mode-host"}}
+		return HarnessPin{InstallID: "brokkai-codex-acp-1.16.0_codex-0.177.1_pkg2", DisplayVersion: "@brokkai/codex-acp 1.16.0 + codex 0.177.1", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint, LazyHelpers: []LazyHelper{{Exe: "codex-code-mode-host"}}}
 	case HarnessKindClaude:
 		// pkg2 approved the native install script. pkg3 requires the
 		// installed CLI to run before issuing a receipt.
