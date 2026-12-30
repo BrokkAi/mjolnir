@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -42,7 +43,7 @@ func TestRestartWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
 func TestResumeRepairWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing", "resume-published"})
+	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing", "resume-published", "resume-reconnect"})
 }
 
 // Hard-won: #1991: a parked Move held the session while uploading its worker.
@@ -202,12 +203,27 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	ctl, s := sshRecordedSource(t, dir)
 	s.State = core.SessionStateParked
 	published := mode == "resume-published"
+	reconnect := mode == "resume-reconnect"
 	var liveWorker []byte
 	settings := root + "/" + core.CurrentWorkerSettingsName(false)
 	if resume {
 		s.State = core.SessionStateError
 		s.NativeSessionID = nil
-		fencedMustNoError(t, "workspace", os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
+		if reconnect {
+			// The managed workspace lost its checkout, and a recovery copy holds it.
+			source := controller.CommittedRepository(t)
+			ctl.Config.Bundles["project"] = store.LocalBundle(source)
+			fencedMustNoError(t, "save config", ctl.Config.Save())
+			repository := controller.NetworkCheckpointRepository(id)
+			repository.Metadata.RemoteWorkspace = false
+			repository.Metadata.BaseCommit = store.TestGit(source, []string{"rev-parse", "HEAD"})
+			repository.Metadata.HeadCommit = repository.Metadata.BaseCommit
+			input := controller.CheckpointArchiveInput(id, 1, []checkpoint.RepositorySnapshot{repository}, nil)
+			archive := controller.WriteCheckpointArchiveInput(t.TempDir(), id, input)
+			s.ProjectDirectory, s.Checkpoint = nil, &archive
+		} else {
+			fencedMustNoError(t, "workspace", os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
+		}
 		// The retained worker runs through the checked-in dispatcher: a test
 		// never runs a file it has just written (core.InstallFakeCommand). The
 		// upload replaces the link with mv and never writes through it.
@@ -215,7 +231,7 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 			fencedMustNoError(t, "remove root", os.RemoveAll(path(root)))
 		} else if mode == "resume-live" {
 			core.InstallScriptOnlyFake(path(root), "hel", "#!/bin/sh\necho alive\n")
-		} else if published {
+		} else if published || reconnect {
 			core.InstallScriptOnlyFake(path(root), "hel", `#!/bin/sh
 case "$2" in
  liveness) echo alive ;;
@@ -223,21 +239,30 @@ case "$2" in
  *) exit 1 ;;
 esac
 `)
-			write("old-worker", nil)
-			write("published", nil)
-			write("upload.release", nil)
-			write("harness.release", nil)
-			write(settings, []byte(`{"live":true}`))
-			var err error
-			liveWorker, err = os.ReadFile(path(root + "/hel"))
-			fencedMustNoError(t, "read live worker", err)
+			if published {
+				write("old-worker", nil)
+				write("published", nil)
+				write("upload.release", nil)
+				write("harness.release", nil)
+				write(settings, []byte(`{"live":true}`))
+				var err error
+				liveWorker, err = os.ReadFile(path(root + "/hel"))
+				fencedMustNoError(t, "read live worker", err)
+			}
 		} else {
 			core.InstallScriptOnlyFake(path(root), "hel", "#!/bin/sh\necho dead\n")
 		}
 	}
 	s.NoProjectMemory = true
 	fencedSaveSession(t, s)
-	state := testRuntimeStateLoadingTheStore(t)
+	var state *RuntimeState
+	var manager *testRemoteManager
+	if reconnect {
+		state, manager = resumeStoreRuntimeWithManager(t, id)
+		t.Cleanup(state.stopStartupQueues)
+	} else {
+		state = testRuntimeStateLoadingTheStore(t)
+	}
 	gate := state.sessionGate()
 	hold := func() *core.ForegroundAdmission {
 		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
@@ -469,6 +494,24 @@ esac
 		}
 		if len(read("promote")) != 0 || len(resumePublicNotices(state)) != 0 {
 			t.Fatal("a refused wake installed the candidate or reported an accepted failure")
+		}
+		return
+	}
+	if reconnect {
+		// Reconnect while the upload is blocked. The next pass must still
+		// check the hold instead of reporting the worker as already running.
+		if intent, err := store.LoadSessionResumeIntent(id); err != nil || intent == nil {
+			t.Fatalf("the repair was not accepted before its preparation: %v", err)
+		}
+		s.State = core.SessionStateRunning
+		fencedSaveSession(t, s)
+		fencedMustNoError(t, "publish connection", manager.publisher.Publish(t.Context(), id, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, id)
+		holdForVerification(state, s.LastProfile)
+		write("upload.release", nil)
+		err := waitForResult(t, done, "repair after reconnect")
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile "+s.LastProfile) {
+			t.Fatalf("repair after reconnect returned %v", err)
 		}
 		return
 	}

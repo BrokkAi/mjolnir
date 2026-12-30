@@ -968,10 +968,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				prep,
 				state.accountHolds(),
 			); err != nil {
-				// A kept target was reopened and accepted in one transaction.
-				// After private preparation, use the same replay path as handoff
-				// for the retained size, profile and child eligibility.
-				if replay == nil && options.Durable != nil && session != nil && session.State == core.SessionStateStopped && errors.Is(err, prep.CheckoutRequest) {
+				// Checkout preparation follows acceptance. Replay the committed
+				// intent so a reconnect cannot skip the repair and a settled
+				// Move supplies the current profile.
+				if replay == nil && options.Durable != nil && errors.Is(err, prep.CheckoutRequest) {
 					row, loadErr := store.LoadSessionResumeIntent(sessionID)
 					if loadErr != nil {
 						return nil, loadErr
