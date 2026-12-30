@@ -291,7 +291,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 	requireNoError(t, err)
 	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 
-	prepared := controller.PrepareCheckpointWorker(core.LatchRelaySession, nil, nil, olderWorkerBusyLeaseSkipHarnessPrepExecutor{})
+	prepared := controller.PrepareSuspendUpgradeWorker(ctx, core.LatchRelaySession, olderWorkerBusyLeaseSkipHarnessPrepExecutor{})
 	defer prepared.Close()
 	ctx = WithCheckpointWorker(ctx, core.LatchRelaySession, prepared)
 	admission := store.SessionAdmission(core.LatchRelaySession)
@@ -771,6 +771,7 @@ func TestSuspendUpgradeRejectsMissingOrStalePreparationBeforeInterrupt(t *testin
 	session.ProjectDirectory = &project
 	requireNoError(t, store.SaveSession(session))
 
+	request := errors.New("prepare live replacement")
 	check := func(ctx context.Context, cancelled bool, want string) {
 		t.Helper()
 		executor := newRestartCheckpointExecutor()
@@ -782,7 +783,7 @@ func TestSuspendUpgradeRejectsMissingOrStalePreparationBeforeInterrupt(t *testin
 		_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, upgrade(ctx)
 		})
-		if err == nil || !strings.Contains(err.Error(), want) {
+		if err == nil || !strings.Contains(err.Error(), want) || (want == request.Error() && !errors.Is(err, request)) {
 			t.Fatalf("upgrade returned %v, want %q", err, want)
 		}
 		if commands := executor.purposes(); len(commands) != 0 {
@@ -802,9 +803,19 @@ func TestSuspendUpgradeRejectsMissingOrStalePreparationBeforeInterrupt(t *testin
 	check(ctx, true, "cancelled before the worker was replaced")
 	check(ctx, false, missing)
 	check(WithCheckpointWorker(ctx, id, &PreparedWorker{}), false, missing)
-	prepared := preparedRestart(t, ctx, &controller, newRestartCheckpointExecutor()).Prepared
-	prepared.launchErr = errors.New("harness preparation failed")
-	check(WithCheckpointWorker(ctx, id, prepared), false, prepared.launchErr.Error())
+	attached := func(prepared *PreparedWorker) context.Context {
+		return WithCheckpointLifecycleWorker(ctx, id, LifecycleWorker{Prepared: prepared, Request: request})
+	}
+	check(attached(nil), false, request.Error())
+	check(attached(&PreparedWorker{}), false, request.Error())
+	failed := errors.New("harness preparation failed")
+	check(attached(&PreparedWorker{Err: failed}), false, failed.Error())
+	prepared := controller.PrepareSuspendUpgradeWorker(ctx, id, newRestartCheckpointExecutor())
+	defer prepared.Close()
+	requireNoError(t, prepared.Err)
+	prepared.Err = failed
+	check(attached(prepared), false, failed.Error())
 	prepared.Launch.GithubSubscribe = !prepared.Launch.GithubSubscribe
+	check(attached(prepared), false, request.Error())
 	check(WithCheckpointWorker(ctx, id, prepared), false, "worker placement or launch settings changed")
 }

@@ -147,6 +147,11 @@ const (
 	CheckpointRetryWithoutCheckpoint
 )
 
+func isCheckpointWorkerRequest(ctx context.Context, sessionID string, err error) bool {
+	w := CheckpointWorker(ctx, sessionID)
+	return w != nil && w.Request != nil && errors.Is(err, w.Request)
+}
+
 func checkpointWorkerUpgradeError(errorArg error, checkpointing bool, retry CheckpointRetry) error {
 	if !checkpointing {
 		return errorArg
@@ -568,7 +573,19 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, capture.selection.Exclusion, !checkedStop, func() {})(ctx); err != nil {
+								source := c
+								if attempt.move != nil {
+									// Move retains its accepted destination configuration.
+									// Compare and start the live source with the current
+									// settings used by PrepareMoveWorker on each pass.
+									config, err := store.LoadConfig()
+									if err != nil {
+										return err
+									}
+									source = &Controller{Config: config, State: c.State}
+									defer func() { c.State = source.State }()
+								}
+								if err := source.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, capture.selection.Exclusion, !checkedStop, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)
@@ -582,7 +599,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							return nil
 						}()
 						if upgrade != nil {
-							if CheckpointWasDeferred(upgrade) {
+							if isCheckpointWorkerRequest(ctx, sessionID, upgrade) || CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
 							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, retry)
@@ -679,7 +696,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					}
 					return attempt.waitForStop(ctx, executor)
 				}()
-				if stopped == nil || !executor.HoldsUpgradeAdmission() {
+				if stopped == nil || isCheckpointWorkerRequest(ctx, sessionID, stopped) || !executor.HoldsUpgradeAdmission() {
 					return stopped
 				}
 				classified, decision, classifyErr := classifyPostStopError(
@@ -729,7 +746,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				panic(fmt.Sprintf("unclassified post-stop error decision %v", decision))
 			}()
 			if liveStop != nil {
-				if !executor.HoldsUpgradeAdmission() || !owningSuspend || !userCancelled() {
+				if isCheckpointWorkerRequest(ctx, sessionID, liveStop) || !executor.HoldsUpgradeAdmission() || !owningSuspend || !userCancelled() {
 					return false, false, liveStop
 				}
 				if err := recordCancellation(attempt); err != nil {
@@ -2148,6 +2165,9 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 				}
 				if cancelled {
 					deferred, err := c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+					if isCheckpointWorkerRequest(ctx, sessionID, err) {
+						return false, err
+					}
 					if err != nil {
 						return false, c.pendingSuspendIfClosing(sessionID, err)
 					}
@@ -2538,6 +2558,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			return deferred, nil
 		}()
+		if isCheckpointWorkerRequest(ctx, sessionID, closeErr) {
+			return false, closeErr
+		}
 		if closeErr != nil && executor.HoldsUpgradeAdmission() && !owningSuspend && !capture.relaySealed &&
 			!hasLifecycleFailureReason(closeErr, sessiontypes.LifecycleFailureReasonSuspendPending) &&
 			c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
@@ -2551,7 +2574,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 
 	// Explicit rollbacks settle Closing themselves. If an owning Suspend
 	// cannot prove settlement, its next retry still owns that intent.
-	if err != nil && owningSuspend {
+	if err != nil && owningSuspend && !isCheckpointWorkerRequest(ctx, sessionID, err) {
 		return false, c.pendingSuspendIfClosing(sessionID, err)
 	}
 	return result, err
@@ -3532,7 +3555,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}
 		return deferred, nil
 	}()
-	if closeErr != nil && capture.harnessFailure != nil {
+	if closeErr != nil && capture.harnessFailure != nil && !isCheckpointWorkerRequest(ctx, sessionID, closeErr) {
 		if err := capture.hold(ctx, cleanup, sessionID); err != nil {
 			return false, fmt.Errorf("wait for live sync before cleanup: %w: %w", err, closeErr)
 		}

@@ -100,7 +100,11 @@ case "$command" in
  *proxy*--root*) echo x >> reconnect; if [ -f restart ]; then exec sh -c "$command"; fi; exit 1;;
  # Platform resolution runs once per preparation, before the first upload.
  *uname*-sm*) if [ -f restart ]; then echo x >> prepare; fi; exec sh -c "$command";;
- *prepare-harness*) if [ -f old-worker ]; then step=harness; elif [ -f restart ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 0; else exec sh -c "$command"; fi;;
+ *prepare-harness*)
+   if [ -f old-worker ]; then
+     if [ -f harness ]; then step=retry; else step=harness; fi
+   elif [ -f restart ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 0
+   else exec sh -c "$command"; fi;;
  *hel_launch_log*)
    if [ -f in-place ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
    # The fake worker just records its start. Let it finish before SSH exits.
@@ -112,13 +116,21 @@ case "$command" in
      case "$command" in *harness-prepare-*) exec sh -c "$command";; esac
    fi
    step=upload;;
+ *mj-worker-store*hel.prepared-upgrade-stage*)
+   # The replacement can reuse the initial upload from the binary store.
+   if [ -f retry ]; then step=stage; else exec sh -c "$command"; fi;;
  *mj-worker-promote*) step=promote;;
  *) exec sh -c "$command";;
 esac
 echo x >> "$step"
 `+core.TestShellGate(t, `"$HOME/$step.release"`)+`
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
-if [ "$step" = harness ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 0; fi
+if [ "$step" = harness ] || [ "$step" = retry ]; then
+ echo MJOLNIR-SSH-SESSION-STARTED
+ if [ -f break ]; then echo "harness broke" >&2; exit 1; fi
+ exit 0
+fi
+if [ "$step" = stage ]; then exec sh -c "$command"; fi
 if [ "$step" = upload ]; then
  # The first upload of a failing preparation breaks on the target.
  if [ -f break ]; then rm break; echo MJOLNIR-SSH-SESSION-STARTED; echo "upload broke" >&2; exit 1; fi
@@ -181,7 +193,7 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	root := ".local/share/hel/workers/" + id
 	installWorkerOrderingRemote(t, dir, root)
 	if strings.HasPrefix(mode, "restart-") && mode != "restart-drain" {
-		checkRestartUpload(t, mode, data, dir, root)
+		checkLiveWorkerUpload(t, mode, data, dir, root)
 		return
 	}
 	if move {
@@ -680,7 +692,7 @@ func TestCancelledMoveReportsSettlementWait(t *testing.T) {
 // On a preparation hit only promotion may hold the session. A miss uses the
 // ordinary in-place installer when the restart needs the binary.
 func TestCheckpointWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"move", "suspend", "old-worker", "upload-failure", "placement-changed", "fenced-cancel"} {
+	for _, mode := range []string{"move", "suspend", "old-worker", "old-worker-failure", "upload-failure", "placement-changed", "fenced-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			if isolatedTestStore(t, daemonTestsModule) {
 				checkCheckpointWorkerUpload(t, mode, pinUploadedWorker(t))
@@ -697,12 +709,16 @@ func checkCheckpointWorkerUpload(t *testing.T, mode string, data []byte) {
 	write := func(name string) { fencedMustNoError(t, "write "+name, os.WriteFile(path(name), nil, 0600)) }
 	root := ".local/share/hel/workers/" + id
 	installWorkerOrderingRemote(t, dir, root)
+	if strings.HasPrefix(mode, "old-worker") {
+		checkLiveWorkerUpload(t, mode, data, dir, root)
+		return
+	}
 	// The root holds relay state, so a checkpoint can be recovered from it.
 	fencedMustNoError(t, "relay state", os.WriteFile(path(root+"/"+core.RelayStateFile), []byte("{}"), 0600))
-	// The old live worker dies after preparation, before checkpoint recovery.
+
 	core.InstallScriptOnlyFake(path(root), "hel", `#!/bin/sh
 case "$2" in stop) echo x >> "$MJ_TEST_REMOTE/stopped"; exit 0;; esac
-if [ -f "$MJ_TEST_REMOTE/old-worker" ] && [ ! -f "$MJ_TEST_REMOTE/harness.release" ]; then echo alive; else echo dead; fi
+echo dead
 `)
 	ctl, s := sshRecordedSource(t, dir)
 	ctl.State.EnvironmentOwners.Insert(id, id)
@@ -721,18 +737,6 @@ if [ -f "$MJ_TEST_REMOTE/old-worker" ] && [ ! -f "$MJ_TEST_REMOTE/harness.releas
 	fencedSaveSession(t, s)
 	state := testRuntimeStateLoadingTheStore(t)
 	gate := state.sessionGate()
-	var original []byte
-	if mode == "old-worker" {
-		original = read(root + "/hel")
-		write("old-worker")
-		view := readyStartupView()
-		version := core.RelaySkipCheckoutHoldersProtocol - 1
-		view.Snapshot.Operational.Mut().RelayProtocolVersion = &version
-		withOwner(state, func(owner *runtimeStateOwner) struct{} {
-			owner.publishView(id, view)
-			return struct{}{}
-		})
-	}
 	var watch lifecycleWatch
 	if mode == "fenced-cancel" {
 		// With no archive requested, only the fenced Move requires a
@@ -789,13 +793,6 @@ if [ -f "$MJ_TEST_REMOTE/old-worker" ] && [ ! -f "$MJ_TEST_REMOTE/harness.releas
 		}
 	}
 	wait("upload")
-	if mode == "old-worker" {
-		write("upload.release")
-		wait("harness")
-		if len(original) == 0 || !bytes.Equal(read(root+"/hel"), original) {
-			t.Fatal("replaced live worker during harness preparation")
-		}
-	}
 	if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
 		t.Errorf("preparation held foreground %v", labels)
 	}

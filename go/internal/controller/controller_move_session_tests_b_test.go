@@ -308,7 +308,7 @@ func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *test
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	executor := stagedMoveExecutor()
-	prepared := fixture.Controller.PrepareCheckpointWorker(core.LatchRelaySession, &operation.OperationID, nil, executor)
+	prepared := fixture.Controller.PrepareCheckpointWorker(core.LatchRelaySession, &operation.OperationID, executor)
 	if prepared == nil {
 		t.Fatal("missing checkpoint worker for cancelled fenced Move")
 	}

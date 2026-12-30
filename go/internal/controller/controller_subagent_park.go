@@ -786,12 +786,10 @@ func (c *Controller) reloadSession(sessionID string) error {
 // starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
-	// Launch is the configuration Restart prepared for, also when Err is set.
+	// Launch is the configuration a live replacement prepared for, even on failure.
 	// It is nil if it could not be built. Restart prepares again unless it and
 	// Backend are still current.
-	Launch *core.WorkerLaunchConfig
-	// Checkpoint-only starts can use the pin even if a live upgrade cannot.
-	launchErr error
+	Launch    *core.WorkerLaunchConfig
 	Err       error
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
@@ -808,6 +806,35 @@ func (c *Controller) PrepareRestartWorker(ctx context.Context, sessionID string,
 		return &PreparedWorker{Err: err}
 	}
 	return c.prepareWorkerReplacement(sessionID, &backend, executor)
+}
+
+// PrepareSuspendUpgradeWorker runs only after an admitted checkpoint
+// requests a replacement. Retain the launch settings on staging failures so
+// the next pass can tell whether the failure still applies.
+func (c *Controller) PrepareSuspendUpgradeWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if _, windows := targets.WindowsTargetOf(&backend); !windows {
+		return c.prepareWorkerReplacement(sessionID, &backend, executor)
+	}
+	launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
+	if err != nil {
+		return &PreparedWorker{Backend: backend, Err: err}
+	}
+	p := prepareWorkerRefresh(&backend, sessionID, executor, false)
+	p.Backend, p.Launch = backend, &launch
+	if p.Err != nil {
+		return p
+	}
+	worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+	if err != nil {
+		p.Err = err
+		return p
+	}
+	p.Err = c.prepareReplacementLaunch(sessionID, p, worker, executor)
+	return p
 }
 
 func (p *PreparedWorker) Close() {

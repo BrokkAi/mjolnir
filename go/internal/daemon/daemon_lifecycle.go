@@ -1865,14 +1865,7 @@ func (t *lifecycleTask) prepareCheckpointWorker(ctx context.Context, cancelled *
 			}
 		}
 		executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
-		live := withOwner(t.state, func(owner *runtimeStateOwner) *core.RelayOperationalState {
-			view := owner.sessions.GetShared(t.sessionID)
-			if view == nil || !view.Connected || view.Operational == nil {
-				return nil
-			}
-			return view.Operational.Get()
-		})
-		return loaded.PrepareCheckpointWorker(t.sessionID, t.moveOperationID, live, &executor), nil
+		return loaded.PrepareCheckpointWorker(t.sessionID, t.moveOperationID, &executor), nil
 	})
 }
 
@@ -1949,12 +1942,11 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		if t.checkpointWorker && !t.settling {
 			checkpoint := wake
 			wake = nil
-			if checkpoint != nil {
+			if checkpoint != nil && checkpoint.Err == nil {
 				ctx = controller.WithCheckpointWorker(ctx, sessionID, checkpoint)
-				if checkpoint.Err != nil {
-					slog.Warn("checkpoint worker preparation failed; checkpoint recovery can retry installation",
-						"session_id", sessionID, "error", errorChainText(checkpoint.Err))
-				}
+			} else if checkpoint != nil {
+				slog.Warn("checkpoint worker preparation did not stage a binary; installing under worker permit if needed",
+					"session_id", sessionID, "error", errorChainText(checkpoint.Err))
 			}
 		}
 		value, err := t.work(workerOwner.Scope(ctx), state, sessionID, t.operationControl, sessionAdmission, wake)

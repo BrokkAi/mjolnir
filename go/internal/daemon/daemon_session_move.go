@@ -530,7 +530,7 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 }
 
 // moveWorker asks for the worker a Move needs before it owns the session (a
-// parked Move's wake, a Windows in-place reload's project memory helper) and
+// parked wake, a checkpoint upgrade or a Windows project memory helper) and
 // says how the same Move goes on once it is prepared. The next pass keeps what
 // the Move was accepted with: loaded's configuration, source (nil when a
 // recovery started it, which arms its own retry) and the EC2 guard that
@@ -541,14 +541,23 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, id)
-				return loaded.PrepareMoveWorker(ctx, id, &executor), nil
+				current, err := controller.ControllerLoad()
+				if err != nil {
+					return &controller.PreparedWorker{Err: err}, nil
+				}
+				return current.PrepareMoveWorker(ctx, id, &executor), nil
 			})
 		},
 		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
-			defer release()
-			if source != nil {
-				defer state.armMoveRetry(id, operationID, true)
-			}
+			ended := true
+			defer func() {
+				if ended {
+					defer release()
+					if source != nil {
+						state.armMoveRetry(id, operationID, true)
+					}
+				}
+			}()
 			accepted := func() (controller.Controller, error) {
 				return reloadAcceptedController(loaded)
 			}
@@ -561,14 +570,24 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 				if operation == nil || operation.OperationID != operationID {
 					return core.MoveOutcome{}, errors.New("Move changed during worker preparation")
 				}
-				outcome, err := current.RecoverMoveManagedControlled(ctx, &admission, *operation, executor, manager, controller.LifecycleWorker{Prepared: prepared})
+				var next controller.LifecycleWorker
+				// A staging failure can also be stale. The controller checks
+				// the launch before deciding whether the error still applies.
+				if !operation.InPlace && !operation.CancellationRequested {
+					next = state.moveWorker(loaded, id, operationID, control, source, release)
+				}
+				next.Prepared = prepared
+				outcome, err := current.RecoverMoveManagedControlled(ctx, &admission, *operation, executor, manager, next)
 				if err == nil && source != nil && outcome.Outcome == "completed" {
 					state.noticeMoveDelegationDowngrade(&current, source)
 				}
 				return outcome, err
 			})
 			if err != nil {
-				if source != nil {
+				var request *lifecyclePreparation
+				if errors.As(err, &request) {
+					ended = false
+				} else if source != nil {
 					state.tellLiveParentAboutStoppedSubagents(ctx, id)
 				}
 				return nil, err

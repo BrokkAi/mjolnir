@@ -692,6 +692,9 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 			return nil, state.rollbackRefusedRecovery(ctx, sessionID, refused)
 		}
 		result, err := state.suspendOriginWork(ctx, sessionID, &sessionAdmission, control, consent, invocation, origin, accepted, episode)
+		if isSuspendPreparationRequest(err) {
+			return nil, err
+		}
 		// A refusal before acceptance leaves the durable Closing record for
 		// this rollback. An accepted close already owns its durable cleanup
 		// (for example a pending suspension) and must not be undone as
@@ -701,14 +704,7 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 				return nil, state.rollbackRecoveredAutoSuspend(ctx, sessionID, err)
 			}
 		}
-		if invocation == suspendInvocationIdleParked && (errors.Is(err, store.ErrIdleParkedNotEligible) || errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)) {
-			return daemonLifecycleResultDone{idleSkipped: true}, nil
-		}
-		// A skipped recovery stopped nothing: its session may be running again.
-		if err != nil && invocation != suspendInvocationIdleParked && !errors.Is(err, errNoPendingSuspension) {
-			state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
-		}
-		return result, err
+		return state.finishSuspend(ctx, sessionID, invocation, result, err)
 	}
 	isSubagent := withOwner(r, func(owner *runtimeStateOwner) bool {
 		return owner.controller().State.Subagents.ContainsKey(sessionID)
@@ -1181,18 +1177,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if err != nil {
 		return nil, err
 	}
-	var permanentCloseHold *core.CloseKindGuard
-	if closeKind == core.CloseKindClose {
-		permanentCloseHold = state.sessionGate().AcquireCloseKind(sessionID, closeKind)
-		state.publishRevision()
-	}
-	// The hold lasts for the rest of the work, as a Rust guard does.
-	releasePermanentCloseHold := func() {
-		if permanentCloseHold != nil {
-			permanentCloseHold.Release()
-			state.wakeMailboxChildParent(sessionID)
-		}
-	}
+	releasePermanentCloseHold := state.holdSuspendCloseKind(sessionID, closeKind)
 	defer releasePermanentCloseHold()
 	releaseStartupEnqueue()
 	runSuspendTestHook(ctx, &suspendAfterClosingTestHook)
@@ -1238,34 +1223,100 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		}
 	}
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
-	outcome, outcomeErr := state.suspendAdmitted(ctx, sessionAdmission, sessionID, control, consent, &acceptedRecord,
-		cascadeOwned, heldReservation, closeKind, invocation.checkpointRetry())
-	if invocation == suspendInvocationPermanentClose && outcomeErr == nil {
-		if _, ok := outcome.(daemonLifecycleResultDone); ok {
-			outcome = daemonLifecycleResultDone{alreadyPermanentlyClosed: alreadyClosed}
+	// Only the first pass owns the idle reservation. Later passes resume
+	// the durable Closing intent under a fresh admission.
+	var settle lifecycleWork
+	pass := func(ctx context.Context, admission *core.SessionAdmission, reservation *controller.SuspendRelayReservation, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+		worker := controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{
+			prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+				return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+					current, err := controller.ControllerLoad()
+					if err != nil {
+						return nil, err
+					}
+					executor := newDaemonStageReportingExecutor(inner, state, sessionID)
+					return current.PrepareSuspendUpgradeWorker(ctx, sessionID, &executor), nil
+				})
+			},
+			settle: settle,
+		}}
+		ctx = controller.WithCheckpointLifecycleWorker(ctx, sessionID, worker)
+		outcome, outcomeErr := state.suspendAdmitted(ctx, admission, sessionID, control, consent, &acceptedRecord,
+			cascadeOwned, reservation, closeKind, invocation.checkpointRetry())
+		if isSuspendPreparationRequest(outcomeErr) {
+			return nil, outcomeErr
 		}
-	}
-	if invocation == suspendInvocationParent {
-		stopped, readErr := blocking(ctx, func() (bool, error) {
-			durable, err := store.ReadDurableSessionRecord(sessionID)
-			if err != nil {
-				return false, err
+		if invocation == suspendInvocationPermanentClose && outcomeErr == nil {
+			if _, ok := outcome.(daemonLifecycleResultDone); ok {
+				outcome = daemonLifecycleResultDone{alreadyPermanentlyClosed: alreadyClosed}
 			}
-			return durable != nil && durable.State == core.SessionStateStopped, nil
-		})
-		if readErr != nil {
-			slog.Debug("could not read the parent-invoked suspend's durable state", "session_id", sessionID, "error", errorChainText(readErr))
-			stopped = false
 		}
-		if !stopped {
-			if _, clearErr := blocking(ctx, func() (struct{}, error) {
-				return struct{}{}, store.SetSubagentResumeWithParent(sessionID, false)
-			}); clearErr != nil {
-				slog.Warn("could not clear the resume-with-parent flag of a child its parent's suspend did not stop", "session_id", sessionID, "error", errorChainText(clearErr))
+		if invocation == suspendInvocationParent {
+			stopped, readErr := blocking(ctx, func() (bool, error) {
+				durable, err := store.ReadDurableSessionRecord(sessionID)
+				if err != nil {
+					return false, err
+				}
+				return durable != nil && durable.State == core.SessionStateStopped, nil
+			})
+			if readErr != nil {
+				slog.Debug("could not read the parent-invoked suspend's durable state", "session_id", sessionID, "error", errorChainText(readErr))
+				stopped = false
+			}
+			if !stopped {
+				if _, clearErr := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, store.SetSubagentResumeWithParent(sessionID, false)
+				}); clearErr != nil {
+					slog.Warn("could not clear the resume-with-parent flag of a child its parent's suspend did not stop", "session_id", sessionID, "error", errorChainText(clearErr))
+				}
 			}
 		}
+		return outcome, outcomeErr
 	}
-	return outcome, outcomeErr
+	// A cascade still needs the Windows preparation of its owned children.
+	participants, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
+	settle = func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+		defer state.holdSuspendCloseKind(sessionID, closeKind)()
+		ctx = context.WithValue(ctx, suspendPreparationKey{}, participants)
+		result, err := pass(ctx, &admission, nil, prepared)
+		if isSuspendPreparationRequest(err) {
+			return nil, err
+		}
+		return state.finishSuspend(ctx, sessionID, invocation, result, err)
+	}
+	var preparedWorker *controller.PreparedWorker
+	if checkpoint := controller.CheckpointWorker(ctx, sessionID); checkpoint != nil {
+		preparedWorker = checkpoint.Prepared
+	}
+	return pass(ctx, sessionAdmission, heldReservation, preparedWorker)
+}
+
+func isSuspendPreparationRequest(err error) bool {
+	var request *lifecyclePreparation
+	return errors.As(err, &request)
+}
+
+func (state *RuntimeState) holdSuspendCloseKind(sessionID string, closeKind core.CloseKind) func() {
+	if closeKind != core.CloseKindClose {
+		return func() {}
+	}
+	hold := state.sessionGate().AcquireCloseKind(sessionID, closeKind)
+	state.publishRevision()
+	return sync.OnceFunc(func() {
+		hold.Release()
+		state.wakeMailboxChildParent(sessionID)
+	})
+}
+
+func (state *RuntimeState) finishSuspend(ctx context.Context, sessionID string, invocation suspendInvocation, result daemonLifecycleResult, err error) (daemonLifecycleResult, error) {
+	if invocation == suspendInvocationIdleParked && (errors.Is(err, store.ErrIdleParkedNotEligible) || errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)) {
+		return daemonLifecycleResultDone{idleSkipped: true}, nil
+	}
+	// A skipped recovery stopped nothing: its session may be running again.
+	if err != nil && invocation != suspendInvocationIdleParked && !errors.Is(err, errNoPendingSuspension) {
+		state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
+	}
+	return result, err
 }
 
 // Stop every active Mjolnir sub-agent of a parent whose suspend or
@@ -1723,7 +1774,7 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 	loaded := load.controller
 	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
 	result, err := r.suspendWithLoadedControllerReserved(ctx, sessionAdmission, sessionID, &loaded, &executor, &consent, &control, cascadeOwned, heldReservation, closeKind, retry)
-	if err != nil && acceptedRecord != nil && !executor.ShutdownInterrupted() {
+	if err != nil && acceptedRecord != nil && !isSuspendPreparationRequest(err) && !executor.ShutdownInterrupted() {
 		var reason sessiontypes.LifecycleFailureReason
 		pending := errors.As(err, &reason) && reason == sessiontypes.LifecycleFailureReasonSuspendPending
 		accepted := *acceptedRecord

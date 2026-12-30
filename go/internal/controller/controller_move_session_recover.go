@@ -94,6 +94,12 @@ func canResumeReconciledCapture(operation *core.MoveOperation, state core.Sessio
 // the caller hands to `finish_move_result_with_subagent_recovery`.
 func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, worker LifecycleWorker) error {
 	id := operation.Selection.SessionID
+	if !operation.InPlace {
+		// Direct recovery and ExecuteMove must share one worker. Rebinding
+		// the original preparation would undo installed() after a source stop.
+		ctx = withMoveCheckpointWorker(ctx, id, worker)
+		worker = LifecycleWorker{}
+	}
 	shared := c.State.Sessions.GetShared(id)
 	if shared == nil {
 		return errors.New("move session is missing")
