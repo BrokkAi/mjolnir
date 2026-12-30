@@ -102,6 +102,30 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 	return nil
 }
 
+// The precheck avoids contacting an ineligible target. Only the check
+// under foreground admission can authorize the repair.
+func suspendBlockerFence(record *core.SessionRecord, role core.FenceRole) (core.FenceKind, error) {
+	var facts *core.RecordWithTarget
+	if record != nil {
+		facts = &core.RecordWithTarget{State: record.State, HasTarget: record.Target != nil}
+	}
+	fence, fenceRefusal := core.FenceKindOf(facts, role)
+	if fenceRefusal == nil {
+		return fence, nil
+	}
+	if notFenceable, isNotFenceable := fenceRefusal.(core.FenceRefusalNotFenceable); isNotFenceable && record != nil {
+		if role == core.FenceRoleParent {
+			return 0, core.RefusalPreconditionf(
+				"Session must be running (idle) or parked to fix suspend blockers (current state: %s).",
+				sessionStateVariantName(notFenceable.State))
+		}
+		return 0, core.RefusalPreconditionf(
+			"Cannot fix suspend blockers while sub-agent %s (%s) is %s.",
+			record.Title, record.ID, sessionStateVariantName(notFenceable.State))
+	}
+	return 0, core.RefusalPreconditionf("unknown session")
+}
+
 // Lease a running worker, or accept a session whose foreground admission alone
 // keeps it still. `parent` keeps the original refusal text for the session
 // being repaired. How a session is fenced is `core.FenceKindOf`.
@@ -118,38 +142,21 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 	if parent {
 		role = core.FenceRoleParent
 	}
-	var facts *core.RecordWithTarget
-	if record != nil {
-		facts = &core.RecordWithTarget{State: record.State, HasTarget: record.Target != nil}
+	fence, err := suspendBlockerFence(record, role)
+	if err != nil || fence != core.FenceKindLease {
+		return controller.IdleWorkspaceLease{}, false, err
 	}
-	fence, fenceRefusal := core.FenceKindOf(facts, role)
-	switch {
-	case fenceRefusal == nil && fence == core.FenceKindLease && record != nil:
-		handle, err := runtimeArg.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
-		if err != nil {
-			return controller.IdleWorkspaceLease{}, false, refused(err)
-		}
-		sessionAdmission := admission.Admission()
-		defer sessionAdmission.Release()
-		lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, handle, record.HarnessKind)
-		if err != nil {
-			return controller.IdleWorkspaceLease{}, false, refused(err)
-		}
-		return lease, true, nil
-	case fenceRefusal == nil:
-		return controller.IdleWorkspaceLease{}, false, nil
+	handle, err := runtimeArg.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
+	if err != nil {
+		return controller.IdleWorkspaceLease{}, false, refused(err)
 	}
-	if notFenceable, isNotFenceable := fenceRefusal.(core.FenceRefusalNotFenceable); isNotFenceable && record != nil {
-		if parent {
-			return controller.IdleWorkspaceLease{}, false, core.RefusalPreconditionf(
-				"Session must be running (idle) or parked to fix suspend blockers (current state: %s).",
-				sessionStateVariantName(notFenceable.State))
-		}
-		return controller.IdleWorkspaceLease{}, false, core.RefusalPreconditionf(
-			"Cannot fix suspend blockers while sub-agent %s (%s) is %s.",
-			record.Title, sessionID, sessionStateVariantName(notFenceable.State))
+	sessionAdmission := admission.Admission()
+	defer sessionAdmission.Release()
+	lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, handle, record.HarnessKind)
+	if err != nil {
+		return controller.IdleWorkspaceLease{}, false, refused(err)
 	}
-	return controller.IdleWorkspaceLease{}, false, core.RefusalPreconditionf("unknown session")
+	return lease, true, nil
 }
 
 // InProgressCloseKind is the close intent in progress for the session.
@@ -165,6 +172,22 @@ func (r *RuntimeState) CloseIsRequested(sessionID string) bool {
 }
 
 func (r *RuntimeState) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	// A disconnect or handoff can cancel the transfer. Once preparation
+	// succeeds, the task owns the pin through the entire admitted edit.
+	prepared, err := prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := suspendBlockerFence(loaded.State.Sessions.GetShared(sessionID), core.FenceRoleParent); err != nil {
+			return nil, err
+		}
+		return loaded.PrepareSuspendPreflightWorker(sessionID, &executor)
+	})
+	if err != nil {
+		prepared.Close()
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
 	type outcome struct {
 		response core.ResolveSuspendBlockersResponse
 		err      error
@@ -173,7 +196,8 @@ func (r *RuntimeState) ResolveSuspendBlockers(ctx context.Context, sessionID str
 	// spawned task so client disconnect cannot drop guards while Git
 	// mutations are still running.
 	task := core.Spawn(func() outcome {
-		response, err := r.resolveSuspendBlockersOwned(context.Background(), sessionID)
+		defer prepared.Close()
+		response, err := r.resolveSuspendBlockersOwned(context.Background(), sessionID, prepared)
 		return outcome{response: response, err: err}
 	})
 	joined, err := task.Join(ctx)
@@ -197,7 +221,7 @@ func (r *RuntimeState) ResolveSuspendBlockers(ctx context.Context, sessionID str
 	return joined.response, joined.err
 }
 
-func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionID string, prepared *controller.PreparedWorker) (core.ResolveSuspendBlockersResponse, error) {
 	work, err := core.UpgradeActivityUnlessDraining("resolve suspend blockers")
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
@@ -344,7 +368,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 		if err != nil {
 			return core.ResolveSuspendBlockersResponse{}, err
 		}
-		return loaded.ResolveSuspendBlockers(sessionID, executor)
+		return loaded.ResolveSuspendBlockers(sessionID, prepared, executor)
 	})
 	if err := releaseIdleWorkspaceLeases(ctx, leases); err != nil {
 		return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("blocker remediation finished, but the worker idle barrier could not be released: %w", err)

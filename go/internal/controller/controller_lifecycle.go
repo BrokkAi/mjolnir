@@ -40,6 +40,7 @@ type preflightCapture = struct {
 	V1      *acceptedOrigins
 	policy  *checkpointExportPolicy
 	rawMove *core.RawMoveInspection
+	worker  *PreparedWorker
 }
 
 // What destroying a session does with its managed worktree's git branch.
@@ -1485,7 +1486,73 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy check
 	return repoSpecs, nil
 }
 
-func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.CommandExecutor) (core.ResolveSuspendBlockersResponse, error) {
+// Local checkouts run Git directly, without a worker executable.
+func (c *Controller) suspendWorkerTarget(sessionID string) (*core.TargetsTargetLocator, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, core.RefusalPreconditionf("unknown session")
+	}
+	if _, local := session.Target.(core.TargetLocatorLocalBare); local || session.Target == nil {
+		return nil, nil
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	return &backend, err
+}
+
+// PrepareSuspendPreflightWorker selects one executable for inventory and
+// any preceding repair. Older workers can lack repair or hash every file.
+// A current hel needs no pin. Never promote the private copy.
+func (c *Controller) PrepareSuspendPreflightWorker(sessionID string, executor core.CommandExecutor) (*PreparedWorker, error) {
+	backend, err := c.suspendWorkerTarget(sessionID)
+	if err != nil || backend == nil {
+		return nil, err
+	}
+	prepared := &PreparedWorker{Backend: *backend}
+	probe, err := targets.OperationsFor(backend, workerstaging.ControlWorker{}).WorkerBuildIDCommand(sessionID)
+	if err == nil {
+		output, err := executor.Execute(&probe)
+		if errors.Is(err, core.ErrOperationCancelled) {
+			return nil, err
+		}
+		if executor.CancellationRequested() {
+			return nil, core.OperationCancelled("operation cancelled")
+		}
+		if err == nil && output.Status == 0 && strings.TrimSpace(core.LossyUTF8(output.Stdout)) == core.WorkerBuildID() {
+			return prepared, nil
+		}
+	}
+	worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
+	if err != nil {
+		return nil, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
+	}
+	prepared.Candidate, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, worker)
+	if err != nil {
+		return nil, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
+	}
+	return prepared, nil
+}
+
+func (p *PreparedWorker) suspendCommand(sessionID, subcommand string) (core.CommandSpec, error) {
+	binary := "hel"
+	if p.Candidate != nil {
+		binary = p.Candidate.Name()
+	}
+	return targets.OperationsFor(&p.Backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, binary, subcommand, false)
+}
+
+func (c *Controller) ResolveSuspendBlockers(sessionID string, prepared *PreparedWorker, executor core.CommandExecutor) (core.ResolveSuspendBlockersResponse, error) {
+	backend, err := c.suspendWorkerTarget(sessionID)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	if (backend == nil) != (prepared == nil) {
+		return core.ResolveSuspendBlockersResponse{}, errors.New("session's placement changed after worker preparation")
+	}
+	if prepared != nil {
+		if err := prepared.checkPlacement(*backend, "session"); err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+	}
 	policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
@@ -1495,65 +1562,25 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
 	spec := core.WorkerResolveBlockersSpec{Repositories: repositories}
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("unknown session")
-	}
 	var result core.WorkerResolveBlockersResult
-	remote := false
-	if session.Target != nil {
-		_, local := session.Target.(core.TargetLocatorLocalBare)
-		remote = !local
-	}
-	if remote {
-		backend, err := targets.BackendLocator(session.Target, session, &c.Config)
-		if err != nil {
-			return core.ResolveSuspendBlockersResponse{}, err
-		}
+	if prepared != nil {
 		body, err := core.SerdeJSON(spec)
 		if err != nil {
 			return core.ResolveSuspendBlockersResponse{}, err
 		}
-		result, err = func() (core.WorkerResolveBlockersResult, error) {
-			command, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, "hel", "resolve-suspend-blockers", false)
-			if err != nil {
-				return core.WorkerResolveBlockersResult{}, err
-			}
-			output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(body))
-			if err != nil {
-				return core.WorkerResolveBlockersResult{}, err
-			}
-			if output.Status != 0 &&
-				strings.Contains(core.LossyUTF8(output.Stderr), "unrecognized subcommand 'resolve-suspend-blockers'") {
-				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
-				if err != nil {
-					return core.WorkerResolveBlockersResult{}, err
-				}
-				staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
-				if err != nil {
-					return core.WorkerResolveBlockersResult{}, err
-				}
-				defer staging.Close()
-				command, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, staging.Name(), "resolve-suspend-blockers", false)
-				if err != nil {
-					return core.WorkerResolveBlockersResult{}, err
-				}
-				output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(body))
-				if err != nil {
-					return core.WorkerResolveBlockersResult{}, err
-				}
-			}
-			if output.Status != 0 {
-				return core.WorkerResolveBlockersResult{}, fmt.Errorf("resolve suspend blockers failed: %s", core.LossyUTF8(output.Stderr))
-			}
-			var decoded core.WorkerResolveBlockersResult
-			if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
-				return core.WorkerResolveBlockersResult{}, fmt.Errorf("decode resolve suspend blockers result: %w", err)
-			}
-			return decoded, nil
-		}()
+		command, err := prepared.suspendCommand(sessionID, "resolve-suspend-blockers")
 		if err != nil {
 			return core.ResolveSuspendBlockersResponse{}, err
+		}
+		output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+		if output.Status != 0 {
+			return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("resolve suspend blockers failed: %s", core.LossyUTF8(output.Stderr))
+		}
+		if err := json.Unmarshal(output.Stdout, &result); err != nil {
+			return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("decode resolve suspend blockers result: %w", err)
 		}
 	} else {
 		git := executorGitLocal(executor)
@@ -1562,7 +1589,7 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 			return core.ResolveSuspendBlockersResponse{}, err
 		}
 	}
-	preflight, err := c.SuspendPreflight(sessionID, false, false, false, executor)
+	preflight, err := c.suspendPreflight(sessionID, false, false, false, prepared, executor)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
@@ -1678,7 +1705,11 @@ func (c *Controller) preflightHistoryOnlySuspend(session *core.SessionRecord, se
 }
 
 func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, executor core.CommandExecutor) (core.SuspendPreflight, error) {
-	preflight, _, err := c.checkpointPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, preflightCapture{}, executor)
+	return c.suspendPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, nil, executor)
+}
+
+func (c *Controller) suspendPreflight(sessionID string, dryRun, withoutCheckpoint, historyOnly bool, prepared *PreparedWorker, executor core.CommandExecutor) (core.SuspendPreflight, error) {
+	preflight, _, err := c.checkpointPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, preflightCapture{worker: prepared}, executor)
 	if err != nil {
 		return preflight, err
 	}
@@ -1757,11 +1788,6 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		capture.policy = &policy
 	}
 
-	isRemoteTarget := false
-	if session.Target != nil {
-		_, local := session.Target.(core.TargetLocatorLocalBare)
-		isRemoteTarget = !local
-	}
 	repoSpecs, err := c.suspendRepositorySpecs(sessionID, *capture.policy)
 	if err != nil {
 		return core.SuspendPreflight{}, nil, err
@@ -1781,33 +1807,19 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		InspectRawMove: capture.rawMove != nil,
 	}
 	var workerResult core.WorkerSuspendPreflightResult
-	if isRemoteTarget && (len(repoSpecs) != 0 || moveKeep != nil) {
-		backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
-		if err != nil {
-			return core.SuspendPreflight{}, nil, err
-		}
-		operations := targets.OperationsFor(&backend, workerstaging.ControlWorker{})
-		// Older preflights read and hash every file. Leave the running worker
-		// alone and run a temporary copy unless hel is the current build.
-		binary := "hel"
-		probe, err := operations.WorkerBuildIDCommand(sessionID)
-		var probed core.CommandOutput
-		if err == nil {
-			probed, err = executor.Execute(&probe)
-		}
-		if err != nil || probed.Status != 0 || strings.TrimSpace(core.LossyUTF8(probed.Stdout)) != core.WorkerBuildID() {
-			worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+	var prepared *PreparedWorker
+	if len(repoSpecs) != 0 || moveKeep != nil {
+		prepared = capture.worker
+		if prepared == nil {
+			prepared, err = c.PrepareSuspendPreflightWorker(sessionID, executor)
 			if err != nil {
-				return core.SuspendPreflight{}, nil, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
+				return core.SuspendPreflight{}, nil, err
 			}
-			staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
-			}
-			defer staging.Close()
-			binary = staging.Name()
+			defer prepared.Close()
 		}
-		command, err := operations.WorkerStdinCommand(sessionID, binary, "suspend-preflight", false)
+	}
+	if prepared != nil {
+		command, err := prepared.suspendCommand(sessionID, "suspend-preflight")
 		if err != nil {
 			return core.SuspendPreflight{}, nil, err
 		}

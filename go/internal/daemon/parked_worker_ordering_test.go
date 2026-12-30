@@ -65,11 +65,16 @@ func checkWorkerUploads(t *testing.T, modes []string) {
 }
 
 func pinUploadedWorker(t *testing.T) []byte {
+	return pinWorkerWithPrefix(t, nil)
+}
+
+func pinWorkerWithPrefix(t *testing.T, prefix []byte) []byte {
 	t.Helper()
 	// The SSH transport compresses stdin. Keep the upload larger than a pipe.
 	data := make([]byte, 128<<10)
 	_, err := rand.Read(data)
 	fencedMustNoError(t, "worker fixture", err)
+	data = append(prefix, data...)
 	data = append(data, core.WorkerBuildStamp()...)
 	source := filepath.Join(t.TempDir(), "source")
 	fencedMustNoError(t, "write worker", os.WriteFile(source, data, 0600))
