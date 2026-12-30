@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,50 +93,11 @@ func InspectContainerStorage(locator *core.TargetsTargetLocator, attachments []c
 // mounts from observed, which the creation of this same container reported,
 // instead of asking the engine.
 func InspectContainerStorageObserved(locator *core.TargetsTargetLocator, attachments []core.AdditionalMount, observed *CreationObservation, executor core.CommandExecutor) (ContainerStorage, error) {
-	// The engine's full `container inspect` JSON carries the mounts too, so a
-	// sandbox is read from that instead of a `--format` template.
-	if locator.Kind == core.TargetsTargetLocatorSshNitro {
-		// The session may still record attachments the user chose; a launch
-		// dropped them (with a notice), so the sandbox has none to verify.
-		command := nitroInspectCommand(locator.SSH, locator.ContainerID)
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return ContainerStorage{}, err
-		}
-		if output.Status != 0 {
-			return ContainerStorage{}, fmt.Errorf("inspect session container storage failed: %s", lossyText(output.Stderr))
-		}
-		var inspected []struct {
-			Mounts []containerInspectedMount `json:"Mounts"`
-		}
-		if err := json.Unmarshal(output.Stdout, &inspected); err != nil {
-			return ContainerStorage{}, fmt.Errorf("decode session container inspection: %w", err)
-		}
-		for _, sandbox := range inspected {
-			if err := requireMountDestinations(sandbox.Mounts, false); err != nil {
-				return ContainerStorage{}, fmt.Errorf("decode session container inspection: %w", err)
-			}
-		}
-		if len(inspected) != 1 {
-			return ContainerStorage{}, fmt.Errorf("container inspection returned %d sandboxes instead of one", len(inspected))
-		}
-		return ContainerStorage{
-			ManagedTemporaryVolume: hasManagedTemporaryVolume(inspected[0].Mounts, locator.ContainerID),
-			Attachments:            []core.AdditionalMount{},
-		}, nil
+	mounts, read, err := inspectedMounts(locator, observed, executor)
+	if err != nil {
+		return ContainerStorage{}, err
 	}
-	var engine string
-	var ssh *core.SshTarget
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalPodman:
-		engine = "podman"
-	case core.TargetsTargetLocatorLocalDocker:
-		engine = "docker"
-	case core.TargetsTargetLocatorSshPodman:
-		engine, ssh = "podman", locator.SSH
-	case core.TargetsTargetLocatorSshDocker:
-		engine, ssh = "docker", locator.SSH
-	default:
+	if !read {
 		storage := ContainerStorage{Attachments: []core.AdditionalMount{}}
 		if containerEngine, ok := locator.ContainerEngine(); ok && containerEngine == "container" {
 			for _, mount := range attachments {
@@ -146,9 +108,13 @@ func InspectContainerStorageObserved(locator *core.TargetsTargetLocator, attachm
 		return storage, nil
 	}
 	container := locator.ContainerID
-	mounts, err := containerMounts(engine, ssh, container, observed, executor)
-	if err != nil {
-		return ContainerStorage{}, err
+	if locator.Kind == core.TargetsTargetLocatorSshNitro {
+		// The session may still record attachments the user chose; a launch
+		// dropped them (with a notice), so the sandbox has none to verify.
+		return ContainerStorage{
+			ManagedTemporaryVolume: hasManagedTemporaryVolume(mounts, container),
+			Attachments:            []core.AdditionalMount{},
+		}, nil
 	}
 	effective := make([]core.AdditionalMount, 0, len(attachments))
 	for _, attachment := range attachments {
@@ -171,18 +137,65 @@ func InspectContainerStorageObserved(locator *core.TargetsTargetLocator, attachm
 	}, nil
 }
 
+// inspectedMounts is the mounts the engine reports for the container locator
+// names, or observed holds for a Podman or Docker one. read is false for a
+// locator whose engine Mjolnir reads no mounts from: a bare machine or an
+// Apple container.
+func inspectedMounts(locator *core.TargetsTargetLocator, observed *CreationObservation, executor core.CommandExecutor) (mounts []containerInspectedMount, read bool, err error) {
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
+		return nil, false, nil
+	}
+	switch endpoint.Engine {
+	case core.MicrovmEngine:
+		mounts, err = nitroMounts(endpoint, executor)
+	case "podman", "docker":
+		mounts, err = containerMounts(endpoint, observed, executor)
+	default:
+		return nil, false, nil
+	}
+	return mounts, err == nil, err
+}
+
+// nitroMounts is the mounts of a sandbox. The engine's full `container
+// inspect` JSON carries them, so they are read from that instead of a
+// `--format` template.
+func nitroMounts(endpoint core.ContainerEndpoint, executor core.CommandExecutor) ([]containerInspectedMount, error) {
+	command := nitroInspectCommand(endpoint.SSH, endpoint.ContainerID)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("inspect session container storage failed: %s", lossyText(output.Stderr))
+	}
+	var inspected []struct {
+		Mounts []containerInspectedMount `json:"Mounts"`
+	}
+	if err := json.Unmarshal(output.Stdout, &inspected); err != nil {
+		return nil, fmt.Errorf("decode session container inspection: %w", err)
+	}
+	for _, sandbox := range inspected {
+		if err := requireMountDestinations(sandbox.Mounts, false); err != nil {
+			return nil, fmt.Errorf("decode session container inspection: %w", err)
+		}
+	}
+	if len(inspected) != 1 {
+		return nil, fmt.Errorf("container inspection returned %d sandboxes instead of one", len(inspected))
+	}
+	return inspected[0].Mounts, nil
+}
+
 // containerMounts is the mounts a Podman or Docker container has: those
-// observed holds, or else what the engine on ssh, nil for this computer, says.
-func containerMounts(engine string, ssh *core.SshTarget, container string, observed *CreationObservation, executor core.CommandExecutor) ([]containerInspectedMount, error) {
+// observed holds, or else what the engine says.
+func containerMounts(endpoint core.ContainerEndpoint, observed *CreationObservation, executor core.CommandExecutor) ([]containerInspectedMount, error) {
 	var output core.CommandOutput
 	if observed != nil {
 		output = core.CommandOutput{Status: 0, Stdout: slices.Clone(observed.mounts), Stderr: []byte{}}
 	} else {
-		command := core.NewCommandSpec(engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", container}).
-			WithPurpose("inspect session container storage")
-		if ssh != nil {
-			command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
-		}
+		command := endpoint.HostCommand(core.SshTrafficClassControl,
+			core.NewCommandSpec(endpoint.Engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", endpoint.ContainerID}).
+				WithPurpose("inspect session container storage"))
 		var err error
 		output, err = executor.Execute(&command)
 		if err != nil {
@@ -230,38 +243,111 @@ func InspectPodmanWorkspaceStorage(locator *core.TargetsTargetLocator, sessionID
 	if err != nil {
 		return core.TargetsPodmanWorkspaceLocator{}, err
 	}
-	mounts, err := containerMounts("podman", locator.SSH, name, nil, executor)
-	if err != nil {
-		return core.TargetsPodmanWorkspaceLocator{}, err
-	}
-	volume, err := core.PodmanWorkspaceLocatorNamed(&core.TargetsContainerTemplate{
-		WorkspaceStorage: core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume},
-	}, name)
+	endpoint := core.ContainerEndpoint{Engine: "podman", SSH: locator.SSH, ContainerID: name}
+	mounts, err := containerMounts(endpoint, nil, executor)
 	if err != nil {
 		return core.TargetsPodmanWorkspaceLocator{}, err
 	}
 	for _, mount := range mounts {
-		if !libSamePath(*mount.Destination, workspace) && !libSamePath(*mount.Destination, core.ContainerWorkspace) {
-			continue
-		}
-		source := path.Clean(mount.Source)
-		switch {
-		case mount.Kind == "volume" && mount.Name == volume.Name:
-			return volume, nil
-		case mount.Kind == "bind" && path.Base(source) == volume.Name:
-			configured, err := core.PodmanWorkspaceLocatorNamed(template, name)
-			if err != nil {
-				return core.TargetsPodmanWorkspaceLocator{}, err
-			}
-			// Podman reports the source without the `..` a configured root may have.
-			if configured.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath &&
-				path.Clean(configured.Path) == source {
-				return configured, nil
-			}
-			return core.TargetsPodmanWorkspaceLocator{}, &UnmanagedWorkspaceDirectoryError{Path: source, Root: path.Dir(source)}
+		if storage, ok, err := podmanWorkspaceStorageOf(mount, workspace, name, template); ok || err != nil {
+			return storage, err
 		}
 	}
 	return core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer}, nil
+}
+
+// podmanWorkspaceStorageOf is the workspace storage that mount is, when
+// provisioning made it for container on a target with template: the volume
+// named after the container, or the host directory that template's helper
+// gives it. ok is false for any other mount. A host directory that has the
+// name but not the path template's helper gives is an
+// UnmanagedWorkspaceDirectoryError, because the container does not record which
+// helper made it.
+func podmanWorkspaceStorageOf(mount containerInspectedMount, workspace, container string, template *core.TargetsContainerTemplate) (core.TargetsPodmanWorkspaceLocator, bool, error) {
+	volume, err := podmanWorkspaceVolume(container)
+	if err != nil || !isWorkspaceMount(mount, workspace, volume.Name) {
+		return core.TargetsPodmanWorkspaceLocator{}, false, err
+	}
+	if mount.Kind == "volume" {
+		return volume, true, nil
+	}
+	source := path.Clean(mount.Source)
+	configured, err := core.PodmanWorkspaceLocatorNamed(template, container)
+	if err != nil {
+		return core.TargetsPodmanWorkspaceLocator{}, false, err
+	}
+	// Podman reports the source without the `..` a configured root may have.
+	if configured.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath &&
+		path.Clean(configured.Path) == source {
+		return configured, true, nil
+	}
+	return core.TargetsPodmanWorkspaceLocator{}, false, &UnmanagedWorkspaceDirectoryError{Path: source, Root: path.Dir(source)}
+}
+
+// podmanWorkspaceVolume is the volume Mjolnir names the workspace of a Podman
+// container after.
+func podmanWorkspaceVolume(container string) (core.TargetsPodmanWorkspaceLocator, error) {
+	return core.PodmanWorkspaceLocatorNamed(&core.TargetsContainerTemplate{
+		WorkspaceStorage: core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume},
+	}, container)
+}
+
+// isWorkspaceMount reports whether mount holds a session's workspace as
+// provisioning makes it: at the session's workspace or, for a session older
+// than that, the shared one, a volume named volumeName or a host directory
+// with that base name.
+func isWorkspaceMount(mount containerInspectedMount, workspace, volumeName string) bool {
+	if !libSamePath(*mount.Destination, workspace) && !libSamePath(*mount.Destination, core.ContainerWorkspace) {
+		return false
+	}
+	return mount.Kind == "volume" && mount.Name == volumeName ||
+		mount.Kind == "bind" && path.Base(path.Clean(mount.Source)) == volumeName
+}
+
+// InspectRecoveryMounts is the mounts of the container locator names, as its
+// engine reports them, with the storage that provisioning made for the session
+// marked. A workspace is marked only where Mjolnir makes one: a Podman or Nitro
+// volume, or a Podman host directory at the path that template, the target's
+// container settings, gives it. Docker makes none. read is false when Mjolnir
+// reads no mounts from this kind of container.
+func InspectRecoveryMounts(locator *core.TargetsTargetLocator, sessionID string, template *core.TargetsContainerTemplate, executor core.CommandExecutor) (recovered []core.RecoveryMount, read bool, err error) {
+	mounts, read, err := inspectedMounts(locator, nil, executor)
+	if err != nil || !read {
+		return nil, false, err
+	}
+	workspace, err := core.NewContainerWorkspace(sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	// settings is nil where Mjolnir makes no workspace storage. A sandbox's
+	// workspace volume has the Podman name (NitroWorkspaceVolume), and settings
+	// without a helper mark no host directory, as a sandbox has none.
+	var settings *core.TargetsContainerTemplate
+	switch engine, _ := locator.ContainerEngine(); engine {
+	case "podman":
+		settings = cmp.Or(template, &core.TargetsContainerTemplate{})
+	case core.MicrovmEngine:
+		settings = &core.TargetsContainerTemplate{}
+	}
+	container := locator.ContainerID
+	recovered = make([]core.RecoveryMount, 0, len(mounts))
+	for _, mount := range mounts {
+		recovery := core.RecoveryMount{Type: mount.Kind, Name: mount.Name, Source: mount.Source, Destination: *mount.Destination}
+		if isManagedTemporaryMount(mount, container) {
+			recovery.SessionStorage = core.RecoveryMountTemporary
+		} else if settings != nil {
+			_, ok, err := podmanWorkspaceStorageOf(mount, workspace, container, settings)
+			var unmanaged *UnmanagedWorkspaceDirectoryError
+			if err != nil && !errors.As(err, &unmanaged) {
+				return nil, false, err
+			}
+			if ok {
+				recovery.SessionStorage = core.RecoveryMountWorkspace
+			}
+		}
+		recovered = append(recovered, recovery)
+	}
+	return recovered, true, nil
 }
 
 // containerInspectedMount is one mount an engine reports for a container, in its
@@ -293,8 +379,14 @@ func requireMountDestinations(mounts []containerInspectedMount, writable bool) e
 // managed temporary volume Mjolnir created for it.
 func hasManagedTemporaryVolume(mounts []containerInspectedMount, container string) bool {
 	return slices.ContainsFunc(mounts, func(mount containerInspectedMount) bool {
-		return libSamePath(*mount.Destination, "/tmp") && mount.Name == ContainerTemporaryVolumeName(container)
+		return isManagedTemporaryMount(mount, container)
 	})
+}
+
+// isManagedTemporaryMount reports whether mount is the managed temporary
+// volume Mjolnir created for container, at /tmp.
+func isManagedTemporaryMount(mount containerInspectedMount, container string) bool {
+	return libSamePath(*mount.Destination, "/tmp") && mount.Name == ContainerTemporaryVolumeName(container)
 }
 
 // Podman exec leaves `--user` unset, so each container's stored configured

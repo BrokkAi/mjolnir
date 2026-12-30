@@ -2560,6 +2560,26 @@
       ],
       "other": "%ds ago"
     },
+    "%q at %q; AWS did not say whether it is deleted when the instance is terminated": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%q at %q; deleted when the instance is terminated": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%q at %q; kept when the instance is terminated": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%q mount at %q": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "%s": {
       "in": [
         "internal/client/session.go",
@@ -4804,6 +4824,11 @@
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "A workspace directory that a storage helper made is removed with that helper's destroy command, and a volume with the engine.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "A write on %s failed for lack of space. Free space there to continue.": {
@@ -9239,6 +9264,11 @@
         "internal/tui/render_capacity.go"
       ]
     },
+    "Disks of the instance, as the scan reported them:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Dismiss": {
       "in": [
         "internal/tui/actions.go",
@@ -9543,6 +9573,11 @@
     "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run %s to clean up the old host": {
       "in": [
         "internal/daemon/daemon_ec2_replace_fencing.go"
+      ]
+    },
+    "EC2 reported no disks for the instance.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "EC2 returned an unexpected instance for saved instance %s": {
@@ -11988,6 +12023,11 @@
         "internal/cli/acp.go"
       ]
     },
+    "Leave the other mounts unless you know nothing else uses them.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Leave the password out of the destination: Mjolnir connects with your SSH keys.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -12750,6 +12790,11 @@
         "internal/sessiontypes/lib.go"
       ]
     },
+    "Mjolnir could not read the container's mounts: %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -12881,6 +12926,21 @@
     "Mjolnir detected Windows on %s and recorded it on machine %s.": {
       "in": [
         "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Mjolnir did not check whether other sessions use this container or its mounts. Check before removing the container with its engine.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir did not check whether other sessions use this instance, and its disks can change before you terminate it. Check both with AWS's own tools.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir did not check whether other sessions use this instance. Check before terminating it with AWS's own tools.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
@@ -14715,6 +14775,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "Other mounts of the container:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Other subagents": {
       "in": [
         "internal/core/usage_report.go"
@@ -16465,6 +16530,11 @@
     "Remove reviewer %d": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Remove the container first, then its workspace and temporary storage. The workspace storage holds the session's files, and removing it is permanent.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Remove the fence from this instance's store. Does not start a daemon": {
@@ -20717,6 +20787,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container has no mounts.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The container is gone and the new size could not be saved. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -23696,6 +23771,11 @@
         "internal/chat/components_dialog_core.go"
       ]
     },
+    "Workspace and temporary storage that Mjolnir made for this container:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Workspace deleted.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -26148,6 +26228,11 @@
     "direct host-to-host (or daemon stream fallback)": {
       "in": [
         "internal/core/state_session_move.go"
+      ]
+    },
+    "directory %q at %q": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "dirty acknowledgement must name 0-32 repositories": {
@@ -33120,6 +33205,11 @@
     "voice dictation failed: %s": {
       "in": [
         "internal/chat/speech.go"
+      ]
+    },
+    "volume %q at %q": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "wait requires native=true": {

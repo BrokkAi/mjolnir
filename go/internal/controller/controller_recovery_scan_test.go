@@ -384,6 +384,9 @@ func TestRecoveryContainerScanRequiresBothManagedAndSessionLabels(t *testing.T) 
 type recoveryListing struct {
 	listing  string
 	teardown *recoveryContainerTeardown
+	// mounts is what the engine answers to `container inspect` of the
+	// listed container: the JSON of its mounts. Empty makes the inspection fail.
+	mounts string
 }
 
 type recoveryContainerTeardown struct {
@@ -398,6 +401,9 @@ func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
 	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program == "podman" && len(command.Args) > 0 && command.Args[0] == "ps" {
 			return core.CommandOutput{Status: 0, Stdout: []byte(l.listing)}, nil
+		}
+		if command.Purpose == "inspect session container storage" && l.mounts != "" {
+			return core.CommandOutput{Status: 0, Stdout: []byte(l.mounts)}, nil
 		}
 		if teardown := l.teardown; teardown != nil {
 			if command.Purpose == "stop Mjolnir worker daemon" {
@@ -723,30 +729,97 @@ func TestDestroyingAnUnownedOrphanStopsOnlyItsWorkerAndReportsTheContainer(t *te
 
 	state := core.NewStateState()
 	requireNoError(t, store.SaveState(&state))
-	sessionID := "0123456789abcdef0123456789abcdef"
-	controller, listing := podmanScanController(erroredPodmanSession(t, sessionID))
+	for _, test := range []struct {
+		name      string
+		sessionID string
+		// mounts is the engine's answer to the inspection, or empty when
+		// the engine cannot answer.
+		mounts func(container, workspace string) []map[string]any
+		want   func(container, workspace string) *core.RetainedRecoveryStorage
+	}{
+		{
+			// The bind at /workspace that is named like a helper's workspace
+			// directory is the user's: this target's settings name no helper
+			// that makes it, so cleanup would not remove it.
+			name: "the storage Mjolnir made and the user's mounts", sessionID: "0123456789abcdef0123456789abcdef",
+			mounts: func(container, workspace string) []map[string]any {
+				return []map[string]any{
+					{"Type": "volume", "Name": container + "-workspace", "Source": "/var/lib/containers/ws", "Destination": workspace, "RW": true},
+					{"Type": "volume", "Name": container + "-tmp", "Source": "/var/lib/containers/tmp", "Destination": "/tmp", "RW": true},
+					{"Type": "bind", "Source": "/srv/" + container + "-workspace", "Destination": "/workspace", "RW": true},
+				}
+			},
+			want: func(container, workspace string) *core.RetainedRecoveryStorage {
+				return &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{
+					{Type: "volume", Name: container + "-workspace", Source: "/var/lib/containers/ws", Destination: workspace, SessionStorage: core.RecoveryMountWorkspace},
+					{Type: "volume", Name: container + "-tmp", Source: "/var/lib/containers/tmp", Destination: "/tmp", SessionStorage: core.RecoveryMountTemporary},
+					{Type: "bind", Source: "/srv/" + container + "-workspace", Destination: "/workspace"},
+				}}
+			},
+		},
+		{
+			name: "a container with no mounts", sessionID: "11111111111111111111111111111111",
+			mounts: func(string, string) []map[string]any { return []map[string]any{} },
+			want: func(string, string) *core.RetainedRecoveryStorage {
+				return &core.RetainedRecoveryStorage{Mounts: []core.RecoveryMount{}}
+			},
+		},
+		{
+			// The stop already happened, so a failed inspection is reported
+			// with it and does not fail it.
+			name: "an engine that cannot say", sessionID: "22222222222222222222222222222222",
+			want: func(string, string) *core.RetainedRecoveryStorage {
+				return &core.RetainedRecoveryStorage{Unread: &core.RecoveryStorageUnread{}}
+			},
+		},
+	} {
+		sessionID := test.sessionID
+		controller, listing := podmanScanController(erroredPodmanSession(t, sessionID))
 
-	scan := controller.ScanOrphanWorkers(listing.executor(t), true)
+		scan := controller.ScanOrphanWorkers(listing.executor(t), true)
 
-	if len(scan.Candidates) != 1 {
-		t.Fatalf("the errored session's container was not offered: %+v", scan)
-	}
-	candidate := scan.Candidates[0]
-	listing.teardown = &recoveryContainerTeardown{allowRemove: true}
-	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		container := candidate.Resource()
-		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", &container, sessionID, true, listing.executor(t))
-		if err == nil && (outcome.Retained == nil || outcome.Retained.ContainerID != candidate.Resource()) {
-			t.Errorf("expected retained container %s, got %+v", candidate.Resource(), outcome.Retained)
+		if len(scan.Candidates) != 1 {
+			t.Fatalf("%s: the errored session's container was not offered: %+v", test.name, scan)
 		}
-		return err
-	}))
+		candidate := scan.Candidates[0]
+		container := candidate.Resource()
+		workspace, err := core.NewContainerWorkspace(sessionID)
+		requireNoError(t, err)
+		listing.teardown = &recoveryContainerTeardown{allowRemove: true}
+		if test.mounts != nil {
+			encoded, err := json.Marshal(test.mounts(container, workspace))
+			requireNoError(t, err)
+			listing.mounts = string(encoded)
+		}
+		var outcome core.RecoveryDestroyOutcome
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			var err error
+			outcome, err = controller.DestroyOrphanWorker(ctx, sessionID, "local", &container, sessionID, true, listing.executor(t))
+			return err
+		}))
 
-	if !listing.teardown.stopped.Load() {
-		t.Error("worker was not stopped")
-	}
-	if listing.teardown.removed.Load() {
-		t.Error("container was removed")
+		if outcome.Retained == nil || outcome.Retained.ContainerID != container {
+			t.Fatalf("%s: expected retained container %s, got %+v", test.name, container, outcome.Retained)
+		}
+		got, want := outcome.Retained.Storage, test.want(container, workspace)
+		if want.Unread != nil {
+			// The worded reason is the daemon's to add, from the cause.
+			if got == nil || got.Unread == nil || got.Unread.Cause == nil || got.Unread.Reason != "" || got.Mounts != nil {
+				t.Errorf("%s: storage = %+v, want an unread one with its cause", test.name, got)
+			}
+			worded := outcome.In(l10n.For("en")).Retained.Storage.Unread
+			if worded.Reason == "" || !strings.Contains(worded.Reason, "inspect session container storage failed") {
+				t.Errorf("%s: worded unread = %+v", test.name, worded)
+			}
+		} else if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: storage = %+v, want %+v", test.name, got, want)
+		}
+		if !listing.teardown.stopped.Load() {
+			t.Errorf("%s: worker was not stopped", test.name)
+		}
+		if listing.teardown.removed.Load() {
+			t.Errorf("%s: container was removed", test.name)
+		}
 	}
 }
 
@@ -1889,6 +1962,8 @@ func TestDestroyingAnUnownedBareSSHOrphanReportsOnlyRecordedWorkspaces(t *testin
 			}
 			if kept := outcome.Retained; kept == nil || kept.Workspace != tc.want {
 				t.Errorf("recorded %q: retained %+v, want workspace %q", tc.recorded, kept, tc.want)
+			} else if kept.Storage != nil {
+				t.Errorf("recorded %q: a bare machine reported storage %+v", tc.recorded, kept.Storage)
 			}
 			return nil
 		}))
@@ -2738,6 +2813,18 @@ func TestRecoveryAwsScanUsesExactTaggedInstanceAndAddress(t *testing.T) {
 			map[string]any{"Key": "dev.mj.session", "Value": "0123456789abcdef0123456789abcdef"},
 			map[string]any{"Key": "dev.mj.instance", "Value": "qa0916"},
 		},
+		"BlockDeviceMappings": []any{
+			map[string]any{"DeviceName": "/dev/xvda", "Ebs": map[string]any{"VolumeId": "vol-root", "DeleteOnTermination": true}},
+			map[string]any{"DeviceName": "/dev/sdf", "Ebs": map[string]any{"VolumeId": "vol-data", "DeleteOnTermination": false}},
+			map[string]any{"DeviceName": "/dev/sdg", "Ebs": map[string]any{"VolumeId": "vol-unsaid"}},
+			map[string]any{"DeviceName": "/dev/sdh"},
+		},
+	}, map[string]any{
+		"InstanceId": "i-no-disks",
+		"Tags": []any{
+			map[string]any{"Key": "dev.mj.managed", "Value": "true"},
+			map[string]any{"Key": "dev.mj.session", "Value": "11111111111111111111111111111111"},
+		},
 	}}}}})
 	requireNoError(t, err)
 	var response struct {
@@ -2752,8 +2839,22 @@ func TestRecoveryAwsScanUsesExactTaggedInstanceAndAddress(t *testing.T) {
 	}
 	candidates, err := candidatesFromAwsInstances("aws", core.AwsAddressSourcePrivateIP, instances)
 	requireNoError(t, err)
-	if len(candidates) != 1 {
+	if len(candidates) != 2 {
 		t.Fatalf("candidates = %+v", candidates)
+	}
+	yes, no := true, false
+	wantDisks := []core.RecoveryDisk{
+		{VolumeID: "vol-root", Device: "/dev/xvda", DeleteOnTermination: &yes},
+		{VolumeID: "vol-data", Device: "/dev/sdf", DeleteOnTermination: &no},
+		{VolumeID: "vol-unsaid", Device: "/dev/sdg"},
+	}
+	// An instance whose EBS volumes the scan read and found none still reports
+	// that it read them, which is not the same as a report that read nothing.
+	for i, want := range [][]core.RecoveryDisk{wantDisks, {}} {
+		storage := retainedStorage(nil, &candidates[i], nil, candidates[i].SessionID, nil)
+		if storage == nil || !reflect.DeepEqual(storage.Disks, want) || storage.Mounts != nil || storage.Unread != nil {
+			t.Errorf("candidate %d: storage = %+v, want disks %+v", i, storage, want)
+		}
 	}
 	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "qa0916" {
 		t.Fatalf("instance = %v", candidates[0].InstanceID)
