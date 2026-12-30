@@ -682,7 +682,10 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 	if _, _, err := current.validateMoveDestinationPaths(session, *operation.Selection.TargetTemplateID, executor); err != nil {
 		return err
 	}
-	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
+	// A remote checkout's verified Move generation supersedes any older
+	// session checkpoint. Resume preflight would probe the stopped host.
+	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil &&
+		!current.resumeLeavesHostToDaemon(session, *operation.Selection.TargetTemplateID) {
 		targetID := *operation.Selection.TargetTemplateID
 		preflight, err := c.preflightMoveRepositorySources(session, targetID, githubToken, executor)
 		if err != nil {

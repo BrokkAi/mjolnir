@@ -231,7 +231,7 @@ type RawConversionPreview struct {
 	UntrackedFiles  uint64 `json:"untracked_files"`
 	UntrackedBytes  uint64 `json:"untracked_bytes"`
 	// HostCheckoutRetained is true when the session opened the user's own
-	// checkout, which stays on this machine untouched after the move.
+	// checkout, which stays on its original host untouched after the move.
 	HostCheckoutRetained bool `json:"host_checkout_retained"`
 	// CaptureDescription describes a captured checkout when live counts
 	// cannot be known.
@@ -320,9 +320,8 @@ func (p *RawConversionPreview) WarningLines() []string {
 		lines = append(lines, line)
 	}
 	if p.HostCheckoutRetained {
-		lines = append(lines, l10n.F("%s stays on this machine and will no longer track this session. "+
-			"Edits made in the container do not come back automatically; "+
-			"push the branch or move the session back.", p.Checkout))
+		lines = append(lines, l10n.F("%s stays on its original host and will no longer track this session. "+
+			"Push the branch to share changes made in the container.", p.Checkout))
 	}
 	return lines
 }

@@ -50,8 +50,8 @@ const (
 	// reaches this plan; the conversion still requires that checkout to have
 	// a network Git remote, which only Git can answer.
 	ResumePlanRawToWorkspace
-	// ResumePlanNeedsDaemonDecision: a remote raw checkout has a recovery
-	// copy; the daemon must classify its host.
+	// ResumePlanNeedsDaemonDecision: Move inspects the attached checkout
+	// on its host. Standalone Resume requires confirmed loss of that host.
 	ResumePlanNeedsDaemonDecision
 	// ResumePlanWorkspaceToRaw moves a bundle session out of its workspace
 	// into a raw local worktree.
@@ -109,7 +109,7 @@ func ResumeCompatibilityWithCheckout(
 		worktree = managed.Worktree
 	}
 	if worktree == nil {
-		if resumeNeedsDaemonDecision(session, checkout, config, target, placement) {
+		if resumeNeedsDaemonDecision(session, checkout, target, placement) {
 			return ResumePlanNeedsDaemonDecision, nil
 		}
 		if !placement.known {
@@ -241,13 +241,18 @@ func checkoutResumeRefusal(placement recordedCheckoutPlacement, directory string
 	return core.RefusalUnusableMsg(l10n.Msg("this session opens %s on the machine it last ran on; resume it on a bare target on that machine", directory))
 }
 
-// resumeNeedsDaemonDecision is whether a raw checkout attached on another
-// machine has a recovery copy, so only the daemon can say which host the copy
-// belongs to.
+// MoveOwnsSSHCheckout reports whether Move can inspect a live SSH checkout
+// or already owns its capture while stopping the worker or retrying.
+func MoveOwnsSSHCheckout(session *core.SessionRecord) bool {
+	return session.LifecycleGenerationPinned ||
+		(session.Target != nil && (core.CrossTargetMoveCapturesSource(session.State) || session.State == core.SessionStateClosing))
+}
+
+// A live Move can capture its own recovery copy before the first mirror
+// publication. Only the daemon can inspect that checkout or classify loss.
 func resumeNeedsDaemonDecision(
 	session *core.SessionRecord,
 	checkout core.Checkout,
-	config *core.Config,
 	target core.TargetTemplate,
 	placement recordedCheckoutPlacement,
 ) bool {
@@ -257,26 +262,29 @@ func resumeNeedsDaemonDecision(
 		return false
 	}
 	state := session.State
+	if placement.kind == checkoutPlacementSSHBare && MoveOwnsSSHCheckout(session) {
+		return true
+	}
 	if session.PublishedMirrorAtMs == nil &&
 		!(session.Checkpoint != nil &&
 			(state == core.SessionStateStopped || state == core.SessionStateError || state == core.SessionStateDisconnected)) {
 		return false
 	}
-	if placement.recorded {
-		return placement.kind == checkoutPlacementSSHBare
-	}
-	// A legacy record has no placement of its own; keep the daemon able to
-	// classify a stopped remote checkout whose target is gone or moved.
-	if state == core.SessionStateStopped && session.Target == nil &&
-		((session.MachineID != nil && !session.MachineID.IsLocal()) || !hasTarget(config, session.TargetTemplateID)) {
-		return true
-	}
-	return placement.kind == checkoutPlacementSSHBare
+	return placement.remote(session)
 }
 
-func hasTarget(config *core.Config, id string) bool {
-	_, ok := config.Targets[id]
-	return ok
+func (p recordedCheckoutPlacement) remote(session *core.SessionRecord) bool {
+	// A legacy stopped record can retain only its machine ID. A missing
+	// or repointed template cannot make its SSH checkout local.
+	return p.kind == checkoutPlacementSSHBare || (!p.recorded && session.State == core.SessionStateStopped &&
+		(!p.known || (session.MachineID != nil && !session.MachineID.IsLocal())))
+}
+
+// AttachedCheckoutIsLocal reports whether the daemon can interpret the
+// attached directory as a path on its own machine.
+func AttachedCheckoutIsLocal(session *core.SessionRecord, config *core.Config) bool {
+	placement := recordedCheckoutPlacementOf(session, config)
+	return placement.kind == checkoutPlacementLocalBare && !placement.remote(session)
 }
 
 // targetPathEqual is PathBuf equality: the same components, so repeated

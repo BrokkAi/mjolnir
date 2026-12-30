@@ -643,36 +643,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 		return none, err
 	}
-	// For a direct cross-target Move whose archive remains on the source
-	// target, capture source placement & keep directory BEFORE the session
-	// record is updated for the destination.
-	var directSource *directMoveSource
-	if moveOperation != nil && (moveOperation.SourceSnapshot != nil || moveOperation.Checkpoint == nil) {
-		moveSourceRecord := &previous
-		if moveOperation.RecoverySession != nil {
-			moveSourceRecord = moveOperation.RecoverySession
-		}
-		sourceLocator := moveOperation.SourceTarget
-		if sourceLocator == nil {
-			sourceLocator = moveSourceRecord.Target
-		}
-		if sourceLocator == nil {
-			return none, errors.New("cross-target Move source target is missing")
-		}
-		sourceBackend, err := targets.BackendLocator(sourceLocator, moveSourceRecord, &c.Config)
-		if err != nil {
-			return none, err
-		}
-		sourceWorkerRoot, err := core.WorkerRoot(&sourceBackend, sessionID)
-		if err != nil {
-			return none, err
-		}
-		keepDir, err := c.moveSourceKeepDir(moveSourceRecord, &sourceBackend, executor)
-		if err != nil {
-			return none, err
-		}
-		directSource = &directMoveSource{backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
-	}
 	var historyConversion *rawToWorkspaceConversion
 	var transientArchive *checkpoint.TransientArchive
 	var mirrorMailbox *struct {
@@ -733,14 +703,55 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
-	// Only a confirmed loss converts a remote raw checkout. Any other
-	// answer refuses here, in preflight's order, before the restore reads
-	// sources or builds an archive.
-	if plan == client.ResumePlanNeedsDaemonDecision && loss == nil {
+	// Move owns the pinned final capture. Ordinary Resume still requires
+	// confirmed host loss before leaving a remote attached checkout.
+	pinnedMove := moveOperation != nil && pinnedGeneration != nil
+	if plan == client.ResumePlanNeedsDaemonDecision && loss == nil && !pinnedMove {
 		if _, noSource := selectedSource.(restoreSourceNone); noSource && moveOperation == nil {
 			return none, noRecoveryCopyRefusal()
 		}
 		return none, remoteRawRecoveryRefusal(&previous, classification)
+	}
+	// For a direct cross-target Move whose archive remains on the source
+	// target, capture source placement & keep directory BEFORE the session
+	// record is updated for the destination.
+	var directSource *directMoveSource
+	if moveOperation != nil && (moveOperation.SourceSnapshot != nil || moveOperation.Checkpoint == nil) {
+		moveSourceRecord := &previous
+		if moveOperation.RecoverySession != nil {
+			moveSourceRecord = moveOperation.RecoverySession
+		}
+		sourceLocator := moveOperation.SourceTarget
+		if sourceLocator == nil {
+			sourceLocator = moveSourceRecord.Target
+		}
+		if sourceLocator == nil {
+			return none, errors.New("cross-target Move source target is missing")
+		}
+		sourceBackend, err := targets.BackendLocator(sourceLocator, moveSourceRecord, &c.Config)
+		if err != nil {
+			return none, err
+		}
+		sourceWorkerRoot, err := core.WorkerRoot(&sourceBackend, sessionID)
+		if err != nil {
+			return none, err
+		}
+		var keepDir string
+		if plan == client.ResumePlanNeedsDaemonDecision {
+			// The worker verified a whole checkout before capture. Do not
+			// ask the live checkout to choose a different root on retry.
+			directory, ok := checkout.ProjectDirectory()
+			if !ok {
+				return none, errors.New("a raw session has no project directory")
+			}
+			keepDir, err = checkpoint.SessionKeepDir(directory, sessionID)
+		} else {
+			keepDir, err = c.moveSourceKeepDir(moveSourceRecord, &sourceBackend, executor)
+		}
+		if err != nil {
+			return none, err
+		}
+		directSource = &directMoveSource{backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
 	}
 	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
@@ -865,7 +876,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}) && !slices.ContainsFunc(archiveManifest.Repositories, func(repository core.RepositoryManifest) bool {
 		return !(repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.PlainDirectory)
 	})
+	originDelta := checkpoint.ManifestUsesOriginDelta(archiveManifest)
 	if plan == client.ResumePlanNeedsDaemonDecision {
+		if pinnedMove && (!selectedIsMirror || !originDelta) {
+			return none, errors.New("the pinned Move mirror contains no Git delta for the attached checkout")
+		}
 		if selectedIsLegacy {
 			if _, err := lostRawLegacyRepository(archiveManifest); err != nil {
 				return none, err
@@ -880,7 +895,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	isHistoryCutoffOriginDelta := hasCutoff && manifestHasHistoryCutoffOriginDelta(archiveManifest)
-	originDelta := checkpoint.ManifestUsesOriginDelta(archiveManifest)
 	rawHistoryOnly := isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
 		(markedHistoryOnly || (loss != nil && historyOnlyArchive && selectedIsLegacy))
 	lostRawHistoryOnly := loss != nil && rawHistoryOnly
@@ -1225,7 +1239,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		})
 	}
 	var credentialState core.StateState
-	if raw := worktreeResumeConversionRawToWorkspace(conversion); loss != nil && raw != nil {
+	if raw := worktreeResumeConversionRawToWorkspace(conversion); raw != nil && (loss != nil || raw.remoteAttached) {
 		credentialState, err = rawRecoveryCredentialState(&previous, raw)
 		if err != nil {
 			return none, err

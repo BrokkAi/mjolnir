@@ -21,11 +21,14 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -1903,5 +1906,236 @@ func TestMoveConfirmationPreservesConversionDestinations(t *testing.T) {
 	preview.PushURLs[0] = "https://github.com/o/r.git?token=y"
 	if fingerprint() == before {
 		t.Fatal("confirmation ignored a change hidden by redaction")
+	}
+}
+
+// Only the worker can see the attached checkout. The daemon can ask the
+// network remote for its default branch, but cannot run Git in the checkout.
+type attachedMoveExecutor struct {
+	*FixtureRemoteExecutor
+	t                *testing.T
+	recorded, source string
+	unavailable      bool
+	calls, lookups   int
+}
+
+func (e *attachedMoveExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if cmd.Program == "git" && slices.Equal(cmd.Args, []string{"config", "--get", "core.sshCommand"}) {
+		return core.CommandOutput{Status: 1}, nil
+	}
+	if cmd.Purpose == "check remote Podman prerequisites" {
+		return core.CommandOutput{Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
+			{Name: "platform", Stdout: "Linux"},
+			{Name: "version", Stdout: "podman version 5.4.2"},
+			{Name: "info", Stdout: `{"host":{"security":{"rootless":true},"serviceIsRemote":false,"idMappings":{"uidmap":[{"container_id":0,"host_id":100000,"size":65536}]}}}`},
+		})}, nil
+	}
+	if cmd.Program == "git" && slices.Contains(cmd.Args, "ls-remote") && slices.Contains(cmd.Args, FixtureFetchURL) && !slices.Contains(cmd.Args, "-C") {
+		e.lookups++
+		return e.FixtureRemoteExecutor.Execute(cmd)
+	}
+	if cmd.Program == "ssh" {
+		if cmd.Purpose == "verify SSH connectivity" {
+			return core.CommandOutput{}, nil
+		}
+		if cmd.Purpose == "resolve checkout top level for session keep directory" {
+			args := strings.Join(cmd.Args, " ")
+			root, prefix := e.recorded, ""
+			if filepath.Base(e.recorded) == "nested" {
+				root, prefix = filepath.Dir(e.recorded), "nested/"
+			}
+			if strings.Contains(args, e.recorded) && strings.Contains(args, "rev-parse") {
+				if strings.Contains(args, "--show-toplevel") {
+					return core.CommandOutput{Stdout: []byte(root + "\n")}, nil
+				}
+				if strings.Contains(args, "--show-prefix") {
+					return core.CommandOutput{Stdout: []byte(prefix + "\n")}, nil
+				}
+			}
+		}
+		if cmd.Purpose == "identify worker preflight protocol" {
+			return core.CommandOutput{Stdout: []byte(core.WorkerBuildID() + "\n")}, nil
+		}
+		if out, ok := batchedSuspendProbeAnswer(cmd, func(string) ([]byte, bool) { return nil, false }, func() bool { return true }, FixtureFetchURL); ok {
+			return out, nil
+		}
+	}
+	e.t.Errorf("unexpected daemon command %s %q (%s)", cmd.Program, cmd.Args, cmd.Purpose)
+	return core.CommandOutput{}, fmt.Errorf("unexpected daemon command")
+}
+
+func (e *attachedMoveExecutor) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if cmd.Program != "ssh" || cmd.Purpose != "suspend preflight target" {
+		e.t.Errorf("unexpected stdin command %s %q", cmd.Program, cmd.Args)
+		return core.CommandOutput{}, fmt.Errorf("unexpected stdin command")
+	}
+	var spec core.WorkerSuspendPreflightSpec
+	if err := json.NewDecoder(input).Decode(&spec); err != nil {
+		return core.CommandOutput{}, err
+	}
+	if len(spec.Repositories) != 1 || !spec.Repositories[0].Raw || spec.Repositories[0].Path != e.recorded {
+		e.t.Errorf("expected attached checkout %q, got %+v", e.recorded, spec.Repositories)
+		return core.CommandOutput{}, fmt.Errorf("wrong source checkout")
+	}
+	e.calls++
+	if e.unavailable {
+		return core.CommandOutput{}, fmt.Errorf("source worker unavailable")
+	}
+	spec.Repositories[0].Path = e.source
+	// The worker reads existing origin refs locally. FixtureRemoteExecutor
+	// would also rewrite ls-remote --get-url during origin validation.
+	git := executorGitLocal(core.ProcessExecutor{})
+	result, err := checkpoint.SuspendPreflight(&spec, &git)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	data, err := json.Marshal(result)
+	return core.CommandOutput{Stdout: data}, err
+}
+
+func (e *attachedMoveExecutor) ExecuteWithoutDeadline(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(cmd)
+}
+func (e *attachedMoveExecutor) ExecuteWithStdinWithoutDeadline(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(cmd, input)
+}
+
+func prepareAttachedMove(t *testing.T, c *Controller, session core.SessionRecord, source, remote string, unavailable bool) (core.MovePreparation, error) {
+	t.Helper()
+	session.State = core.SessionStateRunning
+	c.State.Sessions.Insert(session.ID, session)
+	c.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	requireNoError(t, store.SaveSession(&session))
+	home := t.TempDir()
+	c.Config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "destination.test"}, ContainerTemplate: containerTarget("example.invalid/test:latest", core.ImagePullPolicyAuto)}
+	c.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0600))
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	executor := &attachedMoveExecutor{FixtureRemoteExecutor: &FixtureRemoteExecutor{remote: remote}, t: t, recorded: *session.ProjectDirectory, source: source, unavailable: unavailable}
+	prepared, err := c.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{SessionID: session.ID, TargetTemplateID: ctlStr("podman"), SkipKeepPaths: []string{}}, executor, nil, nil)
+	if executor.calls == 0 {
+		t.Errorf("Move did not query the source worker: %v", err)
+	}
+	if err == nil {
+		if executor.lookups == 0 || prepared.Conversion == nil || prepared.SuspendPreflight == nil || prepared.SuspendPreflightFailure != nil {
+			t.Fatalf("incomplete Move preview: lookups=%d conversion=%+v failure=%+v", executor.lookups, prepared.Conversion, prepared.SuspendPreflightFailure)
+		}
+	}
+	return prepared, err
+}
+
+func TestMoveLiveSSHAttachedWithMirror(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_LIVE_SSH_MIRROR_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	c, id, recorded, remote, _ := mirroredRawHost(t)
+	session := *c.State.Sessions.GetShared(id)
+	session.Project = nil // Legacy attachment without an accepted snapshot.
+	source := filepath.Join(t.TempDir(), "worker")
+	requireNoError(t, os.Rename(recorded, source))
+	store.TestGit(source, []string{"checkout", "-b", "after-mirror"})
+	prepared, err := prepareAttachedMove(t, c, session, source, remote, false)
+	requireNoError(t, err)
+	p := prepared.Conversion
+	if p.Branch == nil || *p.Branch != "after-mirror" || p.Checkout != recorded || !strings.HasSuffix(p.Destination, "/destination") || p.FetchURL != FixtureFetchURL || p.DefaultBranch != "master" || !p.HostCheckoutRetained {
+		t.Fatalf("expected live checkout and accepted destination, got %+v", p)
+	}
+	_, err = prepareAttachedMove(t, c, session, source, remote, true)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !strings.Contains(refusal.Message(), "Could not inspect the checkout") || !strings.Contains(refusal.Message(), "gone.example.test") || strings.Contains(alternateErrorText(err), "source worker unavailable") || strings.Contains(alternateErrorText(err), recorded) {
+		t.Fatalf("expected worker failure despite mirror, got %v", err)
+	}
+}
+
+func TestMoveLiveSSHAttached(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_LIVE_SSH_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	providePortableLinuxWorker(t)
+	for i, name := range []string{"origin", "tracking-and-push", "changed-origin", "subdirectory", "dirty-nested-submodule"} {
+		t.Run(name, func(t *testing.T) {
+			recorded, _, remote := CheckoutWithNetworkRemote(t)
+			session := RawSessionOn("ssh-bare", recorded)
+			session.ID = fmt.Sprintf("%032x", i+1)
+			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "workspaces/" + session.ID, WorkerID: ctlStr(session.ID)}
+			config := ResumeCompatibilityConfig()
+			bundle := store.LocalBundle(recorded)
+			project, err := mjimport.Snapshot(&bundle, &FixtureRemoteExecutor{remote: remote}, false)
+			requireNoError(t, err)
+			session.Project = &project
+			config.Bundles[session.BundleID] = bundle
+			source := filepath.Join(t.TempDir(), "source-only")
+			requireNoError(t, os.Rename(recorded, source))
+			git := func(args ...string) { store.TestGit(source, args) }
+
+			const otherURL = "https://other.example.test/other.git"
+			var refusal string
+			switch name {
+			case "tracking-and-push":
+				git("remote", "set-url", "origin", "https://user:origin-secret@fetch.example.test/repo.git")
+				git("remote", "add", "upstream", "https://user:private-token@upstream.example.test/other.git")
+				git("config", "branch.master.remote", "upstream")
+				git("remote", "add", "publish", "https://user:private-token@publish.example.test/fork.git")
+				git("config", "branch.master.pushRemote", "publish")
+			case "changed-origin":
+				git("remote", "add", "upstream", FixtureFetchURL)
+				git("config", "branch.master.remote", "upstream")
+				git("remote", "set-url", "origin", otherURL)
+				refusal = "different git repository"
+			case "subdirectory":
+				session.ProjectDirectory = ctlStr(filepath.Join(recorded, "nested"))
+				source = filepath.Join(source, "nested")
+				refusal = "subdirectory"
+			case "dirty-nested-submodule":
+				child := CommittedRepository(t)
+				store.TestGit(child, []string{"-c", "protocol.file.allow=always", "submodule", "add", CommittedRepository(t), "inner"})
+				store.TestGit(child, []string{"commit", "-m", "inner"})
+				git("-c", "protocol.file.allow=always", "submodule", "add", child, "outer")
+				git("commit", "-m", "outer")
+				git("-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive")
+				nested := filepath.Join(source, "outer", "inner", "nested", "file.txt")
+				_, err := os.Stat(nested)
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(nested, []byte("dirty"), 0600))
+				refusal = "outer/inner"
+			}
+			if refusal == "" {
+				git("commit", "--allow-empty", "-m", "local")
+				tracked := filepath.Join(source, "nested", "file.txt")
+				requireNoError(t, os.WriteFile(tracked, []byte("staged"), 0600))
+				git("add", "nested/file.txt")
+				requireNoError(t, os.WriteFile(tracked, []byte("modified"), 0600))
+				requireNoError(t, os.WriteFile(filepath.Join(source, "new.txt"), []byte("payload"), 0600))
+			}
+			prepared, err := prepareAttachedMove(t, preflightController(config, session), session, source, remote, false)
+			if refusal != "" {
+				r, ok := core.RefusalOf(err)
+				if !ok || !strings.Contains(strings.ToLower(r.Message()), refusal) || strings.Contains(r.Message(), recorded) || strings.Contains(r.Message(), source) || strings.Contains(r.Message(), otherURL) {
+					t.Fatalf("expected redacted %s refusal, got %v", refusal, err)
+				}
+				return
+			}
+			requireNoError(t, err)
+			p := prepared.Conversion
+			if p.Checkout != recorded || p.Branch == nil || *p.Branch != "master" || p.FetchURL != FixtureFetchURL || p.DefaultBranch != "master" || !p.HostCheckoutRetained || p.StagedFiles != 1 || p.UnstagedFiles != 1 || p.UntrackedFiles != 1 || p.UntrackedBytes != 7 {
+				t.Fatalf("wrong source preview: %+v", p)
+			}
+			if name == "origin" && p.UnpushedCommits != 1 {
+				t.Fatalf("unpushed commits = %d", p.UnpushedCommits)
+			}
+			if len(p.PushURLs) != 0 {
+				t.Fatalf("push URLs = %v", p.PushURLs)
+			}
+			origin := prepared.SuspendPreflight.AcceptedOrigins[HostCheckoutRepository]
+			if origin.Kind != core.AcceptedOriginKindURL || origin.URL != p.FetchURL {
+				t.Fatalf("preview and accepted origin differ")
+			}
+			wire, err := json.Marshal(prepared)
+			requireNoError(t, err)
+			if strings.Contains(string(wire), "origin-secret") || strings.Contains(string(wire), "private-token") {
+				t.Fatal("Move preparation leaked Git credentials")
+			}
+		})
 	}
 }

@@ -3814,7 +3814,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": {
+    "%s stays on its original host and will no longer track this session. Push the branch to share changes made in the container.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
@@ -7747,6 +7747,11 @@
     "Could not inspect remote Docker image %s on %s: %s": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Could not inspect the checkout on %s. Check access to the host and its Git repository, then retry Move.": {
+      "in": [
+        "internal/controller/controller_move_session_settle.go"
       ]
     },
     "Could not install %s: %v": {
@@ -12212,11 +12217,6 @@
     "Loose files in .mj/keep": {
       "in": [
         "internal/controller/controller_lifecycle.go"
-      ]
-    },
-    "Loss of SSH host %s is unconfirmed. Move this session from that host.": {
-      "in": [
-        "internal/controller/controller_move_session_settle.go"
       ]
     },
     "Loss of SSH host %s is unconfirmed. Restore access and resume this session there.": {

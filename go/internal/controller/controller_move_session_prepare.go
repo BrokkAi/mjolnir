@@ -177,9 +177,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, core.RefusalPreconditionMsg(reportMissingMoveCheckpoint(previous)).Final()
 	}
 	retry := MoveRetries(previous, source)
-	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
-		source.State == core.SessionStateParked ||
-		retry) {
+	if !core.CrossTargetMoveCapturesSource(source.State) && !retry {
 		return none, core.RefusalPreconditionf("Only active sessions can move. Run `%s` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", core.MjCommand("resume"), source.ID)
 	}
 	if selection.ProfileID == nil {
@@ -309,7 +307,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if _, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID); err != nil {
+	plan, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID)
+	if err != nil {
 		return none, err
 	}
 	resolved, err := c.ResolveMoveEnvironment(source, selection, previous, limits)
@@ -402,8 +401,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, ContainerSettingsWithProfileMoveRefusal()
 	}
 	keepsWorkspace := inPlace || containerUpgrade != nil
-	// Move can recover an unavailable source separately. A failed directory
-	// probe belongs to the best-effort inventory below, not a refusal.
+	remoteRaw := !keepsWorkspace && plan == client.ResumePlanNeedsDaemonDecision
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	if captureSource && !retry {
 		// The words reach the client, so they name the SSH host but no path;
@@ -494,6 +492,54 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 		conversion = &preview
 	}
+	var suspendPreflight *core.SuspendPreflight
+	var failure *core.SuspendPreflightFailure
+	var skipKeepSizes []core.SkipKeepSize
+	if remoteRaw && retry {
+		// This is display data only. The generation pinned at acceptance
+		// owns the repository URL and the contents restored on retry.
+		if !source.LifecycleGenerationPinned || previous.AcceptedPreparation == nil || previous.AcceptedPreparation.Conversion == nil {
+			return none, core.RefusalPreconditionMsg(reportMissingMoveCheckpoint(previous)).Final()
+		}
+		conversion = previous.AcceptedPreparation.Conversion
+	} else if captureSource {
+		keep, err := c.moveKeepSelection(source, &selection, executor)
+		var preflight core.SuspendPreflight
+		capture := preflightCapture{V0: &keep}
+		if remoteRaw {
+			capture.rawMove = new(core.RawMoveInspection)
+		}
+		if err == nil && !retry {
+			var policy checkpointExportPolicy
+			policy, err = c.exportPolicyWithDirectory(source.ID, executor)
+			capture.policy = &policy
+		}
+		if err == nil {
+			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, capture, executor)
+		}
+		if err != nil {
+			if remoteRaw {
+				return none, rawMoveInspectionFailure(source, err)
+			}
+			failure = &core.SuspendPreflightFailure{Detail: alternateErrorText(err)}
+			slog.Warn("Move preparation could not inventory the source; prepare again before moving",
+				"session_id", source.ID,
+				"error", failure.Detail)
+		} else {
+			suspendPreflight = &preflight
+			if remoteRaw {
+				origin := preflight.AcceptedOrigins[HostCheckoutRepository]
+				preview, err := c.previewSSHMove(source, origin, capture.rawMove, executor)
+				if err != nil {
+					if refusal, ok := core.RefusalOf(err); ok {
+						return none, refusal
+					}
+					return none, rawMoveInspectionFailure(source, err)
+				}
+				conversion = &preview
+			}
+		}
+	}
 	active, queuedCommands, fingerprint, err := c.moveConfirmation(&selection, conversion)
 	if err != nil {
 		return none, err
@@ -529,30 +575,6 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 				preview = core.RoutePreviewSameHost
 			}
 			routePreview = &preview
-		}
-	}
-	var suspendPreflight *core.SuspendPreflight
-	var failure *core.SuspendPreflightFailure
-	var skipKeepSizes []core.SkipKeepSize
-	if captureSource {
-		keep, err := c.moveKeepSelection(source, &selection, executor)
-		var preflight core.SuspendPreflight
-		capture := preflightCapture{V0: &keep}
-		if err == nil && !retry {
-			var policy checkpointExportPolicy
-			policy, err = c.exportPolicyWithDirectory(source.ID, executor)
-			capture.policy = &policy
-		}
-		if err == nil {
-			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, capture, executor)
-		}
-		if err != nil {
-			failure = &core.SuspendPreflightFailure{Detail: alternateErrorText(err)}
-			slog.Warn("Move preparation could not inventory the source; prepare again before moving",
-				"session_id", source.ID,
-				"error", failure.Detail)
-		} else {
-			suspendPreflight = &preflight
 		}
 	}
 	var lockedQueue *core.ResumeQueueDisposition

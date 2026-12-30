@@ -16,13 +16,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -1886,4 +1889,105 @@ func TestParkedInPlaceMovePreparationChecksWake(t *testing.T) {
 	c.State.Sessions.Insert(parent.ID, parent)
 	c.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
 	checkMissing("this sub-agent")
+}
+
+func TestMoveRetryUsesSealedSSHConversionWithPinnedMirror(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	build := core.PackageVersion + "+" + strings.Repeat("0", 40)
+	core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
+	c, id, checkout, _, commit := mirroredRawHost(t)
+	home := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0600))
+	c.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	c.Config.Targets["podman"] = core.TargetTemplateSshPodman{
+		SSH:               core.SshConnection{Host: "destination.test"},
+		ContainerTemplate: containerTarget(core.ReleaseContainerImage, core.ImagePullPolicyAuto),
+	}
+	requireNoError(t, c.Config.Save())
+	session := c.State.Sessions.GetMut(id)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveLifecycleSession(session))
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	session.State = core.SessionStateStopped
+	requireNoError(t, store.SaveLifecycleSession(session))
+	pinned, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	// An old archive must not send validation through ordinary Resume,
+	// which probes the source and requires confirmed host loss.
+	pinned.Checkpoint = &core.CheckpointMetadata{ArchivePath: filepath.Join(checkout, "old.hel.zip")}
+	requireNoError(t, os.RemoveAll(checkout))
+
+	op := SourceRecoveryOperation(pinned)
+	op.Phase = core.MovePhaseFailed
+	recovery := *pinned
+	op.RecoverySession = &recovery
+	// The stopped record has lost its live locator. The sealed Move
+	// retains the source and the session still knows its SSH placement.
+	pinned.Target = nil
+	pinned.TargetRuntime = new(core.TargetRuntimeSettingsFromTemplate(c.Config.Targets[pinned.TargetTemplateID]))
+	c.State.Sessions.Insert(id, *pinned)
+	if !client.MoveOwnsSSHCheckout(pinned) {
+		t.Error("stopped Move lost its pinned checkout with the live locator")
+	}
+	op.Selection.ProfileID = &pinned.LastProfile
+	op.Selection.TargetTemplateID = fixtureStr("podman")
+	op.Selection.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	op.ConfigurationFingerprint, err = c.moveConfigurationFingerprint(&op.Selection)
+	requireNoError(t, err)
+	workspace, err := core.NewContainerWorkspace(id)
+	requireNoError(t, err)
+	want := core.RawConversionPreview{
+		Checkout: checkout, Destination: core.Join(workspace, "destination"), Branch: fixtureStr("captured"),
+		FetchURL: FixtureFetchURL, PushURLs: []string{}, DefaultBranch: "master", UnpushedCommits: 1,
+		HostCheckoutRetained: true, UnstagedFiles: 1,
+	}
+	op.AcceptedPreparation = &core.MovePreparation{
+		OperationID: op.OperationID, Selection: op.Selection, Conversion: &want,
+		SourceProfileID: pinned.LastProfile, SourceTargetTemplateID: pinned.TargetTemplateID,
+		DestinationChecks: core.DestinationChecksChecked,
+	}
+	requireNoError(t, store.SaveMoveOperation(&op))
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "verify SSH connectivity" && strings.Contains(strings.Join(command.Args, " "), "destination.test") {
+			return core.CommandOutput{}, nil
+		}
+		t.Errorf("unexpected probe during retained Move retry: %s %v", command.Purpose, command.Args)
+		return core.CommandOutput{}, errors.New("source unavailable")
+	}}
+	catalog := profilecatalog.NewProfileCatalog(t.Context())
+	retry, err := c.PrepareMoveSessionControlled(t.Context(), catalog, op.Selection, executor, nil, nil)
+	requireNoError(t, err)
+	preview := retry.Conversion
+	if retry.OperationID != op.OperationID || !reflect.DeepEqual(preview, &want) {
+		t.Fatalf("retry %q conversion = %+v, want %q with %+v", retry.OperationID, preview, op.OperationID, want)
+	}
+	manager := sessionruntime.SessionManagerControl{SessionGate: store.WorkerTestGate()}
+	requireNoError(t, store.WorkerTestScopeAsync(t.Context(), id, func(ctx context.Context) error {
+		return c.validateMoveGeneration(ctx, &op, &retry, &manager, executor)
+	}))
+
+	intent, err := store.LoadSuspendGeneration(id)
+	requireNoError(t, err)
+	if intent == nil || intent.Generation != 1 {
+		t.Fatalf("retry lost its pinned generation: %+v", intent)
+	}
+	selected, err := selectRestoreSource(pinned, &c.Config, restoreScopeFullRestore, &intent.Generation)
+	requireNoError(t, err)
+	if len(selected.mirrorGit) != 1 || selected.mirrorGit[0].id != HostCheckoutRepository {
+		t.Fatalf("generation %d repositories = %+v", intent.Generation, selected.mirrorGit)
+	}
+	snapshot := selected.mirrorGit[0].metadata
+	if snapshot.Head.Commit != commit || !reflect.DeepEqual(snapshot.Head.BranchName(), preview.Branch) ||
+		snapshot.WorkingState == nil || snapshot.OriginURL == nil || *snapshot.OriginURL != preview.FetchURL {
+		t.Fatalf("captured checkout does not match retry: %+v", snapshot)
+	}
+	metadata := core.RepositoryMetadata{ID: HostCheckoutRepository, Origin: *snapshot.OriginURL, OriginDelta: snapshot}
+	plan, err := planRawToWorkspaceFromMetadata(pinned, &metadata, &c.Config, executor)
+	requireNoError(t, err)
+	if plan.repositoryID != "accepted" || plan.checkout != preview.Checkout || core.Join(workspace, plan.destination) != preview.Destination ||
+		plan.source.Network.FetchURL != preview.FetchURL || !slices.Equal(plan.source.Network.PushURLs, preview.PushURLs) {
+		t.Fatalf("captured conversion = %+v, preview = %+v", plan, preview)
+	}
 }

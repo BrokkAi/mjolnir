@@ -23,16 +23,16 @@
 │             │copied.                                                               │             │
 │             │2 commits not on https://github.com/example/repo.git travel in the    │             │
 │             │checkpoint.                                                           │             │
-│             │/work/repo stays on this machine and will no longer track this        │             │
-│             │session. Edits made in the container do not come back automatically;  │             │
-│             │push the branch or move the session back.                             │             │
+│             │/work/repo stays on its original host and will no longer track this   │             │
+│             │session. Push the branch to share changes made in the container.      │             │
 │             │                                                                      │             │
 │             │c Cancel  ·  o Confirm                                                │             │
-│             │                                                                      │  ───────────╯
-│             │  Cancel     Confirm                                                  │  ───────────╮
-│             ╰──────────────────────────────────────────────────────────────────────╯             │
+│             │                                                                      │             │
+│             │  Cancel     Confirm                                                  │  ───────────╯
+│             ╰──────────────────────────────────────────────────────────────────────╯  ───────────╮
+│                                                                                                  │
 │                                                                                       o open.    │
-╰───────────                                                                            ───────────╯
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -75,8 +75,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ original checkout.                                                               │       │
 │       │ Ignored files such as build output, .env, and node_modules will not be copied.   │       │
 │       │ 2 commits not on https://github.com/example/repo.git travel in the checkpoint.   │       │
-│       │ /work/repo stays on this machine and will no longer track this session. Edits    │  ─────╯
-│       │ made in the container do not come back automatically; push the branch or move    │  ─────╮
+│       │ /work/repo stays on its original host and will no longer track this session.     │  ─────╯
+│       │ Push the branch to share changes made in the container.                          │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
 ╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯

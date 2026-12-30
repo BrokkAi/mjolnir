@@ -677,7 +677,11 @@ func (c *Controller) validateMoveDestinationPaths(source *core.SessionRecord, ta
 		}
 		return conversion, true, nil
 	case client.ResumePlanNeedsDaemonDecision:
-		return rawToWorkspaceConversion{}, false, core.RefusalPreconditionf("Loss of SSH host %s is unconfirmed. Move this session from that host.", remoteRawHost(source)).Final()
+		// The worker inventories a fresh Move on the recorded host.
+		// Once captured, only the pinned mirror describes the checkout.
+		if !client.MoveOwnsSSHCheckout(source) {
+			return rawToWorkspaceConversion{}, false, remoteRawRecoveryRefusal(source, nil)
+		}
 	case client.ResumePlanWorkspaceToRaw:
 		if _, err := c.planWorkspaceToRaw(source, targetID, false, executor); err != nil {
 			return rawToWorkspaceConversion{}, false, err
@@ -692,6 +696,12 @@ func (c *Controller) validateMoveDestinationPaths(source *core.SessionRecord, ta
 		}
 	}
 	return rawToWorkspaceConversion{}, false, nil
+}
+
+func rawMoveInspectionFailure(source *core.SessionRecord, err error) error {
+	// SSH and Git errors can include paths and arbitrary remote output.
+	slog.Debug("Move could not inspect the attached checkout", "session_id", source.ID, "error", err)
+	return core.RefusalPreconditionf("Could not inspect the checkout on %s. Check access to the host and its Git repository, then retry Move.", remoteRawHost(source))
 }
 
 func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion *core.RawConversionPreview) (bool, []core.MaterializedQueuedPrompt, string, error) {

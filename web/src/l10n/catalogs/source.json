@@ -1061,7 +1061,7 @@
         "web/src/features/conversation/CommandPalette.tsx"
       ]
     },
-    "%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.": {
+    "%s stays on its original host and will no longer track this session. Push the branch to share changes made in the container.": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
@@ -7268,6 +7268,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "This checkout will move into an isolated workspace.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
     "This computer": {
       "in": [
         "desktop/electron/main.ts",
@@ -7344,11 +7349,6 @@
     "This launch would be refused: %s": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "This local checkout will move into an isolated workspace.": {
-      "in": [
-        "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
     "This message is truncated.": {

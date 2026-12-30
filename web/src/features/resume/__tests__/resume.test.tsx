@@ -427,7 +427,7 @@ describe('resume and session history', () => {
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
     expect(urls()).toContain('/api/v1/sessions/s1/row');
     expect(await screen.findByText(/Unpushed commits/)).toBeInTheDocument();
-    expect(screen.getByText('This local checkout will move into an isolated workspace.')).toBeInTheDocument();
+    expect(screen.getByText('This checkout will move into an isolated workspace.')).toBeInTheDocument();
     expect(screen.getByText(/Host checkout retained/)).toBeInTheDocument();
 
     const resumeButton = screen.getByRole('button', { name: 'Resume session' });
@@ -897,7 +897,7 @@ it('keeps the spaces of checkout names and shows every character', () => {
     ['Clone /srv/git/my  app (default branch "ma\\nin") into /workspace/my  app on branch "feat\\u202eure"; push to "/srv/push\\tdir", "esc\\x1b[2J".', 'P'],
     ['"/home/me/my  app\\u202e"', 'DD'],
     ['"feat\\u202eure"', 'DD'],
-    ['"/home/me/my  app\\u202e" stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.', 'P'],
+    ['"/home/me/my  app\\u202e" stays on its original host and will no longer track this session. Push the branch to share changes made in the container.', 'P'],
   ]) {
     const element = screen.getByText(shown, { normalizer: exact });
     expect(element.tagName).toBe(tag);
@@ -950,7 +950,7 @@ it('says which uncommitted work a converted checkout loses', () => {
     return text;
   };
   const staysHere =
-    '/home/me/app stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.';
+    '/home/me/app stays on its original host and will no longer track this session. Push the branch to share changes made in the container.';
   const copied = 'Staged and unstaged changes are copied into the container.';
   const ignored = 'Ignored files such as build output, .env, and node_modules are not copied.';
 

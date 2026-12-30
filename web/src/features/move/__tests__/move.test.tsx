@@ -233,7 +233,7 @@ describe('move session', () => {
 
     const preview = (await screen.findByText(/Unpushed commits/)).closest('div');
     expect.soft(preview).not.toHaveTextContent(/resume/i);
-    expect(preview).toHaveTextContent('This local checkout will move into an isolated workspace.');
+    expect(preview).toHaveTextContent('This checkout will move into an isolated workspace.');
   });
 
   it('shows queued configuration changes as the composer commands that make them', async () => {

@@ -23,7 +23,7 @@ export function formatBytes(bytes: number | undefined, down = false): string {
   return `${number} ${units[unit]}`;
 }
 
-/** What converting a local checkout into an isolated workspace will do. */
+/** What converting a checkout into an isolated workspace will do. */
 export function RawConversionPreview({ preview }: { preview: RawConversionPreviewData }) {
   // Names keep their spaces and show every character (#2850): the elements that hold them use `whitespace-pre-wrap`.
   const fetchUrl = visiblePath(preview.fetch_url);
@@ -32,7 +32,7 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
   const dirty = preview.staged_files + preview.unstaged_files + preview.untracked_files;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
-      <p className="font-medium text-warn">{t('This local checkout will move into an isolated workspace.')}</p>
+      <p className="font-medium text-warn">{t('This checkout will move into an isolated workspace.')}</p>
       <p className="whitespace-pre-wrap break-words text-fg">
         {preview.branch
           ? tf(
@@ -100,7 +100,7 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
       {preview.host_checkout_retained && (
         <p className="whitespace-pre-wrap break-words text-xs text-muted">
           {tf(
-            '%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.',
+            '%s stays on its original host and will no longer track this session. Push the branch to share changes made in the container.',
             checkout,
           )}
         </p>

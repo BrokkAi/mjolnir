@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -21,6 +20,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -622,53 +622,6 @@ func planExtraHomeFile(source string, oldHome string, newHome string, probe func
 	return nil
 }
 
-// An inventory failure names the path: the person has to find and fix it,
-// and a bare "Permission denied" does not say where.
-func inventoryError(action string, path string, errorArg error) error {
-	return fmt.Errorf("%s %s: %w", action, path, errorArg)
-}
-
-// Conversion measures what stays behind. Migration must read everything it copies.
-func skipTreeSizeError(err error, ignorePermission bool) bool {
-	if ignorePermission && errors.Is(err, fs.ErrPermission) {
-		slog.Debug("untracked size excludes an unreadable path", "error", err)
-		return true
-	}
-	return errors.Is(err, fs.ErrNotExist)
-}
-
-func treeSize(path string, ignorePermission bool) (uint64, error) {
-	metadata, err := os.Lstat(path)
-	if err != nil {
-		if skipTreeSizeError(err, ignorePermission) {
-			return 0, nil
-		}
-		return 0, inventoryError("inspect", path, err)
-	}
-	if !metadata.IsDir() {
-		return uint64(metadata.Size()), nil
-	}
-	var total uint64
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		if skipTreeSizeError(err, ignorePermission) {
-			return 0, nil
-		}
-		return 0, inventoryError("read directory", path, err)
-	}
-	for _, entry := range entries {
-		size, err := treeSize(core.PathPush(path, entry.Name()), ignorePermission)
-		if err != nil {
-			return 0, err
-		}
-		if total+size < total {
-			return 0, errors.New("migration inventory size exceeds u64")
-		}
-		total += size
-	}
-	return total, nil
-}
-
 func (l migrationSourceLayout) inventoryLayoutVisit(scope TransferScope, relative string, output *[]ClassifiedEntry) error {
 	path := core.PathPush(l.root(scope), relative)
 	class := l.classify(scope, relative)
@@ -677,7 +630,7 @@ func (l migrationSourceLayout) inventoryLayoutVisit(scope TransferScope, relativ
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return inventoryError("inspect", path, err)
+		return checkpoint.InventoryError("inspect", path, err)
 	}
 	// Mixed directories need their individual children classified.
 	depth := len(core.PathComponents(relative))
@@ -693,7 +646,7 @@ func (l migrationSourceLayout) inventoryLayoutVisit(scope TransferScope, relativ
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			return inventoryError("read directory", path, err)
+			return checkpoint.InventoryError("read directory", path, err)
 		}
 		if len(entries) == 0 {
 			*output = append(*output, ClassifiedEntry{Path: relative, Classification: class, SizeBytes: 0})
@@ -711,7 +664,7 @@ func (l migrationSourceLayout) inventoryLayoutVisit(scope TransferScope, relativ
 	case class.Kind == core.ClassificationNestedStore:
 	case class.Kind == core.ClassificationKnown && (class.Action == core.MigrateActionKeepWithLocalWorkers || class.Action == core.MigrateActionSkip || class.Action == core.MigrateActionRecreate):
 	default:
-		size, err = treeSize(path, false)
+		size, err = checkpoint.TreeSize(path, false)
 		if err != nil {
 			return err
 		}

@@ -161,7 +161,7 @@ Clone https://github.com/example/repo.git (default branch main) into /workspace/
 Staged (1) and unstaged (2) changes will be copied into the container.
 1 untracked item will not be copied into the container. It stays in the original checkout.
 Ignored files such as build output, .env, and node_modules will not be copied.
-/work/repo stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.
+/work/repo stays on its original host and will no longer track this session. Push the branch to share changes made in the container.
 submitted: discard false, abort false
 
 === inventory failed ===

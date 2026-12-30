@@ -7,6 +7,7 @@ package controller
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -1682,4 +1684,141 @@ func checkManagedWorktreeBranchInUseThroughSymbolicRefs(t *testing.T, target cor
 		requireNoError(t, os.WriteFile(filepath.Join(rebase, "head-name"), []byte("refs/heads/alias\n"), 0o644))
 		check(t, repository)
 	})
+}
+
+const wtcSSHOrigin = "https://example.test/remote/project.git"
+
+func wtcAttachedSSHSession(config *core.Config, path string) core.SessionRecord {
+	session := RawSessionOn("ssh-bare", path)
+	session.State = core.SessionStateRunning
+	session.Target = core.TargetLocatorSshBare{Host: "dev@builder", Workspace: path}
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+	session.TargetRuntime = &settings
+	project := mjimport.DirectorySnapshot(&core.ResolvedDirectory{
+		CheckoutRoot: path, RepositoryRoot: path,
+		Identity: core.RepositoryIdentityFromRemote(wtcSSHOrigin),
+	})
+	session.Project = &project
+	return session
+}
+
+func TestActiveAttachedSSHCheckoutNeedsDaemonDecisionForPodman(t *testing.T) {
+	config := ResumeCompatibilityConfig()
+	session := wtcAttachedSSHSession(&config, "/srv/project")
+	config.Targets["ssh-bare"] = config.Targets["local-bare"]
+	for _, mirror := range []*int64{nil, new(int64(1))} {
+		session.PublishedMirrorAtMs = mirror
+		if plan, err := client.ResumeCompatibility(&session, &config, "podman"); err != nil || plan != client.ResumePlanNeedsDaemonDecision {
+			t.Errorf("mirrored=%t: got (%v, %v), want NeedsDaemonDecision", mirror != nil, plan, err)
+		}
+	}
+	stopped := session
+	stopped.State = core.SessionStateStopped
+	stopped.PublishedMirrorAtMs = nil
+	plain := session
+	project := *session.Project
+	project.PlainDirectories = []string{project.Bundle.PrimaryRepo}
+	plain.Project = &project
+	managed := session
+	managed.ManagedWorktree = ManagedRawSession(SSHWorktreeTarget()).ManagedWorktree
+	for name, excluded := range map[string]core.SessionRecord{"stopped without recovery": stopped, "plain": plain, "managed": managed} {
+		if plan, err := client.ResumeCompatibility(&excluded, &config, "podman"); err == nil || plan == client.ResumePlanNeedsDaemonDecision {
+			t.Errorf("%s: got (%v, %v), want refusal", name, plan, err)
+		}
+	}
+}
+
+func TestSSHWorkspaceConversionDoesNotAdoptDaemonCheckoutAtSamePath(t *testing.T) {
+	path := CommittedRepository(t)
+	store.TestGit(path, []string{"remote", "add", "origin", "https://example.test/local/unrelated.git"})
+	config := ResumeCompatibilityConfig()
+	source := wtcAttachedSSHSession(&config, path)
+	repos := source.Project.Bundle.Repositories
+	repos[0].MbxNamespace = new("remote/project")
+	repos[0].GitRef = new("main")
+	original := repos[0]
+	id := original.ID
+	metadata := core.RepositoryMetadata{
+		ID: id, RelativeDestination: original.Destination, Origin: wtcSSHOrigin,
+		PushURLs: []string{wtcSSHOrigin}, ReviewRefsMetadataOnly: true,
+	}
+	conversion, err := planRawToWorkspaceFromMetadata(&source, &metadata, &config, core.ProcessExecutor{})
+	requireNoError(t, err)
+
+	// Placement changes before the prepared conversion is committed.
+	moved := source
+	moved.TargetTemplateID = "podman"
+	moved.Target = core.TargetLocatorLocalPodman{ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	moved.TargetRuntime = &settings
+	requireNoError(t, applyRawToWorkspace(&moved, &conversion))
+	if !reflect.DeepEqual(repos[0], original) || !reflect.DeepEqual(source.Project.Bundle.Repositories[0], original) || *original.Local != path || len(source.Project.NetworkSources) != 0 {
+		t.Fatal("conversion changed the source project")
+	}
+	data, err := json.Marshal(moved)
+	requireNoError(t, err)
+	var restored core.SessionRecord
+	requireNoError(t, json.Unmarshal(data, &restored))
+	want := original
+	want.Local = nil
+	want.Github = new(wtcSSHOrigin)
+	if got := restored.Project.Bundle.Repositories; !reflect.DeepEqual(got, []core.ProjectRepository{want}) {
+		t.Errorf("restored repositories = %+v, want network repository with original metadata", got)
+	}
+	if restored.Project.Bundle.PrimaryRepo != id || !reflect.DeepEqual(restored.Project.Identities, source.Project.Identities) || !reflect.DeepEqual(restored.Project.NetworkSources[id], core.NetworkGitSource{FetchURL: wtcSSHOrigin, PushURLs: []string{wtcSSHOrigin}}) {
+		t.Errorf("restored project = %+v", restored.Project)
+	}
+	if plan, err := client.ResumeCompatibility(&restored, &config, "local-bare"); err == nil || plan == client.ResumePlanWorkspaceToRaw {
+		t.Errorf("local bare picker offered unrelated checkout: (%v, %v)", plan, err)
+	}
+
+	probed := false
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if slices.Contains(cmd.Args, path) {
+			t.Fatalf("publication read unrelated checkout: %v", cmd.Args)
+		}
+		if cmd.Purpose == "refresh workspace Git refs" {
+			if !slices.Contains(cmd.Args, wtcSSHOrigin) {
+				t.Fatalf("unexpected advertisement request: %v", cmd.Args)
+			}
+			probed = true
+			return core.CommandOutput{}, nil
+		}
+		return core.ProcessExecutor{}.Execute(cmd)
+	}}
+	requireNoError(t, checkWorkspacePublication(executor, restored.Project, nil))
+	if !probed {
+		t.Fatal("publication did not probe the accepted origin")
+	}
+
+	// A legacy stopped record may retain only the machine ID. Repointing
+	// its template cannot turn a lost SSH directory into a local checkout.
+	lost := source
+	lost.State, lost.Target, lost.TargetRuntime = core.SessionStateStopped, nil, nil
+	machine, err := core.NewMachineID("builder")
+	requireNoError(t, err)
+	lost.MachineID = &machine
+	config.Targets[lost.TargetTemplateID] = config.Targets["local-bare"]
+	conversion, err = planRawToWorkspaceFromMetadata(&lost, &metadata, &config, executor)
+	requireNoError(t, err)
+	requireNoError(t, applyRawToWorkspace(&lost, &conversion))
+	if got := lost.Project.Bundle.Repositories[0]; !reflect.DeepEqual(got, want) {
+		t.Errorf("lost SSH session adopted the repointed template: %+v", got)
+	}
+}
+
+func TestSSHWorkspaceConversionRefusesChangedMirrorIdentity(t *testing.T) {
+	config := ResumeCompatibilityConfig()
+	session := wtcAttachedSSHSession(&config, "/srv/project")
+	session.State = core.SessionStateStopped
+	session.Target = nil
+	origin := "https://example.test/unrelated/project.git"
+	metadata := core.RepositoryMetadata{
+		ID: HostCheckoutRepository, Origin: origin,
+		OriginDelta: &core.WorkspaceSnapshotMetadata{OriginURL: &origin},
+	}
+	_, err := planRawToWorkspaceFromMetadata(&session, &metadata, &config, core.ProcessExecutor{})
+	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "different Git repository") {
+		t.Fatalf("restore accepted a different repository or gave the wrong refusal: %v", err)
+	}
 }

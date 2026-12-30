@@ -36,9 +36,10 @@ import (
 type acceptedOrigins = map[string]core.AcceptedOrigin
 
 type preflightCapture = struct {
-	V0     *core.MoveKeepSpec
-	V1     *acceptedOrigins
-	policy *checkpointExportPolicy
+	V0      *core.MoveKeepSpec
+	V1      *acceptedOrigins
+	policy  *checkpointExportPolicy
+	rawMove *core.RawMoveInspection
 }
 
 // What destroying a session does with its managed worktree's git branch.
@@ -1777,6 +1778,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 
 	spec := core.WorkerSuspendPreflightSpec{
 		SessionID: sessionID, Repositories: repoSpecs, DryRun: dryRun, MoveKeep: moveKeep,
+		InspectRawMove: capture.rawMove != nil,
 	}
 	var workerResult core.WorkerSuspendPreflightResult
 	if isRemoteTarget && (len(repoSpecs) != 0 || moveKeep != nil) {
@@ -1830,6 +1832,12 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		if err != nil {
 			return core.SuspendPreflight{}, nil, err
 		}
+	}
+	if capture.rawMove != nil {
+		if workerResult.RawMove == nil {
+			return core.SuspendPreflight{}, nil, errors.New("target suspend-preflight omitted the raw checkout inspection")
+		}
+		*capture.rawMove = *workerResult.RawMove
 	}
 	for _, repo := range repoSpecs {
 		reported, present := workerResult.AcceptedOrigins[repo.ID]

@@ -683,7 +683,7 @@ func TestTreeSizeSkipsOnlyMissingPathsAndPreviewPermissionErrors(t *testing.T) {
 		{errors.New("I/O failure"), false, false},
 	} {
 		err := &fs.PathError{Op: "open", Path: "inner", Err: tc.err}
-		if preview, migration := skipTreeSizeError(err, true), skipTreeSizeError(err, false); preview != tc.preview || migration != tc.migration {
+		if preview, migration := checkpoint.SkipTreeSizeError(err, true), checkpoint.SkipTreeSizeError(err, false); preview != tc.preview || migration != tc.migration {
 			t.Errorf("%v skipped in preview=%t migration=%t, want %t and %t", err, preview, migration, tc.preview, tc.migration)
 		}
 	}
@@ -715,7 +715,7 @@ func TestRawConversionPreviewIncludesNestedRepositoryBytes(t *testing.T) {
 	requireNoError(t, os.Chmod(blocked, 0))
 	t.Cleanup(func() { requireNoError(t, os.Chmod(blocked, 0o755)) })
 	_, readErr := os.ReadDir(blocked)
-	_, migrationErr := treeSize(inner, false)
+	_, migrationErr := checkpoint.TreeSize(inner, false)
 	if errors.Is(readErr, fs.ErrPermission) {
 		if !errors.Is(migrationErr, fs.ErrPermission) {
 			t.Fatalf("migration size error = %v, want permission denied", migrationErr)

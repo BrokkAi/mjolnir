@@ -1251,6 +1251,14 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 	}
 	// Copy on write: the snapshot may be shared with the conversion.
 	updated := *project
+	if conversion.remoteAttached && len(updated.Bundle.Repositories) == 1 && updated.Bundle.Repositories[0].Local != nil {
+		// A path on the source host must never become a daemon-local checkout.
+		// The source and rollback record still share this slice.
+		updated.Bundle.Repositories = slices.Clone(updated.Bundle.Repositories)
+		repo := &updated.Bundle.Repositories[0]
+		repo.Local = nil
+		repo.Github = new(conversion.source.Network.FetchURL)
+	}
 	updated.NetworkSources = make(map[string]core.NetworkGitSource, len(project.NetworkSources)+1)
 	for id, source := range project.NetworkSources {
 		updated.NetworkSources[id] = source
@@ -1332,6 +1340,8 @@ func applyWorkspaceToRaw(record *core.SessionRecord, conversion *workspaceToRawC
 // Everything a raw-to-workspace transition needs before the session record
 // changes. The accepted bundle remains the session's bundle.
 type rawToWorkspaceConversion struct {
+	// Source placement, before Resume replaces the record's target.
+	remoteAttached bool
 	// The checkout whose branch, head commit, and dirty state move into the
 	// target. For a managed session this is the session's own worktree, not
 	// the user's primary checkout.
@@ -1397,11 +1407,41 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 	if !originDeltaOnly && !historyOnly {
 		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
 	}
+	return planRawToWorkspaceFromSource(session, metadata, config, executor)
+}
+
+func (c *Controller) previewSSHMove(session *core.SessionRecord, origin core.AcceptedOrigin, inspection *core.RawMoveInspection, executor core.CommandExecutor) (core.RawConversionPreview, error) {
+	if inspection.Subdirectory {
+		return core.RawConversionPreview{}, rawSubdirectoryRefusal()
+	}
+	if origin.Kind != core.AcceptedOriginKindURL {
+		return core.RawConversionPreview{}, client.OriginlessRawRefusal()
+	}
+	directory, _ := session.RecordCheckout().ProjectDirectory()
+	name, ok := core.ProjectFileNameForSSH(session.HostOS(&c.Config), directory)
+	if !ok {
+		return core.RawConversionPreview{}, errors.New("checkout has no directory name")
+	}
+	// Full mirrors carry only the accepted origin, independent of the
+	// branch's tracking remote or any push URL on the source machine.
+	metadata := core.RepositoryMetadata{ID: HostCheckoutRepository, RelativeDestination: name, Origin: origin.URL}
+	conversion, err := planRawToWorkspaceFromSource(session, &metadata, &c.Config, executor)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	return rawMovePreview(session, &conversion, inspection, executor)
+}
+
+func rawSubdirectoryRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
+}
+
+func planRawToWorkspaceFromSource(session *core.SessionRecord, metadata *core.RepositoryMetadata, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
 	if metadata.Origin == "" {
 		return rawToWorkspaceConversion{}, client.OriginlessRawRefusal()
 	}
 	if metadata.CheckoutSubdirectory != nil {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
+		return rawToWorkspaceConversion{}, rawSubdirectoryRefusal()
 	}
 	if err := core.ValidateNetworkURL(metadata.Origin); err != nil {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL, so this session's checkout cannot move to another target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
@@ -1471,8 +1511,10 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		FetchURL: metadata.Origin,
 		PushURLs: metadata.PushURLs,
 	}
+	_, attached := session.RecordCheckout().(core.CheckoutAttached)
+	remoteAttached := attached && !client.AttachedCheckoutIsLocal(session, config)
 	source := archiveSource
-	if repository.Github != nil {
+	if repository.Github != nil && !remoteAttached {
 		configured, err := core.ResolveRepository(repository, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
@@ -1497,8 +1539,21 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 	checkout := metadata.RelativeDestination
 	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		checkout = directory
+		if remoteAttached && session.Project != nil {
+			identity, err := core.CheckoutRemoteIdentity(directory, metadata.Origin)
+			if err != nil {
+				return rawToWorkspaceConversion{}, err
+			}
+			accepted := project.Identities[repository.ID]
+			remote, isDirectory := accepted.(core.RepositoryIdentityRemoteDirectory)
+			if accepted != identity && !(isDirectory && remote.Root == directory && remote.Host == remoteRawHost(session)) {
+				return rawToWorkspaceConversion{}, rawRepositoryChanged(repository.ID)
+			}
+		}
 	}
-	return newRawToWorkspaceConversion(checkout, repository, project, core.ResolvedGitSource{Network: source}, retire), nil
+	conversion := newRawToWorkspaceConversion(checkout, repository, project, core.ResolvedGitSource{Network: source}, retire)
+	conversion.remoteAttached = remoteAttached
+	return conversion, nil
 }
 
 // newRawToWorkspaceConversion is the conversion every raw-to-workspace
@@ -1589,7 +1644,7 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 	}
 	// Older local sessions did not record plain folders. A folder can be
 	// opened as plain even when missing Git or a broken link hides a checkout.
-	if session.Project == nil && executor != nil && localAttachedCheckout(session, config) {
+	if session.Project == nil && executor != nil && client.AttachedCheckoutIsLocal(session, config) {
 		resolved, probeErr := core.ResolveLocalDirectory(checkout.Path, executor)
 		var missing core.RepositoryUnavailableDirectory
 		if probeErr != nil && !errors.As(probeErr, &missing) && !core.PathAbsent(probeErr) {
@@ -1610,15 +1665,6 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 		}
 	}
 	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use %s or %s.", core.MjCommand("suspend --without-checkpoint --yes"), core.MjCommand("destroy")).Final().Wrap(err)
-}
-
-func localAttachedCheckout(session *core.SessionRecord, config *core.Config) bool {
-	if session.Target != nil {
-		_, local := session.Target.(core.TargetLocatorLocalBare)
-		return local
-	}
-	_, local := mirrorOwnerTarget(session, config).(core.ManagedWorktreeTargetLocal)
-	return local
 }
 
 func lostHistoryOnlyCheckoutRefusal() core.Refusal {
@@ -1858,9 +1904,13 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	}
 	local, isLocal := acceptedIdentity.(core.RepositoryIdentityLocal)
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.", core.RustDebugString(repository.ID))
+		return rawToWorkspaceConversion{}, rawRepositoryChanged(repository.ID)
 	}
 	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire), nil
+}
+
+func rawRepositoryChanged(id string) core.Refusal {
+	return core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.", core.RustDebugString(id))
 }
 
 type legacyRawConversionSnapshot struct {
@@ -1992,26 +2042,32 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	return previewConversion(session, conversion, executor, ownership)
 }
 
+// previewConversion reads the checkout on this machine and words the result
+// (rawMovePreview). A worker that holds the checkout reads it with the same
+// checkpoint.InspectRawMove.
 func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor, ownership checkpoint.CheckoutOwnership) (core.RawConversionPreview, error) {
-	checkoutPath := conversion.checkout
+	git := executorGitLocal(executor)
+	inspection, err := checkpoint.InspectRawMove(&git, executor, conversion.checkout, ownership)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	return rawMovePreview(session, conversion, &inspection, executor)
+}
+
+// rawMovePreview is the preview of moving conversion's checkout, from what
+// InspectRawMove read of it, wherever it was read. The inspection holds no
+// URL: the fetch URL, default branch and destination come from the conversion
+// and the session.
+func rawMovePreview(session *core.SessionRecord, conversion *rawToWorkspaceConversion, inspection *core.RawMoveInspection, executor core.CommandExecutor) (core.RawConversionPreview, error) {
 	// A dirty submodule cannot be captured, so say so now rather than failing
 	// after the session has been stopped.
-	git := executorGitLocal(executor)
-	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
+	if err := dirtyMoveSubmodules(inspection.DirtySubmodules); err != nil {
 		return core.RawConversionPreview{}, err
 	}
 	// A source read from the checkout is asked by remote name inside it. A
 	// configured GitHub source is no remote of the checkout and is asked by
 	// URL, as the new workspace clones it (#3191).
 	defaultBranch, err := repositoryDefaultBranch(conversion.repositoryID, &conversion.source, executor)
-	if err != nil {
-		return core.RawConversionPreview{}, err
-	}
-	head, unpushedCommits, err := previewCheckoutHistory(executor, checkoutPath, ownership)
-	if err != nil {
-		return core.RawConversionPreview{}, err
-	}
-	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
@@ -2029,44 +2085,34 @@ func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceCo
 			return core.RawConversionPreview{}, err
 		}
 	}
-	untracked, err := untrackedBytes(executor, checkoutPath)
-	if err != nil {
-		return core.RawConversionPreview{}, err
-	}
 	return core.RawConversionPreview{
-		Checkout:             checkoutPath,
+		Checkout:             conversion.checkout,
 		Destination:          core.Join(containerWorkspace, conversion.destination),
-		Branch:               head.BranchName(),
+		Branch:               inspection.Branch,
 		FetchURL:             conversion.source.Network.FetchURL,
 		PushURLs:             slices.Clone(conversion.source.Network.PushURLs),
 		DefaultBranch:        defaultBranch,
-		UnpushedCommits:      unpushedCommits,
-		StagedFiles:          dirty.stagedFiles,
-		UnstagedFiles:        dirty.unstagedFiles,
-		UntrackedFiles:       dirty.untrackedFiles,
-		UntrackedBytes:       untracked,
+		UnpushedCommits:      inspection.UnpushedCommits,
+		StagedFiles:          inspection.StagedFiles,
+		UnstagedFiles:        inspection.UnstagedFiles,
+		UntrackedFiles:       inspection.UntrackedFiles,
+		UntrackedBytes:       inspection.UntrackedBytes,
 		HostCheckoutRetained: conversion.retire == nil,
 		CaptureDescription:   nil,
 	}, nil
 }
 
-// The conversion snapshot carries each gitlink as the commit it points to,
-// so uncommitted work in a submodule would not arrive. A gitlink with no
-// `.gitmodules` entry blocks the move only while that file is in conflict; it
-// is logged because its files stay behind.
-func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath string) error {
-	inspection, err := checkpoint.InspectSubmodules(git, checkoutPath)
-	if err != nil {
-		return fmt.Errorf("checkout %s: %w", checkoutPath, err)
+// dirtyMoveSubmodules refuses a move whose checkout has submodules with
+// uncommitted changes, which the conversion snapshot would lose: it carries
+// each gitlink as the commit it points to, so that work would not arrive. It
+// is nil when none is dirty. A gitlink with no `.gitmodules` entry blocks the
+// move only while that file is in conflict; InspectRawMove logs it because its
+// files stay behind.
+func dirtyMoveSubmodules(dirty []string) error {
+	if len(dirty) == 0 {
+		return nil
 	}
-	for _, gitlink := range inspection.Unregistered {
-		slog.Warn("gitlink has no .gitmodules entry; the move carries the commit it points to, not its files",
-			"checkout", checkoutPath, "gitlink", gitlink)
-	}
-	if len(inspection.Dirty) > 0 {
-		return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(inspection.Dirty, ", "))
-	}
-	return nil
+	return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(dirty, ", "))
 }
 
 // Runs checkpoint Git policy through the owning command executor, retaining
@@ -2145,151 +2191,6 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 		return checkpoint.GitOutput{}, err
 	}
 	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
-}
-
-func previewCheckoutHistory(executor core.CommandExecutor, checkoutPath string, ownership checkpoint.CheckoutOwnership) (core.SnapshotHead, uint64, error) {
-	origin, err := readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
-	if err != nil {
-		return core.SnapshotHead{}, 0, err
-	}
-	if len(origin.ByBranch) == 0 {
-		// A checkout that has never fetched has no origin refs yet. Try
-		// once; a remote that cannot be reached leaves the count
-		// unreported, not failed.
-		fetch, err := managedNetworkGitCommand(
-			executor,
-			core.SshTrafficClassBulk,
-			core.ManagedWorktreeTargetLocal{},
-			checkoutPath,
-			[]string{"fetch", "origin"},
-			"fetch origin refs",
-		)
-		if err != nil {
-			return core.SnapshotHead{}, 0, err
-		}
-		if _, err := executor.Execute(&fetch); err != nil {
-			return core.SnapshotHead{}, 0, err
-		}
-		if origin, err = readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath); err != nil {
-			return core.SnapshotHead{}, 0, err
-		}
-	}
-	// Use the listed commit for each selected ref since a fetch can prune it.
-	exclusions := make([]string, 0, len(origin.ByBranch))
-	for _, reference := range origin.ByBranch {
-		exclusions = append(exclusions, reference.Commit)
-	}
-	git := executorGitLocal(executor)
-	return checkpoint.PreviewSnapshotHistory(&git, checkoutPath, ownership, exclusions)
-}
-
-// Rust derives: Debug, Default, Clone, Copy, PartialEq, Eq
-type dirtyFileCounts struct {
-	stagedFiles    uint64
-	unstagedFiles  uint64
-	untrackedFiles uint64
-}
-
-// splitNonEmptyNUL is Rust's `bytes.split(|byte| *byte == 0).filter(|record| !record.is_empty())`.
-func splitNonEmptyNUL(data []byte) [][]byte {
-	var records [][]byte
-	start := 0
-	for i := 0; i <= len(data); i++ {
-		if i == len(data) || data[i] == 0 {
-			if i > start {
-				records = append(records, data[start:i])
-			}
-			start = i + 1
-		}
-	}
-	return records
-}
-
-// Count what `git status` reports, one entry per path, whatever the user's
-// configuration, or an ignore setting the checkout has for a submodule, hides.
-// Git runs another status inside each submodule. That one does not get the
-// options, but it does get the -c settings, which override its own
-// configuration. Changes that a submodule hides in a submodule of its own are
-// not counted, but rejectDirtySubmodulesForMove has already refused those. A
-// rename's second record names the original path, so it is consumed rather than
-// counted.
-func worktreeDirtyFileCounts(executor core.CommandExecutor, checkoutPath string) (dirtyFileCounts, error) {
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		core.ManagedWorktreeTargetLocal{},
-		checkoutPath,
-		[]string{
-			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
-			"status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none", "-z",
-		},
-		"read checkout status",
-	)
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return dirtyFileCounts{}, err
-	}
-	if output.Status != 0 {
-		return dirtyFileCounts{}, fmt.Errorf("read checkout status failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
-	}
-	var counts dirtyFileCounts
-	records := splitNonEmptyNUL(output.Stdout)
-	for i := 0; i < len(records); i++ {
-		record := records[i]
-		if len(record) < 2 {
-			return dirtyFileCounts{}, errors.New("git status produced a record shorter than its status field")
-		}
-		index, worktree := record[0], record[1]
-		if index == '?' && worktree == '?' {
-			counts.untrackedFiles++
-			continue
-		}
-		if index != ' ' && index != '?' {
-			counts.stagedFiles++
-		}
-		if worktree != ' ' && worktree != '?' {
-			counts.unstagedFiles++
-		}
-		if index == 'R' || index == 'C' || worktree == 'R' || worktree == 'C' {
-			i++
-		}
-	}
-	return counts, nil
-}
-
-// How much untracked content the conversion leaves behind. `git status`
-// collapses an untracked directory into one entry, so the bytes come from the
-// file list instead.
-func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		core.ManagedWorktreeTargetLocal{},
-		checkoutPath,
-		[]string{"ls-files", "--others", "--exclude-standard", "-z"},
-		"list untracked files",
-	)
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return 0, err
-	}
-	if output.Status != 0 {
-		return 0, fmt.Errorf("list untracked files failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
-	}
-	var total uint64
-	for _, record := range splitNonEmptyNUL(output.Stdout) {
-		relative, err := core.FromGitBytes(record)
-		if err != nil {
-			return 0, err
-		}
-		path := filepath.Join(checkoutPath, relative)
-		// Git lists a nested repository as one directory. Count its readable
-		// contents without following links or requiring access to discarded files.
-		size, err := treeSize(path, true)
-		if err != nil {
-			return 0, err
-		}
-		total += size
-	}
-	return total, nil
 }
 
 // checkoutHead returns the full symbolic ref and the local branch name.
@@ -4667,7 +4568,7 @@ func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWor
 		return nil, fmt.Errorf("read source Git preferences failed with status %d", config.Status)
 	}
 	var entries []gitConfigEntry
-	for _, entry := range splitNonEmptyNUL(config.Stdout) {
+	for _, entry := range checkpoint.SplitNonEmptyNUL(config.Stdout) {
 		rawKey, rawValue, valued := bytes.Cut(entry, []byte("\n"))
 		key, err := stringFromUTF8(rawKey)
 		if err != nil {

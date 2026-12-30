@@ -649,6 +649,9 @@ type WorkerSuspendPreflightSpec struct {
 	Repositories []WorkerPreflightRepo `json:"repositories"`
 	DryRun       bool                  `json:"dry_run"`
 	MoveKeep     *MoveKeepSpec         `json:"move_keep,omitempty"`
+	// InspectRawMove asks for the inspection a Move of a raw checkout reads
+	// before it asks the person to confirm (RawMoveInspection).
+	InspectRawMove bool `json:"inspect_raw_move,omitempty"`
 }
 
 func (s WorkerSuspendPreflightSpec) MarshalJSON() ([]byte, error) {
@@ -691,6 +694,35 @@ type WorkerSuspendPreflightResult struct {
 	Raw        bool             `json:"raw"`
 	Blockers   []SuspendBlocker `json:"blockers"`
 	DryRun     *DryRunEstimate  `json:"dry_run,omitempty"`
+	// RawMove is set only when the spec asked for it (InspectRawMove).
+	RawMove *RawMoveInspection `json:"raw_move,omitempty"`
+}
+
+// RawMoveInspection is what the worker that holds a raw checkout reads for the
+// preview of moving it into an isolated workspace. It travels only between a
+// worker and its daemon. It holds no URL and no Git diagnostic: the daemon
+// words the preview and any refusal itself.
+//
+// A checkout that a Move cannot take, because it is a subdirectory of its
+// checkout's top level (Subdirectory) or holds submodules with uncommitted
+// changes (DirtySubmodules), is reported with only that fact set; the counts
+// are not read for a Move that will be refused.
+type RawMoveInspection struct {
+	// Branch is nil for a detached HEAD.
+	Branch          *string  `json:"branch"`
+	StagedFiles     uint64   `json:"staged_files"`
+	UnstagedFiles   uint64   `json:"unstaged_files"`
+	UntrackedFiles  uint64   `json:"untracked_files"`
+	UntrackedBytes  uint64   `json:"untracked_bytes"`
+	UnpushedCommits uint64   `json:"unpushed_commits"`
+	DirtySubmodules []string `json:"dirty_submodules"`
+	Subdirectory    bool     `json:"subdirectory"`
+}
+
+func (i RawMoveInspection) MarshalJSON() ([]byte, error) {
+	type plain RawMoveInspection
+	i.DirtySubmodules = workerLaunchNonNilSlice(i.DirtySubmodules)
+	return json.Marshal(plain(i))
 }
 
 func (r WorkerSuspendPreflightResult) MarshalJSON() ([]byte, error) {
