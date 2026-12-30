@@ -466,8 +466,11 @@ in the commit body.
 - Codex: run `python3 tests/e2e/codex_stripped_credentials.py` against the
   new pin. Sessions hold a login whose `refresh_token` is `""` and rely on
   Codex rereading a replaced `auth.json` within its access-token window and
-  never writing a login with an empty refresh token (#1874). Also check
-  that the pinned Codex still rejects a missing or `null` `refresh_token` key,
+  never writing a login with an empty refresh token (#1874). The script also
+  checks that when a provider refuses the cached access token, a running Codex
+  rereads the replaced `auth.json` and retries with the delivered token. This
+  is why a failed turn's access-token fingerprint names the delivered token.
+  Also check that the pin rejects a missing or `null` `refresh_token` key,
   which is why the copy keeps the key, and that the daemon's renewal lead
   (`codexMinimumRefreshMargin` in `go/internal/core/credentials_refresh_machine.go`)
   still exceeds Codex's access-token refresh window plus one sync tick.

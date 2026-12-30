@@ -779,6 +779,10 @@ func minimaxProfileQuota(profileID string, refreshedAtEpochSeconds uint64, windo
 // check's (see QuotaManager.StartProbe): the lines below that name no profile
 // of their own go through it.
 func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, request QuotaRefreshRequest, codexClient *CodexUsageClient, cacheRoot *string) (QuotaRefreshOutcome, *CodexUsageClient) {
+	return refreshProfileWithGate(ctx, logger, request, codexClient, cacheRoot, core.UpgradeGate())
+}
+
+func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request QuotaRefreshRequest, codexClient *CodexUsageClient, cacheRoot *string, gate *core.Gate) (QuotaRefreshOutcome, *CodexUsageClient) {
 	cacheIdentity := request.CacheIdentity()
 	var credentialPath string
 	if request.Harness == core.HarnessKindKimi {
@@ -875,7 +879,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			err = fmt.Errorf("could not read the Codex configuration: %s", source.Value)
 		default:
 			var codex CodexUsageReport
-			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, credentialPath, cwd, environment, cacheRoot)
+			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot, gate)
 			if err == nil {
 				var windows []wiretypes.QuotaWindow
 				for _, window := range []*CodexUsageWindow{codex.Primary, codex.Secondary} {
@@ -1095,15 +1099,28 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	}, codexClient
 }
 
-// refreshCodexChatGPT reads a Codex profile's ChatGPT allowance through its
-// app-server. Only the grant refresher requests rotation.
-func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, credentialPath, cwd string, environment map[string]string, cacheRoot *string) (CodexUsageReport, error) {
+// refreshCodexChatGPT lets the grant refresher renew first. The usage
+// probe never starts on a login due for renewal.
+func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string, gate *core.Gate) (CodexUsageReport, error) {
 	launcher := CodexLauncherHost
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
 	if cacheRoot != nil {
 		launcher = codexLauncherProgram(filepath.Join(core.ManagedHarnessInstallDir(*cacheRoot, core.HarnessKindCodex), core.CodexCLIEntrypoint))
 	}
+	grantRequest := QuotaRefreshRequest{
+		Harness: core.HarnessKindCodex, ProfileID: profileID,
+		SourceHome: filepath.Dir(credentialPath), Cwd: cwd, Environment: environment,
+		CodexSource: core.CodexQuotaSourceChatGptLogin{},
+	}
+	switch check := refreshCodexGrant(ctx, &grantRequest, gate, nil, launcher, codexUsageRequestTimeout).(type) {
+	case GrantCheckDeferred:
+		return CodexUsageReport{}, errors.New("Codex login renewal deferred until after the daemon handoff")
+	case GrantCheckFailed:
+		return CodexUsageReport{}, errors.New(check.Detail)
+	case GrantCheckWaiting, GrantCheckRenewed, GrantCheckNotApplicable:
+	}
+
 	// A cached process may have loaded a different login, or stayed signed
 	// out after a failed rotation (#1224). Only a cached process can need
 	// replacement. Release its lease and guard before preparing the new one.
@@ -1142,6 +1159,11 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		// so even a check outside our renewal window must honor the record.
 		if refusedErr != nil {
 			return CodexUsageReport{}, refusedErr, false
+		}
+		// The probe never starts app-server on a due login: a different
+		// login may have been saved since the grant check.
+		if codexLoginNeedsRefresh(&facts.GrantFacts, time.Now().UnixMilli()) {
+			return CodexUsageReport{}, errors.New("the Codex login is due for renewal, so the quota check waits for it"), false
 		}
 		// Record a refusal only if the stored grant stayed unchanged across
 		// the stopped child's RPC; a native Codex login can swap auth.json

@@ -28,6 +28,8 @@ which this script checks against the real pinned binaries:
      saves the rotated access token, and against a token endpoint that never
      answers it returns within 55 s without changing auth.json: Codex bounds
      the exchange itself, so Mjolnir sets no deadline on it.
+  9. Outside the refresh window, a 401 on a cached token makes Codex reread
+     auth.json and retry with the delivered token in the same turn.
 
 No credentials and no network: logins are synthetic (unsigned JWT-shaped
 tokens), the Responses API, account discovery and token endpoint are local
@@ -200,7 +202,9 @@ def check(launcher, root, stub):
     mark_model = len(stub.model)
     result = bridge.call("session/prompt", sessionId=session, prompt=[{"type": "text", "text": "ping"}])
     assert result["stopReason"] == "end_turn", result
-    assert stub.model[mark_model:] == [recovered], stub.model[mark_model:]
+    # Codex can send a turn's request more than once; every one must carry the
+    # stripped login's token.
+    assert stub.model[mark_model:] and set(stub.model[mark_model:]) == {recovered}, stub.model[mark_model:]
     assert session and snapshot(path) == before and len(stub.refresh) == mark
     print("ACP served a turn on the same stripped login without refresh or write")
 
@@ -244,6 +248,20 @@ def check(launcher, root, stub):
         else:
             assert elapsed < 55 and snapshot(path) == before, elapsed
         print(f"forced renewal {mode} returned after {elapsed:.3f}s")
+
+    # Keep the request log exclusive to this app-server.
+    terminate_children()
+    posts = len(stub.refresh)
+    cached, cached_path, old, _, _ = start("old")
+    cached_thread = cached.call("thread/start", cwd=str(root))["thread"]["id"]
+    cached.turn(cached_thread)
+    assert stub.model[-1] == old
+    new = install(cached_path, "new")
+    stub.reject = old
+    mark = len(stub.model)
+    cached.turn(cached_thread)
+    assert stub.model[mark:] == [old, new] and len(stub.refresh) == posts, (stub.model[mark:], stub.refresh[posts:])
+    print("401 on cached token retried with the delivered token in the same turn without exchange")
 
 
 def main():
