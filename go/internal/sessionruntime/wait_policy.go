@@ -339,7 +339,7 @@ func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDe
 		result.Outcome = WaitOutcomeQuotaLimit
 		if recovery != nil {
 			notice := recovery.Notice
-			result.Message, result.MessageWords = &notice, nil
+			result.Message, result.MessageWords = &notice, recovery.Words
 		}
 	} else if result.Outcome == WaitOutcomeFinished && outcome.RequiresInput(verdict) {
 		result.Outcome = WaitOutcomeInputRequired

@@ -1,0 +1,347 @@
+//go:build !windows
+
+package controller
+
+import (
+	"context"
+	"errors"
+
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+)
+
+// swapObservingExecutor notes that a command ran while the repair held its
+// worker swap.
+type swapObservingExecutor struct {
+	*RecordingProcessExecutor
+	swapped atomic.Bool
+}
+
+func (e *swapObservingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel) {
+		e.swapped.Store(true)
+	}
+	return e.RecordingProcessExecutor.Execute(command)
+}
+
+// A drain that lapses without a handoff leaves the checkout repair running:
+// it waits for the lapse, takes the swap and finishes, where it used to give
+// up on the first refusal.
+func TestCheckoutRestartResumesAfterALapsedDrain(t *testing.T) { exerciseCheckoutDrain(t, "expire") }
+func TestCheckoutRestartCancelledDuringDrain(t *testing.T)     { exerciseCheckoutDrain(t, "cancel") }
+func TestCheckoutRestartInterruptedDuringDrain(t *testing.T)   { exerciseCheckoutDrain(t, "close") }
+
+// A person's Cancel sets the executor's flag, not the context the repair runs
+// under. It must release the wait for a drain, and a drain that lapses with
+// the Cancel must not let the repair reserve the worker.
+func TestCheckoutRestartUserCancelDuringDrain(t *testing.T) { exerciseCheckoutDrain(t, "user-cancel") }
+func TestCheckoutRestartUserCancelAsDrainLapses(t *testing.T) {
+	exerciseCheckoutDrain(t, "user-cancel-lapse")
+}
+
+// A daemon shutdown during the wait leaves the intent for the next daemon.
+func TestCheckoutRestartShutdownDuringDrain(t *testing.T) { exerciseCheckoutDrain(t, "shutdown") }
+
+func exerciseCheckoutDrain(t *testing.T, end string) {
+	// Closing the process gate is permanent; run alone with a private store.
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, worker.SeedSourceRelay(fixture.WorkerRoot))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var repair resumeRepair
+	if end == "close" || end == "shutdown" {
+		env, err := store.SessionEnvironment(id)
+		requireNoError(t, err)
+		intent := store.SessionResumeIntent{SessionID: id, OperationID: "swap-handoff", Phase: store.SessionResumePhaseCheckoutPublished, BindingEnvironmentID: env.ID, Origin: store.SessionResumeOriginOrdinary, CheckoutSwapBootID: ctlStr("old-boot")}
+		requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
+		repair.durable = &durableRepair{intent: intent, replay: true}
+	}
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	executor := &swapObservingExecutor{RecordingProcessExecutor: stagedMoveExecutor()}
+	result := make(chan error, 1)
+	go func() {
+		result <- store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, repair, &workerlaunch.StagedWorkerProfile{}, executor)
+			return err
+		})
+	}()
+	requireNoError(t, gate.WaitForResumableWaiterForTest(ctx))
+	select {
+	case err := <-result:
+		t.Fatalf("the repair ended while the drain was still in force: %v", err)
+	default:
+	}
+	if end != "expire" {
+		switch end {
+		case "cancel":
+			cancel()
+		case "user-cancel":
+			executor.Cancelled.Store(true)
+		case "user-cancel-lapse":
+			executor.Cancelled.Store(true)
+			gate.ExpireDrainForTest()
+		case "shutdown":
+			executor.Shutdown.Store(true)
+			executor.Cancelled.Store(true)
+		default:
+			if !gate.TryClose() {
+				t.Fatal("gate still busy")
+			}
+		}
+		select {
+		case err := <-result:
+			if end == "cancel" && !errors.Is(err, context.Canceled) || end == "close" && !repairInterrupted(executor, err) ||
+				strings.HasPrefix(end, "user-cancel") && !errors.Is(err, core.ErrOperationCancelled) ||
+				end == "shutdown" && !repairInterrupted(executor, err) {
+				t.Fatalf("%s: %v", end, err)
+			}
+			if strings.HasPrefix(end, "user-cancel") {
+				if executor.swapped.Load() || slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel) {
+					t.Fatalf("%s: the cancelled repair held the worker swap", end)
+				}
+			}
+			if end == "close" || end == "shutdown" {
+				row, err := store.LoadSessionResumeIntent(id)
+				requireNoError(t, err)
+				if row == nil || row.OperationID != repair.durable.intent.OperationID || row.CheckoutSwapBootID == nil {
+					t.Fatalf("handoff lost the pending swap: %+v", row)
+				}
+			}
+		case <-time.After(3 * time.Second):
+			gate.ExpireDrainForTest()
+			t.Fatalf("swap did not unwind during drain: %v", <-result)
+		}
+		return
+	}
+	gate.ExpireDrainForTest()
+	select {
+	case err := <-result:
+		// The fixture's worker cannot be replaced, so the repair ends in the
+		// replacement; what matters is that it got the swap and went on.
+		reason, _ := core.RefusalOf(err)
+		if code, _ := reason.Code(); code == core.HandoffRefusalCode {
+			t.Fatalf("the lapsed drain still ended the repair: %v", err)
+		}
+		if !executor.swapped.Load() {
+			t.Fatalf("the repair never held its worker swap: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the repair did not resume after the drain lapsed")
+	}
+}
+
+func queuedPromptIDs(t *testing.T, connection *sessionruntime.StandaloneSession) []string {
+	t.Helper()
+	snapshot, err := connection.Sync(t.Context())
+	requireNoError(t, err)
+	ids := []string{}
+	for _, prompt := range snapshot.Operational.Get().QueuedPrompts {
+		ids = append(ids, prompt.CommandID)
+	}
+	return ids
+}
+
+// A Resume that asked to discard the queue and is replayed after a handoff
+// submits the clear again. A durable Resume derives the clear's command ID from
+// its operation, so the relay journal drops the repeat and the prompt queued
+// since the first clear survives; any other Resume clears again.
+func TestReplayedResumeKeepsPromptsQueuedAfterItsQueueClear(t *testing.T) {
+	for _, durable := range []bool{true, false} {
+		t.Run(map[bool]string{true: "durable replay", false: "unrelated repeat"}[durable], func(t *testing.T) {
+			if !stagedIsolated(t) {
+				return
+			}
+			installIsolatedWriter(t)
+			fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+			defer fixture.Drop()
+			c := &fixture.Controller
+			const id = core.LatchRelaySession
+			relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+			stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, relayRoot)
+			tbSeedSessionError(t, &fixture, nil)
+			ctx := t.Context()
+			backend, root, err := c.workerPlacement(ctx, id)
+			requireNoError(t, err)
+			plan, err := targets.ReconnectPlan(&backend, id)
+			requireNoError(t, err)
+			connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], id, stagedMoveExecutor(), &backend, root, 10*time.Second)
+			requireNoError(t, err)
+			defer connection.Close()
+			queue := func(commandID string) {
+				_, err := connection.Submit(ctx, commandID, core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
+					{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: commandID}},
+				}})
+				requireNoError(t, err)
+			}
+			repair := resumeRepair{discardQueue: true}
+			if durable {
+				repair.durable = &durableRepair{intent: store.SessionResumeIntent{SessionID: id, OperationID: "resume-operation"}}
+			}
+			resume := func() {
+				admission := store.SessionAdmission(id)
+				defer admission.Release()
+				owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
+				requireNoError(t, err)
+				defer owner.Release()
+				_, err = c.repairExistingEnvironment(owner.Scope(ctx), id, retainedWorkerLive{}, repair, stagedMoveExecutor(), LifecycleWorker{}, nil)
+				requireNoError(t, err)
+			}
+			queue("queued-before")
+			resume()
+			if ids := queuedPromptIDs(t, connection); len(ids) != 0 {
+				t.Fatalf("the Resume left %v queued", ids)
+			}
+			queue("queued-after")
+			resume()
+			ids := queuedPromptIDs(t, connection)
+			if durable != slices.Equal(ids, []string{"queued-after"}) {
+				t.Fatalf("durable = %v: queue after the second Resume = %v", durable, ids)
+			}
+		})
+	}
+}
+
+// shutdownExecutor is an executor whose daemon is handing off.
+type shutdownExecutor struct {
+	*ctlTestExecutor
+	shutdown bool
+}
+
+func (e shutdownExecutor) ShutdownInterrupted() bool { return e.shutdown }
+
+// A Resume that replaces a removed container and is interrupted by a handoff
+// is not a failed repair: the session keeps the reason it had and the intent
+// stays for the next daemon. Any other failure is recorded as before.
+func TestRemovedContainerResumeInterruptedByHandoffKeepsItsRecordAndIntent(t *testing.T) {
+	for _, handoff := range []bool{true, false} {
+		name := "ordinary failure"
+		if handoff {
+			name = "handoff"
+		}
+		t.Run(name, func(t *testing.T) {
+			if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+				return
+			}
+			installIsolatedWriter(t)
+			fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
+			defer fixture.Drop()
+			c := &fixture.Controller
+			const id = core.LatchRelaySession
+			session := c.State.Sessions.GetMut(id)
+			session.ProjectDirectory = nil
+			session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
+			tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+			before := tbLoadSession(t)
+			executor := shutdownExecutor{shutdown: handoff, ctlTestExecutor: &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Purpose {
+				case "check for Mjolnir Docker session container":
+					return core.CommandOutput{}, nil
+				case "inspect retained session container":
+					return core.CommandOutput{}, errors.New("container inspection failed")
+				}
+				return core.CommandOutput{Stdout: []byte("present")}, nil
+			}}}
+			options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: "resume-operation", Origin: store.SessionResumeOriginOrdinary}}
+			accepted := false
+			ctx := t.Context()
+			_, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+				result, err := c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, options, nil, nil, executor, func() { accepted = true }, nil, LifecycleWorker{}, nil)
+				return preflightResumeOutcome{materialized: result, err: err}
+			}).unpack()
+			if err == nil || !strings.Contains(err.Error(), "container inspection failed") {
+				t.Fatalf("the replacement ended with %v", err)
+			}
+			intent, loadErr := store.LoadSessionResumeIntent(id)
+			requireNoError(t, loadErr)
+			if !accepted || intent == nil || intent.OperationID != "resume-operation" {
+				t.Fatalf("accepted = %v, intent = %+v: the accepted Resume left no intent", accepted, intent)
+			}
+			after := tbLoadSession(t)
+			kept := after.State == before.State && optionalStringsEqual(after.LastError, before.LastError)
+			if kept != handoff {
+				t.Fatalf("handoff = %v: the session is %v with %q, was %v with %q", handoff, after.State, optionalString(after.LastError), before.State, optionalString(before.LastError))
+			}
+		})
+	}
+}
+
+// The first pass accepts profile A before discovering the worker's committed
+// launch for B. A handoff after adoption leaves the request naming A.
+func TestReplayedResumeAfterInPlaceMoveAdoption(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	operation := InPlaceOperation(c, InPlaceDestinationProfile)
+	relay := worker.SeedSourceRelay(fixture.WorkerRoot)
+	worker.SeedInPlaceHold(relay, operation.OperationID, true)
+	operation.Phase = core.MovePhaseFailed
+	operation.InPlaceState.FenceDispatch(*tbRelayStoreID(t, relay))
+	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0600))
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	tbSeedSessionError(t, &fixture, ctlStr("worker died after reload"))
+	stagedInstallSeededRelayScript(t, fixture.WorkerRoot, relay)
+	before := tbLoadSession(t)
+	executor := newFenceFixtureExecutor(t, stagedMoveExecutor())
+	options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: "resume-operation", Origin: store.SessionResumeOriginOrdinary}}
+	requireNoError(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+		d, err := loadDurableRepair(id, &options)
+		if err != nil {
+			return err
+		}
+		if err := d.accept(id); err != nil {
+			return err
+		}
+		changed, err := c.settleCommittedInPlaceReload(id, executor)
+		if err != nil {
+			return err
+		}
+		if !changed || tbLoadSession(t).LastProfile != InPlaceDestinationProfile {
+			t.Fatal("Move did not adopt destination before handoff")
+		}
+		return nil
+	}))
+	requireNoError(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+		backend, _, err := c.workerPlacement(ctx, id)
+		if err != nil {
+			return err
+		}
+		_, err = c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, options, nil, nil, executor, func() {}, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}}, nil)
+		return err
+	}))
+	if after := tbLoadSession(t); after.State != core.SessionStateRunning || after.LastProfile != InPlaceDestinationProfile {
+		t.Fatalf("after replay state=%v profile=%q", after.State, after.LastProfile)
+	}
+}
+
+func TestPublishedCheckoutRebuildsDeadParentWithoutJournal(t *testing.T) {
+	exerciseBundleCheckout(t, "published", "dead", false)
+}

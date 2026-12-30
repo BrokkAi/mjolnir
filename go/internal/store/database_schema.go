@@ -7141,6 +7141,41 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
 		}
 	}
 
+	// Breaking: a session with an accepted retained Resume repair sits in
+	// Error with its retained target, a state an older daemon can repair,
+	// cancel or re-enter without settling the row, and a later daemon would
+	// replay the stale repair (and its DiscardQueue) over newer prompts.
+	if version < resumeIntentRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            CREATE TABLE IF NOT EXISTS session_resume_intents (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                operation_id TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                binding_environment_id TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                reopened_kept INTEGER NOT NULL CHECK(reopened_kept IN (0, 1)),
+                request_json TEXT NOT NULL,
+                checkout_swap_boot_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            ) STRICT;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, resumeIntentRevision)); err != nil {
+			return err
+		}
+	}
+	// Compatible: older readers select error alone. Older writers name their
+	// three columns, so a REPLACE clears stale words. Readers use words only
+	// while their English matches error.
+	if version < configResultWordsRevision {
+		if err := migrateConfigResultWords(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -8452,6 +8487,30 @@ func migratePriorityRedesign(c *Connection) error {
 	}
 	_, err = tx.Exec(fmt.Sprintf("INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); PRAGMA user_version=%[1]d;", priorityRedesignRevision))
 	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateConfigResultWords adds api_config_results.words unless the store
+// already has it, so a store whose recorded revision was set back still
+// migrates.
+func migrateConfigResultWords(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	has, err := tableHasColumn(tx, "api_config_results", "words")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err = tx.Exec("ALTER TABLE api_config_results ADD COLUMN words TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(fmt.Sprintf("INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); PRAGMA user_version=%[1]d;", configResultWordsRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()

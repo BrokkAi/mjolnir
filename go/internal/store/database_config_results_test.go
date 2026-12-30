@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -50,7 +52,7 @@ func (s *projectingConfigSession) EnqueueSync(context.Context) (client.PendingRe
 	return client.NewPendingRelaySync(func(context.Context) error { return nil }), nil
 }
 
-func (s *projectingConfigSession) ConfigResult(_ context.Context, commandID string) (*string, bool, error) {
+func (s *projectingConfigSession) ConfigResult(_ context.Context, commandID string) (*l10n.Message, bool, error) {
 	return LoadConfigResult(s.sessionID, commandID)
 }
 
@@ -123,10 +125,37 @@ func TestRemovedQueuedConfigurationChangesAnswerTheirWaiters(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				err := w.wait(ctx, handle, "config-"+sessionID)
+				if err != nil && l10n.For("fr").Reason(err) == err.Error() {
+					t.Errorf("untranslated rejection: %v", err)
+				}
 				if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "was removed") {
 					t.Fatalf("waiter returned %v, want the removal rejection", err)
 				}
 			})
+		}
+	}
+}
+
+func TestConfigResultReadsLegacyAndMismatchedRejections(t *testing.T) {
+	const child = "MJ_TEST_LEGACY_CONFIG_RESULT"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestConfigResultReadsLegacyAndMismatchedRejections")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("legacy", "project")
+	schemaTestMust(t, SaveSession(&record))
+	for _, frame := range []string{
+		`{"command_id":"old","command":"set_config","message":"raw English"}`,
+		`{"command_id":"stale","command":"set_config","message":"raw English","words":{"format":"the queued configuration change was removed"}}`,
+	} {
+		var rejection core.RelayObservationCommandRejected
+		schemaTestMust(t, json.Unmarshal([]byte(frame), &rejection))
+		schemaTestMust(t, eventsTestPageFor(t, DatabasePath(), record.ID, []core.RelayObservation{rejection}, false))
+		words, done, err := LoadConfigResult(record.ID, rejection.CommandID)
+		if err != nil || !done || words == nil || words.In(l10n.For("fr")) != "raw English" {
+			t.Fatalf("%s: %v %v %v", frame, words, done, err)
 		}
 	}
 }

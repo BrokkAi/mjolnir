@@ -786,7 +786,7 @@ func (c *Controller) reloadSession(sessionID string) error {
 // starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
-	// Launch is the configuration Restart prepared for, also when Err is set.
+	// Launch is the configuration a live replacement prepared for, even on failure.
 	// It is nil if it could not be built. Restart prepares again unless it and
 	// Backend are still current.
 	Launch    *core.WorkerLaunchConfig
@@ -795,6 +795,8 @@ type PreparedWorker struct {
 	Candidate *workerstaging.PreparedWorkerBinary
 	cache     *workerlaunch.PreparedBuildCacheShim
 	Seed      *workerstaging.WindowsStoreRunner
+	// The source container can have a different architecture from the replacement.
+	sourceControl *workerstaging.PreparedWorkerBinary
 	// ImageWorker: a container replacement will link its image's worker, which
 	// it can do only once it runs.
 	ImageWorker bool
@@ -808,13 +810,50 @@ func (c *Controller) PrepareRestartWorker(ctx context.Context, sessionID string,
 	return c.prepareWorkerReplacement(sessionID, &backend, executor)
 }
 
+// PrepareSuspendUpgradeWorker runs only after an admitted checkpoint
+// requests a replacement. Retain the launch settings on staging failures so
+// the next pass can tell whether the failure still applies.
+func (c *Controller) PrepareSuspendUpgradeWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if _, windows := targets.WindowsTargetOf(&backend); !windows {
+		return c.prepareWorkerReplacement(sessionID, &backend, executor)
+	}
+	launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
+	if err != nil {
+		return &PreparedWorker{Backend: backend, Err: err}
+	}
+	p := prepareWorkerRefresh(&backend, sessionID, executor, false)
+	p.Backend, p.Launch = backend, &launch
+	if p.Err != nil {
+		return p
+	}
+	worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+	if err != nil {
+		p.Err = err
+		return p
+	}
+	p.Err = c.prepareReplacementLaunch(sessionID, p, worker, executor)
+	return p
+}
+
 func (p *PreparedWorker) Close() {
 	if p == nil {
 		return
 	}
 	p.cache.Close()
+	p.closeSourceControl()
 	if p.Candidate != nil {
 		p.Candidate.Close()
+	}
+}
+
+func (p *PreparedWorker) closeSourceControl() {
+	if p.sourceControl != nil {
+		p.sourceControl.Close()
+		p.sourceControl = nil
 	}
 }
 
@@ -844,11 +883,21 @@ func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID strin
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	if _, image := install.(workerstaging.WorkerInstallImage); image {
-		return &PreparedWorker{Backend: backend, ImageWorker: true}
+	_, image := install.(workerstaging.WorkerInstallImage)
+	p := &PreparedWorker{Backend: backend, ImageWorker: image}
+	if !image {
+		p.Candidate, p.Err = workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, install)
 	}
-	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, install)
-	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
+	if source && needControl && p.Err == nil {
+		// The replacement pin may not run in the source container.
+		control, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+		if err != nil {
+			p.Err = err
+			return p
+		}
+		p.sourceControl, p.Err = workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, control)
+	}
+	return p
 }
 
 // PrepareWake starts the parked target and stages a private worker.

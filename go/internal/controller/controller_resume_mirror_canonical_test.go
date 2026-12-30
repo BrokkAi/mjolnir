@@ -26,7 +26,7 @@ import (
 
 // The caller holds the session sync slot and lifecycle admission throughout restore.
 func prepareMirrorCanonical(sessionID string, sessionDir string, manifest *checkpoint.Manifest) (MirrorCanonical, error) {
-	fields, err := readMirrorWorkerFields(sessionDir, manifest)
+	fields, err := readMirrorWorkerFields(context.Background(), sessionDir, manifest)
 	if err != nil {
 		return MirrorCanonical{}, err
 	}
@@ -643,10 +643,10 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			requireConfigResult(id, "opus", false, false)
 			rejection, done, err := store.LoadConfigResult(id, "effort")
 			requireNoError(t, err)
-			if want := "the queued configuration change was removed"; !done || rejection == nil || *rejection != want {
+			if want := "the queued configuration change was removed"; !done || rejection == nil || rejection.English() != want {
 				got := "none"
 				if rejection != nil {
-					got = strconv.Quote(*rejection)
+					got = strconv.Quote(rejection.English())
 				}
 				t.Fatalf("%s: result of effort: done=%v rejection=%s, want the rejection %q", id, done, got, want)
 			}

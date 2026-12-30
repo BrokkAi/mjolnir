@@ -459,7 +459,7 @@ func timeoutResponse(localizer l10n.Localizer, session *ViewerSession, observati
 		CapacityRetry:          waitCapacityRetry(observation.CapacityRetry),
 		ServerRetry:            waitCapacityRetry(observation.CapacityRetry),
 		RetryAssessmentPending: observation.RetryAssessmentPending,
-		QuotaRecovery:          cloneOption(observation.QuotaRecovery),
+		QuotaRecovery:          observation.QuotaRecovery.In(localizer),
 		Relay:                  cloneOption(relay),
 		Session:                ApiSessionFromViewer(session, localizer),
 	}
@@ -690,7 +690,7 @@ func finishWait(
 		TurnID:                 decision.TurnID,
 		RequestedTurnID:        nil,
 		Next:                   observation.Next(),
-		QuotaRecovery:          cloneOption(observation.QuotaRecovery),
+		QuotaRecovery:          observation.QuotaRecovery.In(localizer),
 		CapacityRetry:          waitCapacityRetry(observation.CapacityRetry),
 		ServerRetry:            waitCapacityRetry(observation.CapacityRetry),
 		RetryAssessmentPending: observation.RetryAssessmentPending,

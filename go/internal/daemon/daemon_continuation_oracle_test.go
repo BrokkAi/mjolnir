@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -197,6 +198,40 @@ func TestChildrenMoveOnShortQuotaStopButTopLevelWaits(t *testing.T) {
 	move.reservation.Release()
 }
 
+// A quota notice the daemon writes reaches the conversation line in pieces,
+// so a French reader reads it in French.
+func TestQuotaNoticeReachesFrenchReader(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	kind := core.SubagentKindOracle
+	wait := continuationOraclePlan(t, continuationOraclePlanOptions{id: "translated", childKind: &kind, resetAfterHours: 4, noDestination: true}).(planWait)
+	raw, err := json.Marshal(wait.value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovery core.QuotaRecovery
+	if err := json.Unmarshal(raw, &recovery); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := core.NewRelaySnapshot("local")
+	m := core.DispatchMachineBorrowed(&snapshot)
+	submit := core.DispatchEventSubmit{CommandID: "quota-schedule-1", Command: core.RelayCommandSetQuotaRecovery{Recovery: &recovery}}
+	reply := core.DispatchStep(&m, submit)[0].(core.DispatchEffectReply)
+	inspected, ok := reply.Result.(core.SubmitResultInspect)
+	if !ok {
+		t.Fatalf("submit = %#v", reply)
+	}
+	snapshot.Dispatches[submit.CommandID] = core.RelayDispatchRecord{Command: inspected.Command, State: core.RelayDispatchStateQueued}
+	snapshot.HandledCommands[submit.CommandID] = core.HandledRelayCommand{AcceptedOrdinal: 1}
+	effects := core.DispatchStep(&m, core.DispatchEventFinishLocal{CommandID: submit.CommandID})
+	notice := effects[0].(core.DispatchEffectLocalFinish).Notice
+	if got := notice.Words.WordedAs(notice.Message, l10n.For("fr")); !strings.HasPrefix(got, "Le profil source") || !strings.Contains(got, "l'oracle") {
+		t.Fatalf("French notice = %q", got)
+	}
+}
+
 func TestOracleFallbackPlanningAlwaysUsesOracleAdvice(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, quotaTestsModule) {
@@ -209,10 +244,10 @@ func TestOracleFallbackPlanningAlwaysUsesOracleAdvice(t *testing.T) {
 		options continuationOraclePlanOptions
 		advice  string
 	}{
-		{"no destination", continuationOraclePlanOptions{id: "fallback-none", childKind: &oracle, resetAfterHours: 4, noDestination: true}, childQuotaFallbackAdvice(&oracle)},
-		{"old protocol", continuationOraclePlanOptions{id: "fallback-protocol", childKind: &oracle, resetAfterHours: 4, protocol: 24}, childQuotaFallbackAdvice(&oracle)},
-		{"prior failed Move", continuationOraclePlanOptions{id: "fallback-prior", childKind: &oracle, resetAfterHours: 4, priorFailedMove: true}, childQuotaFallbackAdvice(&oracle)},
-		{"worker wording", continuationOraclePlanOptions{id: "fallback-worker", childKind: &worker, resetAfterHours: 4, noDestination: true}, childQuotaFallbackAdvice(&worker)},
+		{"no destination", continuationOraclePlanOptions{id: "fallback-none", childKind: &oracle, resetAfterHours: 4, noDestination: true}, childQuotaFallbackAdvice(&oracle).English()},
+		{"old protocol", continuationOraclePlanOptions{id: "fallback-protocol", childKind: &oracle, resetAfterHours: 4, protocol: 24}, childQuotaFallbackAdvice(&oracle).English()},
+		{"prior failed Move", continuationOraclePlanOptions{id: "fallback-prior", childKind: &oracle, resetAfterHours: 4, priorFailedMove: true}, childQuotaFallbackAdvice(&oracle).English()},
+		{"worker wording", continuationOraclePlanOptions{id: "fallback-worker", childKind: &worker, resetAfterHours: 4, noDestination: true}, childQuotaFallbackAdvice(&worker).English()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			planned := continuationOraclePlan(t, test.options)
@@ -222,6 +257,20 @@ func TestOracleFallbackPlanningAlwaysUsesOracleAdvice(t *testing.T) {
 			}
 			if !strings.HasSuffix(wait.value.Notice, test.advice) || strings.Count(wait.value.Notice, test.advice) != 1 {
 				t.Fatalf("notice = %q, want one suffix %q", wait.value.Notice, test.advice)
+			}
+			if test.name == "old protocol" {
+				// The older worker's refusal crosses the wire in pieces too.
+				raw, err := json.Marshal(wait.value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored core.QuotaRecovery
+				if err := json.Unmarshal(raw, &stored); err != nil {
+					t.Fatal(err)
+				}
+				if french := stored.In(l10n.For("fr")).Notice; !strings.Contains(french, "déplacement automatique pour quota ignoré pour fallback-protocol") || !strings.Contains(french, "l'oracle") {
+					t.Fatalf("French notice = %q", french)
+				}
 			}
 			if *test.options.childKind == core.SubagentKindOracle &&
 				(strings.Contains(wait.value.Notice, "send_message") || strings.Contains(wait.value.Notice, "spawn_worker")) {
@@ -299,7 +348,7 @@ func TestContinuationQuotaRecoveryOffSettlesOracleOnlyWithoutMove(t *testing.T) 
 	}
 	if !strings.HasPrefix(recovery.Notice, "Profile source is out of quota until ") ||
 		!strings.Contains(recovery.Notice, " Automatic quota recovery is off.") ||
-		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
+		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind).English()) {
 		t.Fatalf("notice = %q", recovery.Notice)
 	}
 	submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 4})
@@ -451,7 +500,7 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 	}
 	recovery := command.Recovery
 	if recovery.RetryAtMs != nil || !strings.Contains(recovery.Notice, " Automatic quota recovery is off.") ||
-		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
+		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind).English()) {
 		t.Fatalf("recovery = %#v", recovery)
 	}
 	submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 4})
@@ -514,7 +563,7 @@ func TestFailedOracleMoveRecordsOracleFallbackAdviceOnce(t *testing.T) {
 		t.Fatalf("command = %#v", submit.Command)
 	}
 	notice := command.Recovery.Notice
-	advice := childQuotaFallbackAdvice(&kind)
+	advice := childQuotaFallbackAdvice(&kind).English()
 	if !strings.HasSuffix(notice, advice) || strings.Count(notice, advice) != 1 ||
 		strings.Contains(notice, "send_message") || strings.Contains(notice, "spawn_worker") {
 		t.Fatalf("notice = %q", notice)

@@ -11,6 +11,35 @@ case "$*" in
     "update "*) echo x >>updated ;;
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
 esac
+# The first probe belongs to preparation. Suspend then finds the stale
+# runtime and reconciles it before the checkpoint-only worker restart.
+case "$MJ_TEST_MODE" in
+    checkpoint-*)
+        case "$*" in
+            "exec "*" sh -c :")
+                echo x >>probes
+                if [ "$MJ_TEST_MODE" = checkpoint-transient ] && [ ! -f failed ]; then
+                    touch failed
+                    echo "temporary probe failure" >&2; exit 125
+                fi
+                if [ -f started ]; then exit 0; fi
+                echo "Error: OCI runtime error: crun: container not running" >&2
+                exit 126 ;;
+            "stop "*)
+                echo stop >>changes
+                touch killed; exit ;;
+            "kill "*|"start "*) echo "$1" >>changes ;;
+            "cp "*)
+                echo upload >>changes
+                cp "$2" pin; exit ;;
+            *'source=$1; temporary=$2; destination=$3'*)
+                [ -f pin ] || exit 75
+                while [ "$1" != mj-worker-store ]; do shift; done
+                case "$5" in */hel) echo install >>changes; mv pin hel ;; esac
+                exit ;;
+            "exec "*) if [ "$MJ_TEST_MODE" = checkpoint-move-failed ]; then echo "container not running" >&2; exit 126; fi ;;
+        esac ;;
+esac
 # Run the script of an image check as an image with only these commands would.
 image_check() {
     path=$MJ_TEST_REMOTE/image
@@ -136,11 +165,23 @@ case "$MJ_TEST_MODE $*" in
 esac
 # Only the private candidate survives collection of the shared worker.
 retained=${MJ_TEST_RETAINED_ROOT:-}
+# A cold source's own worker lacks one control command. Only a private pin may serve it.
+case "$MJ_TEST_MODE" in cold-source-*) private=1 ;; *) private= ;; esac
 forbidden() { echo "$*" >>forbidden; exit 1; }
 record_pin() {
     case "$1" in */hel.prepared-*) ;; *) forbidden "non-private worker $1" ;; esac
     echo "$1" >candidate
     printf 'pin ' >>probes
+}
+# No worker in the root serves the control command $1, whose script exits 78.
+# The retry runs the private pin directly.
+unserved() {
+    subcommand=$1; shift
+    case "$*" in *'hel_root='*) printf '78 ' >>probes; exit 78 ;; esac
+    while [ "$#" -gt 5 ]; do shift; done
+    [ -f pin ] && [ "$1" = "$(cat candidate)" ] &&
+        [ "$2 $3 $4 $5" = "worker $subcommand --root ${1%/*}" ] || forbidden "wrong $subcommand control $*"
+    printf 'direct ' >>probes
 }
 case "$*" in
     "container ls "*) echo "source-container $MJ_TEST_NAME|running" ;;
@@ -163,7 +204,7 @@ case "$*" in
         case "$MJ_TEST_MODE" in no-uname|committed-image-without-uname) image_check "$@"; exit ;; esac
         case "$MJ_TEST_MODE" in architecture) echo Linux aarch64 ;; *) echo Linux x86_64 ;; esac
         case "$MJ_TEST_MODE" in
-            release-image|development-image|no-host-worker|missing-worker) echo "$MJ_TEST_BUILD" ;;
+            release-image|development-image|no-host-worker|missing-worker|cold-source-*) echo "$MJ_TEST_BUILD" ;;
             *) echo absent ;;
         esac ;;
     "run --rm "*)
@@ -178,6 +219,7 @@ case "$*" in
         echo x >>replace
         echo upgrade-test >replaced
         rm -f hel
+        if [ -n "$private" ]; then rm -f pin candidate; fi # The source's root is not the replacement's.
         if [ -n "$retained" ]; then echo old >hel; fi ;;
     "exec --detach "*)
         echo x >>start
@@ -185,23 +227,22 @@ case "$*" in
         # End at the launch boundary. The random fixture is not executable.
         exit 1 ;;
     *liveness*)
-        if [ -n "$retained" ] && [ -f replaced ] && [ ! -f promote ]; then
-            case "$*" in
-                *'hel_root='*) printf '78 ' >>probes; exit 78 ;;
-            esac
-            while [ "$#" -gt 5 ]; do shift; done
-            [ -f pin ] && [ "$1" = "$(cat candidate)" ] &&
-                [ "$2 $3 $4 $5" = "worker liveness --root ${1%/*}" ] || forbidden "wrong probe $*"
-            printf 'direct ' >>probes
+        if { [ -n "$retained" ] && [ -f replaced ] && [ ! -f promote ]; } ||
+            { [ "$MJ_TEST_MODE" = cold-source-probe ] && [ ! -f replaced ]; }; then
+            unserved liveness "$@"
         fi
         if [ -f replaced ] || [ -f started ]; then echo dead; else echo alive; fi ;;
-    *" stop "*) touch stopped ;;
+    *" stop "*)
+        if [ "$MJ_TEST_MODE" = cold-source-stop ] && [ ! -f replaced ]; then unserved stop "$@"; fi
+        echo x >>stops
+        touch stopped ;;
     *"restore.lock"*) echo x >>restore ;;
     *" inspect "*|inspect*) echo true ;;
     *worker-launch-state*) echo absent; exit 1 ;;
     *"/opt/mjolnir/mj-worker worker build-id"*)
         case "$MJ_TEST_MODE" in
             release-image|development-image|no-host-worker|restored-link) echo "$MJ_TEST_BUILD" ;;
+            cold-source-*) if [ -f replaced ]; then echo "$MJ_TEST_BUILD"; else echo absent; fi ;;
             *) echo absent ;;
         esac ;;
     *"worker build-id") echo "$MJ_TEST_BUILD" ;;
@@ -220,7 +261,7 @@ case "$*" in
         if [ "$MJ_TEST_MODE" = architecture ] && [ -f replaced ]; then echo Linux aarch64; else echo Linux x86_64; fi ;;
     *'source=$1; temporary=$2; destination=$3'*)
         [ -f pin ] && [ ! -f candidate ] || exit 75
-        if [ -n "$retained" ]; then
+        if [ -n "$retained$private" ]; then
             while [ "$1" != mj-worker-store ]; do shift; done
             record_pin "$5"
         fi ;;
@@ -234,12 +275,12 @@ case "$*" in
         case "$MJ_TEST_MODE" in fail|committed-upload-error) exit 1 ;; esac
         cp "$2" pin ;;
     *'ln -sfn'*'/opt/mjolnir/mj-worker'*)
-        if [ -n "$retained" ]; then
+        if [ -n "$retained" ] || { [ -n "$private" ] && [ ! -f replaced ]; }; then
             while [ "$1" != mj-worker-store ]; do shift; done
             record_pin "$3"
         fi
         ln -s source pin ;;
-    *mj-control-promote*) if [ -n "$retained" ]; then forbidden "published control worker"; fi ;;
+    *mj-control-promote*) if [ -n "$retained$private" ]; then forbidden "published control worker"; fi ;;
     *mj-worker-promote*)
         if [ -n "$retained" ]; then
             while [ "$1" != mj-worker-promote ]; do shift; done

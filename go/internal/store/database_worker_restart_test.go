@@ -823,7 +823,7 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	check(pinned)
 	begin()
 	must(RecordWorkerRestartAWS(ctx, id, op, &clear, ""))
-	got, err := MarkSessionWorkerConnectedInWorkspace(ctx, id, nil, record.UpdatedAt, nil)
+	got, err := MarkSessionWorkerConnectedInWorkspace(ctx, id, nil, record.UpdatedAt, nil, nil)
 	must(err)
 	unpinned := core.WorkerAWS{LaunchedAwsProvider: new(string)}
 	if !reflect.DeepEqual(got, unpinned) {

@@ -147,6 +147,11 @@ const (
 	CheckpointRetryWithoutCheckpoint
 )
 
+func isCheckpointWorkerRequest(ctx context.Context, sessionID string, err error) bool {
+	w := CheckpointWorker(ctx, sessionID)
+	return w != nil && w.Request != nil && errors.Is(err, w.Request)
+}
+
 func checkpointWorkerUpgradeError(errorArg error, checkpointing bool, retry CheckpointRetry) error {
 	if !checkpointing {
 		return errorArg
@@ -582,7 +587,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							return nil
 						}()
 						if upgrade != nil {
-							if CheckpointWasDeferred(upgrade) {
+							if isCheckpointWorkerRequest(ctx, sessionID, upgrade) || CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
 							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, retry)
@@ -679,7 +684,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					}
 					return attempt.waitForStop(ctx, executor)
 				}()
-				if stopped == nil || !executor.HoldsUpgradeAdmission() {
+				if stopped == nil || isCheckpointWorkerRequest(ctx, sessionID, stopped) || !executor.HoldsUpgradeAdmission() {
 					return stopped
 				}
 				classified, decision, classifyErr := classifyPostStopError(
@@ -729,7 +734,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				panic(fmt.Sprintf("unclassified post-stop error decision %v", decision))
 			}()
 			if liveStop != nil {
-				if !executor.HoldsUpgradeAdmission() || !owningSuspend || !userCancelled() {
+				if isCheckpointWorkerRequest(ctx, sessionID, liveStop) || !executor.HoldsUpgradeAdmission() || !owningSuspend || !userCancelled() {
 					return false, false, liveStop
 				}
 				if err := recordCancellation(attempt); err != nil {
@@ -2148,6 +2153,9 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 				}
 				if cancelled {
 					deferred, err := c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+					if isCheckpointWorkerRequest(ctx, sessionID, err) {
+						return false, err
+					}
 					if err != nil {
 						return false, c.pendingSuspendIfClosing(sessionID, err)
 					}
@@ -2538,6 +2546,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			return deferred, nil
 		}()
+		if isCheckpointWorkerRequest(ctx, sessionID, closeErr) {
+			return false, closeErr
+		}
 		if closeErr != nil && executor.HoldsUpgradeAdmission() && !owningSuspend && !capture.relaySealed &&
 			!hasLifecycleFailureReason(closeErr, sessiontypes.LifecycleFailureReasonSuspendPending) &&
 			c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
@@ -2551,7 +2562,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 
 	// Explicit rollbacks settle Closing themselves. If an owning Suspend
 	// cannot prove settlement, its next retry still owns that intent.
-	if err != nil && owningSuspend {
+	if err != nil && owningSuspend && !isCheckpointWorkerRequest(ctx, sessionID, err) {
 		return false, c.pendingSuspendIfClosing(sessionID, err)
 	}
 	return result, err
@@ -3164,6 +3175,16 @@ func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *stor
 	return verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
 }
 
+func (c *Controller) interruptedCleanupFailure(sessionID string, settled error) error {
+	// Cleanup cannot silently discard work since an older copy; Suspend owns
+	// copy selection and asks for --yes when no copy can restore the workspace.
+	return core.RefusalPreconditionf(
+		"The live checkpoint could not be verified. Run `%s` to keep the session with the newest copy that still verifies (pass `--yes` if no copy can restore the workspace; later work may not be restored), or `%s` to remove the session.",
+		core.MjCommand("suspend --session "+sessionID+" --without-checkpoint"),
+		core.MjCommand("destroy --session "+sessionID),
+	).Final().Wrap(settled)
+}
+
 // The recovery itself, under the session's worker permit. Nested in
 // `recover_interrupted_close_managed_reserved` in Rust (the `run_admitted`
 // block).
@@ -3259,10 +3280,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		settled := c.verifyPinnedClose(c.State.Sessions.Index(sessionID), intent, current, terminated, executor)
 		if state == core.SessionStateDestroying {
 			if settled != nil {
-				if archive := c.State.Sessions.Index(sessionID).Checkpoint; archive != nil && verifyInstalledCheckpointGate(sessionID, archive) == nil {
-					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; %s will remove the session: %w", archive.CreatedAt, core.MjCommand("destroy"), settled)
-				}
-				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use %s to remove the session: %w", core.MjCommand("destroy"), settled)
+				return false, c.interruptedCleanupFailure(sessionID, settled)
 			}
 			if current.Generation > generation {
 				generation = current.Generation
@@ -3532,7 +3550,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}
 		return deferred, nil
 	}()
-	if closeErr != nil && capture.harnessFailure != nil {
+	if closeErr != nil && capture.harnessFailure != nil && !isCheckpointWorkerRequest(ctx, sessionID, closeErr) {
 		if err := capture.hold(ctx, cleanup, sessionID); err != nil {
 			return false, fmt.Errorf("wait for live sync before cleanup: %w: %w", err, closeErr)
 		}
@@ -5551,7 +5569,7 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use)
 }
 
-func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
+func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, git []mirrorGitRepository, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
 	var destination core.ManagedWorktreeTarget
 	if use == acceptedSuspendMirror {
 		destination = mirrorOwnerTarget(record, config)
@@ -5576,7 +5594,7 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 	if projection.AppliedEventOrdinal < fields.Ordinal {
 		return errors.New("mirror projection does not cover worker fields")
 	}
-	return validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor)
+	return validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, git, executor)
 }
 
 func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
@@ -5584,7 +5602,7 @@ func validateSuspendManifest(record *core.SessionRecord, config *core.Config, ve
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
 	}
-	if err := validateRecoveryMirror(record, config, manifest, verified.fields, projection, use, executor); err != nil {
+	if err := validateRecoveryMirror(record, config, manifest, nil, verified.fields, projection, use, executor); err != nil {
 		return err
 	}
 	if !historyOnly {

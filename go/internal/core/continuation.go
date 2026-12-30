@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	acp "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // RestartRecoveryNote: restart prompts retain their stored payload but render
@@ -266,7 +267,19 @@ type QuotaRecovery struct {
 	ResetAtMs          *int64 `json:"reset_at_ms"`
 	RetryAtMs          *int64 `json:"retry_at_ms"`
 	Notice             string `json:"notice"`
-	Submitted          bool   `json:"submitted"`
+	// Words is Notice in pieces. Notice stays in English for older workers and readers.
+	Words     *l10n.Message `json:"words,omitempty"`
+	Submitted bool          `json:"submitted"`
+}
+
+// In returns a copy worded for one reader.
+func (r *QuotaRecovery) In(l l10n.Localizer) *QuotaRecovery {
+	if r == nil {
+		return nil
+	}
+	worded := *r
+	worded.Notice = r.Words.WordedAs(r.Notice, l)
+	return &worded
 }
 
 // Armed reports whether an unsubmitted recovery is recorded.

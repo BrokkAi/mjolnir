@@ -40,7 +40,7 @@ const upgradeLeaseTimeout time.Duration = 5 * time.Second
 
 type workerSwap struct {
 	heldSync  *core.ProjectMemorySyncGuard
-	worker    LifecycleWorker
+	worker    *LifecycleWorker
 	purpose   workerSwapPurpose
 	interrupt bool
 	// Only a top-level Restart owns the commit of its worker swap.
@@ -320,7 +320,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
-func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -341,7 +341,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, errors.New("missing reconnect command")
 	}
 	reconnect := plan.Commands[0]
-	clearID, err := core.NewCommandID("resume-clear-queue")
+	clearID, err := resume.clearQueueID(sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -349,17 +349,39 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, err
 	}
 	for {
-		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, discardQueue, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID, rebindWorkspaceID)
+		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, resume, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
 		if repaired {
 			return result, nil
 		}
-		if err := sleepWithContext(ctx, time.Second); err != nil {
+		if err := waitForCheckoutSwap(ctx, executor, func(waitCtx context.Context) error {
+			return sleepWithContext(waitCtx, time.Second)
+		}); err != nil {
 			return core.MaterializedSession{}, err
 		}
 	}
+}
+
+// waitForCheckoutSwap runs a wait of the checkout repair under the lifecycle's
+// own cancellation. A person's Cancel sets the executor's flag, not ctx, so the
+// wait would otherwise outlast it and the repair could reserve the worker once
+// a drain lapsed. The flag is read again after the wait for a Cancel that
+// landed between two polls of the cancellation context.
+func waitForCheckoutSwap(ctx context.Context, executor core.CommandExecutor, wait func(context.Context) error) (err error) {
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	waitCtx, finish := core.CommandExecutorCancellationContext(ctx, executor, "resume checkout worker swap")
+	defer finish(&err)
+	if err := wait(waitCtx); err != nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	return nil
 }
 
 // One pass of the loop in `restart_worker_after_checkout_recovery`: connect,
@@ -367,13 +389,13 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 // parent is still waiting. It reports whether the repair ran. The connection
 // and the swap admission are given up on every exit, as the loop body's
 // scope ends in Rust.
-func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string, rebindWorkspaceID *string) (bool, core.MaterializedSession, error) {
+func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, workerRestartTimeout)
 	if err != nil {
 		return false, core.MaterializedSession{}, err
 	}
 	defer connection.Close()
-	if discardQueue {
+	if resume.discardQueue {
 		if _, err := connection.Submit(ctx, clearID, core.RelayCommandClearQueuedPrompts{}); err != nil {
 			return false, core.MaterializedSession{}, err
 		}
@@ -381,8 +403,18 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness); err != nil {
 		return false, core.MaterializedSession{}, err
 	}
-	swap, err := core.UpgradeActivityUnlessDraining("resume checkout worker swap")
-	if err != nil {
+	// A drain that lapses without a handoff is not a reason to abandon the
+	// repair: wait for it to lapse or for the gate to close. Holding nothing
+	// while waiting lets the handoff close.
+	var swap *core.UpgradeWork
+	if err := waitForCheckoutSwap(ctx, executor, func(waitCtx context.Context) error {
+		var err error
+		swap, err = core.UpgradeGate().EnterAfterDrainingContext(waitCtx, "resume checkout worker swap")
+		return err
+	}); err != nil {
+		if swap != nil {
+			swap.Release()
+		}
 		return false, core.MaterializedSession{}, err
 	}
 	defer swap.Release()
@@ -413,7 +445,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.
-			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
+			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, resume.withoutQueueClear(), executor, LifecycleWorker{}, nil)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
 			}
@@ -736,15 +768,7 @@ func (c *Controller) prepareWorkerReplacement(sessionID string, backend *core.Ta
 		p.Err = fmt.Errorf("resolve the worker this controller would install: %w", err)
 		return p
 	}
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.BuildCache != nil {
-		p.cache, err = workerlaunch.PrepareBuildCacheShim(session, backend, &launch, executor)
-		if err != nil {
-			p.Err = fmt.Errorf("prepare shared machine cache configuration before worker upgrade: %w", err)
-			return p
-		}
-	}
-	if err := workerstaging.PrepareManagedHarnessForUpgrade(executor, backend, sessionID, worker, &launch); err != nil {
-		p.Err = fmt.Errorf("prepare the current managed harness before replacing the worker: %w", err)
+	if p.Err = c.prepareReplacementLaunch(sessionID, p, worker, executor); p.Err != nil {
 		return p
 	}
 	p.Candidate, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, worker)
@@ -754,11 +778,27 @@ func (c *Controller) prepareWorkerReplacement(sessionID string, backend *core.Ta
 	return p
 }
 
+func (c *Controller) prepareReplacementLaunch(sessionID string, p *PreparedWorker, worker workerstaging.WorkerInstall, executor core.CommandExecutor) error {
+	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.BuildCache != nil {
+		var err error
+		p.cache, err = workerlaunch.PrepareBuildCacheShim(session, &p.Backend, p.Launch, executor)
+		if err != nil {
+			return fmt.Errorf("prepare shared machine cache configuration before worker upgrade: %w", err)
+		}
+	}
+	if err := workerstaging.PrepareManagedHarnessForUpgrade(executor, &p.Backend, sessionID, worker, p.Launch); err != nil {
+		return fmt.Errorf("prepare the current managed harness before replacing the worker: %w", err)
+	}
+	return nil
+}
+
 // Both replacement routes hold the idle reservation and have recorded the
 // restart intent. Only now can the live worker's launchers change.
 func (p *PreparedWorker) installReplacement(owner *store.WorkerPermit, executor core.CommandExecutor) error {
-	if err := p.Candidate.InstallWithExecutor(owner, executor); err != nil {
-		return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
+	if p.Candidate != nil {
+		if err := p.Candidate.InstallWithExecutor(owner, executor); err != nil {
+			return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
+		}
 	}
 	p.cache.Publish(executor)
 	return nil
@@ -785,6 +825,7 @@ func (c *Controller) projectMemoryTargetAfterRestart(sessionID string, message s
 func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, heldSync *core.ProjectMemorySyncGuard, interrupt bool, onAccepted func()) func(ctx context.Context) error {
 	return c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
 		purpose:   workerSwapPurposeSuspendUpgrade,
+		worker:    CheckpointWorker(ctx, sessionID),
 		heldSync:  heldSync,
 		interrupt: interrupt,
 	}, onAccepted)
@@ -821,23 +862,6 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if owned {
 			return purpose.containerUpgradeRefusal()
 		}
-		var launch *core.WorkerLaunchConfig
-		prepared := swapOptions.worker.Prepared
-		if purpose == workerSwapPurposeSuspendUpgrade {
-			// Suspend still prepares in place, yielding handoff until the swap.
-			if err := executor.BeginResumableWork(); err != nil {
-				return err
-			}
-			prepared = c.prepareWorkerReplacement(sessionID, &backend, executor)
-			defer prepared.Close()
-			launch = prepared.Launch
-			if admissionErr := executor.EndResumableWork("prepare worker upgrade for suspend"); admissionErr != nil {
-				return admissionErr
-			}
-			if prepared.Err != nil {
-				return prepared.Err
-			}
-		}
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
 			return err
@@ -850,15 +874,6 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := owner.VerifyTarget(target); err != nil {
 			return err
 		}
-		if purpose == workerSwapPurposeSuspendUpgrade {
-			owned, err = store.ContainerUpgradeRecorded(sessionID)
-			if err != nil {
-				return err
-			}
-			if owned {
-				return purpose.containerUpgradeRefusal()
-			}
-		}
 		existing, err := store.LoadWorkerRestart(sessionID)
 		if err != nil {
 			return err
@@ -867,27 +882,47 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return purpose.restartInProgressRefusal()
 		}
 
-		if purpose == workerSwapPurposeRestart {
-			// A prepared result, worker or error, counts only for the settings and
-			// placement as they are now. Otherwise prepare for those.
-			current, err := c.currentWorkerLaunchConfig(sessionID, &backend)
-			if err != nil {
+		const cancelled = "cancelled before the worker was replaced"
+		if executor.CancellationRequested() {
+			return core.OperationCancelled(cancelled)
+		}
+		// Preparation preceded foreground admission. Check both the placement
+		// and launch settings before interrupting a turn or taking a barrier.
+		worker := swapOptions.worker
+		var prepared *PreparedWorker
+		if worker != nil {
+			prepared = worker.Prepared
+		}
+		if purpose == workerSwapPurposeSuspendUpgrade && prepared != nil && prepared.Err != nil && prepared.Launch == nil {
+			// A failed settlement still owns the accepted close. Returning a
+			// request here would repeat a failed or cancelled preparation.
+			return prepared.Err
+		}
+		current, err := c.currentWorkerLaunchConfig(sessionID, &backend)
+		if err != nil {
+			return err
+		}
+		matches := prepared != nil && prepared.Launch != nil && reflect.DeepEqual(prepared.Backend, backend)
+		if matches {
+			if matches, err = workerLaunchConfigsEqual(&current, prepared.Launch); err != nil {
 				return err
 			}
-			matches := prepared != nil && prepared.Launch != nil && reflect.DeepEqual(prepared.Backend, backend)
-			if matches {
-				if matches, err = workerLaunchConfigsEqual(&current, prepared.Launch); err != nil {
-					return err
-				}
-			}
-			if !matches {
-				return swapOptions.worker.Request
-			}
-			if prepared.Err != nil {
-				return prepared.Err
-			}
-			launch = &current
 		}
+		if !matches {
+			if worker != nil && worker.Request != nil {
+				return worker.Request
+			}
+			// Restart fallback only stops missing or unreachable targets.
+			// It has no live replacement request if the target reappears.
+			if prepared == nil || prepared.Launch == nil {
+				return errors.New("no replacement prepared for the live worker")
+			}
+			return errors.New("worker placement or launch settings changed during preparation")
+		}
+		if prepared.Err != nil {
+			return prepared.Err
+		}
+		launch := &current
 
 		handle, err := manager.WaitForSession(ctx, sessionID, upgradeLeaseTimeout)
 		if err != nil {
@@ -912,7 +947,6 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		// The slot can become free just as the user cancels, and the wait then
 		// succeeds. Stop here before interrupting or waiting for swap admission.
-		const cancelled = "cancelled before the worker was replaced"
 		if executor.CancellationRequested() {
 			return core.OperationCancelled(cancelled)
 		}
@@ -1000,6 +1034,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			if err := prepared.installReplacement(owner, executor); err != nil {
 				return err
 			}
+			worker.installed()
 			return store.AdvanceWorkerRestart(ctx, sessionID, operationID, store.WorkerRestartPhaseSwapping)
 		}()
 		switch effect := core.WorkerRestartMachinePreStop(preStop == nil); {
@@ -1184,7 +1219,7 @@ func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.S
 		}
 		replace := c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
 			purpose:      workerSwapPurposeRestart,
-			worker:       worker,
+			worker:       &worker,
 			interrupt:    interrupt,
 			accountHolds: accountHolds,
 			grantCommit:  grantCommit,
@@ -1377,16 +1412,27 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// Everything up to the first successful connection either fails with no
 		// worker running or cannot tell: the marker covers all of it.
 		if err := func() error {
-			// Copy through hel.next and rename. scp/cp onto a still-mapped hel
-			// fails with ETXTBSY ("dest open ... Failure") even after SIGKILL,
-			// and prepare_worker_files writes that path in place.
 			if !restart.Prepared {
-				worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
-				if err != nil {
-					return err
-				}
-				if err := workerstaging.ReplaceInstalledWorkerBinary(ctx, executor, restart.Backend, sessionID, worker); err != nil {
-					return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+				worker := CheckpointWorker(ctx, sessionID)
+				prepared := worker != nil && worker.Prepared != nil && worker.Prepared.Err == nil
+				if prepared && reflect.DeepEqual(worker.Prepared.Backend, *restart.Backend) {
+					if pin := worker.Prepared.Candidate; pin != nil {
+						if err := pin.InstallWithExecutor(owner, executor); err != nil {
+							return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+						}
+						worker.installed()
+					}
+				} else {
+					if prepared {
+						slog.Warn("checkpoint worker placement changed after preparation; installing under worker permit", "session_id", sessionID)
+					}
+					worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
+					if err != nil {
+						return err
+					}
+					if err := workerstaging.ReplaceInstalledWorkerBinary(ctx, executor, restart.Backend, sessionID, worker); err != nil {
+						return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+					}
 				}
 				if restart.Launch != nil {
 					if err := c.prepareLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {

@@ -249,20 +249,18 @@ func SessionConfigChoices(options []schema.SessionConfigOption, key string) []Se
 // viewer say the same words, so the refusal a surface shows the moment it
 // knows and the one the transcript records agree. Names the harness when it
 // is known: "DSH does not offer a reasoning effort setting".
-func MissingConfigSelectorRefusal(harness *HarnessKind, key string) string {
-	setting := key
-	if key == "effort" {
-		setting = "reasoning effort"
-	}
-	article := "a"
-	if setting != "" && strings.ContainsRune("aeiou", rune(setting[0])) {
-		article = "an"
-	}
-	subject := "This agent"
+func MissingConfigSelectorRefusal(harness *HarnessKind, key string) error {
+	subject := l10n.Msg("This agent")
 	if harness != nil {
-		subject = harness.DisplayName()
+		subject = l10n.Msg("%s", harness.DisplayName())
 	}
-	return fmt.Sprintf("%s does not offer %s %s setting", subject, article, setting)
+	if key == "effort" {
+		return l10n.NewError("%s does not offer a reasoning effort setting", subject)
+	}
+	if key != "" && strings.ContainsRune("aeiou", rune(key[0])) {
+		return l10n.NewError("%s does not offer an %s setting", subject, key)
+	}
+	return l10n.NewError("%s does not offer a %s setting", subject, key)
 }
 
 // BridgeStderrContext heads the context a failed bridge's stderr tail is
@@ -1084,6 +1082,19 @@ type RuntimeEventCommandRejected struct {
 	Reason    OutcomeReason   `json:"reason"`
 	RequestID string          `json:"request_id"`
 	Message   string          `json:"message"`
+	Words     *l10n.Message   `json:"words,omitempty"`
+}
+
+// RuntimeRejectionOf preserves words only for the entire rejection.
+func RuntimeRejectionOf(reason OutcomeReason, id string, err error) RuntimeEventCommandRejected {
+	event := RuntimeEventCommandRejected{Reason: reason, RequestID: id, Message: err.Error()}
+	var worded l10n.Worded
+	if errors.As(err, &worded) {
+		if words := worded.Words(); words.English() == event.Message {
+			event.Words = &words
+		}
+	}
+	return event
 }
 
 type RuntimeEventCommandInterrupted struct {

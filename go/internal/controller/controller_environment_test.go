@@ -1515,3 +1515,96 @@ func TestCleanupPreparedMoveDestinationKeepsRevokedGrantRemoved(t *testing.T) {
 	requireNoError(t, json.Unmarshal(raw, &durable))
 	check("SQLite", &durable)
 }
+
+func TestPrepareCheckpointWorkerRefusesStoppingOrUpgradingContainer(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_CHECKPOINT_CONTAINER_REFUSAL") {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	session := c.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateRunning
+	requireNoError(t, store.SaveSession(session))
+	child := store.CheckpointTestSession("fedcba9876543210fedcba9876543210")
+	target := session.Target.(core.TargetLocatorLocalPodman)
+	target.BorrowedFrom = &session.ID
+	child.Target = target
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = id
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	c.State.EnvironmentOwners.Insert(child.ID, id)
+	c.State.Sessions.Insert(child.ID, child)
+
+	const (
+		list  = "check for Mjolnir session container"
+		probe = "probe running Mjolnir session container"
+		root  = "probe Mjolnir worker root"
+	)
+	check := func(t *testing.T, sessionID, state string, want error, commands ...string) {
+		t.Helper()
+		stale := state == "stale-running"
+		if stale {
+			state = "running"
+		}
+		executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if len(commands) == 0 || commands[0] != cmd.Purpose {
+				t.Fatalf("unexpected command %q, remaining commands %v", cmd.Purpose, commands)
+			}
+			commands = commands[1:]
+			switch cmd.Purpose {
+			case list:
+				return podmanListing(t, id, id, state), nil
+			case root:
+				return core.CommandOutput{Stdout: []byte("absent")}, nil
+			case probe:
+				if stale {
+					return core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: container not running")}, nil
+				}
+			}
+			return core.CommandOutput{}, nil
+		}}
+		prepared := c.PrepareCheckpointWorker(sessionID, nil, executor)
+		if len(commands) != 0 {
+			t.Fatalf("missed commands %v, prepared worker = %+v", commands, prepared)
+		}
+		if want == nil && prepared == nil {
+			return // No worker root to pin.
+		}
+		if prepared == nil || want == nil || !errors.Is(prepared.Err, want) {
+			t.Fatalf("prepared worker = %+v, want %v", prepared, want)
+		}
+	}
+	t.Run("stopping", func(t *testing.T) {
+		check(t, id, "stopping", targets.ErrContainerNeedsRecovery, list)
+	})
+	t.Run("stale-running", func(t *testing.T) {
+		check(t, id, "stale-running", targets.ErrContainerNeedsRecovery, list, probe)
+	})
+
+	_, err := store.BeginContainerUpgrade(id, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(id), nil)
+	requireNoError(t, err)
+	commit, err := store.TryCommitContainerUpgrade(id, "upgrade-test", nil)
+	requireNoError(t, err)
+	if commit.IsCommitted() {
+		t.Fatal("upgrade committed while the borrower was running")
+	}
+	t.Run("pending-running-borrower", func(t *testing.T) {
+		check(t, child.ID, "running", nil, list, probe, root)
+	})
+	t.Run("pending-stopped-owner", func(t *testing.T) {
+		check(t, id, "exited", core.BorrowRefusalContainerUpgrading{}, list)
+	})
+
+	child.State = core.SessionStateParked
+	requireNoError(t, store.SaveSession(&child))
+	c.State.Sessions.Insert(child.ID, child)
+	commit, err = store.TryCommitContainerUpgrade(id, "upgrade-test", nil)
+	requireNoError(t, err)
+	if !commit.IsCommitted() {
+		t.Fatalf("upgrade still waiting after parking the borrower: %+v", commit)
+	}
+	t.Run("committed-running", func(t *testing.T) {
+		check(t, child.ID, "running", core.BorrowRefusalContainerUpgrading{})
+	})
+}

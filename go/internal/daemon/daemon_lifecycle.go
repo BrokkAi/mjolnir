@@ -42,6 +42,13 @@ func (p *parkDeferred) Error() string {
 var errAutomaticQuotaRecoveryDisabled = errors.New("automatic quota recovery is disabled")
 
 type lifecycleStart struct {
+	// Idempotent cleanup for resources shared by every pass of this task.
+	onExit func()
+	// Suspend and Move can need a checkpoint worker after
+	// stopping the source, when it is too late to replay their work.
+	checkpointWorker       bool
+	withoutCheckpoint      bool
+	replayResumeID         *string
 	idleAutoSuspend        bool
 	automaticQuotaRecovery bool
 	origin                 core.LifecycleOrigin
@@ -732,9 +739,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			return startedLifecycle{}, core.RefusalPreconditionf("session %s is closing; its worker was not started", sessionID)
 		}
 	}
-	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, core.MoveQueueHeldRefusal()
-	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
 			if operation := committed.Moves.GetShared(sessionID); operation != nil &&
@@ -812,6 +816,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}, nil
 	}
 
+	// A replay resumes the owner of a dormant in-place reload. The queue
+	// remains held against new work throughout that reconciliation.
+	if start.replayResumeID == nil && !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
+	}
+
 	// A new lifecycle. What it takes before it is registered is released on
 	// every way out of this function that does not register it.
 	var held lifecycleReleases
@@ -824,6 +834,9 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	operationReference, err := core.NewCommandID("lifecycle")
 	if err != nil {
 		return startedLifecycle{}, err
+	}
+	if start.replayResumeID != nil {
+		operationReference = *start.replayResumeID
 	}
 	// The wait notice asks the lifecycle registry for the stage
 	// when it renders; the gate keeps no copy.
@@ -1029,12 +1042,16 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		acceptance:        acceptance.Clone(),
 		wakeAccepted:      wakeAccepted,
 	}
+	lifecycle[sessionID].resumeIntent.Store(start.replayResumeID)
 	r.wakeMailboxSessionLocked(lifecycleOwner, sessionID)
 	r.publishRevision()
 	receipt := client.LifecycleReceipt{SessionID: sessionID, OperationID: operationReference}
 	// The task owns what was taken above from here on, and releases it.
 	held.disarm()
 	task := &lifecycleTask{
+		onExit:                  start.onExit,
+		checkpointWorker:        start.checkpointWorker,
+		withoutCheckpoint:       start.withoutCheckpoint,
 		state:                   r,
 		parkedResume:            start.parkedResume,
 		sessionID:               sessionID,
@@ -1166,6 +1183,38 @@ func (l *lifecycleReleases) disarm() {
 	l.releases = nil
 }
 
+// lifecycleCleanup owns resources across preparation and settlement. During
+// shutdown Join can return while work is still acquiring a resource.
+type lifecycleCleanup struct {
+	mu      sync.Mutex
+	closed  bool
+	actions lifecycleReleases
+}
+
+func (c *lifecycleCleanup) add(fn func()) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		fn()
+		return
+	}
+	c.actions.add(fn)
+	c.mu.Unlock()
+}
+
+func (c *lifecycleCleanup) release() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	actions := c.actions
+	c.actions.disarm()
+	c.mu.Unlock()
+	actions.releaseAll()
+}
+
 // optionalStringsEqual is `Option<String> == Option<String>`.
 func optionalStringsEqual(a, b *string) bool {
 	if a == nil || b == nil {
@@ -1185,6 +1234,9 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	onExit                  func()
+	checkpointWorker        bool
+	withoutCheckpoint       bool
 	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
@@ -1232,6 +1284,9 @@ func (t *lifecycleTask) run() {
 	// A task that ends without a result drops these: the admission is
 	// released and the waiters see the sender gone.
 	defer t.resultTx.Close()
+	if t.onExit != nil {
+		defer t.onExit()
+	}
 	admissionGuard := lifecycleAdmission{value: t.upgradeWork}
 	defer admissionGuard.Drop()
 	defer t.parkMemory.Release()
@@ -1255,7 +1310,9 @@ func (t *lifecycleTask) run() {
 		if t.parkAdmission != nil {
 			admission = t.parkAdmission
 		} else {
-			if kind == lifecycleKindUnpark {
+			if prepared == nil && t.checkpointWorker && !t.settling {
+				prepared, foregroundErr = t.prepareBetweenPasses(ctx, &executor, &lifecyclePreparation{prepare: t.prepareCheckpointWorker})
+			} else if kind == lifecycleKindUnpark {
 				foregroundErr = executor.BeginResumableWork()
 				if foregroundErr == nil {
 					watchCtx, stopWatch := context.WithCancel(ctx)
@@ -1324,6 +1381,11 @@ func (t *lifecycleTask) run() {
 		}
 		break
 	}
+	// Release resources before publishing a result, even if admission
+	// failed before a requested settlement could run.
+	if t.onExit != nil {
+		t.onExit()
+	}
 	if kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer {
 		// End cancellation and decide durable release under the same owner
 		// lock, before another lifecycle can enter.
@@ -1357,11 +1419,15 @@ func (t *lifecycleTask) run() {
 	}
 	// One read of the control: which cancel won, and whether shutdown has
 	// stopped the work's commands.
+	var resumeIntent *string
 	var cancelCause any
 	var recordSuspendCancel func() error
 	var cancelled, cancelledForFailure, shutdownCancel, stopped, deadHostInterrupted bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
+			if resumeIntent = active.resumeIntent.Load(); resumeIntent != nil {
+				active.control.GrantCommit() // End cancellation before deciding who owns the row.
+			}
 			if kind == lifecycleKindSuspend {
 				// Finish the race with direct phone cancellation too. The
 				// control retains the winning cause even if shutdown later
@@ -1408,6 +1474,20 @@ func (t *lifecycleTask) run() {
 		// Only a clean replacement rollback transfers the retry.
 		failure, failed := lifecycleFailureOfResult(result)
 		handedOff = failed && failure.replacementResumeHandedOff
+		if resumeIntent != nil {
+			var err error
+			if failed && !cancelled && !cancelledForFailure && !deadHostInterrupted &&
+				(stopped || shutdownCancel || isUpgradeHandoffRefusal(lifecycleResultError(result.Err))) {
+				var row *store.SessionResumeIntent
+				row, err = store.LoadSessionResumeIntent(sessionID)
+				handedOff = row != nil && row.OperationID == *resumeIntent
+			} else {
+				err = store.DeleteSessionResumeIntent(sessionID, *resumeIntent)
+			}
+			if err != nil {
+				result = failedLifecycleResult(lifecycleFailureOf(err))
+			}
+		}
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stopped
@@ -1845,6 +1925,33 @@ type lifecyclePreparation struct {
 
 func (*lifecyclePreparation) Error() string { return "lifecycle needs preparation" }
 
+func (t *lifecycleTask) prepareCheckpointWorker(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+	return prepareBeforeAdmission(ctx, t.operationControl.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return &controller.PreparedWorker{Err: err}, nil
+		}
+		if t.kind == lifecycleKindSuspend {
+			// A Move can fence while Close waits for registration. Even
+			// without an archive, its settlement may need a dead relay.
+			if owns, _ := loaded.State.OwnsEnvironment(t.sessionID); t.withoutCheckpoint && owns {
+				move, err := store.LoadMoveOperation(t.sessionID)
+				if err != nil {
+					return &controller.PreparedWorker{Err: err}, nil
+				}
+				if move == nil || !move.AwaitsWorkerReload() {
+					return nil, nil
+				}
+			}
+			if err := loaded.EnsureSupportedOnWindowsTarget(t.sessionID, nil, "suspend"); err != nil {
+				return &controller.PreparedWorker{Err: err}, nil
+			}
+		}
+		executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
+		return loaded.PrepareCheckpointWorker(t.sessionID, t.moveOperationID, &executor), nil
+	})
+}
+
 // A handoff interrupts preparation. If the drain lapses instead of closing
 // the gate, the accepted operation still owns the request and must retry.
 func (t *lifecycleTask) prepareBetweenPasses(ctx context.Context, executor core.CommandExecutor, request *lifecyclePreparation) (*controller.PreparedWorker, error) {
@@ -1915,6 +2022,16 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 			return lifecycleOutcome{err: err}
 		}
 		defer workerOwner.Release()
+		if t.checkpointWorker && !t.settling {
+			checkpoint := wake
+			wake = nil
+			if checkpoint != nil && checkpoint.Err == nil {
+				ctx = controller.WithCheckpointWorker(ctx, sessionID, checkpoint)
+			} else if checkpoint != nil {
+				slog.Warn("checkpoint worker preparation did not stage a binary; installing under worker permit if needed",
+					"session_id", sessionID, "error", errorChainText(checkpoint.Err))
+			}
+		}
 		value, err := t.work(workerOwner.Scope(ctx), state, sessionID, t.operationControl, sessionAdmission, wake)
 		return lifecycleOutcome{value: value, err: err}
 	})

@@ -76,7 +76,7 @@ func TestMissingHomeWithoutNativeIDOrCopyRebuildsParentRelayFromStore(t *testing
 	// Stop after recovery has built the relay seed from the saved session,
 	// before staging a worker on the target.
 	staging := errors.New("worker preparation requested")
-	_, err := controller.recoverMissingParentData(context.Background(), session.ID, false, missingNativeHistoryExecutor(), nil, LifecycleWorker{Request: staging})
+	_, err := controller.recoverMissingParentData(context.Background(), session.ID, resumeRepair{}, missingNativeHistoryExecutor(), LifecycleWorker{Request: staging})
 	if !errors.Is(err, staging) {
 		t.Fatalf("expected relay reconstruction to reach worker preparation, got %v", err)
 	}
@@ -93,7 +93,7 @@ func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessi
 	requireNoError(t, store.SaveSession(&session))
 	controller := missingNativeHistoryController(t.TempDir(), session)
 
-	_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, missingNativeHistoryExecutor(), nil, LifecycleWorker{})
+	_, err := controller.recoverMissingParentData(context.Background(), sessionID, resumeRepair{}, missingNativeHistoryExecutor(), LifecycleWorker{})
 	if err == nil {
 		t.Fatal("recovering a session without native history succeeded")
 	}
@@ -163,9 +163,8 @@ func TestARecoveryArchiveForAnotherNativeSessionIsRefusedWithBothIdsAndTheFreshP
 	_, err := controller.recoverMissingParentData(
 		context.Background(),
 		sessionID,
-		false,
+		resumeRepair{},
 		&RefusingExecutor{Value: "a mismatched archive must not touch the target"},
-		nil,
 		LifecycleWorker{},
 	)
 	if err == nil {
@@ -224,9 +223,8 @@ func TestRepairExistingEnvironmentKeepsTheMissingNativeHistoryInstruction(t *tes
 			ctx,
 			sessionID,
 			retainedWorkerMissing{},
-			false,
+			resumeRepair{},
 			missingNativeHistoryExecutor(),
-			nil,
 			LifecycleWorker{},
 			nil,
 		)
@@ -317,9 +315,8 @@ func TestAnUnverifiableRecoveryCopyIsRefusedWhenTheSessionNamesANativeConversati
 	_, err := controller.recoverMissingParentData(
 		context.Background(),
 		sessionID,
-		false,
+		resumeRepair{},
 		&RefusingExecutor{Value: "an unverifiable copy must not touch the target"},
-		nil,
 		LifecycleWorker{},
 	)
 	refusal, ok := core.RefusalOf(err)
@@ -390,7 +387,7 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		controller := missingNativeHistoryController(directory, switched)
 		controller.Config.Profiles[step.profile] = core.NewHarnessProfile(core.HarnessKindCodex, step.home)
 		controller.Config.Bundles[switched.BundleID] = store.LocalBundle(*switched.ProjectDirectory)
-		_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, alive, nil, LifecycleWorker{})
+		_, err := controller.recoverMissingParentData(context.Background(), sessionID, resumeRepair{}, alive, LifecycleWorker{})
 		if err == nil || !strings.Contains(err.Error(), step.refusal) {
 			t.Fatalf("repair under %s: %v, want %q", step.profile, err, step.refusal)
 		}
@@ -404,5 +401,51 @@ func TestAttachedGitGuidanceExportsFromNamedInstance(t *testing.T) {
 		if !strings.Contains(words, core.MjCommand("export --session abc --kind "+kind+" --out edits."+kind)) {
 			t.Errorf("missing named-instance %s export in %q", kind, words)
 		}
+	}
+}
+
+func TestRetainedNativeHistoryRepairIgnoresInvalidMirrorCheckout(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, "0123456789abcdef0123456789abcdef")
+	// Falling back to the archive would restore a different native thread.
+	archive := WriteCheckpointGateArchive(directory, session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+	controller.Config.Bundles[session.BundleID] = store.LocalBundle("/project")
+
+	files := invalidCheckoutMirrorFiles(t, session.ID)
+	history := []byte("{}\n")
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "log"), history, 0o666))
+	manifest := checkpoint.Manifest{
+		Files:               append(files, repairManifestFile("native/sessions/rollout.jsonl", core.SyncTypeAppendLog, "log", uint64(len(history)), nil, []string{repairSha256Hex(history)})),
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   ctlStr("project"),
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitNotices:          []string{},
+	}
+	publishTestGeneration(t, session.ID, 1, "invalid-checkout", mustMarshalManifest(t, &manifest))
+	for _, scope := range []restoreScope{restoreScopeFullRestore, restoreScopeGitOnly} {
+		selected, err := selectRestoreSource(&session, &controller.Config, scope, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+	}
+	selected, err := selectRestoreSource(&session, &controller.Config, restoreScopeNativeHistory, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selected)
+
+	staging := errors.New("worker preparation requested")
+	_, err = controller.recoverMissingParentData(t.Context(), session.ID, resumeRepair{}, missingNativeHistoryExecutor(), LifecycleWorker{Request: staging})
+	if !errors.Is(err, staging) {
+		t.Fatalf("expected native repair to reach worker preparation, got %v", err)
 	}
 }

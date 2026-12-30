@@ -212,7 +212,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 			return 0, false, err
 		case done:
 			if reason, rejected := settleConfigurationResult(handle.SessionID(), rejection, optional, key, value); rejected {
-				return 0, false, startupRejection(l10n.Msg("%s", reason))
+				return 0, false, startupRejection(reason)
 			}
 			return 0, false, nil
 		}
@@ -268,7 +268,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		return ordinal, true, nil
 	case err == nil:
 		if reason, rejected := settleConfigurationResult(handle.SessionID(), rejection, optional, key, value); rejected {
-			return 0, false, startupRejection(l10n.Msg("%s", reason))
+			return 0, false, startupRejection(reason)
 		}
 		return 0, false, nil
 	case optional && ctx.Err() == nil:
@@ -292,14 +292,14 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 // decides. Applied (rejection nil), or an optional setting the worker
 // rejected, settles the step; a required setting it rejected fails the
 // startup with the worker's reason.
-func settleConfigurationResult(sessionID string, rejection *string, optional bool, key, value string) (reason string, rejected bool) {
+func settleConfigurationResult(sessionID string, rejection *l10n.Message, optional bool, key, value string) (reason l10n.Message, rejected bool) {
 	switch {
 	case rejection == nil:
-		return "", false
+		return l10n.Message{}, false
 	case optional:
 		slog.Warn("optional startup configuration was rejected",
 			"session_id", sessionID, "key", key, "value", value, "error", *rejection)
-		return "", false
+		return l10n.Message{}, false
 	default:
 		return *rejection, true
 	}
@@ -307,7 +307,7 @@ func settleConfigurationResult(sessionID string, rejection *string, optional boo
 
 // recordedConfigurationResult is the worker's projected result for commandID,
 // synchronizing once when none has been projected yet.
-func recordedConfigurationResult(ctx context.Context, handle *client.SessionHandle, commandID string) (*string, bool, error) {
+func recordedConfigurationResult(ctx context.Context, handle *client.SessionHandle, commandID string) (*l10n.Message, bool, error) {
 	if rejection, done, err := handle.ConfigResult(ctx, commandID); err != nil || done {
 		return rejection, done, err
 	}

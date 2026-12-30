@@ -24,7 +24,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "recover-cold", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind", "source-replaced"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "recover-cold", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind", "source-replaced", "cold-source-probe", "cold-source-stop"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -34,7 +34,11 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	if mode == "release-image" || mode == "missing-worker" {
+	// The source's own worker lacks one control command, and the host store has
+	// no copy of this build, so serving that command takes a transfer. The
+	// replacement's image carries the worker and needs none.
+	coldSource := strings.HasPrefix(mode, "cold-source-")
+	if mode == "release-image" || mode == "missing-worker" || coldSource {
 		build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
 		core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
 	}
@@ -47,8 +51,11 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		"architecture":  "pin 78 direct",
 		"release-image": "78 pin direct",
 		"recover-cold":  "78 pin 78 direct",
+		// The source's control, which a replacement with an image worker does not repeat.
+		"cold-source-probe": "78 pin 78 direct",
+		"cold-source-stop":  "78 pin 78 direct",
 	}[mode]
-	if wantProbes != "" {
+	if wantProbes != "" && !coldSource {
 		t.Setenv("MJ_TEST_RETAINED_ROOT", "1")
 	}
 	// The previous daemon stopped after the commit. The source still exists.
@@ -190,10 +197,10 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 || (exists("killed") || exists("stopped")) != late {
 			t.Fatalf("upload under foreground %v source killed %v", labels, exists("killed"))
 		}
-		waitForUploadWithoutHandoffAdmission(t)
+		waitForCommandWithoutHandoffAdmission(t)
 		saved, err := store.LoadSessionRestart(id)
 		must(err)
-		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered && !cold || late) {
+		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed || mode == "cold-source-stop") || saved.ContainerUpgrade.ControlStateRestored != (recovered && !cold || late) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
 	}
@@ -327,6 +334,12 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 			t.Errorf("%s: %q, want %d", name, data, want)
 		}
 	}
+	if coldSource {
+		count("stops", 1) // The status 78 stop ran nothing, and the effectful one is not replayed.
+		if link, err := os.Readlink(path("hel")); err != nil || link != "source" {
+			t.Errorf("the replacement's worker is %q (%v), not its image's", link, err)
+		}
+	}
 	if uploads {
 		count("upload", 1)
 	} else {
@@ -347,7 +360,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	}
 	count("restore", 1)
 	count("start", 1)
-	if uploads {
+	if uploads && !coldSource {
 		info, err := os.Lstat(path("hel"))
 		must(err)
 		installed, err := os.ReadFile(path("hel"))

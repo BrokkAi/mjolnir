@@ -298,112 +298,128 @@ func TestExportDuringTurnSync(t *testing.T) {
 	}
 }
 
-// A cancelled export must stop staging the mirror and release the sync slot.
+// A cancelled export must stop during preflight or staging and release the sync slot.
 func TestCancelCheckpointForExportDuringStaging(t *testing.T) {
 	if !resumeInIsolatedLiveParentTest(t) {
 		return
 	}
 	installIsolatedWriter(t)
-	const id = "11111111111111111111111111111111"
-	session := stoppedArchiveClone(id, core.DefaultWorkspaceID, controller.CommittedRepository(t))
-	resumeSaveSession(t, &session)
-	primary, ordinal := "project", uint64(0)
-	manifest := checkpoint.Manifest{
-		Files:               controller.MirrorGitParts(id, []string{primary}),
-		RepositoriesCovered: []string{primary},
-		PrimaryRepository:   &primary,
-		Trigger:             "suspend",
-		Git:                 core.GitCaptureCaptured{},
-		GitOrdinal:          &ordinal,
-	}
-	layout := core.CurrentDataLayout()
-	part := &manifest.Files[0]
-	path := filepath.Join(layout.SessionMirrorBuildDir(id, ""), part.Storage)
-	data, err := os.ReadFile(path)
-	resumeMust(t, err)
-	data = append(data, bytes.Repeat([]byte(" "), 128<<10)...)
-	digest := sha256.Sum256(data)
-	hash := core.LowerHex(digest[:])
-	part.Len, part.Sha256 = uint64(len(data)), &hash
-	_, err = store.PublishTestGeneration(id, 1, 0, "build", string(mustJSON(t, manifest)), true)
-	resumeMust(t, err)
-	state := testRuntimeStateLoadingTheStore(t)
-	replace := func() {
-		resumeMust(t, os.Remove(path))
-		resumeMust(t, syscall.Mkfifo(path, 0600))
-	}
-	replace()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		source, err := state.CheckpointForExport(ctx, id)
-		if stored, ok := source.(controller.ExportSourceStoredCopy); ok && stored.Checkpoint.Archive != nil {
-			err = errors.Join(err, stored.Checkpoint.Archive.Close())
-		}
-		done <- err
-	}()
-	timeout := time.After(resumeTestTimeout)
-	writer := func() *os.File {
-		for {
-			f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-			if !errors.Is(err, syscall.ENXIO) {
+	for _, tc := range []struct {
+		name      string
+		id        string
+		feedCount int
+	}{
+		{name: "preflight", id: "11111111111111111111111111111111", feedCount: 1},
+		{name: "staging", id: "22222222222222222222222222222222", feedCount: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.id
+			session := stoppedArchiveClone(id, core.DefaultWorkspaceID, controller.CommittedRepository(t))
+			resumeSaveSession(t, &session)
+			primary, ordinal := "project", uint64(0)
+			manifest := checkpoint.Manifest{
+				Files:               controller.MirrorGitParts(id, []string{primary}),
+				RepositoriesCovered: []string{primary},
+				PrimaryRepository:   &primary,
+				Trigger:             "suspend",
+				Git:                 core.GitCaptureCaptured{},
+				GitOrdinal:          &ordinal,
+			}
+			layout := core.CurrentDataLayout()
+			part := &manifest.Files[0]
+			path := filepath.Join(layout.SessionMirrorBuildDir(id, ""), part.Storage)
+			data, err := os.ReadFile(path)
+			resumeMust(t, err)
+			data = append(data, bytes.Repeat([]byte(" "), 128<<10)...)
+			digest := sha256.Sum256(data)
+			hash := core.LowerHex(digest[:])
+			part.Len, part.Sha256 = uint64(len(data)), &hash
+			_, err = store.PublishTestGeneration(id, 1, 0, "build", string(mustJSON(t, manifest)), true)
+			resumeMust(t, err)
+			state := testRuntimeStateLoadingTheStore(t)
+			replace := func() {
+				resumeMust(t, os.Remove(path))
+				resumeMust(t, syscall.Mkfifo(path, 0600))
+			}
+			replace()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				source, err := state.CheckpointForExport(ctx, id)
+				if stored, ok := source.(controller.ExportSourceStoredCopy); ok && stored.Checkpoint.Archive != nil {
+					err = errors.Join(err, stored.Checkpoint.Archive.Close())
+				}
+				done <- err
+			}()
+			timeout := time.After(resumeTestTimeout)
+			writer := func() *os.File {
+				for {
+					f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+					if !errors.Is(err, syscall.ENXIO) {
+						resumeMust(t, err)
+						// Darwin FIFOs do not support file deadlines. Once the reader
+						// is present, let writes block until it drains or closes.
+						resumeMust(t, syscall.SetNonblock(int(f.Fd()), false))
+						return f
+					}
+					select {
+					case err := <-done:
+						t.Fatalf("export finished before opening mirror: %v", err)
+					case <-timeout:
+						t.Fatal("waiting for mirror reader")
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			// Mirror verification, Git preflight, and archive staging each open
+			// the file on its own descriptor.
+			for range tc.feedCount {
+				w := writer()
+				replace()
+				_, err := w.Write(data)
 				resumeMust(t, err)
-				// Darwin FIFOs do not support file deadlines. Once the reader
-				// is present, let writes block until it drains or closes.
-				resumeMust(t, syscall.SetNonblock(int(f.Fd()), false))
-				return f
+				resumeMust(t, w.Close())
+			}
+			blocked := writer()
+			cancel()
+			_, err = blocked.Write(data[:1])
+			if err != nil && !errors.Is(err, syscall.EPIPE) {
+				t.Fatal(err)
 			}
 			select {
 			case err := <-done:
-				t.Fatalf("export finished before opening mirror: %v", err)
-			case <-timeout:
-				t.Fatal("waiting for mirror reader")
-			case <-time.After(time.Millisecond):
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("export returned %v, want context.Canceled", err)
+				}
+			case <-time.After(2 * time.Second):
+				guard, free := state.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
+				if free {
+					guard.Release()
+				}
+				t.Errorf("export still blocked after cancellation, sync slot held = %t", !free)
+				resumeMust(t, blocked.Close())
+				select {
+				case err := <-done:
+					t.Logf("after closing blocked writer: %v", err)
+				case <-timeout:
+					t.Fatal("export did not stop after EOF")
+				}
+				return
 			}
-		}
-	}
-	// Verification keeps its open descriptor. Only staging sees the new FIFO.
-	verify := writer()
-	replace()
-	_, err = verify.Write(data)
-	resumeMust(t, err)
-	resumeMust(t, verify.Close())
-	stage := writer()
-	cancel()
-	_, err = stage.Write(data[:1])
-	if err != nil && !errors.Is(err, syscall.EPIPE) {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("export returned %v, want context.Canceled", err)
-		}
-	case <-time.After(2 * time.Second):
-		guard, free := state.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
-		if free {
+			resumeMust(t, blocked.Close())
+			guard, free := state.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
+			if !free {
+				t.Fatal("export retained sync slot")
+			}
 			guard.Release()
-		}
-		t.Errorf("export still blocked after cancellation, sync slot held = %t", !free)
-		resumeMust(t, stage.Close())
-		select {
-		case err := <-done:
-			t.Logf("after closing staging writer: %v", err)
-		case <-timeout:
-			t.Fatal("export did not stop after EOF")
-		}
-		return
-	}
-	resumeMust(t, stage.Close())
-	guard, free := state.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
-	if !free {
-		t.Fatal("export retained sync slot")
-	}
-	guard.Release()
-	entries, err := os.ReadDir(layout.MirrorArchiveTempDir())
-	resumeMust(t, err)
-	if len(entries) != 0 {
-		t.Fatalf("export left temporary files: %v", entries)
+			entries, err := os.ReadDir(layout.MirrorArchiveTempDir())
+			if !errors.Is(err, os.ErrNotExist) {
+				resumeMust(t, err)
+				if len(entries) != 0 {
+					t.Fatalf("export left temporary files: %v", entries)
+				}
+			}
+		})
 	}
 }

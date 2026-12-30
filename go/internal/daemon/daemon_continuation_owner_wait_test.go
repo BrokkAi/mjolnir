@@ -194,7 +194,7 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				recovery := command.Recovery
 				if recovery.ResetAtMs != nil || recovery.RetryAtMs != nil ||
 					!strings.Contains(recovery.Notice, " Automatic quota recovery is off.") ||
-					!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
+					!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind).English()) {
 					t.Fatalf("recovery = %#v", recovery)
 				}
 				submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end isolated recovery-off probe"}})

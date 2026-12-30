@@ -2562,17 +2562,20 @@
     },
     "%s": {
       "in": [
+        "internal/client/session.go",
         "internal/client/transcript.go",
+        "internal/controller/controller_move_session_in_place.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/acp.go",
         "internal/core/config_secrets.go",
         "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
         "internal/core/transcript.go",
+        "internal/daemon/daemon_continuation_quota.go",
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_session_move.go",
-        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/daemon/review_host_selection.go",
         "internal/daemon/server_runtime_api.go",
@@ -2589,11 +2592,13 @@
         "internal/server/server_api_checkpoints.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_api_subagents.go",
+        "internal/server/server_validation.go",
         "internal/server/server_viewer_types.go",
         "internal/sessionruntime/session_manager_actor.go",
         "internal/sessionruntime/session_manager_recovery.go",
         "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
+        "internal/store/database_config_results.go",
         "internal/store/database_startup.go",
         "internal/worker/acp_instructions.go",
         "internal/worker/acp_session_config.go",
@@ -2647,6 +2652,7 @@
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
+        "internal/daemon/daemon_continuation_quota.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
         "internal/server/server_api_subagents.go",
@@ -3196,6 +3202,21 @@
         "internal/checkpoint/archive_fetch.go"
       ]
     },
+    "%s does not offer a %s setting": {
+      "in": [
+        "internal/core/acp.go"
+      ]
+    },
+    "%s does not offer a reasoning effort setting": {
+      "in": [
+        "internal/core/acp.go"
+      ]
+    },
+    "%s does not offer an %s setting": {
+      "in": [
+        "internal/core/acp.go"
+      ]
+    },
     "%s does not offer the %s mode here": {
       "in": [
         "internal/worker/acp_session_config.go"
@@ -3454,6 +3475,21 @@
     "%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "%s is not an available %s value; %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "%s is not an available %s value; %s: %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "%s is not an available session mode": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "%s is not available and no configured target uses it, so the built-in `%s` target is marked unavailable, which does not fail the check: %s": {
@@ -4785,6 +4821,16 @@
         "internal/cli/main.go"
       ]
     },
+    "ACP bridge does not expose required %s %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "ACP bridge does not expose required execution mode %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "ACP bridge exited; reloading the native session": {
       "in": [
         "internal/worker/acp.go"
@@ -5372,6 +5418,11 @@
         "internal/daemon/daemon_container_upgrade.go"
       ]
     },
+    "Another Resume of this session is already accepted.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
+      ]
+    },
     "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
       "in": [
         "internal/daemon/daemon_close_workspace.go"
@@ -5613,6 +5664,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Ask the oracle again after quota resets.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
     "Asking %s what it can run…": {
       "in": [
         "internal/client/settings_machine_check.go"
@@ -5751,9 +5807,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Automatic Move to profile %s was refused: %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "Automatic Move was skipped because the session's current model is unknown.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "Automatic quota recovery is off.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
       ]
     },
     "Automatic recovery will retry %s after the last attempt (%s).": {
@@ -6550,6 +6621,11 @@
       ]
     },
     "Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept. The recovery copy did not restore these repositories: %s.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "Checkout recovery completed; any current files and parent history were kept.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
       ]
@@ -7564,6 +7640,11 @@
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not check the parent worker before checkout recovery. Everything was kept. Try Resume again.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
       ]
     },
     "Could not check the session store: %s": {
@@ -13759,6 +13840,11 @@
         "internal/tui/priority_view.go"
       ]
     },
+    "No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
     "No profile allows Mjolnir to use it for its own work; the Guardian falls back to the session's own reviewer when available, otherwise asks you.": {
       "in": [
         "internal/setup/doctor_internal_inference.go"
@@ -14907,6 +14993,12 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "Plan mode": {
+      "in": [
+        "internal/worker/acp_session.go",
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "Plan mode could not be enabled. Queued prompts are on hold.": {
       "in": [
         "internal/worker/acp_session.go"
@@ -15374,6 +15466,16 @@
     "Profile %s is no longer configured, so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "Profile %s is out of quota until %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "Profile %s is out of quota. The reset time is unknown.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
       ]
     },
     "Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.": {
@@ -19180,6 +19282,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Start a new sub-agent or send again after quota resets.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
     "Start a session for the project to download its image.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -19583,6 +19690,26 @@
         "internal/chat/chat_elicitation.go"
       ],
       "other": "Submit with %d unanswered questions?"
+    },
+    "Subscription quota reached. Automatically continuing at %s (one minute after reset).": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "Subscription quota reached. Automatically continuing at %s (one minute after reset); using last-known quota reset times.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "Subscription quota reached. No reliable reset time is available from the provider, saved quota data, or this message; automatic continuation was not scheduled.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "Subscription quota reached. Quota resets at %s, more than %d hours away; no automatic continuation was scheduled because the pending work would likely be stale by then. Resume the session yourself if the work still applies.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
     },
     "Subtle": {
       "in": [
@@ -20927,6 +21054,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The live checkpoint could not be verified. Run `%s` to keep the session with the newest copy that still verifies (pass `--yes` if no copy can restore the workspace; later work may not be restored), or `%s` to remove the session.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "The local Git URL for %s is invalid. Use a `file://` URL with an absolute UTF-8 path and no NUL bytes, then try again.": {
       "in": [
         "internal/checkpoint/snapshot.go"
@@ -21021,6 +21153,11 @@
     "The pane to resize": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "The parent worker is starting. Try Resume again once it starts.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
       ]
     },
     "The path is percent-encoded, as `--ls` shows a path that is not valid UTF-8": {
@@ -21367,6 +21504,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "The session's retained environment changed while Resume was waiting. Resume again.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
+      ]
+    },
     "The session's target failed, so there is no conversation to open.": {
       "in": [
         "internal/tui/combined.go"
@@ -21472,7 +21614,8 @@
     },
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": {
       "in": [
-        "internal/server/server_validation.go"
+        "internal/server/server_validation.go",
+        "internal/worker/acp_session_config.go"
       ]
     },
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": {
@@ -21722,6 +21865,11 @@
     "This adapter does not advertise native agent sessions; native agent details are unavailable.": {
       "in": [
         "internal/worker/acp_session.go"
+      ]
+    },
+    "This agent": {
+      "in": [
+        "internal/core/acp.go"
       ]
     },
     "This agent does not accept images; only text can be pasted": {
@@ -24701,6 +24849,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "automatic quota Move skipped for %s: this session's worker predates the final activity check for in-place Move (relay protocol %d required). Waiting for quota reset, or run `%s` first.": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
+      ]
+    },
     "automatic recovery attempt %d": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -25138,6 +25291,11 @@
         "internal/server/server_api_github.go"
       ]
     },
+    "choose one of %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "cleanup": {
       "in": [
         "internal/daemon/daemon.go"
@@ -25243,6 +25401,12 @@
     "config: %s": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "configuration can only be changed while the agent is idle": {
+      "in": [
+        "internal/worker/acp_session.go",
+        "internal/worker/acp_session_config.go"
       ]
     },
     "configuration error": {
@@ -26243,6 +26407,11 @@
     "every enabled profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "execution mode": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "exit status unavailable": {
@@ -28153,6 +28322,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "no value": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "no value is available for %s; run `%s` to see why": {
       "in": [
         "internal/core/config_secrets.go"
@@ -29667,6 +29841,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "restore execution mode: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "restored %s into %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -30016,6 +30195,11 @@
         "internal/chat/components_dialog.go"
       ]
     },
+    "select %s %s again after the bridge placed %s on its default: %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "select Sessions, Targets, or Profiles first": {
       "in": [
         "internal/tui/actions.go"
@@ -30029,6 +30213,16 @@
     "select another session to switch": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "select required ACP %s %s: %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "select required ACP execution mode %s: %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "selected profile %s does not use harness %s": {
@@ -30304,6 +30498,16 @@
     "set both `cpus` and `memory`, or neither": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "set session %s to %s: %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "set session mode to %s: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "set the terminal title: %w": {
@@ -31119,6 +31323,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "the agent lists no values": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "the answer does not match this elicitation request": {
       "in": [
         "internal/server/server_validation.go"
@@ -31430,6 +31639,11 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "the harness acknowledged %s %s but reports %s": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "the harness made no session startup progress for %ds": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
@@ -31531,6 +31745,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "the policy mode was not reported": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "the prefix key cannot also be a direct binding": {
       "in": [
         "internal/core/config_keys.go"
@@ -31594,6 +31813,11 @@
     "the provider requires account verification; run `mj quota --profile %s` for the link": {
       "in": [
         "internal/accounts/quota.go"
+      ]
+    },
+    "the queued configuration change was removed": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "the relay worker had not accepted its launch": {
@@ -31707,6 +31931,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "the session mode can only be changed while the agent is idle": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "the session name cannot be empty; give it a name, or leave it unset": {
       "in": [
         "internal/controller/controller.go"
@@ -31790,6 +32019,11 @@
     "the worker": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker failed before taking its startup work": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "the worker on this target does not support this request; resume the session to upgrade it": {
@@ -32226,6 +32460,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "this session's worker predates credential-preserving in-place Move (relay protocol 93). Restart the agent first; that restarts its worker and stops every process it is running. Then move. (Run `%s` or choose Restart agent in the UI.)": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
+      ]
+    },
     "this session's worker predates file attachments; restart the session to attach files": {
       "in": [
         "internal/sessionruntime/worker_client_relay.go"
@@ -32249,6 +32488,11 @@
     "this viewer has no stored identity; unlock again to keep drafts": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "this worker cannot check for new work during Move. Prepare Move again and confirm interruption": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
       ]
     },
     "thought %d": {
@@ -33146,6 +33390,11 @@
     "zone %s is outside the requested regions": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "…": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
       ]
     },
     "… [truncated]": {

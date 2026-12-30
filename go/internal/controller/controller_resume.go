@@ -144,14 +144,26 @@ type restoreSelection struct {
 	Archive             *verifiedResumeArchive
 	Mirror              *checkpoint.VerifiedPublishedMirror
 	MirrorFields        *core.SyncWorkerFields
+	mirrorGit           []mirrorGitRepository
 }
 
 type restoreScope int
 
 const (
 	restoreScopeFullRestore restoreScope = iota
+	restoreScopeNativeHistory
 	restoreScopeGitOnly
+	restoreScopeExport
+	restoreScopePublication
 )
+
+func (scope restoreScope) gitOnly() bool {
+	return scope == restoreScopeGitOnly || scope == restoreScopeExport
+}
+
+func (scope restoreScope) validatesGit() bool {
+	return scope == restoreScopeFullRestore || scope.gitOnly()
+}
 
 func selectRestoreSource(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
 	return selectRestoreSourceContext(context.Background(), session, config, scope, exactGeneration)
@@ -166,8 +178,8 @@ func ResumeMoveRecoverySource(controller *Controller, sessionID string) (MoveRec
 	return moveRecoverySourceOf(controller, sessionID)
 }
 
-func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
-	return validateMirrorLocation(session, config, session.RecordCheckout(), mirrorTarget(config, targetID), manifest, executor)
+func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, selected *restoreSelection, executor core.CommandExecutor) error {
+	return validateMirrorLocation(session, config, session.RecordCheckout(), mirrorTarget(config, targetID), selected.Mirror.Manifest(), selected.mirrorGit, executor)
 }
 
 //sumtype:decl
@@ -266,7 +278,7 @@ func retainedEnvironmentUnknownError(sessionID string, cause error) error {
 // of that state starts the container and the worker, and removes the
 // records of the stop that kept the target. A failure there is a failed
 // session that keeps its environment, which Resume repairs again.
-func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor, grant func() bool) error {
+func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor, durable *durableRepair, grant func() bool) error {
 	if err := resumeRepairRefusal(previous, profileID, targetID); err != nil {
 		return err
 	}
@@ -286,11 +298,11 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	}
 	// The permit excludes every other lifecycle; the stored record is the
 	// owner of whether the target is still the stopped one this decision read.
-	durable, err := store.ReadDurableSessionRecord(previous.ID)
+	stored, err := store.ReadDurableSessionRecord(previous.ID)
 	if err != nil {
 		return err
 	}
-	if durable == nil || durable.State != core.SessionStateStopped || !reflect.DeepEqual(durable.Target, previous.Target) {
+	if stored == nil || stored.State != core.SessionStateStopped || !reflect.DeepEqual(stored.Target, previous.Target) {
 		return errors.New("the stopped session changed before Resume reopened its target")
 	}
 	if container != nil {
@@ -311,7 +323,13 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	reopened.LastError = nil
 	reopened.LastFailure = nil
 	reopened.UpdatedAt = now()
-	if err := store.ReopenKeptEnvironment(&reopened, grant); err != nil {
+	// A durable Resume records its row in the transaction that reopens, so
+	// the two commit or roll back together.
+	intent, err := durable.reopenIntent(previous.ID)
+	if err != nil {
+		return err
+	}
+	if err := store.ReopenKeptEnvironment(&reopened, intent, grant); err != nil {
 		return err
 	}
 	c.State.Sessions.Insert(previous.ID, reopened)
@@ -380,6 +398,15 @@ func (o resumeObservation) repairsInPlace() bool {
 }
 
 func (o resumeObservation) restoreScope() restoreScope {
+	if o == observationRetained {
+		return restoreScopeNativeHistory
+	}
+	return o.repositoryScope()
+}
+
+// Repository preflight needs the Git metadata even when a retained
+// checkout only needs a conversion preview.
+func (o resumeObservation) repositoryScope() restoreScope {
 	if o == observationMissingCheckout {
 		return restoreScopeGitOnly
 	}
@@ -581,7 +608,7 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	if common != nil {
 		return c.preflightRepositorySourcesWithSource(sessionID, targetID, true, githubToken, executor, common)
 	}
-	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().restoreScope(), nil, executor)
+	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().repositoryScope(), nil, executor)
 }
 
 // An old worker may need a staged control to distinguish Git-only repair
@@ -830,34 +857,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		if selection.Mirror == nil {
 			return nil, errors.New("selected mirror was not verified")
 		}
-		manifest := *selection.Mirror.Manifest()
-		manifest.Files = slices.Clone(manifest.Files)
-		manifest.RepositoriesCovered = slices.Clone(manifest.RepositoriesCovered)
-		var primary string
-		if manifest.PrimaryRepository != nil {
-			primary = *manifest.PrimaryRepository
-		} else if _, raw := checkout.ProjectDirectory(); raw {
-			primary = HostCheckoutRepository
-		} else if bundle := session.ProjectBundle(&c.Config); bundle != nil {
-			primary = bundle.PrimaryRepo
-		} else {
-			primary = HostCheckoutRepository
-		}
-		manifest.PrimaryRepository = &primary
-		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
-			id, _, isGitPart := checkpoint.GitPart(file.Path, primary)
-			return isGitPart && slices.Contains(selection.MissingRepositories, id)
-		})
-		manifest.RepositoriesCovered = slices.DeleteFunc(manifest.RepositoriesCovered, func(id string) bool {
-			return slices.Contains(selection.MissingRepositories, id)
-		})
-		if len(manifest.RepositoriesCovered) == 0 && !slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
-			return strings.HasPrefix(file.Path, "git/")
-		}) {
-			manifest.GitOrdinal = nil
-		}
-		sessionDir := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
-		if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), &manifest, executor); err != nil {
+		manifest := selection.Mirror.Manifest()
+		if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), manifest, selection.mirrorGit, executor); err != nil {
 			return nil, err
 		}
 		receipt := core.ResumeRepositorySourceReceipt{
@@ -867,14 +868,6 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			Repositories:     []core.ProjectRepository{},
 		}
 		if describeConversion && (plan == client.ResumePlanRawToWorkspace || plan == client.ResumePlanNeedsDaemonDecision) {
-			primary := ""
-			if manifest.PrimaryRepository != nil {
-				primary = *manifest.PrimaryRepository
-			}
-			gitPart := func(file *checkpoint.ManifestFile, name string) bool {
-				id, partName, isGitPart := checkpoint.GitPart(file.Path, primary)
-				return isGitPart && id == HostCheckoutRepository && partName == name
-			}
 			if manifest.HistoryOnly {
 				conversion, err := planHistoryOnlyRawConversion(session, checkout, plan, &c.Config, executor)
 				if err != nil {
@@ -911,28 +904,20 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 					},
 				}, nil
 			}
-			if plan == client.ResumePlanRawToWorkspace && !slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
-				return gitPart(&file, "metadata.json")
-			}) {
+			index := slices.IndexFunc(selection.mirrorGit, func(repo mirrorGitRepository) bool { return repo.id == HostCheckoutRepository })
+			if plan == client.ResumePlanRawToWorkspace && index < 0 {
 				preview, err := RawConversionPreviewFor(session, checkout, &c.Config, executor)
 				if err != nil {
 					return nil, err
 				}
 				return core.ResumeRepositorySourcePreflightConvertingRawCheckout{Receipt: receipt, Preview: &preview}, nil
 			}
-			fileIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
-				return gitPart(&file, "metadata.json")
-			})
-			// Only a lost host's checkout gets here without Git metadata:
-			// the copy holds no Git, as Resume finds.
-			if fileIndex < 0 {
+			if index < 0 {
 				return nil, lostCheckoutWithoutGitError(session)
 			}
-			var snapshot core.WorkspaceSnapshotMetadata
-			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[fileIndex], &snapshot); err != nil {
-				return nil, err
-			}
-			_, templates, err := c.mirrorRepositoryTemplates(session, &manifest, selection.MissingRepositories)
+			captured := selection.mirrorGit[index]
+			snapshot := captured.metadata
+			_, templates, err := c.mirrorRepositoryTemplates(session, manifest, selection.MissingRepositories)
 			if err != nil {
 				return nil, err
 			}
@@ -945,18 +930,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 				metadata.Origin = *snapshot.OriginURL
 			}
 			metadata.Branch = snapshot.Head.BranchName()
-			checkoutIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
-				return gitPart(&file, "checkout.json")
-			})
-			if checkoutIndex < 0 {
-				return nil, errors.New("selected mirror has no raw checkout location")
-			}
-			var captured preflightRepositorySourcesWithSourceCapturedCheckout
-			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[checkoutIndex], &captured); err != nil {
-				return nil, err
-			}
-			metadata.CheckoutSubdirectory = captured.CheckoutSubdirectory
-			metadata.OriginDelta = &snapshot
+			metadata.CheckoutSubdirectory = captured.subdirectory
+			metadata.OriginDelta = snapshot
 			conversion, err := planRawToWorkspaceFromMetadata(session, &metadata, &c.Config, executor)
 			if err != nil {
 				return nil, err
@@ -1099,11 +1074,6 @@ func validateArchiveOriginDeltas(manifest *core.ArchiveManifest, worktree *core.
 		}
 	}
 	return nil
-}
-
-// Nested in `preflight_repository_sources_with_source` in Rust.
-type preflightRepositorySourcesWithSourceCapturedCheckout struct {
-	CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 }
 
 func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verified resumeRepositoryBundles, skipRepositoryID *string, useArchivedNetworkSources bool, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {

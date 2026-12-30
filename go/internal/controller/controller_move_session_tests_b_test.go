@@ -307,9 +307,16 @@ func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *test
 	ctx := context.Background()
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
+	executor := stagedMoveExecutor()
+	prepared := fixture.Controller.PrepareCheckpointWorker(core.LatchRelaySession, &operation.OperationID, executor)
+	if prepared == nil {
+		t.Fatal("missing checkpoint worker for cancelled fenced Move")
+	}
+	defer prepared.Close()
+	requireNoError(t, prepared.Err)
+	ctx = WithCheckpointWorker(ctx, core.LatchRelaySession, prepared)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	defer admission.Release()
-	executor := stagedMoveExecutor()
 	executor.TestLiveness = ctlStr("dead")
 	executor.FailPurpose = ctlStr("start detached Mjolnir worker")
 	_, err = fixture.Controller.ReconcileCancelledInPlaceMove(ctx, &admission, &operation, executor, &channels.Control, true)
@@ -491,7 +498,7 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 					t.Fatal("the legacy restart did not reconnect")
 				}
 			} else {
-				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
+				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, resumeRepair{}, stagedMoveExecutor(), LifecycleWorker{}, nil)
 				requireNoError(t, err)
 			}
 			requireRelayProxiesEnded(t)

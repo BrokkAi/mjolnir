@@ -890,7 +890,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		// transcript seconds later.
 		if len(c.advertisedConfigValues(key)) == 0 {
 			c.clearInput()
-			c.SetNotice(core.MissingConfigSelectorRefusal(c.acpSurface.HarnessKind(), key))
+			c.SetNotice(l10n.Current().Reason(core.MissingConfigSelectorRefusal(c.acpSurface.HarnessKind(), key)))
 			return ChatActionNone{}
 		}
 		// A busy agent does not refuse the change: it waits in the command

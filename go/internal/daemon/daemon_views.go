@@ -101,6 +101,7 @@ func (r *RuntimeState) sessionGate() *core.RecoveryGate {
 
 // acceptedLifecycleCancel is a cancel that the lifecycle registry took.
 type acceptedLifecycleCancel struct {
+	resumeIntent        *string
 	recordSuspendCancel func() error
 	restart             bool
 	intent              *string
@@ -152,13 +153,13 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			}
 			return &acceptedLifecycleCancel{restart: true, pending: started.result, retires: true}, nil
 		}
-		// A handoff must not close between cancelling a bound Restart in
+		// A handoff must not close between cancelling a Restart or Resume in
 		// memory and recording the cancellation for the next daemon.
 		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
 		var hold *core.UpgradeWork
-		if restart && active.restartIntent != nil {
+		if restart && active.restartIntent != nil || active.kind == lifecycleKindResume {
 			var err error
-			hold, err = core.UpgradeActivity("restart cancellation")
+			hold, err = core.UpgradeActivity(active.kind.label() + " cancellation")
 			if err != nil {
 				return nil, err
 			}
@@ -178,7 +179,7 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 		if restart {
 			active.phase = lifecyclePhaseCancellingRestart{}
 		}
-		return &acceptedLifecycleCancel{restart: restart, intent: active.restartIntent, hold: hold, pending: active.result}, nil
+		return &acceptedLifecycleCancel{resumeIntent: active.resumeIntent.Load(), restart: restart, intent: active.restartIntent, hold: hold, pending: active.result}, nil
 	}()
 	if err != nil || result == nil {
 		return nil, err
@@ -194,6 +195,11 @@ func (r *RuntimeState) persistLifecycleCancellation(ctx context.Context, session
 			return struct{}{}, cancel.recordSuspendCancel()
 		})
 		return err
+	}
+	if cancel.resumeIntent != nil {
+		// The same writer checks the grant and inserts the intent. If
+		// insertion won, our deletion necessarily follows its commit.
+		return store.DeleteSessionResumeIntent(sessionID, *cancel.resumeIntent)
 	}
 	if !cancel.restart {
 		return nil

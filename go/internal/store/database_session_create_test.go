@@ -56,7 +56,7 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
                     VALUES ('retry','first',1,1,1,'{}');
                  INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,
                     content_json,queued_at_ms) VALUES ('retry',0,'queued','[]',1);
-                 INSERT INTO api_config_results VALUES ('retry','config',NULL);
+                 INSERT INTO api_config_results(session_id,command_id,error) VALUES ('retry','config',NULL);
                  INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase)
                     VALUES ('retry','worker-start','{}','old','prepared');
                  INSERT INTO startup_steps(session_id,command_id,step_json)

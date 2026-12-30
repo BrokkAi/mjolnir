@@ -393,35 +393,33 @@ func handoffUnderway() error {
 // handoff drains. The same lock decides whether to resume control or yield
 // to a closed daemon.
 func (g *Gate) EnterAfterDraining(label string) (*UpgradeWork, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	return g.EnterAfterDrainingContext(context.Background(), label)
+}
+
+// EnterAfterDrainingContext lets a cancelled repair leave a drain immediately.
+func (g *Gate) EnterAfterDrainingContext(ctx context.Context, label string) (*UpgradeWork, error) {
+	tracking := false
 	for {
-		if g.state.closed {
-			return nil, handoffUnderway()
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if !g.state.draining() {
-			return g.registerAs(label, nil, nil), nil
+		if work, err := g.EnterUnlessDraining(label); err == nil {
+			return work, nil
 		}
-		// This is the owner's existing lapse deadline, not a polling
-		// interval or a bound on the resumable operation.
-		deadline := g.state.drainRequested.Add(drainLapse)
-		trackWaiters := testing.Testing() || TestFixturesEnabled()
-		if trackWaiters {
+		if !tracking && (testing.Testing() || TestFixturesEnabled()) {
+			tracking = true
+			g.mu.Lock()
 			g.state.resumableWaiters++
 			close(g.notify)
 			g.notify = make(chan struct{})
+			g.mu.Unlock()
+			defer func() { g.mu.Lock(); g.state.resumableWaiters--; g.mu.Unlock() }()
 		}
-		wake := g.condvar
-		g.mu.Unlock()
-		timer := time.NewTimer(time.Until(deadline))
-		select {
-		case <-wake:
-		case <-timer.C:
-		}
-		timer.Stop()
-		g.mu.Lock()
-		if trackWaiters {
-			g.state.resumableWaiters--
+		if !g.WaitAfterDraining(ctx) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, handoffUnderway()
 		}
 	}
 }

@@ -529,6 +529,7 @@ type DispatchEventReject struct {
 	CommandID string
 	Reason    OutcomeReason
 	Message   string
+	Words     *l10n.Message
 }
 
 type DispatchEventRecoverCommand struct{ CommandID string }
@@ -2269,7 +2270,7 @@ func localFinish(s *RelaySnapshot, id string) []DispatchEffect {
 		finish.Notice = &RelayObservationNotice{Message: command.Text, Words: command.Words}
 	case RelayCommandSetQuotaRecovery:
 		if command.Recovery != nil {
-			finish.Notice = &RelayObservationNotice{Message: command.Recovery.Notice}
+			finish.Notice = &RelayObservationNotice{Message: command.Recovery.Notice, Words: command.Recovery.Words}
 		}
 	default:
 	}
@@ -2419,6 +2420,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			CommandID: event.CommandID,
 			Command:   RelayCommandKindOf(dispatch.Command),
 			Message:   event.Message,
+			Words:     event.Words,
 		}}}
 	case DispatchEventPromoteQueued:
 		return promoteQueued(machine.snapshot(), event)

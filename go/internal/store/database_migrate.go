@@ -610,7 +610,7 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string, ext
 	if err := connection.QueryRow("SELECT count(*) FROM worker_restart_intents").Scan(&result.WaitingWorkerRestartIntents); err != nil {
 		return result, err
 	}
-	for _, table := range []string{"session_restart_intents", "session_create_intents", "checkpoint_operations"} {
+	for _, table := range []string{"session_restart_intents", "session_create_intents", "session_resume_intents", "checkpoint_operations"} {
 		if err := migrateQueryRows(connection, fmt.Sprintf("SELECT session_id FROM %s ORDER BY session_id", table), nil, func(scan func(...any) error) error {
 			var id string
 			if err := scan(&id); err != nil {

@@ -549,7 +549,7 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	if selection.Mirror == nil {
 		return errors.New("selected mirror was not verified")
 	}
-	if err := validateMirrorRestoreLocation(source, &c.Config, *operation.Selection.TargetTemplateID, selection.Mirror.Manifest(), executor); err != nil {
+	if err := validateMirrorRestoreLocation(source, &c.Config, *operation.Selection.TargetTemplateID, &selection, executor); err != nil {
 		return err
 	}
 	prepared, err := c.prepareMirrorArchive(source, &selection, false, nil, guard, false)
@@ -705,5 +705,5 @@ func (c *Controller) preflightMoveRepositorySources(session *core.SessionRecord,
 		}
 		return observationUnknown
 	}
-	return c.preflightRepositorySources(session.ID, targetID, githubToken, resumeObservationOf(environment).restoreScope(), observeCheckout, executor)
+	return c.preflightRepositorySources(session.ID, targetID, githubToken, resumeObservationOf(environment).repositoryScope(), observeCheckout, executor)
 }

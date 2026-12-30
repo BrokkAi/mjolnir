@@ -177,6 +177,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 			t.Fatalf("%v", deferred)
 		}
 
+		ctx = WithCheckpointWorker(ctx, core.LatchRelaySession, preparedRestart(t, ctx, &controller, executor).Prepared)
 		upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, true,
 			func() { panic("busy worker must not accept suspend upgrade") })
 		_, suspendError := store.RunAdmitted(ctx, &admission, core.LatchRelaySession, func(ctx context.Context) (struct{}, error) {
@@ -194,7 +195,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		}
 		// The two restarts above took admission back once each.
 		wantLabels := []string{syncHeldAdmissionLabel, syncHeldAdmissionLabel,
-			"prepare worker upgrade for suspend", syncHeldAdmissionLabel, "finish worker upgrade for suspend"}
+			syncHeldAdmissionLabel, "finish worker upgrade for suspend"}
 		if labels := executor.endResumableLabels(); !slices.Equal(labels, wantLabels) {
 			t.Fatalf("end resumable labels = %v, want %v", labels, wantLabels)
 		}

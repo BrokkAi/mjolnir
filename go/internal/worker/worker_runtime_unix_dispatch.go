@@ -2321,7 +2321,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventCommandRejected:
 		delete(inFlight, event.RequestID)
-		_, err := relay.recordCommandRejected(event.RequestID, event.Reason, event.Message, event.Plan)
+		_, err := relay.recordCommandRejected(event.RequestID, event.Reason, event.Message, event.Words, event.Plan)
 		return err
 	case core.RuntimeEventCommandInterrupted:
 		delete(inFlight, event.RequestID)
