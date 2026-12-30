@@ -652,9 +652,9 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	refuses(&c, id, unconsented, commands(id)...)
 	requireNoError(t, os.Rename(archive.ArchivePath, archive.ArchivePath+".away"))
 	refuses(&c, id, withoutCheckpoint, "--yes")
-	discarded := settles(&c, id, confirmed)
-	if discarded.HasRecoveryCopy() || discarded.LatestRecoveryCopyAtMs() != nil {
-		t.Error("confirmed discard retained unverifiable recovery copies")
+	kept := settles(&c, id, confirmed)
+	if kept.Checkpoint == nil || kept.PublishedMirror == nil {
+		t.Errorf("confirmed discard deleted a recovery copy: archive=%v mirror=%v", kept.Checkpoint, kept.PublishedMirror)
 	}
 
 	// Suspend and Resume both choose the older complete archive over
@@ -694,7 +694,9 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	id = "recover-suspend-history-only"
 	c = fixture(id, true)
 	refuses(&c, id, withoutCheckpoint, "--yes")
-	settles(&c, id, confirmed)
+	c.State, err = store.LoadState()
+	requireNoError(t, err)
+	checkKeptMirror(t, &c, settles(&c, id, confirmed), "g2")
 }
 
 // Hard-won: 7a98e860d: an invalid final mirror could lead to target teardown.
@@ -1109,8 +1111,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				}
 			}
 			badPin := name == "unpublished-intent" || name == "corrupt"
-			keepMirror := name == "conversation-only-over-legacy" || name == "retained-over-legacy" || name == "partial-over-legacy"
-			fallback := keepMirror || name == "damaged-over-legacy" || name == "older-than-legacy"
+			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy" || name == "retained-over-legacy" || name == "partial-over-legacy" || name == "older-than-legacy"
 			config := core.DefaultConfig()
 			if name == "local-delta" {
 				repo := purgeOriginDeltaRepository()
@@ -1246,12 +1247,12 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				if pre.ExistingCheckpoint != nil && pre.ExistingCheckpoint.Verified {
 					t.Fatal("history-only mirror counted as a workspace checkpoint")
 				}
-				_, _, err := c.verifyExistingCheckpointForWithoutCheckpoint(id, false, executor)
+				_, err := c.verifyExistingCheckpointForWithoutCheckpoint(id, false, executor)
 				var refusal core.Refusal
 				if !errors.As(err, &refusal) || !refusal.IsFinal() {
 					t.Fatalf("expected refusal without --yes, got %v", err)
 				}
-				_, _, err = c.verifyExistingCheckpointForWithoutCheckpoint(id, true, executor)
+				_, err = c.verifyExistingCheckpointForWithoutCheckpoint(id, true, executor)
 				requireNoError(t, err)
 			} else if pending || without {
 				if pre.ExistingCheckpoint != nil && (!raw || pre.ExistingCheckpoint.Verified) {
@@ -1421,10 +1422,8 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			requireNoError(t, err)
 			if fallback || name == "archive" {
 				requireLegacyArchiveSource(t, selected)
-				if keepMirror {
+				if fallback {
 					checkKeptMirror(t, &c, reloaded, "first")
-				} else if fallback {
-					checkRetiredMirror(t, reloaded, "first")
 				}
 				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
 					t.Fatal("lost archive")
@@ -1435,11 +1434,8 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					t.Fatalf("expected mirror, got %T: %v", selected.Source, selected.Failures)
 				}
 				pinned := name == "matching" || name == "newer"
-				if pinned && !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
-					t.Error("EC2 seal lost its portable archive fallback")
-				}
-				if !pinned && reloaded.Checkpoint != nil {
-					t.Error("verified selection left the superseded archive installed")
+				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
+					t.Error("close lost its archive")
 				}
 				notice, show := mirrorRestoreNotice(&source.value)
 				if source.value.IsSealed != pinned || show == pinned || show && !strings.Contains(notice.English(), source.value.PublishedAt) {
@@ -1584,20 +1580,6 @@ func checkKeptMirror(t *testing.T, c *Controller, record *core.SessionRecord, bu
 	}
 	_, err := os.Stat(filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, build), "manifest.json"))
 	requireNoError(t, err)
-}
-
-func checkRetiredMirror(t *testing.T, record *core.SessionRecord, build string) {
-	t.Helper()
-	mirror, err := store.LoadPublishedGeneration(record.ID)
-	requireNoError(t, err)
-	created, ok := core.ParseChronoRFC3339(record.Checkpoint.CreatedAt)
-	latest := record.LatestRecoveryCopyAtMs()
-	if mirror != nil || !ok || latest == nil || *latest != created.UnixMilli() {
-		t.Errorf("losing mirror still affects recovery: mirror=%v latest=%v archive=%v", mirror, latest, created)
-	}
-	if _, err := os.Stat(core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, build)); !os.IsNotExist(err) {
-		t.Errorf("losing build %s still present: %v", build, err)
-	}
 }
 
 func TestHistoryOnlySealKeepsExportArchive(t *testing.T) {

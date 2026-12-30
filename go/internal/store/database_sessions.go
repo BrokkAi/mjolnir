@@ -1817,16 +1817,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 // checkpoints, container settings, and attached directories — stays with its
 // own writer.
 func SaveLifecycleSession(session *core.SessionRecord) error {
-	return RecoveryRetirement{}.SaveLifecycleSession(session)
-}
-
-// SaveLifecycleSession applies a selection to a temporary stop without a new checkpoint.
-func (r RecoveryRetirement) SaveLifecycleSession(session *core.SessionRecord) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("save_lifecycle_session", func(*Connection) (unitResult, error) {
-		return unitResult{}, r.saveLifecycleSessionTo(DatabasePath(), &sessionCopy)
+		return unitResult{}, saveLifecycleSessionTo(DatabasePath(), &sessionCopy)
 	})
-	return r.finish(sessionCopy.ID, err)
+	return err
 }
 
 // SaveLifecycleSessionWithCloseKind persists a close transition and its
@@ -3302,8 +3297,6 @@ func (r RecoveryRetirement) saveClosedSessionWith(session *core.SessionRecord, s
 						return unitResult{}, err
 					}
 				}
-			} else if err := r.apply(tx, sessionCopy.ID); err != nil {
-				return unitResult{}, err
 			}
 			if suspended {
 				if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
@@ -3356,21 +3349,16 @@ func (r RecoveryRetirement) saveClosedSessionWith(session *core.SessionRecord, s
 // SaveSuspendedSession settles an explicit suspend without a fresh
 // checkpoint.
 func SaveSuspendedSession(session *core.SessionRecord) error {
-	return RecoveryRetirement{}.saveSuspendedSessionWith(session, nil)
+	return saveSuspendedSessionWith(session, nil)
 }
 
 // SaveSuspendedSessionWithCloseKind is SaveSuspendedSession that also records
 // the close intent.
 func SaveSuspendedSessionWithCloseKind(session *core.SessionRecord, kind core.CloseKind) error {
-	return RecoveryRetirement{}.saveSuspendedSessionWith(session, &kind)
+	return saveSuspendedSessionWith(session, &kind)
 }
 
-// SaveSelectedSuspend commits a suspend without a new checkpoint.
-func (r RecoveryRetirement) SaveSelectedSuspend(session *core.SessionRecord, kind core.CloseKind) error {
-	return r.saveSuspendedSessionWith(session, &kind)
-}
-
-func (r RecoveryRetirement) saveSuspendedSessionWith(session *core.SessionRecord, closeKind *core.CloseKind) error {
+func saveSuspendedSessionWith(session *core.SessionRecord, closeKind *core.CloseKind) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -3385,9 +3373,6 @@ func (r RecoveryRetirement) saveSuspendedSessionWith(session *core.SessionRecord
 		}
 		defer tx.Rollback()
 		if err := settleCloseKindWith(tx, sessionCopy.ID, closeKind); err != nil {
-			return unitResult{}, err
-		}
-		if err := r.apply(tx, sessionCopy.ID); err != nil {
 			return unitResult{}, err
 		}
 		// Only the accepted Suspend can authorize deferred discard. A forced
@@ -3425,7 +3410,7 @@ func (r RecoveryRetirement) saveSuspendedSessionWith(session *core.SessionRecord
 		unlinkDeletedSessions(DatabasePath(), purged)
 		return unitResult{}, nil
 	})
-	return r.finish(sessionCopy.ID, err)
+	return err
 }
 
 // SettleStoppedSuspend: an already-stopped parent needs no record rewrite.
@@ -4848,10 +4833,6 @@ func saveSessionWithContainerSizeTo(path string, session *core.SessionRecord, co
 }
 
 func saveLifecycleSessionTo(path string, session *core.SessionRecord) error {
-	return (&RecoveryRetirement{}).saveLifecycleSessionTo(path, session)
-}
-
-func (r *RecoveryRetirement) saveLifecycleSessionTo(path string, session *core.SessionRecord) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -4869,9 +4850,6 @@ func (r *RecoveryRetirement) saveLifecycleSessionTo(path string, session *core.S
 		return err
 	}
 	if session.State == core.SessionStateStopped {
-		if err := r.apply(tx, session.ID); err != nil {
-			return err
-		}
 		if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, session.ID, core.EpochMillis()); err != nil {
 			return err
 		}

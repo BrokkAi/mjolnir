@@ -137,12 +137,6 @@ func (failures restoreFailures) refusal() core.Refusal {
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
-	// Include a rejected publication so settlement can retire exactly the
-	// generation considered here, even when verification failed.
-	observedMirror *store.SessionMirrorRecord
-	// newerVerifiedMirror: the observed mirror verified and is newer than
-	// the selected archive, so settlement must keep it.
-	newerVerifiedMirror bool
 	HistoryOnlyFallback bool
 	Source              restoreSource
 	MissingRepositories []string

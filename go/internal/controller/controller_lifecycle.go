@@ -2177,7 +2177,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 				return err
 			}
 			defer syncExclusion.Release()
-			_, _, err = c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, consent.ConfirmNoCheckpoint, executor)
+			_, err = c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, consent.ConfirmNoCheckpoint, executor)
 			return err
 		}(); err != nil {
 			return false, err
@@ -2200,7 +2200,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 			return false, err
 		}
 		defer syncExclusion.Release()
-		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.withoutCheckpoint)
+		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.IsSuspendLike(), settlement.withoutCheckpoint)
 		if err != nil {
 			return false, err
 		}
@@ -3132,9 +3132,7 @@ func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.Ses
 		}
 	}
 	deferred, err := store.RunBlocking(ctx, id, "close from existing recovery copy", executor, func(ctx context.Context) (bool, error) {
-		retire := selection.retirement(session.Checkpoint)
-		retire.OnCommit = c.recoveryRetired
-		return c.teardownAndPersistStopped(ctx, *c.State.Sessions.Index(id), executor, prerequisite, settlement.withCheckpoint(retire))
+		return c.teardownAndPersistStopped(ctx, *c.State.Sessions.Index(id), executor, prerequisite, settlement.withCheckpoint)
 	})
 	return c.suspendTeardownResult(id, deferred, err)
 }
@@ -3787,62 +3785,27 @@ func (c *Controller) SuspendWithoutCheckpoint(ctx context.Context, sessionID str
 }
 
 func (c *Controller) StopWithoutCheckpoint(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (SuspendWithoutCheckpointOutcome, error) {
-	return c.suspendWithoutCheckpointWith(ctx, sessionID, confirmNoCheckpoint, executor, settlement.withoutCheckpoint)
+	return c.suspendWithoutCheckpointWith(ctx, sessionID, confirmNoCheckpoint, executor, settlement.IsSuspendLike(), settlement.withoutCheckpoint)
 }
 
 func (c *Controller) EnsureWithoutCheckpointAllowed(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
-	_, _, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
+	_, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
 	return err
 }
 
-// Update the controller snapshot only for rows deleted by the committed save.
-func (c *Controller) recoveryRetired(id string, archive, mirror bool) {
-	record := c.State.Sessions.GetMut(id)
-	if archive {
-		record.Checkpoint = nil
-	}
-	if mirror {
-		record.PublishedMirror = nil
-		record.PublishedMirrorAtMs = nil
-	}
-}
-
-// retirement follows the verified winner, including partial copies accepted
-// with consent. A history-only winner still needs the archive for export,
-// and a winning archive keeps a newer verified mirror, which still holds
-// later history or repositories. A caller must refuse None unless discard
-// was explicitly confirmed.
-func (s *restoreSelection) retirement(archive *core.CheckpointMetadata) store.RecoveryRetirement {
-	switch s.Source.(type) {
-	case restoreSourceLegacyArchive:
-		if s.newerVerifiedMirror {
-			return store.RecoveryRetirement{}
-		}
-		return store.RecoveryRetirement{Mirror: s.observedMirror}
-	case restoreSourceMirror:
-		if s.Mirror.Manifest().HistoryOnly {
-			return store.RecoveryRetirement{}
-		}
-		return store.RecoveryRetirement{Archive: archive}
-	case restoreSourceNone:
-		return store.RecoveryRetirement{Archive: archive, Mirror: s.observedMirror}
-	}
-	panic("unknown restore source")
-}
-
-func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor) (*restoreSelection, cloneRetirementPrerequisite, error) {
+func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor) (cloneRetirementPrerequisite, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return nil, cloneRetirementPrerequisiteNone, fmt.Errorf("unknown session %s", sessionID)
+		return cloneRetirementPrerequisiteNone, fmt.Errorf("unknown session %s", sessionID)
 	}
 	if !session.State.IsActive() {
-		return nil, cloneRetirementPrerequisiteNone, fmt.Errorf("session %s is already inactive", sessionID)
+		return cloneRetirementPrerequisiteNone, fmt.Errorf("session %s is already inactive", sessionID)
 	}
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
 	if err != nil {
-		return nil, cloneRetirementPrerequisiteNone, err
+		return cloneRetirementPrerequisiteNone, err
 	}
 	hasVerifiedSource := workspaceRecoveryTimestamp(&selection) != nil
 	clonePrerequisite := cloneRetirementPrerequisiteNone
@@ -3850,15 +3813,15 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 		clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&source.value)
 	}
 	if !hasVerifiedSource && !confirmNoCheckpoint {
-		return nil, cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
+		return cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
 			"No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
 		).Final()
 	}
-	return &selection, clonePrerequisite, nil
+	return clonePrerequisite, nil
 }
 
-func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, persist func(*core.SessionRecord, store.RecoveryRetirement) error) (SuspendWithoutCheckpointOutcome, error) {
-	selection, clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
+func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, deleteKeep bool, persist func(*core.SessionRecord) error) (SuspendWithoutCheckpointOutcome, error) {
+	clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
 	if err != nil {
 		return SuspendWithoutCheckpointOutcome{}, err
 	}
@@ -3893,11 +3856,6 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		}
 		record := c.State.Sessions.GetMut(sessionID)
 		record.State = core.SessionStateStopped
-		var retire store.RecoveryRetirement
-		if !cleanupFailed {
-			retire = selection.retirement(session.Checkpoint)
-			retire.OnCommit = c.recoveryRetired
-		}
 		if !deferred && !cleanupFailed {
 			record.Target = nil
 			if record.TargetRuntime == nil {
@@ -3912,7 +3870,7 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 			sessionID,
 			&session,
 			"persist stopped state after suspend without checkpoint",
-			func(record *core.SessionRecord) error { return persist(record, retire) },
+			persist,
 		); err != nil {
 			return SuspendWithoutCheckpointOutcome{}, err
 		}
@@ -3958,8 +3916,13 @@ func (c *Controller) suspendTeardownResult(sessionID string, deferred bool, err 
 	return false, withLifecycleFailureReason(err, reason)
 }
 
+// Clear the controller snapshot's archive after the seal deleted its row.
+func (c *Controller) recoveryRetired(id string) {
+	c.State.Sessions.GetMut(id).Checkpoint = nil
+}
+
 func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint(store.RecoveryRetirement{}), settlement.IsSuspendLike())
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
 func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) (*checkpoint.Manifest, error) {
@@ -4132,7 +4095,7 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 			if err != nil {
 				return false, err
 			}
-			persist = verified.settlement.withCheckpoint(store.RecoveryRetirement{Archive: supersededArchive(current, &c.Config, manifest, archive), OnCommit: c.recoveryRetired})
+			persist = verified.settlement.sealing(store.RecoveryRetirement{Archive: supersededArchive(current, &c.Config, manifest, archive), OnCommit: c.recoveryRetired})
 		}
 		if session.State == core.SessionStateClosing {
 			record := c.State.Sessions.GetMut(sessionID)
@@ -5739,17 +5702,23 @@ func (s SuspendSettlement) CloseKind() core.CloseKind {
 	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
-func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord, retire store.RecoveryRetirement) error {
+func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 	switch s {
 	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
-		return retire.SaveSelectedSuspend(record, s.CloseKind())
+		return store.SaveSuspendedSessionWithCloseKind(record, s.CloseKind())
 	case SuspendSettlementTemporaryStop:
-		return retire.SaveLifecycleSession(record)
+		return store.SaveLifecycleSession(record)
 	}
 	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
-func (s SuspendSettlement) withCheckpoint(retire store.RecoveryRetirement) func(*core.SessionRecord) error {
+func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
+	return s.sealing(store.RecoveryRetirement{})(record)
+}
+
+// sealing persists the close; a verified Suspend seal also retires the
+// archive that it supersedes.
+func (s SuspendSettlement) sealing(retire store.RecoveryRetirement) func(*core.SessionRecord) error {
 	return func(record *core.SessionRecord) error {
 		return retire.SaveSelectedClose(record, s.IsSuspendLike(), s.CloseKind())
 	}

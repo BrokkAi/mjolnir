@@ -11,8 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -477,55 +475,19 @@ func retireArchive(tx Queryer, id string, archive *core.CheckpointMetadata, publ
 	return changed != 0, err
 }
 
-// RecoveryRetirement identifies only copies rejected by a restore selection.
-// Its zero value leaves both copies alone.
+// RecoveryRetirement names the archive a verified Suspend seal supersedes.
+// Its zero value leaves the archive alone.
 type RecoveryRetirement struct {
-	Archive                       *core.CheckpointMetadata
-	Mirror                        *SessionMirrorRecord
-	OnCommit                      func(id string, archive, mirror bool)
-	retiredArchive, retiredMirror bool
-	retiredBuild                  string
-}
-
-func (r *RecoveryRetirement) apply(tx Queryer, id string) error {
-	if r.Archive != nil {
-		var err error
-		r.retiredArchive, err = retireArchive(tx, id, r.Archive, "")
-		if err != nil {
-			return err
-		}
-	}
-	m := r.Mirror
-	if m == nil {
-		return nil
-	}
-	changed, err := changedRows(tx.Exec("DELETE FROM session_mirrors WHERE session_id=?1 AND generation=?2 AND build_dir=?3", id, m.Generation, m.BuildDir))
-	if err != nil || changed == 0 {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", id); err != nil {
-		return err
-	}
-	r.retiredMirror = true
-	if validMirrorDirectory(id, m.BuildDir) {
-		r.retiredBuild = m.BuildDir
-	}
-	return nil
+	Archive        *core.CheckpointMetadata
+	OnCommit       func(id string)
+	retiredArchive bool
 }
 
 // finish runs on the caller after the writer has acknowledged the commit,
 // while the lifecycle still holds the session's sync exclusion.
 func (r RecoveryRetirement) finish(id string, commitErr error) error {
-	if commitErr != nil {
-		return commitErr
+	if commitErr == nil && r.OnCommit != nil && r.retiredArchive {
+		r.OnCommit(id)
 	}
-	if r.OnCommit != nil && (r.retiredArchive || r.retiredMirror) {
-		r.OnCommit(id, r.retiredArchive, r.retiredMirror)
-	}
-	if r.retiredBuild != "" {
-		if err := os.RemoveAll(core.CurrentDataLayout().SessionMirrorBuildDir(id, r.retiredBuild)); err != nil {
-			slog.Warn("retired mirror cleanup failed; startup sweep will retry", "session_id", id, "build", r.retiredBuild, "error", err)
-		}
-	}
-	return nil
+	return commitErr
 }
