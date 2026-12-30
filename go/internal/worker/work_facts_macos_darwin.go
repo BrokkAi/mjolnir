@@ -64,6 +64,16 @@ func darwinProcessExecutablePath(pid uint32) (string, bool) {
 	return path, true
 }
 
+// ownExecutablePath reads this worker's own kernel-owned vnode path through
+// proc_pidpath so OwnExe stays anchored to the running image even if the
+// launch symlink is retargeted during an upgrade.
+func ownExecutablePath() *string {
+	if path, ok := darwinProcessExecutablePath(uint32(os.Getpid())); ok {
+		return &path
+	}
+	return nil
+}
+
 // readTable is every process the scan may consider, from the kernel's process
 // list and two ps listings, and the reader for the survivors.
 //

@@ -197,4 +197,10 @@ func TestDarwinLazyHelperProvenanceUsesKernelExecutablePath(t *testing.T) {
 	if got := scanWith(linkRoot); len(got) != 2 {
 		t.Fatalf("unresolved root: shown %v, want both pids reported", got)
 	}
+	// ownExecutablePath uses the same kernel-owned proc_pidpath source.
+	ownPath, ownOK := darwinProcessExecutablePath(uint32(os.Getpid()))
+	own := ownExecutablePath()
+	if !ownOK || own == nil || *own != ownPath {
+		t.Fatalf("ownExecutablePath() = %v, want %q (ok=%t)", own, ownPath, ownOK)
+	}
 }
