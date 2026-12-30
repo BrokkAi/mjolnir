@@ -801,9 +801,11 @@ func (c *Controller) prepareWorkerReplacement(sessionID string, backend *core.Ta
 		p.Err = fmt.Errorf("stage the current worker while the old worker remains available: %w", err)
 		return p
 	}
-	// The profile staging that follows the stop seeds project memory through
-	// this helper on a Windows host reached over SSH.
-	p.Seed, p.Err = c.prepareWindowsMemorySeed(sessionID, backend, executor)
+	// A profile refresh after the stop seeds project memory from the store
+	// entry the candidate just published, so nothing more is prepared here.
+	if c.windowsMemorySeedNeeded(sessionID, backend) {
+		p.Seed = p.Candidate.WindowsStoreRunner()
+	}
 	return p
 }
 

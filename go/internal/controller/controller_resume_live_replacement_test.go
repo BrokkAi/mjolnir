@@ -353,8 +353,9 @@ func TestResumeOfALiveWorkerKeepsAPromptQueuedWhileItsReplacementIsPrepared(t *t
 // A live worker whose native profile directory is gone is stopped before the
 // parent's data is recovered, so it too is replaced only after its
 // replacement was prepared: the yielded pass leaves the worker running, and
-// the replayed pass installs the prepared worker and recovers under the
-// permit without uploading.
+// the replayed pass stops it and installs the prepared worker without
+// uploading. The fixture's worker still reports itself alive, so the pass
+// ends at the liveness refusal, before the recovery's own Install staging.
 func TestResumeOfALiveWorkerWithoutItsNativeDirectoryPreparesItsReplacementFirst(t *testing.T) {
 	if !stagedIsolated(t) {
 		return

@@ -54,6 +54,21 @@ type PreparedWorkerBinary struct {
 	locator       core.TargetsTargetLocator
 	sessionID     string
 	live          *LiveStaging
+	// windowsStoreDigest names the store entry an SSH Windows staging
+	// verified or published and linked; empty for every other target.
+	windowsStoreDigest string
+}
+
+// WindowsStoreRunner is a read-only handle on the store entry this staging
+// published, for work that runs after the replacement is promoted: that entry
+// is the same build the session's hel.exe becomes, and it stays linked, so
+// it needs no further publication. Nil when there is no such entry.
+func (p *PreparedWorkerBinary) WindowsStoreRunner() *WindowsStoreRunner {
+	if p == nil || p.windowsStoreDigest == "" {
+		return nil
+	}
+	locator := p.locator
+	return newWindowsStoreRunnerReadOnlyDigest(nil, &locator, p.windowsStoreDigest)
 }
 
 // LiveStaging is one private staging name this daemon is writing or
@@ -410,10 +425,11 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		if !ok {
 			return fail(errors.New("Windows worker needs a host binary"))
 		}
-		if len(verified) == 0 {
-			if err := core.VerifyWorkerBuild(source); err != nil {
-				return fail(err)
-			}
+		var digest string
+		if len(verified) != 0 {
+			digest = verified[0]
+		} else if digest, err = core.VerifiedWorkerBuildDigest(source); err != nil {
+			return fail(err)
 		}
 		storeRoot, err := StoreRoot(locator, sessionID)
 		if err != nil {
@@ -427,15 +443,12 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		if err != nil {
 			return fail(err)
 		}
-		if len(verified) != 0 {
-			err = installWindowsWorkerBinaryWithDigest(executor, ssh, locator, sessionID, source, stagedPath, verified[0], windowsStagingSweep{root: root, live: liveStagingNames(sessionID), requireRoot: requireRoot})
-		} else {
-			err = installWindowsWorkerBinary(executor, ssh, locator, sessionID, source, stagedPath, windowsStagingSweep{root: root, live: liveStagingNames(sessionID), requireRoot: requireRoot})
-		}
+		err = installWindowsWorkerBinaryWithDigest(executor, ssh, locator, sessionID, source, stagedPath, digest, windowsStagingSweep{root: root, live: liveStagingNames(sessionID), requireRoot: requireRoot})
 		guard.Release()
 		if err != nil {
 			return fail(err)
 		}
+		prepared.windowsStoreDigest = digest
 	} else if err := InstallWorkerBinary(executor, locator, sessionID, worker, prepared.name); err != nil {
 		return fail(err)
 	}

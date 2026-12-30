@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -377,61 +379,186 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 	}
 }
 
+// The replacement's own store entry is the helper that seeds project memory
+// after the stop, so preparing the replacement neither publishes a helper nor
+// can fail on one.
 func TestPrepareRestartWorkerWindowsMemorySeed(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_RESTART_SEED"
 	if os.Getenv(marker) == "" {
 		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
-	c, _, _, _ := windowsInPlaceMoveFixture(t)
+	c, _, backend, _ := windowsInPlaceMoveFixture(t)
 	const id = core.LatchRelaySession
 	source := filepath.Join(t.TempDir(), "hel.exe")
 	requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600))
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
-	for _, tc := range []struct {
-		name           string
-		disabled, fail bool
-	}{
-		{name: "enabled"}, {name: "disabled", disabled: true}, {name: "helper failure", fail: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c.State.Sessions.IndexMut(id).NoProjectMemory = tc.disabled
-			seedErr := errors.New("helper unavailable")
-			var ensured bool
-			var discarded string
-			e := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-				line := strings.Join(cmd.Args, " ")
-				switch cmd.Purpose {
-				case "detect target platform":
-					return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
-				case "verify shared Mjolnir worker":
-					if strings.Contains(line, "ensure") {
-						ensured = true
-						if tc.fail {
-							return core.CommandOutput{}, seedErr
-						}
-					}
-				case "discard private worker staging":
-					discarded = line
-				}
-				return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
-			}, executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-				_, err := io.Copy(io.Discard, input)
-				return core.CommandOutput{}, err
-			}}
-			p := c.PrepareRestartWorker(t.Context(), id, e)
-			p.Close()
-			if (p.Err != nil) != tc.fail || tc.fail && !errors.Is(p.Err, seedErr) {
-				t.Fatalf("restart preparation error = %v", p.Err)
+	digest, err := core.WorkerExecutableDigest(source)
+	requireNoError(t, err)
+	prepare := func(disabled, failEnsure bool) (*PreparedWorker, []string) {
+		c.State.Sessions.IndexMut(id).NoProjectMemory = disabled
+		var commands []string
+		e := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			commands = append(commands, cmd.Purpose+": "+strings.Join(cmd.Args, " "))
+			if cmd.Purpose == "detect target platform" {
+				return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 			}
-			if ensured == tc.disabled || (p.Seed != nil) != (!tc.disabled && !tc.fail) {
-				t.Fatalf("ensured=%v seed=%v", ensured, p.Seed)
+			if failEnsure && strings.Contains(strings.Join(cmd.Args, " "), "ensure") {
+				return core.CommandOutput{}, errors.New("helper unavailable")
 			}
-			if p.Candidate == nil || !strings.Contains(discarded, p.Candidate.Name()) {
-				t.Fatalf("missing candidate cleanup, last discard = %q", discarded)
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}, executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+			_, err := io.Copy(io.Discard, input)
+			return core.CommandOutput{}, err
+		}}
+		return c.PrepareRestartWorker(t.Context(), id, e), commands
+	}
+	enabled, enabledCommands := prepare(false, false)
+	defer enabled.Close()
+	disabled, disabledCommands := prepare(true, false)
+	defer disabled.Close()
+	failing, _ := prepare(false, true)
+	defer failing.Close()
+	requireNoError(t, enabled.Err)
+	requireNoError(t, disabled.Err)
+	requireNoError(t, failing.Err)
+	// Memory on and off prepare the same way, and nothing ensures a helper.
+	// Only the private staging name and the size of the launch configuration
+	// that project memory adds to differ between runs.
+	sizes := regexp.MustCompile(`"--size" "\d+"`)
+	names := regexp.MustCompile(`hel\.prepared-upgrade-stage-[0-9a-f]+`)
+	normalize := func(commands []string) []string {
+		out := make([]string, len(commands))
+		for i, command := range commands {
+			out[i] = sizes.ReplaceAllString(names.ReplaceAllString(command, "<pin>"), `"--size" "N"`)
+			if strings.Contains(command, `"ensure"`) {
+				t.Errorf("preparing the replacement ensured a helper: %s", command)
 			}
+		}
+		return out
+	}
+	if on, off := normalize(enabledCommands), normalize(disabledCommands); !slices.Equal(on, off) {
+		t.Errorf("project memory changed the preparation:\n%q\n%q", on, off)
+	}
+	if disabled.Seed != nil || enabled.Seed == nil || failing.Seed == nil || failing.Candidate == nil {
+		t.Fatalf("seed on=%v off=%v failing=%v candidate=%v", enabled.Seed, disabled.Seed, failing.Seed, failing.Candidate)
+	}
+	// The seed runs from the store entry the candidate's own verify used,
+	// never from the private pin.
+	entry := `\hel.exe"`
+	var verify string
+	for _, command := range enabledCommands {
+		if strings.HasPrefix(command, "verify shared Mjolnir worker: ") {
+			verify = command
+		}
+	}
+	_, after, _ := strings.Cut(verify, "worker-binaries\\"+digest)
+	if after == "" || !strings.HasPrefix(after, entry) {
+		t.Fatalf("no store entry for digest %s in verify command %q", digest, verify)
+	}
+	storeEntry := `".local\share\hel\worker-binaries\` + digest + `\hel.exe" "worker" "--hel-run" "windows-memory-seed"`
+	var ran []string
+	record := func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		ran = append(ran, strings.Join(cmd.Args, " "))
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}
+	run := &checkpointTestsExecutor{execute: record, executeWithStdin: func(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		_, err := io.Copy(io.Discard, input)
+		requireNoError(t, err)
+		return record(cmd)
+	}}
+	requireNoError(t, workerstaging.InstallPreparedWindowsMemorySeed(run, &backend, id, t.TempDir(), `C:\work\repo\.mj`, enabled.Seed, core.MemorySeedAttempt{Boot: "boot", Sequence: 1}))
+	if len(ran) != 2 {
+		t.Fatalf("seed commands = %q", ran)
+	}
+	for _, command := range ran {
+		if !strings.Contains(command, storeEntry) || strings.Contains(command, enabled.Candidate.Name()) || strings.Contains(command, `"ensure"`) {
+			t.Errorf("seed command does not run from the candidate's store entry: %s", command)
+		}
+	}
+}
+
+// A live worker's replacement seeds project memory after the stop from the
+// store entry it was staged from. The pass under the worker permit publishes
+// and uploads nothing, and a second staging in the same pass (the worker
+// started again after the install) or one for a worker that died between the
+// two passes still has the helper.
+func TestWindowsReplacementSeedsTheProfileFromItsOwnStoreEntry(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_REPLACEMENT_SEED"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
+		return
+	}
+	c, _, backend, root := windowsInPlaceMoveFixture(t)
+	const id = core.LatchRelaySession
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	digest, err := core.WorkerExecutableDigest(source)
+	requireNoError(t, err)
+	var commands []string
+	record := func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+		}
+		commands = append(commands, cmd.Purpose+": "+strings.Join(cmd.Args, " "))
+		switch cmd.Purpose {
+		case "inspect worker launch state":
+			return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
+		case "read worker launch state":
+			return core.CommandOutput{Stdout: []byte("{}"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}
+	e := &checkpointTestsExecutor{execute: record, executeWithStdin: func(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		_, err := io.Copy(io.Discard, input)
+		requireNoError(t, err)
+		return record(cmd)
+	}}
+	p := c.PrepareRestartWorker(t.Context(), id, e)
+	defer p.Close()
+	requireNoError(t, p.Err)
+	admitted := len(commands)
+	lifecycle := LifecycleWorker{Prepared: p}
+	stage := func() error {
+		return store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+			_, err := lifecycle.stage(ctx, &c, id, &backend, root, e, workerstaging.WorkerFilePreparationRefreshProfile, workerstaging.LaunchHistoryStored{})
+			return err
 		})
+	}
+	requireNoError(t, stage())
+	// The worker starts again in the same pass, on the installed binary.
+	requireNoError(t, stage())
+	var seedStages, seedPublishes, promotes int
+	for _, command := range commands[admitted:] {
+		purpose, line, _ := strings.Cut(command, ": ")
+		if purpose == "install the prepared Mjolnir worker" {
+			promotes++
+		}
+		if strings.Contains(line, `"ensure"`) || slices.Contains([]string{"stage replacement Mjolnir worker", "publish and link Mjolnir worker", "publish shared Mjolnir worker"}, purpose) {
+			t.Errorf("the pass under the worker permit published a helper: %s", command)
+		}
+		if !strings.Contains(line, `"windows-memory-seed"`) {
+			continue
+		}
+		if !strings.Contains(line, `".local\share\hel\worker-binaries\`+digest+`\hel.exe" "worker" "--hel-run"`) {
+			t.Errorf("seed did not run from the replacement's store entry: %s", command)
+		}
+		if promotes != 1 {
+			t.Errorf("seed ran before the pin was promoted, or after a second promotion: %s", command)
+		}
+		switch {
+		case strings.Contains(line, `"--operation" "stage"`):
+			seedStages++
+		case strings.Contains(line, `"--operation" "publish"`):
+			seedPublishes++
+		}
+	}
+	if seedStages != 2 || seedPublishes != 2 {
+		t.Errorf("seed stages=%d publishes=%d, want 2 and 2 in %q", seedStages, seedPublishes, commands[admitted:])
 	}
 }
