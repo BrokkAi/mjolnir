@@ -3272,8 +3272,7 @@ func (r RecoveryRetirement) saveClosedSessionWith(session *core.SessionRecord, s
 		}
 		if sessionCopy.State == core.SessionStateStopped {
 			var generation int64
-			var historyOnly bool
-			err := tx.QueryRow("SELECT generation,history_only FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID).Scan(&generation, &historyOnly)
+			err := tx.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID).Scan(&generation)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return unitResult{}, err
 			}
@@ -3287,7 +3286,7 @@ func (r RecoveryRetirement) saveClosedSessionWith(session *core.SessionRecord, s
 				if !sealed {
 					return unitResult{}, errors.New("suspend generation is no longer published")
 				}
-				if !historyOnly && r.Archive != nil {
+				if r.Archive != nil {
 					var published string
 					if err := tx.QueryRow("SELECT published_at FROM session_mirrors WHERE session_id=?1", sessionCopy.ID).Scan(&published); err != nil {
 						return unitResult{}, err

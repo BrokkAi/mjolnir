@@ -69,53 +69,10 @@ func (c *Controller) LiveSyncInputs(sessionID string, executor core.CommandExecu
 		}
 		syncRepositories = resolved
 	}
-	inputs := sessionruntime.SyncInputs{
+	return sessionruntime.SyncInputs{
 		Repositories:      syncRepositories,
 		ReportDirectories: reportDirectories,
-	}
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil || (len(syncRepositories) == 0 && !isPlainProjectDirectory(session)) {
-		return inputs, nil
-	}
-	archive, err := c.archiveForMirrorRetirement(session)
-	if err != nil || archive == nil {
-		return inputs, err
-	}
-	config := c.Config
-	inputs.Supersedes = func(manifest *checkpoint.Manifest) *core.CheckpointMetadata {
-		return supersededArchive(session, &config, manifest, archive)
-	}
-	return inputs, nil
-}
-
-func supersededArchive(session *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, archive *core.CheckpointMetadata) *core.CheckpointMetadata {
-	if _, borrowed := manifest.Git.(core.GitCaptureBorrowed); borrowed || manifest.HistoryOnly || len(manifest.RetainedCheckouts) > 0 || len(mirrorMissingRepositories(session, config, manifest)) != 0 {
-		return nil
-	}
-	return archive
-}
-
-// A retained checkout or local origin can disappear when an EC2 host
-// terminates. Keep the archive until a verified selection chooses a copy.
-func (c *Controller) archiveForMirrorRetirement(session *core.SessionRecord) (*core.CheckpointMetadata, error) {
-	if session == nil || session.Checkpoint == nil {
-		return nil, nil
-	}
-	if _, ec2 := session.Target.(core.TargetLocatorAwsEc2); ec2 || c.Config.Ec2TargetOperation(session.TargetTemplateID) != "" {
-		return nil, nil
-	}
-	runtime := session.TargetRuntime
-	if runtime == nil {
-		var err error
-		runtime, err = EffectiveSessionTargetRuntime(session)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if core.Ec2RuntimeOperation(runtime) != "" {
-		return nil, nil
-	}
-	return session.Checkpoint, nil
+	}, nil
 }
 
 // Resolve live sync inputs using the same target layout as suspend.

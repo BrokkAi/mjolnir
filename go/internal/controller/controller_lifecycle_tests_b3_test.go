@@ -7,6 +7,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -884,6 +885,9 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 	}{
 		{"borrowed", false, false, true, false, false},
 		{"retained", false, false, true, false, false},
+		{"skipped-primary", false, false, true, false, false},
+		{"skipped-worktree", false, false, true, false, false},
+		{"ssh-bare", false, false, true, false, false},
 		{"recover-suspend-final", false, false, false, false, false},
 		{"recover-suspend-newer", true, false, false, false, false},
 		{"recover-suspend-missing-file", false, true, false, false, false},
@@ -908,12 +912,16 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 			rawCheckout = CommittedRepository(t)
 			session.TargetTemplateID = "local"
 		}
+		if id == "ssh-bare" {
+			session.TargetTemplateID = "ssh-bare"
+		}
 		requireNoError(t, os.WriteFile(filepath.Join(rawCheckout, "user-file"), []byte("keep me"), 0o666))
 		session.ProjectDirectory = &rawCheckout
 		state := core.NewStateState()
 		state.Sessions.Insert(id, session)
 		controller := Controller{Config: core.DefaultConfig(), State: state}
 		controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
+		controller.Config.Targets["ssh-bare"] = ResumeCompatibilityConfig().Targets["ssh-bare"]
 		PersistControllerFixture(&controller)
 		controller.State.EnvironmentOwners.Insert(id, id)
 		directory := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
@@ -941,6 +949,20 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 				if file.Path != "fields.json" {
 					scenarioManifest.Files = append(scenarioManifest.Files, file)
 				}
+			}
+			// A seal that skipped working state cannot replace an archive that held it.
+			if skipped, ok := strings.CutPrefix(id, "skipped-"); ok {
+				index := slices.IndexFunc(scenarioManifest.Files, func(file checkpoint.ManifestFile) bool { return file.Path == "git/project/metadata.json" })
+				path := filepath.Join(directory, scenarioManifest.Files[index].Storage)
+				metadata, err := os.ReadFile(path)
+				requireNoError(t, err)
+				from, to := `"working_state_skipped":false`, `"working_state_skipped":true`
+				if skipped == "worktree" {
+					from, to = `"worktrees":[]`, `"worktrees":[{"has_uncommitted_state":false,"relative_path":"tree","head":{"Detached":"abc"},"working_state":null,"working_state_skipped":true,"initialized_submodules":[],"index_gitlinks":[]}]`
+				}
+				metadata = bytes.Replace(metadata, []byte(from), []byte(to), 1)
+				requireNoError(t, os.WriteFile(path, metadata, 0o666))
+				scenarioManifest.Files[index] = wholeFileManifestEntry("git/project/metadata.json", scenarioManifest.Files[index].Storage, metadata)
 			}
 		}
 		manifestJSON, err := core.SerdeJSON(scenarioManifest)
@@ -1064,8 +1086,9 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		stopped, err := store.ReadDurableSessionRecord(id)
 		requireNoError(t, err)
 		checkRecoveryRetirement(t, &controller, stopped)
-		if (stopped.Checkpoint != nil) != (historyOnly || id == "borrowed" || id == "retained") {
-			t.Fatalf("%s: archive after local seal = %+v, history only = %v", id, stopped.Checkpoint, historyOnly)
+		// A full seal keeps the archive unless it is a fresh portable capture.
+		if kept := id == "borrowed" || id == "retained" || strings.HasPrefix(id, "skipped-"); (stopped.Checkpoint != nil) != kept {
+			t.Fatalf("%s: archive after the seal = %+v, want kept %v", id, stopped.Checkpoint, kept)
 		}
 		generation, err := store.LoadSuspendGeneration(id)
 		requireNoError(t, err)
@@ -1192,7 +1215,11 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				}
 				path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), "fields.json")
 				requireNoError(t, os.WriteFile(path, fields, 0o600))
-				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: historyMirror, Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: retained, GitNotices: []string{}})
+				var capture core.GitCapture = core.GitCaptureBorrowed{}
+				if name == "matching" || name == "newer" {
+					capture = core.GitCaptureCaptured{}
+				}
+				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: historyMirror, Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: capture, GitOrdinals: map[string]uint64{}, RetainedCheckouts: retained, GitNotices: []string{}})
 				requireNoError(t, err)
 				_, err = store.PublishTestGeneration(id, 1, 0, "first", string(data), false)
 				requireNoError(t, err)
@@ -1434,8 +1461,13 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					t.Fatalf("expected mirror, got %T: %v", selected.Source, selected.Failures)
 				}
 				pinned := name == "matching" || name == "newer"
-				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
-					t.Error("close lost its archive")
+				// A pinned seal of a fresh portable capture retires the archive.
+				want := s.Checkpoint
+				if name == "matching" || name == "newer" {
+					want = nil
+				}
+				if !reflect.DeepEqual(reloaded.Checkpoint, want) {
+					t.Errorf("archive after the close = %+v, want %+v", reloaded.Checkpoint, want)
 				}
 				notice, show := mirrorRestoreNotice(&source.value)
 				if source.value.IsSealed != pinned || show == pinned || show && !strings.Contains(notice.English(), source.value.PublishedAt) {
@@ -1582,7 +1614,7 @@ func checkKeptMirror(t *testing.T, c *Controller, record *core.SessionRecord, bu
 	requireNoError(t, err)
 }
 
-func TestHistoryOnlySealKeepsExportArchive(t *testing.T) {
+func TestHistoryOnlySealRetiresArchive(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -1593,17 +1625,17 @@ func TestHistoryOnlySealKeepsExportArchive(t *testing.T) {
 	s.Checkpoint = &archive
 	s.State = core.SessionStateClosing
 	requireNoError(t, store.SaveSession(&s))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := Controller{Config: core.DefaultConfig(), State: state}
 	publishHistoryMirror(t, s.ID, 1, true)
 	requireNoError(t, store.RecordSuspendGeneration(s.ID, 1, true))
 	s.State = core.SessionStateStopped
-	requireNoError(t, store.SaveClosedSessionWithCloseKind(&s, core.CloseKindSuspend))
+	requireNoError(t, store.RecoveryRetirement{Archive: &archive, OnCommit: c.recoveryRetired}.SaveSelectedClose(&s, true, core.CloseKindSuspend))
 	stopped, err := store.ReadDurableSessionRecord(s.ID)
 	requireNoError(t, err)
-	config := core.DefaultConfig()
-	selected, err := selectRestoreSource(stopped, &config, restoreScopeExport, nil)
-	requireNoError(t, err)
-	requireLegacyArchiveSource(t, selected)
-	if !selected.HistoryOnlyFallback || stopped.PublishedMirror == nil || !stopped.PublishedMirror.IsSealed || !reflect.DeepEqual(stopped.LatestRecoveryCopyAtMs(), stopped.PublishedMirrorAtMs) {
-		t.Fatal("sealed history should provide the timestamp and keep the archive for export")
+	checkRecoveryRetirement(t, &c, stopped)
+	if stopped.Checkpoint != nil || stopped.PublishedMirror == nil || !stopped.PublishedMirror.IsSealed || !reflect.DeepEqual(stopped.LatestRecoveryCopyAtMs(), stopped.PublishedMirrorAtMs) {
+		t.Fatal("a history-only seal should replace the archive with its sealed mirror")
 	}
 }

@@ -133,7 +133,6 @@ type PublishOutcome interface{ isPublishOutcome() }
 // PublishedAtMs identify the publication that was stored.
 type PublishOutcomePublished struct {
 	ReplacedBuildDir *string
-	RetiredArchive   bool
 	Generation       int64
 	PublishedAtMs    int64
 }
@@ -148,12 +147,6 @@ func (PublishOutcomeStale) isPublishOutcome()     {}
 // PublishGeneration records generation as the session's published mirror
 // unless the stored one is the same or newer.
 func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool) (PublishOutcome, error) {
-	return PublishGenerationWithArchive(sessionID, generation, captureOrdinal, buildDir, manifestSHA256, isFinal, nil)
-}
-
-// PublishGenerationWithArchive retires an observed archive only for an ordinary
-// capture known to cover the workspace. Final captures await lifecycle validation.
-func PublishGenerationWithArchive(sessionID string, generation, captureOrdinal int64, buildDir, manifestSHA256 string, isFinal bool, archive *core.CheckpointMetadata) (PublishOutcome, error) {
 	if !validMirrorDirectory(sessionID, buildDir) {
 		return nil, errors.New("invalid mirror directory")
 	}
@@ -161,11 +154,11 @@ func PublishGenerationWithArchive(sessionID string, generation, captureOrdinal i
 		return nil, errors.New("invalid mirror manifest SHA-256")
 	}
 	return submitDatabaseWrite("publish session mirror", func(connection *Connection) (PublishOutcome, error) {
-		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestSHA256, isFinal, archive)
+		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestSHA256, isFinal)
 	})
 }
 
-func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool, archive *core.CheckpointMetadata) (PublishOutcome, error) {
+func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool) (PublishOutcome, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return nil, err
@@ -214,17 +207,10 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	if captured != 1 {
 		return nil, errors.New("mirror session is missing")
 	}
-	var retired bool
-	if !isFinal && archive != nil {
-		retired, err = retireArchive(tx, sessionID, archive, publishedAt)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs, RetiredArchive: retired}
+	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs}
 	// Never give cleanup an invalid directory from a damaged prior row.
 	if found && validMirrorDirectory(sessionID, oldBuildDir) {
 		published.ReplacedBuildDir = &oldBuildDir
@@ -454,15 +440,13 @@ func hasCheckpointWith(connection Queryer, sessionID string) (bool, error) {
 
 // retireArchive drops only the observed pointer. The startup archive sweep
 // owns files, including references held independently by Move and Restart.
-// A verified selection may reject even a newer archive. Publication and
-// seal instead pass the timestamp of the complete mirror that supersedes it.
+// The seal retires an archive only when the mirror it seals, published at
+// publishedAt, is not older than it.
 func retireArchive(tx Queryer, id string, archive *core.CheckpointMetadata, publishedAt string) (bool, error) {
-	if publishedAt != "" {
-		published, valid := core.ParseChronoRFC3339(publishedAt)
-		created, ok := core.ParseChronoRFC3339(archive.CreatedAt)
-		if !valid || !ok || created.After(published) {
-			return false, nil
-		}
+	published, valid := core.ParseChronoRFC3339(publishedAt)
+	created, ok := core.ParseChronoRFC3339(archive.CreatedAt)
+	if !valid || !ok || created.After(published) {
+		return false, nil
 	}
 	move, err := loadMoveOperationWith(tx, id)
 	if err != nil || move != nil && !move.IsResolved() {

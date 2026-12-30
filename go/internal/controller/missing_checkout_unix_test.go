@@ -210,13 +210,19 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	lifecycleBGit(t, checkout, nil, "remote", "set-url", "origin", "file://"+origin)
 	ctl, _ := interruptedLocalSuspendFixture(t, dir, id)
 	ctl.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	ctl.State.Sessions.IndexMut(id).Checkpoint = &archive
 	PersistControllerFixture(&ctl)
 	manifest, _, _, _ := attachedGitManifest(t, id, checkout, nil)
 	publishTestGeneration(t, id, 1, "first", mustMarshalManifest(t, &manifest))
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	executor := core.ProcessExecutor{}
-	_, err := ctl.verifySuspendGeneration(id, 1, executor)
+	verdict, err := ctl.verifySuspendGeneration(id, 1, executor)
 	requireNoError(t, err)
+	if verdict.retires() {
+		t.Fatal("a seal with a local origin must keep the archive")
+	}
 	mirror, err := store.LoadPublishedGeneration(id)
 	requireNoError(t, err)
 	config := ResumeCompatibilityConfig()
@@ -253,6 +259,26 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	if _, err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, acceptedSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
 		t.Fatalf("Suspend before workspace teardown: %v", err)
 	}
+	// The seal itself succeeds and keeps the archive.
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (bool, error) {
+		guard, err := manager.Control.HoldLiveSync(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		defer guard.Release()
+		return ctl.destroyAfterVerifiedGeneration(ctx, id, 1, executor, SuspendSettlementSuspend, guard)
+	})
+	requireNoError(t, err)
+	stopped, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	checkRecoveryRetirement(t, &ctl, stopped)
+	if stopped.State != core.SessionStateStopped || stopped.Checkpoint == nil {
+		t.Fatalf("state %v, archive %v", stopped.State, stopped.Checkpoint)
+	}
+	requireNoError(t, manager.Shutdown.Shutdown(t.Context()))
 }
 
 func TestSuspendMissingCheckoutPriorGit(t *testing.T) {

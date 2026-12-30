@@ -349,16 +349,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		// An error after submission can mean the commit succeeded. Let the
 		// startup sweep decide from the durable row in that case.
 		keepBuild = true
-		// Inherited parts can look complete in the manifest even though
-		// the worker just failed to capture a repository.
-		var archive *core.CheckpointMetadata
-		if !isFinal && inputs.Supersedes != nil && !slices.ContainsFunc(answer.Git, func(result core.RepositoryGitCapture) bool {
-			_, fresh := result.Capture.(core.GitCaptureCaptured)
-			return !fresh
-		}) {
-			archive = inputs.Supersedes(&built.Manifest)
-		}
-		outcome, err := store.PublishGenerationWithArchive(sessionID, generation, ordinal, buildName, built.ManifestSHA256, isFinal, archive)
+		outcome, err := store.PublishGeneration(sessionID, generation, ordinal, buildName, built.ManifestSHA256, isFinal)
 		if err != nil {
 			return nil, err
 		}

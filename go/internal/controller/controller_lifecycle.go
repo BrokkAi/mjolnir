@@ -3925,30 +3925,30 @@ func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, session
 	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
-func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) (*checkpoint.Manifest, error) {
+func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) (archiveVerdict, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return nil, fmt.Errorf("unknown session %s", sessionID)
+		return archiveVerdict{}, fmt.Errorf("unknown session %s", sessionID)
 	}
 	intent, err := store.LoadSuspendGeneration(sessionID)
 	if err != nil {
-		return nil, err
+		return archiveVerdict{}, err
 	}
 	if intent == nil {
-		return nil, fmt.Errorf("refusing to destroy session %s: suspend generation intent is missing", sessionID)
+		return archiveVerdict{}, fmt.Errorf("refusing to destroy session %s: suspend generation intent is missing", sessionID)
 	}
 	mirror, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
-		return nil, err
+		return archiveVerdict{}, err
 	}
 	if mirror == nil || mirror.Generation != generation || intent.Generation != generation {
-		return nil, errors.New("refusing to destroy session: suspend generation is stale or no longer published")
+		return archiveVerdict{}, errors.New("refusing to destroy session: suspend generation is stale or no longer published")
 	}
-	manifest, err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor)
+	verdict, err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor)
 	if err != nil {
-		return nil, fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
+		return archiveVerdict{}, fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
 	}
-	return manifest, nil
+	return verdict, nil
 }
 
 // Finish an interrupted Move capture without reopening its source harness.
@@ -4084,18 +4084,22 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 				return false, fmt.Errorf("refusing to destroy session %s: verified checkpoint gate is stale", sessionID)
 			}
 		case verifiedSuspendSourceMirror:
-			manifest, err := c.verifySuspendGeneration(sessionID, verified.value, executor)
+			verdict, err := c.verifySuspendGeneration(sessionID, verified.value, executor)
 			cleanup := core.SourceCutMachineCleanupOf(err,
 				func(err error) error { return err },
 			)
 			if cleanup.Refuse {
 				return false, cleanup.Error
 			}
-			archive, err := c.archiveForMirrorRetirement(current)
-			if err != nil {
-				return false, err
+			// The seal is the only place a legacy archive is retired. It
+			// keeps the archive whenever it cannot show the mirror replaces it.
+			retire := store.RecoveryRetirement{OnCommit: c.recoveryRetired}
+			if verdict.retires() {
+				retire.Archive = current.Checkpoint
+			} else {
+				slog.Debug("keeping the legacy archive at the suspend seal", "session_id", sessionID, "reason", verdict.kept.Error())
 			}
-			persist = verified.settlement.sealing(store.RecoveryRetirement{Archive: supersededArchive(current, &c.Config, manifest, archive), OnCommit: c.recoveryRetired})
+			persist = verified.settlement.sealing(retire)
 		}
 		if session.State == core.SessionStateClosing {
 			record := c.State.Sessions.GetMut(sessionID)
@@ -5557,26 +5561,55 @@ const (
 	portableSuspendMirror
 )
 
-func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) (*checkpoint.Manifest, error) {
+// archiveVerdict says whether a verified Suspend mirror replaces the legacy
+// archive. kept is why it does not; nil means it does.
+type archiveVerdict struct{ kept error }
+
+func (v archiveVerdict) retires() bool { return v.kept == nil }
+
+func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) (archiveVerdict, error) {
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
-		return nil, err
+		return archiveVerdict{}, err
 	}
 	verified, err := verifyPublishedMirror(context.Background(), mirror, restoreScopeFullRestore)
 	if err != nil {
-		return nil, err
+		return archiveVerdict{}, err
 	}
 	terminated, err := sessionRecordedEc2Terminated(record)
 	if err != nil {
-		return nil, err
+		return archiveVerdict{}, err
 	}
 	if terminated {
 		use = portableSuspendMirror
 	}
-	if err := validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use); err != nil {
-		return nil, err
+	git, err := readSuspendMirrorGit(record.ID, verified)
+	if err != nil {
+		return archiveVerdict{}, err
 	}
-	return verified.Manifest(), nil
+	if err := validateSuspendManifestWith(record, config, verified, git, historyOnly, executor, projection, use); err != nil {
+		return archiveVerdict{}, err
+	}
+	if historyOnly {
+		// The user chose to keep only history; export does not fall back to the old zip.
+		return archiveVerdict{}, nil
+	}
+	// A full seal replaces the archive only when it is a fresh, complete
+	// Git capture that any host can restore.
+	if _, captured := verified.Manifest().Git.(core.GitCaptureCaptured); !captured {
+		return archiveVerdict{kept: errors.New("the seal did not capture Git")}, nil
+	}
+	for _, repo := range git {
+		if repo.metadata.WorkingStateSkipped || slices.ContainsFunc(repo.metadata.Worktrees, func(tree core.SnapshotWorktree) bool { return tree.WorkingStateSkipped }) {
+			return archiveVerdict{kept: fmt.Errorf("the seal skipped working state in %s", repo.id)}, nil
+		}
+	}
+	if use != portableSuspendMirror {
+		if err := validateSuspendManifestWith(record, config, verified, git, false, executor, projection, portableSuspendMirror); err != nil {
+			return archiveVerdict{kept: err}, nil
+		}
+	}
+	return archiveVerdict{}, nil
 }
 
 func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, git []mirrorGitRepository, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
@@ -5608,11 +5641,29 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 }
 
 func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
+	git, err := readSuspendMirrorGit(record.ID, verified)
+	if err != nil {
+		return err
+	}
+	return validateSuspendManifestWith(record, config, verified, git, historyOnly, executor, projection, use)
+}
+
+// Read the verified mirror's Git metadata once for every check of a seal.
+func readSuspendMirrorGit(sessionID string, verified *verifiedMirror) ([]mirrorGitRepository, error) {
+	manifest := verified.Manifest()
+	primary := ""
+	if manifest.PrimaryRepository != nil {
+		primary = *manifest.PrimaryRepository
+	}
+	return readMirrorGitPreflight(context.Background(), core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, ""), manifest, primary)
+}
+
+func validateSuspendManifestWith(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, git []mirrorGitRepository, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
 	manifest := verified.Manifest()
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
 	}
-	if err := validateRecoveryMirror(record, config, manifest, nil, verified.fields, projection, use, executor); err != nil {
+	if err := validateRecoveryMirror(record, config, manifest, git, verified.fields, projection, use, executor); err != nil {
 		return err
 	}
 	if !historyOnly {
