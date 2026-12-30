@@ -356,7 +356,9 @@ type OAuthRefreshLock struct {
 func oauthRefreshLockAcquire(ctx context.Context, path string, wait, staleAfter, heartbeatInterval time.Duration) (*OAuthRefreshLock, error) {
 	deadline := time.Now().Add(wait)
 	for {
-		err := os.Mkdir(path, 0o777)
+		// Windows refuses the name with "access denied" until the last handle
+		// on the directory its holder just removed closes.
+		err := RetryWhileBusy(func() error { return os.Mkdir(path, 0o777) })
 		if err == nil {
 			heartbeat, stop := context.WithCancel(context.Background())
 			lock := &OAuthRefreshLock{path: path, stopHeartbeat: stop}

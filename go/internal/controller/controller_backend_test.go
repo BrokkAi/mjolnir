@@ -1204,9 +1204,10 @@ func TestRuntimeRefusals(t *testing.T) {
 }
 
 func TestSessionGitStatusOmitsHostPath(t *testing.T) {
-	session := RawSessionOn("localhost", "/home/dev/project")
+	project := core.LocalPathFixture("/home/dev/project")
+	session := RawSessionOn("localhost", project)
 	session.State = core.SessionStateRunning
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/workers/" + session.ID}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/home/dev/workers/" + session.ID)}
 	config := worktreeTestsLocalBareConfig()
 	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
 	controller := worktreeTestsController(config, session)
@@ -1235,7 +1236,7 @@ func TestSessionGitStatusOmitsHostPath(t *testing.T) {
 				data, err := json.Marshal(result)
 				requireNoError(t, err)
 				message := problem.MessageIn(l10n.For("fr"))
-				if cwd != "/home/dev/project" || unread != (tc.want != core.GitStatusPlainFolder) || problem != tc.want {
+				if cwd != project || unread != (tc.want != core.GitStatusPlainFolder) || problem != tc.want {
 					t.Errorf("cwd = %q, unread = %t, problem = %q, want %q", cwd, unread, problem, tc.want)
 				}
 				if strings.Contains(string(data), path) || strings.Contains(message, path) {

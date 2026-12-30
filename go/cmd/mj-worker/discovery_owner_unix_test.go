@@ -105,7 +105,16 @@ func TestPreparationEndsWhenTheProcessThatStartedItIsKilled(t *testing.T) {
 
 			owner := startOwner(t, root, pids, preparationOwnerVariable+"="+root, path)
 			started := owner.started(t)
-			processes := map[string]int{"preparation worker": started[0], "node": started[1], "node child": started[2]}
+			// Everything between the owner and node must end, whatever
+			// helpers run in between: the outermost process removes the
+			// private configuration.
+			processes := map[string]int{"node": started[1], "node child": started[2]}
+			for pid := started[0]; pid != owner.command.Process.Pid; pid = parentPid(t, pid) {
+				if pid <= 1 {
+					t.Fatalf("node does not descend from the owner: %v", processes)
+				}
+				processes[fmt.Sprintf("ancestor %d of node", len(processes)-1)] = pid
+			}
 			configs := func() []string {
 				found, err := filepath.Glob(filepath.Join(root, "harness-config.*"))
 				if err != nil {
@@ -114,7 +123,6 @@ func TestPreparationEndsWhenTheProcessThatStartedItIsKilled(t *testing.T) {
 				return found
 			}
 			if path == preparationInstalled {
-				processes["preparation script"] = parentPid(t, started[0])
 				if len(configs()) != 1 {
 					t.Fatalf("the running preparation has no configuration of its own: %q", configs())
 				}

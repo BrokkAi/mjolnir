@@ -154,7 +154,15 @@ func parkWorkerRootOnHost(t *testing.T, controller *Controller) string {
 
 // Parked workers read the Move from the launch settings and report its
 // receipts. The default latch protocol predates receipt lookup.
-func parkedWorkerRelay(root string, running bool) sessiontypes.RelaySessionTarget {
+func parkedWorkerRelay(t *testing.T, root string, running bool) sessiontypes.RelaySessionTarget {
+	t.Helper()
+	// The relay outlives the connection that started it, and on Windows its
+	// open journal keeps root from being removed.
+	t.Cleanup(func() {
+		if err := worker.StopStandInRelay(root); err != nil {
+			t.Errorf("stop the stand-in relay: %v", err)
+		}
+	})
 	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, running)
 	if _, pinned := relay.Spec.Env[core.LatchRelayMaxProtocol]; !pinned {
 		relay.Spec.Env[core.LatchRelayMaxProtocol] = strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)
@@ -375,12 +383,16 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 	if _, rest, ok := strings.Cut(strings.Join(args, " "), "mj-read-suspend-records"); ok {
 		fields := strings.Fields(rest)
 		root := strings.Trim(fields[0], "'")
-		return batchedSuspendProbeAnswer(command, func(name string) ([]byte, bool) {
+		return batchedSuspendProbeAnswerReading(command, func(name string) targets.ProbeFixture {
 			data, err := os.ReadFile(c.path(filepath.Join(root, name)))
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				c.t.Errorf("read container fixture %s: %v", name, err)
+			switch {
+			case err == nil:
+				return targets.ProbeFixture{Name: name, Status: 0, Stdout: core.LossyUTF8(data)}
+			case errors.Is(err, fs.ErrNotExist):
+				return targets.ProbeFixture{Name: name, Status: 44}
 			}
-			return data, err == nil
+			// The script's cat fails on what it cannot read.
+			return targets.ProbeFixture{Name: name, Status: 1, Stderr: err.Error()}
 		}, func() bool { return false }, "")
 	}
 	last := args[len(args)-1]

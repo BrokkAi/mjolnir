@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1817,6 +1818,14 @@ type moveInventoryExecutor struct {
 
 func (e *moveInventoryExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
 	if cmd.Program == "podman" {
+		switch strings.Join(cmd.Args, " ") {
+		case "--version":
+			return core.CommandOutput{Stdout: []byte("podman version 5.4.0\n")}, nil
+		case "system connection list --format json":
+			return core.CommandOutput{Stdout: []byte("[]")}, nil
+		case "info --format json":
+			return core.CommandOutput{Stdout: []byte(`{"host":{"security":{"rootless":true},"serviceIsRemote":false,"idMappings":{"uidmap":[{"container_id":0,"host_id":100000,"size":65536}]}}}`)}, nil
+		}
 		if slices.Contains(cmd.Args, "mj-read-suspend-origins") {
 			return core.CommandOutput{Stdout: []byte(teProbeFrame("accepted", "", 44) + teProbeFrame("origin0", "https://example.org/project", 0))}, nil
 		}
@@ -1847,6 +1856,12 @@ func TestMoveRefusesLateUntrackedBeforeAcceptance(t *testing.T) {
 	}
 	executor := &moveInventoryExecutor{}
 	controller, session, prepare := bareMoveFixture(t, t.TempDir(), executor)
+	if runtime.GOOS == "windows" {
+		// A Windows client cannot move a session to its own bare checkout.
+		controller.Config.Targets["bare"] = core.TargetTemplateLocalPodman{
+			ContainerTemplate: containerTarget("ghcr.io/example/other:latest", core.ImagePullPolicyAuto),
+		}
+	}
 	session.State = core.SessionStateParked
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	controller.State.Sessions.Insert(session.ID, session)
@@ -2057,11 +2072,12 @@ func TestMoveLiveSSHAttachedWithMirror(t *testing.T) {
 	if !taInChild(t, "MJ_MOVE_LIVE_SSH_MIRROR_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
-	c, id, recorded, remote, _ := mirroredRawHost(t)
+	c, id, checkout, remote, _ := mirroredRawHost(t)
 	session := *c.State.Sessions.GetShared(id)
+	recorded := *session.ProjectDirectory
 	session.Project = nil // Legacy attachment without an accepted snapshot.
 	source := filepath.Join(t.TempDir(), "worker")
-	requireNoError(t, os.Rename(recorded, source))
+	requireNoError(t, os.Rename(checkout, source))
 	store.TestGit(source, []string{"checkout", "-b", "after-mirror"})
 	prepared, err := prepareAttachedMove(t, c, session, source, remote, false)
 	requireNoError(t, err)

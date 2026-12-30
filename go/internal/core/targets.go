@@ -1548,8 +1548,8 @@ type CommandExecutor interface {
 	// target content, so a handoff does not wait for it.
 	YieldAdmissionIfResumable() bool
 
-	// ShutdownInterrupted: the daemon is yielding a durable operation to its
-	// replacement.
+	// ShutdownInterrupted reports commands stopped for shutdown or destroy.
+	// Leave the durable record for the next owner without saving an outcome.
 	ShutdownInterrupted() bool
 
 	// EndResumableWork reacquires named control admission before leaving
@@ -1893,11 +1893,9 @@ func (w *WithoutDeadline) ExecuteWithStdin(command *CommandSpec, input io.Reader
 	return w.executor.ExecuteWithStdinWithoutDeadline(command, input)
 }
 
-// ShutdownOnly is a view of an executor whose commands stop only when the
-// daemon shuts the supervising operation down, never for a person's
-// cancellation or the operation's deadline. Cleanup that must finish after a
-// person cancels an operation runs on this, so a later daemon handoff still
-// interrupts it.
+// ShutdownOnly runs cleanup past ordinary cancellation and deadlines.
+// Shutdown or a destroy taking over the session still stops its commands
+// so cleanup can leave the durable record without saving an outcome.
 //
 // It is the same executor, not a replacement: stage reporting, admission
 // callbacks and SSH ownership of the supervisor stay in effect, because each
@@ -2884,9 +2882,9 @@ func (e CancellableProcessExecutor) WithCancellation(ctx context.Context) Cancel
 	return e
 }
 
-// WithShutdownCancellation names the context the supervising operation
-// cancels when the daemon stops it (Rust: a CancellationToken). ShutdownOnly
-// commands stop for this context alone.
+// WithShutdownCancellation sets the command stop context for shutdown
+// or a destroy taking over cleanup. Only this context stops ShutdownOnly
+// commands, leaving the durable record for the next owner.
 func (e CancellableProcessExecutor) WithShutdownCancellation(ctx context.Context) CancellableProcessExecutor {
 	e.shutdown = ctx
 	return e

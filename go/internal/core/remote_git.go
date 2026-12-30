@@ -483,6 +483,10 @@ func asciiEqualFold(left, right string) bool {
 // access token. Git passes a `?` or `#` in any other spelling to the server
 // as part of the path, so those are kept.
 func DisplayURL(url string) string {
+	// The URL parser reads a drive letter as a scheme and lowercases it.
+	if IsWindowsAbsolute(url) {
+		return url
+	}
 	display := withoutUserinfo(url)
 	if start := httpQueryStart(display); start >= 0 {
 		display = display[:start]

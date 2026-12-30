@@ -103,10 +103,12 @@ func (c *dashboardContext) cancelBackgroundWork() {
 	c.usageReport.cancel()
 	c.cancelChatOpen()
 	c.criticalOperations.CancelAll()
-	// CancelAll stopped any path completion and project discovery in flight;
-	// without their handles, their cancelled answers are dropped.
+	// CancelAll stopped any path completion in flight; without its handle, its
+	// cancelled answer is dropped.
 	c.completions = nil
-	c.discoveryJob = nil
+	// The discovery's handle cancels it whether or not its request has ended,
+	// as a newer discovery and closing the picker do.
+	c.trackDiscovery(nil)
 	c.cancelSessionPreflight()
 	if active := c.activeImport; active != nil {
 		active.cancelled.Store(true)
