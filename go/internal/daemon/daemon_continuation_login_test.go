@@ -1,0 +1,796 @@
+//go:build !darwin
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+// loginMoveLog records the login-recovery Moves a fixture's daemon prepared
+// and started, in place of the Move controller slice W owns.
+type loginMoveLog struct {
+	mu       sync.Mutex
+	prepared []string
+	started  chan string
+	// refuse names a destination whose preparation fails.
+	refuse map[string]bool
+	// begun is every Move the fixture started, by destination.
+	begun []string
+	// busy makes every preparation find the source working.
+	busy bool
+	// hold, when set, keeps the next started Move running until it is
+	// closed; the Move then fails with holdErr.
+	hold    chan struct{}
+	holdErr error
+}
+
+func (l *loginMoveLog) moves() loginRecoveryMoves {
+	return loginRecoveryMoves{
+		prepare: func(_ context.Context, sessionID, profileID string, recovery core.MoveLoginRecovery) (core.MoveSessionRequest, error) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if l.busy {
+				return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveBusy
+			}
+			if l.refuse[profileID] {
+				return core.MoveSessionRequest{}, fmt.Errorf("Move to %s refused", profileID)
+			}
+			l.prepared = append(l.prepared, fmt.Sprintf("%s>%s@%d/%s", sessionID, profileID, recovery.CompletedOrdinal, recovery.RejectedLogin))
+			return core.MoveSessionRequest{Preparation: core.MovePreparation{OperationID: "move-" + profileID}}, nil
+		},
+		start: func(_ context.Context, request core.MoveSessionRequest, _ string, admission *core.UpgradeWork) (core.MoveOutcome, error) {
+			admission.Release()
+			l.mu.Lock()
+			l.begun = append(l.begun, request.Preparation.OperationID)
+			hold, holdErr := l.hold, l.holdErr
+			l.hold, l.holdErr = nil, nil
+			l.mu.Unlock()
+			l.started <- request.Preparation.OperationID
+			if hold != nil {
+				<-hold
+				return core.MoveOutcome{}, holdErr
+			}
+			return core.MoveOutcome{Outcome: "completed"}, nil
+		},
+	}
+}
+
+func (l *loginMoveLog) startedMoves() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.begun...)
+}
+
+// loginFixture is a daemon with a Claude session "one" on profile "alpha",
+// whose last turn failed authentication on the login alpha holds.
+type loginFixture struct {
+	t       *testing.T
+	state   *RuntimeState
+	reports *async.Mutex[accounts.QuotaReportMap]
+	config  core.Config
+	moves   *loginMoveLog
+	remote  *sessionruntime.RemoteSessionManagerChannels
+	// alpha is the failed turn of the session on alpha.
+	alpha failedLogin
+	// claim replaces the daemon's claim on the session when set.
+	claim func(string) claim
+}
+
+// failedLogin is a turn that failed authentication on a profile's login.
+type failedLogin struct {
+	profile     string
+	token       string
+	fingerprint string
+	ordinal     uint64
+}
+
+const (
+	loginFixtureSession = "one"
+	loginFixtureModel   = "claude-opus-5-5"
+	loginFixtureOrdinal = uint64(9)
+)
+
+func writeClaudeLogin(t *testing.T, home, token string) string {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": token, "expiresAt": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, ok := core.ClaudeAccessTokenFingerprint(encoded)
+	if !ok {
+		t.Fatal("no fingerprint for the login")
+	}
+	return fingerprint
+}
+
+// newLoginFixture builds the daemon: alpha and each destination are Claude
+// profiles that offer the session's model, and each destination has quota.
+func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
+	t.Helper()
+	root := t.TempDir()
+	config := core.DefaultConfig()
+	config.Targets["local"] = controller.ResumeCompatibilityConfig().Targets["ssh-bare"]
+	// The worker's authentication retry the failover carries runs without Jev.
+	config.Jev.Enabled = false
+	for _, id := range append([]string{"alpha"}, destinations...) {
+		home := filepath.Join(root, id)
+		if err := os.MkdirAll(home, 0700); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
+	}
+	alphaLogin := failedLogin{profile: "alpha", token: "alpha-expired-token", ordinal: loginFixtureOrdinal}
+	alphaLogin.fingerprint = writeClaudeLogin(t, config.Profiles["alpha"].Home, alphaLogin.token)
+	session := runtimeTestSession(loginFixtureSession, core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.HarnessKind = core.HarnessKindClaude
+	session.LastProfile = "alpha"
+	session.Target = quotaChildPlacement(session.ID)
+	session.ProjectDirectory = &root
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: loaded})
+	model := loginFixtureModel
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: 1}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	if !state.profileCatalog.Set(catalog) {
+		t.Fatal("catalog already installed")
+	}
+	now := core.EpochMillis() / 1000
+	reset, duration := now+86400, int64(604800)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := accounts.QuotaReportMap{}
+	for _, id := range append([]string{"alpha"}, destinations...) {
+		percent := uint8(60)
+		profile := config.Profiles[id]
+		request := accounts.QuotaRefreshRequestForProfile(id, &profile, cwd)
+		report := wiretypes.ProfileQuota{ProfileID: id, Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &percent, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
+		reports[id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), Report: &report}
+	}
+	guarded := async.NewMutex(reports)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.withQuotaReports(guarded)
+	backend = backend.WithRejectedLogins(state.rejectedLogins)
+	state.installReportBackend(&backend)
+	log := &loginMoveLog{started: make(chan string, 8), refuse: map[string]bool{}}
+	state.loginMoves = log.moves()
+	if config.QuotaRecoveryEnabled() {
+		t.Fatal("the failover must not need quota recovery (Jev) to be on")
+	}
+	return &loginFixture{t: t, state: state, reports: guarded, config: config, moves: log, remote: continuationRemote(t), alpha: alphaLogin}
+}
+
+// fail writes profile's login with token and returns the failed turn.
+func (f *loginFixture) fail(profile, token string, ordinal uint64) failedLogin {
+	f.t.Helper()
+	return failedLogin{profile: profile, token: token, ordinal: ordinal, fingerprint: writeClaudeLogin(f.t, f.config.Profiles[profile].Home, token)}
+}
+
+// refuse is what a credential reconciliation of the failed turn concludes
+// when it finds the login unchanged and the worker still owes its retry:
+// the failure verdict is Refused.
+func (f *loginFixture) refuse(turn failedLogin) {
+	f.t.Helper()
+	profile := f.config.Profiles[turn.profile]
+	login, err := os.ReadFile(filepath.Join(profile.Home, ".credentials.json"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	fingerprint := turn.fingerprint
+	cause := &core.CredentialSyncCause{SessionID: loginFixtureSession, Ordinal: turn.ordinal, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &fingerprint}
+	snapshot := core.CredentialSnapshotOf(core.HarnessKindClaude, login)
+	result := core.CredentialSyncResult{ProfileID: turn.profile, Trigger: cause, Outcomes: []core.CredentialSyncOutcome{{
+		SessionID: loginFixtureSession, UnchangedLogin: &snapshot, CurrentAccessToken: &fingerprint,
+		Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{},
+	}}}
+	registry := f.state.rejectedLogins.Lock()
+	registry.Accept(turn.profile, cause)
+	registry.Observe(&result, &profile)
+	publication := core.NewWorkerPublication(&fingerprint, &fingerprint, turn.ordinal)
+	registry.ObserveWorker(turn.profile, loginFixtureSession, &publication)
+	f.state.rejectedLogins.Unlock()
+}
+
+// grant records a daemon grant check of the profile that covered the failed
+// login, as the policy does when a check's result arrives.
+func (f *loginFixture) grant(turn failedLogin, check accounts.GrantCheck) {
+	f.t.Helper()
+	reports := f.reports.Lock()
+	publication := (*reports)[turn.profile]
+	publication.ObserveGrant(turn.profile, core.HarnessKindClaude, check, map[string]struct{}{turn.fingerprint: {}})
+	(*reports)[turn.profile] = publication
+	f.reports.Unlock()
+	// The policy notes the publication; so does this.
+	f.state.noteLoginEvidence()
+}
+
+// quota sets what the profile's last quota reading shows.
+func (f *loginFixture) quota(profile string, remaining uint8) {
+	f.t.Helper()
+	reports := f.reports.Lock()
+	publication := (*reports)[profile]
+	report := *publication.Report
+	report.Windows = []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &remaining, ResetsAtEpochSeconds: report.Windows[0].ResetsAtEpochSeconds, DurationSeconds: report.Windows[0].DurationSeconds}}
+	publication.Report = &report
+	(*reports)[profile] = publication
+	f.reports.Unlock()
+	f.state.noteLoginEvidence()
+}
+
+// moveSession records that the session now runs on profile.
+func (f *loginFixture) moveSession(profile string) {
+	f.t.Helper()
+	record := withOwner(f.state, func(owner *runtimeStateOwner) core.SessionRecord {
+		record, _ := owner.controller().State.Sessions.Get(loginFixtureSession)
+		record.LastProfile = profile
+		owner.controller().State.Sessions.Insert(loginFixtureSession, record)
+		return record
+	})
+	if err := store.SaveSession(&record); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// view is the session's view after the failed turn: connected, on a worker
+// that offers login-recovery Moves, still owing its authentication retry.
+func (f *loginFixture) view(turn failedLogin) client.ManagedSessionView {
+	view := continuationTestView(loginFixtureSession, true)
+	operational := view.Snapshot.Operational.Mut()
+	protocol := core.RelayLoginRecoveryMoveProtocol
+	operational.RelayProtocolVersion = &protocol
+	operational.Config = map[string]string{"model": loginFixtureModel}
+	fingerprint := turn.fingerprint
+	operational.AuthenticationRetryIntent = &fingerprint
+	native := "native-one"
+	operational.NativeSessionID = &native
+	outcome := view.Snapshot.Materialized.LastTurnOutcome
+	code := "Authentication required"
+	outcome.CompletedOrdinal = turn.ordinal
+	outcome.CommandID = fmt.Sprintf("turn-%d", turn.ordinal)
+	operational.Continuation.CompletedCommandID = &outcome.CommandID
+	operational.Continuation.UserCommandID = &outcome.CommandID
+	operational.TurnCompletion = &core.TurnCompletion{CommandID: outcome.CommandID, CompletedOrdinal: turn.ordinal}
+	outcome.Outcome = core.TurnOutcomeKindCompleted{StopReason: "error"}
+	outcome.Diagnostic = &core.TurnDiagnostic{Message: "Authentication required", Code: &code, LoginFingerprint: &fingerprint}
+	return view
+}
+
+// withoutIntent is view once the worker no longer owes the retry.
+func withoutIntent(view client.ManagedSessionView) client.ManagedSessionView {
+	view.Snapshot.Operational.Mut().AuthenticationRetryIntent = nil
+	return view
+}
+
+// run starts the continuation service against the fixture's daemon and
+// publishes view to it.
+func (f *loginFixture) run(view client.ManagedSessionView) (publish func(client.ManagedSessionView)) {
+	f.t.Helper()
+	environment := continuationEnvironment(f.remote)
+	environment.profile = func(id string) (string, bool) {
+		record, found := f.state.SessionRecord(id)
+		return record.LastProfile, found
+	}
+	environment.login = f.state.loginSeams()
+	if f.claim != nil {
+		environment.login.claim = f.claim
+	}
+	cancellation, cancel := context.WithCancel(f.t.Context())
+	updates, task := spawnIn(environment, *f.remote.Updates, cancellation)
+	f.t.Cleanup(func() {
+		cancel()
+		if result, err := task.Join(context.Background()); err != nil || result.Err != nil {
+			f.t.Errorf("the continuation service ended with %v / %v", err, result.Err)
+		}
+		if err := f.remote.Shutdown.Shutdown(context.Background()); err != nil {
+			f.t.Errorf("shut the session manager down: %v", err)
+		}
+	})
+	go func() {
+		for {
+			if _, ok := updates.Recv(cancellation); !ok {
+				return
+			}
+		}
+	}()
+	publish = func(view client.ManagedSessionView) {
+		f.t.Helper()
+		if err := f.remote.Publisher.Publish(f.t.Context(), loginFixtureSession, view); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	publish(view)
+	return publish
+}
+
+// awaitMove waits for the next Move the daemon started.
+func (f *loginFixture) awaitMove() (string, bool) {
+	f.t.Helper()
+	select {
+	case operation := <-f.moves.started:
+		return operation, true
+	case <-time.After(3 * time.Second):
+		return "", false
+	}
+}
+
+// loginSettle is how long the service gets to act on what it was told before
+// a test says it did nothing.
+const loginSettle = 400 * time.Millisecond
+
+// requireNoMove fails when a Move starts or is prepared within loginSettle.
+func (f *loginFixture) requireNoMove(why string) {
+	f.t.Helper()
+	f.moves.mu.Lock()
+	before := len(f.moves.prepared)
+	f.moves.mu.Unlock()
+	select {
+	case operation := <-f.moves.started:
+		f.t.Fatalf("%s: the session was moved (%s)", why, operation)
+	case <-time.After(loginSettle):
+	}
+	f.moves.mu.Lock()
+	defer f.moves.mu.Unlock()
+	if len(f.moves.prepared) != before {
+		f.t.Fatalf("%s: a Move was prepared: %v", why, f.moves.prepared[before:])
+	}
+}
+
+// blockedReports drains what the failover owner reported as blocked, as
+// "profile:session,session" in order.
+func (f *loginFixture) blockedReports() []string {
+	var reports []string
+	for {
+		update, ok, _ := f.state.loginBlockedFeed.TryRecv()
+		if !ok {
+			return reports
+		}
+		line := update.profile + ":"
+		for index, session := range update.sessions {
+			if index > 0 {
+				line += ","
+			}
+			line += session
+		}
+		reports = append(reports, line)
+	}
+}
+
+// awaitBlocked waits for the next blocked report.
+func (f *loginFixture) awaitBlocked() string {
+	f.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if reports := f.blockedReports(); len(reports) > 0 {
+			return reports[0]
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.t.Fatal("no blocked report arrived")
+	return ""
+}
+
+func (f *loginFixture) requireOneMove(destination string, turn failedLogin) {
+	f.t.Helper()
+	operation, ok := f.awaitMove()
+	if !ok {
+		f.t.Fatal("no login-recovery Move was started")
+	}
+	if operation != "move-"+destination {
+		f.t.Fatalf("the Move went to %s, want %s", operation, destination)
+	}
+	want := fmt.Sprintf("%s>%s@%d/%s", loginFixtureSession, destination, turn.ordinal, turn.fingerprint)
+	f.moves.mu.Lock()
+	prepared := append([]string(nil), f.moves.prepared...)
+	f.moves.mu.Unlock()
+	if len(prepared) != 1 || prepared[0] != want {
+		f.t.Fatalf("prepared = %v, want [%s]", prepared, want)
+	}
+}
+
+// Today a session whose login the provider refused for good is left to wait
+// for the user: nothing moves it to the healthy profile next to it.
+func TestAConfirmedExpiredLoginMovesTheSessionToAHealthyProfile(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused, Detail: "the refresh token was refused"})
+	view := f.view(f.alpha)
+	publish := f.run(view)
+	f.requireOneMove("bravo", f.alpha)
+	// The same failed turn, seen again, is not decided again.
+	publish(view)
+	f.state.noteLoginEvidence()
+	f.requireNoMove("a second view of the same failed turn")
+	if got := f.moves.startedMoves(); len(got) != 1 {
+		t.Fatalf("started Moves = %v, want one", got)
+	}
+}
+
+// A view that comes while the Move is starting is not lost: here the user
+// cancels the turn, the worker withdraws its retry, and the Move is refused
+// as superseded. The entry ends on that view, so the next failure of the
+// turn is decided afresh instead of being swallowed by a stale entry.
+func TestAViewThatEndsTheRetryWhileTheMoveStartsEndsTheFailover(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	release := make(chan struct{})
+	f.moves.mu.Lock()
+	f.moves.hold, f.moves.holdErr = release, controller.ErrLoginRecoveryMoveSuperseded
+	f.moves.mu.Unlock()
+	view := f.view(f.alpha)
+	publish := f.run(view)
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+	}
+	publish(withoutIntent(f.view(f.alpha)))
+	// The service takes the view in while the Move still runs.
+	time.Sleep(loginSettle)
+	close(release)
+	f.requireNoMove("the worker no longer owes the retry")
+	// Had the entry outlived the withdrawn retry, it would swallow this view
+	// of the same binding; ended, the view opens a fresh decision.
+	publish(view)
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want a fresh move-bravo", operation, ok)
+	}
+}
+
+// A session found working is neither blocked nor retried while its work
+// runs: the first view whose work has ended decides again.
+func TestABusySessionIsDecidedAgainWhenItsWorkEnds(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.mu.Lock()
+	f.moves.busy = true
+	f.moves.mu.Unlock()
+	working := f.view(f.alpha)
+	working.Snapshot.Operational.Mut().BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: 1_000}}
+	if !working.Snapshot.Operational.Get().MoveWorkInFlight(core.MovePurposeLoginRecovery) {
+		t.Fatal("the fixture's background command is not work in flight")
+	}
+	publish := f.run(working)
+	f.requireNoMove("the session is working")
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a working session was reported blocked: %v", got)
+	}
+	// Another view while the work still runs decides nothing.
+	stillWorking := f.view(f.alpha)
+	stillWorking.Snapshot.Operational.Mut().BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: 1_000}, {ID: "task-2", StartedAtMs: 2_000}}
+	publish(stillWorking)
+	f.requireNoMove("the session is still working")
+	f.moves.mu.Lock()
+	f.moves.busy = false
+	f.moves.mu.Unlock()
+	publish(f.view(f.alpha))
+	f.requireOneMove("bravo", f.alpha)
+}
+
+// A -> B -> A is impossible: once the session is on bravo and bravo's login is
+// refused too, alpha is not a destination, whatever its cached quota shows.
+func TestAFailedOverSessionNeverMovesBackToTheRefusedProfile(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	publish := f.run(f.view(f.alpha))
+	f.requireOneMove("bravo", f.alpha)
+	f.blockedReports()
+
+	f.moveSession("bravo")
+	bravo := f.fail("bravo", "bravo-expired-token", loginFixtureOrdinal+1)
+	f.refuse(bravo)
+	f.grant(bravo, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	publish(f.view(bravo))
+	f.requireNoMove("bravo's login is refused and alpha's renewal was refused")
+	if got := f.awaitBlocked(); got != "bravo:one" {
+		t.Fatalf("blocked report = %q, want bravo:one", got)
+	}
+}
+
+// Nothing authorizes a failover except all of: the reconciliation refusing
+// the current login, the daemon's renewal refused for good, and the worker
+// still owing the retry.
+func TestAnUnconfirmedLoginIsNotFailedOver(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	refusedForGood := accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused}
+	for _, scenario := range []struct {
+		name  string
+		setup func(f *loginFixture) client.ManagedSessionView
+	}{
+		{"the daemon's renewal delivered a fresh login", func(f *loginFixture) client.ManagedSessionView {
+			// Concurrent renewal: the login on disk is no longer the failed one.
+			f.refuse(f.alpha)
+			f.grant(f.alpha, refusedForGood)
+			f.fail("alpha", "alpha-renewed-token", loginFixtureOrdinal)
+			f.grant(f.alpha, accounts.GrantCheckRenewed{})
+			return f.view(f.alpha)
+		}},
+		{"a stale refusal while the login was replaced", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, refusedForGood)
+			f.fail("alpha", "alpha-renewed-token", loginFixtureOrdinal)
+			return f.view(f.alpha)
+		}},
+		{"the renewal failed transiently", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: "refresh"})
+			return f.view(f.alpha)
+		}},
+		{"the login source was unreadable", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: "login_source"})
+			return f.view(f.alpha)
+		}},
+		{"the renewal waits with no due time", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckWaiting{})
+			return f.view(f.alpha)
+		}},
+		{"the renewal was deferred by a handoff", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckDeferred{})
+			return f.view(f.alpha)
+		}},
+		{"the reconciliation has not concluded", func(f *loginFixture) client.ManagedSessionView {
+			f.grant(f.alpha, refusedForGood)
+			return f.view(f.alpha)
+		}},
+		{"the renewal was not refused", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			return f.view(f.alpha)
+		}},
+		{"the worker no longer owes the retry", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, refusedForGood)
+			return withoutIntent(f.view(f.alpha))
+		}},
+		{"the worker cannot carry the retry through a Move", func(f *loginFixture) client.ManagedSessionView {
+			f.refuse(f.alpha)
+			f.grant(f.alpha, refusedForGood)
+			view := f.view(f.alpha)
+			older := core.RelayLoginRecoveryMoveProtocol - 1
+			view.Snapshot.Operational.Mut().RelayProtocolVersion = &older
+			return view
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newLoginFixture(t, "bravo")
+			f.run(scenario.setup(f))
+			f.requireNoMove(scenario.name)
+		})
+	}
+}
+
+// A transient failure is not a verdict: the session waits for the renewal's
+// refusal to become final, and moves when it does.
+func TestATransientRenewalFailureWaitsForTheFinalRefusal(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: "refresh"})
+	f.run(f.view(f.alpha))
+	f.requireNoMove("a transient renewal failure")
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.requireOneMove("bravo", f.alpha)
+}
+
+// With no healthy destination the session settles: one report, no Move, no
+// retry. It moves when a profile becomes healthy, and is freed when the login
+// is replaced.
+func TestWithNoHealthyProfileTheSessionSettlesBlockedAndMovesWhenOneRecovers(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.quota("bravo", 0)
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.run(f.view(f.alpha))
+	if got := f.awaitBlocked(); got != "alpha:one" {
+		t.Fatalf("blocked report = %q, want alpha:one", got)
+	}
+	f.requireNoMove("no profile has quota")
+	if extra := f.blockedReports(); len(extra) != 0 {
+		t.Fatalf("a settled session reported again: %v", extra)
+	}
+	f.quota("bravo", 60)
+	f.requireOneMove("bravo", f.alpha)
+	if got := f.awaitBlocked(); got != "alpha:" {
+		t.Fatalf("blocked report after the Move = %q, want alpha with none", got)
+	}
+}
+
+func TestANewLoginFreesABlockedSession(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.quota("bravo", 0)
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.run(f.view(f.alpha))
+	if got := f.awaitBlocked(); got != "alpha:one" {
+		t.Fatalf("blocked report = %q, want alpha:one", got)
+	}
+	// The user signs in again: the renewal succeeds on the new login.
+	f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
+	f.grant(f.alpha, accounts.GrantCheckWaiting{DueAtMs: new(int64)})
+	if got := f.awaitBlocked(); got != "alpha:" {
+		t.Fatalf("blocked report after the new login = %q, want alpha with none", got)
+	}
+	f.quota("bravo", 60)
+	f.requireNoMove("the login was replaced")
+}
+
+// A cancellation or a newer turn ends what the worker owes: the failover is
+// dropped at once.
+func TestAnEndedRetryIntentEndsTheFailover(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.quota("bravo", 0)
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	view := f.view(f.alpha)
+	publish := f.run(view)
+	if got := f.awaitBlocked(); got != "alpha:one" {
+		t.Fatalf("blocked report = %q, want alpha:one", got)
+	}
+	publish(withoutIntent(f.view(f.alpha)))
+	if got := f.awaitBlocked(); got != "alpha:" {
+		t.Fatalf("blocked report after the cancellation = %q, want alpha with none", got)
+	}
+	f.quota("bravo", 60)
+	f.requireNoMove("the worker no longer owes the retry")
+}
+
+// A Move, or another lifecycle operation, that owns the session defers the
+// failover until it ends.
+func TestAFailoverWaitsForTheOperationThatOwnsTheSession(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	var owned atomic.Bool
+	owned.Store(true)
+	f.claim = func(string) claim {
+		if owned.Load() {
+			return claimMove
+		}
+		return claimAllowed
+	}
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.run(f.view(f.alpha))
+	f.requireNoMove("a Move owns the session")
+	owned.Store(false)
+	f.requireOneMove("bravo", f.alpha)
+}
+
+// After a daemon restart the failover is rebuilt from the fresh worker views
+// and the failed turn's re-accepted reconciliation: until then the verdict is
+// not Refused, and nothing moves.
+func TestAfterARestartTheFailoverWaitsForTheFailedTurnToBeReaccepted(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	// The restarted daemon's renewal is refused again at once, but its
+	// registry holds nothing about the failed turn.
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	view := f.view(f.alpha)
+	f.run(view)
+	f.requireNoMove("the failed turn was not accepted by the restarted daemon")
+
+	// The delegation feed observes the connected session's failed turn, as it
+	// does for every session on connect, and the reconciliation concludes.
+	observation, ok := sessionruntime.DelegationObservationFromView(&view)
+	if !ok || observation.Outcome == nil {
+		t.Fatal("the failed turn is not observable from the session's view")
+	}
+	credentials := core.CredentialSyncHandle{Targets: async.NewWatchCell([]core.CredentialSyncTarget{}), Triggers: async.NewUnbounded[core.SyncTrigger]()}
+	var tracker CredentialSyncSignalTracker
+	scheduleObservedCredentialSyncs(&tracker, &credentials, f.state.rejectedLogins, loginFixtureSession, "alpha", observation)
+	trigger, ok, _ := credentials.Triggers.TryRecv()
+	if !ok || trigger.Cause == nil || trigger.Cause.Ordinal != f.alpha.ordinal {
+		t.Fatalf("the failed turn was not reconciled again: %#v", trigger)
+	}
+	f.refuse(f.alpha)
+	f.requireOneMove("bravo", f.alpha)
+}
+
+// A profile whose login the provider refused is not a candidate, however
+// fresh its cached quota is, and it is one again as soon as its login changes:
+// the refusal is checked against the login the profile holds now, so a
+// renewal or a new sign-in never leaves a stale hold behind.
+func TestARefusedProfileIsNotACandidateUntilItsLoginChanges(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	backend := f.state.quotaReportBackend()
+	offered := func() []string {
+		t.Helper()
+		candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{SessionID: loginFixtureSession}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{core.HarnessKindClaude}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, candidate := range candidates.Offered {
+			ids = append(ids, candidate.ProfileID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if reason, refused := backend.accountRefusal("alpha"); !refused || reason.English() == "" {
+		t.Fatalf("alpha is not refused as an account: %q", reason.English())
+	}
+	if got := offered(); !slices.Equal(got, []string{"bravo"}) {
+		t.Fatalf("offered = %v, want [bravo]", got)
+	}
+	// The user signs in again before any grant check runs.
+	f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
+	if _, refused := backend.accountRefusal("alpha"); refused {
+		t.Fatal("alpha is still refused after its login changed")
+	}
+	if got := offered(); !slices.Equal(got, []string{"alpha", "bravo"}) {
+		t.Fatalf("offered after the new login = %v, want [alpha bravo]", got)
+	}
+}

@@ -417,8 +417,8 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 			var refusal string
 			var refused bool
 			switch {
-			case stoppingChildren && operation.QuotaStopReason != nil:
-				refusal, refused = "automatic quota Move would stop existing sub-agents", true
+			case stoppingChildren && operation.IsAutomaticSwitch():
+				refusal, refused = "automatic Move would stop existing sub-agents", true
 			case stoppingChildren && operation.AcceptedPreparation != nil && !operation.AcceptedPreparation.StopsSubagents:
 				refusal, refused = "sub-agents appeared after preparation; prepare and confirm Move again before stopping them", true
 			default:
@@ -432,7 +432,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 				}
 				return fmt.Errorf("%s; close or finish those children before moving to this harness", refusal)
 			}
-			stopConfirmed := operation.QuotaStopReason == nil &&
+			stopConfirmed := !operation.IsAutomaticSwitch() &&
 				(operation.AcceptedPreparation == nil || operation.AcceptedPreparation.StopsSubagents)
 			if stopConfirmed && stoppingChildren {
 				if err := executor.StopBorrowedWorkersBeforeQuiesce(ctx); err != nil {
@@ -734,6 +734,13 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				if !operational.SafeToMove(sourceHarness, core.MovePurposeQuotaRetry) {
 					return errors.New("automatic quota Move aborted because the session is working")
 				}
+			} else if operation.LoginRecovery != nil {
+				if err := checkLoginRecoveryMove(operation.LoginRecovery, &operational); err != nil {
+					return err
+				}
+				if !operational.SafeToMove(sourceHarness, core.MovePurposeLoginRecovery) {
+					return ErrLoginRecoveryMoveBusy
+				}
 			} else if !operation.AcknowledgeInterruption {
 				if !(operational.SafeToMove(sourceHarness, core.MovePurposeManual) && !inPlaceRestartBlockedByWork(&operational)) {
 					return errors.New("active work started after preparation; confirm Move again with interruption acknowledgement")
@@ -903,6 +910,9 @@ func (c *Controller) executeInPlaceQuiesce(ctx context.Context, executor core.Co
 // Both kinds of Move carry the accepted interruption decision through to
 // the worker. An automatic retry never has permission to interrupt.
 func idleMovePurpose(operation *core.MoveOperation) core.MovePurpose {
+	if operation.LoginRecovery != nil {
+		return core.MovePurposeLoginRecovery
+	}
 	if operation.QuotaStopReason != nil {
 		return core.MovePurposeQuotaRetry
 	}
@@ -1029,6 +1039,9 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		// assessment waiting for work. Committed reloads have typed details.
 		if operation.QuotaStopReason != nil && rejected.Err.Retryable {
 			return ErrQuotaMoveBusy
+		}
+		if operation.LoginRecovery != nil && rejected.Err.Retryable {
+			return ErrLoginRecoveryMoveBusy
 		}
 	case reloadInProgress:
 		*state.reloadProgress = inPlaceReloadProgressUnknown

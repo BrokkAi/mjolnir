@@ -1121,6 +1121,7 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	continuation := core.QuotaMoveContinuationResumeGoal
 	intent.QuotaStopReason = &reason
 	intent.QuotaContinuation = &continuation
+	intent.LoginRecovery = &core.MoveLoginRecovery{CompletedOrdinal: 7, RejectedLogin: "rejected-login"}
 	moveTestSave(t, connection, &intent)
 	var stored string
 	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID).Scan(&stored); err != nil {

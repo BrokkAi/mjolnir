@@ -509,13 +509,37 @@ func (c claim) modeChanged(answerOnly bool) bool {
 	return c.answers() && c != claimForMode(answerOnly)
 }
 
+// lifecycleOwnership is the lifecycle operation running on a session, nil for
+// none, and whether a Move owns the session.
+func lifecycleOwnership(owner *runtimeStateOwner, session string) (running *activeLifecycle, moving bool) {
+	running = owner.lifecycle[session]
+	if running != nil && !running.isRunning() {
+		running = nil
+	}
+	return running, (running != nil && running.kind == lifecycleKindMove) || sessionruntime.MoveOwnsSession(session)
+}
+
+// loginClaim is who owns a session for an expired-login failover: a Move, any
+// other lifecycle operation or a removed session blocks it. It does not read
+// the quota recovery setting: the worker's authentication retry the failover
+// carries runs without Jev, and so without that setting.
+func loginClaim(state *RuntimeState, session string) claim {
+	return withOwner(state, func(owner *runtimeStateOwner) claim {
+		running, moving := lifecycleOwnership(owner, session)
+		switch {
+		case moving:
+			return claimMove
+		case running != nil || !owner.controller().State.Sessions.ContainsKey(session):
+			return claimBlocked
+		}
+		return claimAllowed
+	})
+}
+
 func continuationClaim(state *RuntimeState, session string) claim {
 	return withOwner(state, func(owner *runtimeStateOwner) claim {
-		lifecycle := owner.lifecycle[session]
-		if lifecycle != nil && !lifecycle.isRunning() {
-			lifecycle = nil
-		}
-		if (lifecycle != nil && lifecycle.kind == lifecycleKindMove) || sessionruntime.MoveOwnsSession(session) {
+		lifecycle, moving := lifecycleOwnership(owner, session)
+		if moving {
 			return claimMove
 		}
 		current := owner.controller()
@@ -549,6 +573,9 @@ type environment struct {
 	// worker connections. Tests without a daemon runtime leave it `None`.
 	moveRecovery *RuntimeState
 	profile      profileLookup
+	// login is the expired-login failover's view of the daemon. Nil where a
+	// service has no daemon behind it.
+	login *loginSeams
 }
 
 type profileLookup = func(string) (string, bool)
@@ -676,6 +703,7 @@ func continuationSpawn(state *RuntimeState, input sessionruntime.SessionManagerU
 		},
 		childSwitchRuntime: state,
 		moveRecovery:       state,
+		login:              state.loginSeams(),
 		startQuotaMove: func(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {
 			return state.startQuotaMove(ctx, request, reason, continuation, admission)
 		},
@@ -762,6 +790,14 @@ type continuationService struct {
 	jobs              *async.JoinSet[continuationJob]
 	seedJobs          *async.JoinSet[seedResult]
 	seedAfter         map[string]time.Time
+	// The expired-login failover of each session whose worker owes an
+	// authentication retry (daemon_continuation_login.go). loginEvidence is
+	// the version of the evidence the sessions were last woken for;
+	// loginReported the blocked sessions last reported, by profile.
+	login         map[string]*loginEntry
+	loginJobs     *async.JoinSet[loginResult]
+	loginEvidence uint64
+	loginReported map[string][]string
 	// seedInFlight holds the task of each session's running seed. Every
 	// task reports to handleSeedResult, which removes it.
 	seedInFlight map[string]uint64
@@ -794,6 +830,9 @@ func spawnWithGate(environment environment, input sessionruntime.SessionManagerU
 			retryAfter:        map[string]quotaRetry{},
 			jobs:              async.NewJoinSet[continuationJob](),
 			seedJobs:          async.NewJoinSet[seedResult](),
+			login:             map[string]*loginEntry{},
+			loginJobs:         async.NewJoinSet[loginResult](),
+			loginReported:     map[string][]string{},
 			seedAfter:         map[string]time.Time{},
 			seedInFlight:      map[string]uint64{},
 			seedRefused:       map[string]seedFrontier{},
@@ -808,6 +847,7 @@ func spawnWithGate(environment environment, input sessionruntime.SessionManagerU
 		seedJobs, jobs := service.seedJobs.Len(), service.jobs.Len()
 		shutdownJoinSet(service.seedJobs)
 		shutdownJoinSet(service.jobs)
+		shutdownJoinSet(service.loginJobs)
 		for _, p := range service.pending {
 			p.release()
 		}
@@ -853,6 +893,10 @@ func (s *continuationService) run(input *sessionruntime.SessionManagerUpdates, c
 			s.handleSeedResult(result)
 			continue
 		}
+		if result, ok := s.loginJobs.TryJoinNext(); ok {
+			s.handleLoginResult(result)
+			continue
+		}
 		if result, ok := s.jobs.TryJoinNext(); ok {
 			s.handleJobResult(result)
 			continue
@@ -866,6 +910,7 @@ func (s *continuationService) run(input *sessionruntime.SessionManagerUpdates, c
 		case <-cancellation.Done():
 		case <-input.Wake.Ready():
 		case <-s.seedJobs.Ready():
+		case <-s.loginJobs.Ready():
 		case <-s.jobs.Ready():
 		case <-ticker.C:
 			tickDue = true
@@ -930,6 +975,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	id := update.SessionID
 	view := update.View
 	s.latest[id] = view
+	s.observeLogin(id, &view)
 	// A fenced in-place Move has no daemon-side owner while its lifecycle is
 	// gone. A fresh worker connection is the point where a recreated store or a
 	// settled reload can be reconciled by the Move controller.
@@ -1479,6 +1525,7 @@ func (s *continuationService) handleTick() {
 	maps.DeleteFunc(*schedules, func(id string, _ schedule) bool { return !keepLive(id) })
 	env.schedules.Unlock()
 	s.skips.retain(&live)
+	s.tickLogin(keepLive)
 	maps.DeleteFunc(s.assessed, func(id string, _ uint64) bool { return !keepLive(id) })
 	maps.DeleteFunc(s.actionRecheck, func(id string, _ time.Time) bool { return !keepLive(id) })
 	maps.DeleteFunc(s.seedAfter, func(id string, _ time.Time) bool { return !keepLive(id) })

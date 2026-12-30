@@ -344,7 +344,15 @@ type QuotaReportPublication struct {
 	// result.
 	LoginError        *string
 	LoginErrorHarness core.HarnessKind
-	CacheIdentity     string
+	// RefusedLogins are the access-token hashes the last grant check
+	// concluded, for good, cannot be renewed (ObserveGrant). Sorted, and
+	// replaced as a whole, never edited, so copies of a publication share it.
+	// A publication for another identity starts without them.
+	RefusedLogins []string
+	// BlockedSessions is how many sessions wait on that expired login with no
+	// other profile to move to (the failover owner is its one writer).
+	BlockedSessions int
+	CacheIdentity   string
 	// Report is the latest probe, including a failure. Display surfaces keep
 	// showing that failure through EffectiveReport.
 	Report *wiretypes.ProfileQuota
@@ -355,13 +363,27 @@ type QuotaReportPublication struct {
 	LastGood *wiretypes.ProfileQuota
 }
 
-func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.HarnessKind, check GrantCheck, rejected bool) bool {
+// ObserveGrant takes in one grant check of the profile. rejectedLogins are
+// the access-token hashes the check covered, the logins a session's turn
+// failed on. It reports whether the publication changed.
+//
+// LoginError is what people see, and it follows any failed check after a
+// rejection. The terminal refusal is a separate fact for the automatic
+// failover: only a check the provider refused for good (Cause "refused")
+// that covered rejected logins records them, and every other outcome ends
+// it. A transient failure ("refresh", "login_source"), a deferral, a wait or
+// a renewal never concludes that a login is expired.
+func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.HarnessKind, check GrantCheck, rejectedLogins map[string]struct{}) bool {
 	var loginError *string
-	if rejected {
+	var terminal []string
+	if len(rejectedLogins) > 0 {
 		failed := false
 		switch check := check.(type) {
 		case GrantCheckFailed:
 			failed = true
+			if check.Cause == GrantCauseRefused {
+				terminal = slices.Sorted(maps.Keys(rejectedLogins))
+			}
 		case GrantCheckWaiting:
 			failed = check.DueAtMs == nil
 		default:
@@ -374,11 +396,43 @@ func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.Har
 	if loginError == nil {
 		harness = ""
 	}
-	if p.LoginErrorHarness == harness && (p.LoginError == nil) == (loginError == nil) && (loginError == nil || *p.LoginError == *loginError) {
+	changed := false
+	if !(p.LoginErrorHarness == harness && (p.LoginError == nil) == (loginError == nil) && (loginError == nil || *p.LoginError == *loginError)) {
+		p.LoginError = loginError
+		p.LoginErrorHarness = harness
+		changed = true
+	}
+	if !slices.Equal(p.RefusedLogins, terminal) {
+		p.RefusedLogins = terminal
+		changed = true
+	}
+	return changed
+}
+
+// GrantCauseRefused is the GrantCheckFailed.Cause of a check whose renewal
+// the provider refused: the login is not renewed again until it changes.
+const GrantCauseRefused = "refused"
+
+// TerminallyRefused says whether the last grant check concluded that the
+// login whose access-token hash is fingerprint cannot be renewed.
+func (p *QuotaReportPublication) TerminallyRefused(fingerprint string) bool {
+	return slices.Contains(p.RefusedLogins, fingerprint)
+}
+
+// ExpiredLogin says whether the last grant check concluded that a login
+// the profile's sessions failed on cannot be renewed.
+func (p *QuotaReportPublication) ExpiredLogin() bool {
+	return len(p.RefusedLogins) > 0
+}
+
+// SetBlockedSessions records how many sessions wait on the expired login for
+// want of another profile to move to, and reports whether it changed. The
+// daemon's failover owner is its one writer.
+func (p *QuotaReportPublication) SetBlockedSessions(count int) bool {
+	if p.BlockedSessions == count {
 		return false
 	}
-	p.LoginError = loginError
-	p.LoginErrorHarness = harness
+	p.BlockedSessions = count
 	return true
 }
 
@@ -738,7 +792,7 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 			"profile_id", quotaDisplay(request.ProfileID),
 			"refusal", quotaDisplay(refresh.Kind.describe()),
 		)
-		return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
+		return GrantCheckFailed{Cause: GrantCauseRefused, Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
 	case GrantRefreshCurrent:
 		dueAt := refresh.DueAtMs
 		return GrantCheckWaiting{DueAtMs: &dueAt}

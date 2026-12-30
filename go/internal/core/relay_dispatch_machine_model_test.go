@@ -5003,6 +5003,11 @@ func (m dmQuotaModel) check(s dmQuotaState) error {
 	if op.SafeToMove(HarnessKindClaude, MovePurposeManual) == armed || !op.SafeToMove(HarnessKindClaude, MovePurposeQuotaRetry) {
 		return fmt.Errorf("wrong Move exemption for %v", s)
 	}
+	// Login recovery carries a worker's owed authentication retry, not a
+	// quota recovery, so an armed one still blocks it.
+	if op.SafeToMove(HarnessKindClaude, MovePurposeLoginRecovery) == armed {
+		return fmt.Errorf("wrong login recovery Move exemption for %v", s)
+	}
 	if m.mutant == "forget-owner" {
 		op.Continuation = ContinuationState{UserCommandID: new("user"), CompletedCommandID: new("turn"), QuotaRecovery: c.QuotaRecovery}
 	}

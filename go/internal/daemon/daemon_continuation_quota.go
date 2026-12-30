@@ -1134,20 +1134,6 @@ type quotaMoveShape struct {
 // Move plan for the first one that agrees. A nil plan means none did and
 // `fallback`'s notice says why.
 func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, turn endedTurn, harness core.HarnessKind, model string, fallback *core.QuotaRecovery, shape quotaMoveShape, reset *int64, nowMs int64, efforts ...*string) (plan, error) {
-	var candidates []accounts.SubagentCandidate
-	var haveCandidates bool
-	if backend := state.quotaReportBackend(); backend != nil {
-		offered, err := backend.SessionProfileCandidates(ctx, server.CandidateHost{SessionID: id}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{harness}})
-		if err != nil {
-			slog.Warn("quota Move candidates unavailable", "session_id", id, "error", err.Error())
-		} else {
-			candidates, haveCandidates = offered.Offered, true
-		}
-	}
-	if !haveCandidates {
-		return nil, nil
-	}
-	config := withOwner(state, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
 	source := fallback.ProfileID
 	// The reason reads after "because" in the destination's notice.
 	reason := fmt.Sprintf("the quota for profile %s has no known reset time", source)
@@ -1159,6 +1145,104 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 			}
 		}
 	}
+	var effort *string
+	if len(efforts) > 0 {
+		effort = efforts[0]
+	}
+	drawn, err := planAutomaticMove(ctx, state, automaticMoveSource{
+		id: id, profile: source, harness: harness, model: model, effort: effort, shape: shape, nowMs: nowMs,
+	}, automaticMovePreparation{
+		prepare: func(ctx context.Context, destination string) (core.MoveSessionRequest, error) {
+			return state.prepareQuotaMove(ctx, id, destination, fallback)
+		},
+		// The source blocks every destination. Leave the assessment unanswered.
+		stops: func(err error) bool { return errors.Is(err, controller.ErrQuotaMoveBusy) },
+		refused: func(destination string, err error) {
+			preparationRefused(fallback, id, destination, err, fmt.Sprintf("quota-move-prepare-%s-%d", id, turn.CompletedOrdinal))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !drawn.available {
+		return nil, nil
+	}
+	if drawn.move != nil {
+		return planMove{
+			request:     &drawn.move.request,
+			destination: drawn.move.destination,
+			reservation: drawn.move.reservation,
+			reason:      reason,
+			fallback:    *fallback,
+			childKind:   shape.childKind,
+		}, nil
+	}
+	if !drawn.refused {
+		appendNotice(fallback, l10n.Msg("No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.", model))
+	}
+	return nil, nil
+}
+
+// automaticMoveSource is the session an automatic Move takes to another
+// profile of its harness.
+type automaticMoveSource struct {
+	id      string
+	profile string
+	harness core.HarnessKind
+	model   string
+	effort  *string
+	shape   quotaMoveShape
+	nowMs   int64
+}
+
+// automaticMovePreparation is how one automatic Move's cause prepares the
+// Move to a drawn destination.
+type automaticMovePreparation struct {
+	prepare func(ctx context.Context, destination string) (core.MoveSessionRequest, error)
+	// stops says a refusal is the source's own: no destination can do better.
+	stops func(error) bool
+	// refused hears each destination whose preparation was refused.
+	refused func(destination string, err error)
+}
+
+// automaticMove is a destination drawn, reserved and prepared. The caller
+// commits or releases the reservation.
+type automaticMove struct {
+	request     core.MoveSessionRequest
+	destination string
+	reservation *accounts.PlacementReservation
+}
+
+// automaticMoveDraw is what planAutomaticMove found. available is false when
+// the candidates could not be read at all; refused says some destination was
+// drawn and its preparation refused.
+type automaticMoveDraw struct {
+	available bool
+	refused   bool
+	move      *automaticMove
+}
+
+// planAutomaticMove is the one planner of the automatic Moves (quota stop and
+// expired login): the destinations that can continue the session natively
+// with its harness and model and are healthy and not refused, drawn by the
+// quota scheduler for the session's placement, category, reviewer choice and
+// effort, and the first whose Move the cause's preparation accepts.
+func planAutomaticMove(ctx context.Context, state *RuntimeState, source automaticMoveSource, preparation automaticMovePreparation) (automaticMoveDraw, error) {
+	id, harness, model, shape, nowMs := source.id, source.harness, source.model, source.shape, source.nowMs
+	var candidates []accounts.SubagentCandidate
+	var haveCandidates bool
+	if backend := state.quotaReportBackend(); backend != nil {
+		offered, err := backend.SessionProfileCandidates(ctx, server.CandidateHost{SessionID: id}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{harness}})
+		if err != nil {
+			slog.Warn("automatic Move candidates unavailable", "session_id", id, "error", err.Error())
+		} else {
+			candidates, haveCandidates = offered.Offered, true
+		}
+	}
+	if !haveCandidates {
+		return automaticMoveDraw{}, nil
+	}
+	config := withOwner(state, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
 	placement := accounts.PlacementTopLevel
 	switch {
 	case shape.ownedChild:
@@ -1189,10 +1273,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 			childRecord.ReviewerLaunch = loaded.record.ReviewerLaunch
 		}
 	}
-	var moveEffort *string
-	if len(efforts) > 0 {
-		moveEffort = efforts[0]
-	}
+	moveEffort := source.effort
 	if moveEffort == nil && childRecord != nil {
 		moveEffort = childRecord.Effort
 	}
@@ -1240,41 +1321,31 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 		category = "primary"
 	}
 	powerRanking := state.powerRanking.Snapshot()
-	refused := false
-	remaining := wrapDestinations(eligibleDestinations(&config, source, harness, model, candidates, nowMs/1000), model, moveEffort)
+	draw := automaticMoveDraw{available: true}
+	remaining := wrapDestinations(eligibleDestinations(&config, source.profile, harness, model, candidates, nowMs/1000), model, moveEffort)
 	for len(remaining) > 0 {
 		reservation, err := accounts.DrawAndReserveForSession(state.quotaTelemetry, &remaining, placement, &category, nil, &powerRanking, nowMs/1000, id, reviewerChoice)
 		if err != nil {
-			return nil, err
+			return automaticMoveDraw{}, err
 		}
 		if reservation == nil {
 			break
 		}
 		candidate := remaining[0].candidate
 		remaining = remaining[1:]
-		request, err := state.prepareQuotaMove(ctx, id, candidate.ProfileID, fallback)
+		request, err := preparation.prepare(ctx, candidate.ProfileID)
 		if err == nil {
-			return planMove{
-				request:     &request,
-				destination: candidate.ProfileID,
-				reservation: reservation,
-				reason:      reason,
-				fallback:    *fallback,
-				childKind:   shape.childKind,
-			}, nil
+			draw.move = &automaticMove{request: request, destination: candidate.ProfileID, reservation: reservation}
+			return draw, nil
 		}
 		reservation.Release()
-		if errors.Is(err, controller.ErrQuotaMoveBusy) {
-			// The source blocks every destination. Leave the assessment unanswered.
-			return nil, err
+		if preparation.stops(err) {
+			return automaticMoveDraw{}, err
 		}
-		refused = true
-		preparationRefused(fallback, id, candidate.ProfileID, err, fmt.Sprintf("quota-move-prepare-%s-%d", id, turn.CompletedOrdinal))
+		draw.refused = true
+		preparation.refused(candidate.ProfileID, err)
 	}
-	if !refused {
-		appendNotice(fallback, l10n.Msg("No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.", model))
-	}
-	return nil, nil
+	return draw, nil
 }
 
 // scaleSeconds is `reset.and_then(|s| s.checked_mul(1000))`.

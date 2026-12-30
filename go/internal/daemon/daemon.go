@@ -390,8 +390,17 @@ type RuntimeState struct {
 	roleSyncTask async.Mutex[*core.JoinHandle[struct{}]]
 	// Rebuilt by the delegation service when the API server starts; weak so
 	// the backend's ExportRuntime reference does not form an Arc cycle.
-	reportBackend         async.Mutex[*ApiBackend]
-	rejectedLogins        *sessionruntime.DeliveryRegistry
+	reportBackend  async.Mutex[*ApiBackend]
+	rejectedLogins *sessionruntime.DeliveryRegistry
+	// loginMoves is how a failover prepares and starts its Move; the zero
+	// value is the daemon's own.
+	loginMoves loginRecoveryMoves
+	// loginEvidence changes whenever a fact an expired-login failover reads
+	// may have: the rejected logins or a quota publication.
+	loginEvidence atomic.Uint64
+	// loginBlockedFeed carries the failover owner's blocked sessions of each
+	// profile to the quota policy, which writes them into the publications.
+	loginBlockedFeed      *async.Unbounded[loginBlockedUpdate]
 	credentialTargets     *async.WatchCell[[]core.CredentialSyncTarget]
 	feed                  async.Mutex[runtimeHistory]
 	browser               async.Mutex[browserState]

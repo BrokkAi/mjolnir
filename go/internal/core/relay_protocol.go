@@ -1200,7 +1200,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayKeepS3Protocol
 	case RelayRequestRequestQuiesce:
 		if request.IdleFor != "" {
-			return RelayIdleMoveProtocol
+			return request.IdleFor.MinimumProtocol()
 		}
 		if request.Park {
 			return RelayParkCommitProtocol
@@ -1311,7 +1311,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 			return RelayChildOracleProtocol
 		}
 		if request.IdleFor != "" {
-			return RelayIdleMoveProtocol
+			return request.IdleFor.MinimumProtocol()
 		}
 		return RelayInPlaceMoveProtocol
 	case RelayRequestHoldInPlaceMoveDispatch, RelayRequestDiscardHeldMoveCommands, RelayRequestSubmitFront,

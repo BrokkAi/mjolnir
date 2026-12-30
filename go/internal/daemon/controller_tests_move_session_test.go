@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -2098,5 +2099,74 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 		if got := resultMessage(queue, "native-mutation"); got != "accepted mutation finished" {
 			t.Fatalf("native-mutation result = %v: %v", got, queue)
 		}
+	}
+}
+
+func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const marker = "MJ_LOGIN_MOVE_CHILD"
+	if os.Getenv(marker) == "" {
+		for _, protocol := range []uint32{core.RelayLoginRecoveryMoveProtocol - 1, core.RelayProtocolVersion} {
+			runIsolatedChild(t, moveSessionChild(t).
+				Env(marker, "1").
+				Env(core.LatchRelayMaxProtocol, strconv.Itoa(int(protocol))).
+				Env("MJ_TEST_CLAUDE_RELAY", "1").
+				Env("MJ_TEST_FENCED_RELAY", "1").
+				Env("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS", "purpose"))
+		}
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	native := filepath.Join(fixture.WorkerRoot, "profile/projects/fixture/native-session.jsonl")
+	moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
+	moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\"}\n"), 0o666))
+	ctl := &fixture.Controller
+	moveSessionMust(t, ctl.Config.Save())
+	root := worker.SeedSourceRelay(fixture.WorkerRoot)
+	relay := moveSessionOpenRelay(t, root)
+	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	const id = "user-turn"
+	moveSessionRelayOk(t, relay.Handle(core.RelayRequestEnvelope{RequestID: id, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestSubmit{CommandID: id, Command: core.RelayCommandPrompt{Prompt: core.PromptBlocks()}}}))
+	_, err := relay.ClaimPendingCommands(true)
+	moveSessionMust(t, err)
+	login := "F"
+	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
+	diagnostic.LoginFingerprint = &login
+	_, err = relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &diagnostic})
+	moveSessionMust(t, err)
+	binding := core.MoveLoginRecovery{CompletedOrdinal: relay.OperationalState().TurnCompletion.CompletedOrdinal, RejectedLogin: login}
+	relay.Shutdown()
+	channels := controller.StartSourceRelayManager(ctx, root)
+	defer func() { moveSessionMust(t, channels.Shutdown.Shutdown(ctx)) }()
+	handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
+	moveSessionMust(t, err)
+	moveSessionMust(t, handle.SyncNow(ctx))
+	state := moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, channels.Control)
+	request, err := state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+	logPath := filepath.Join(root, "in-place-move-requests.log")
+	if os.Getenv(core.LatchRelayMaxProtocol) == strconv.Itoa(int(core.RelayLoginRecoveryMoveProtocol-1)) {
+		if err == nil || !strings.Contains(err.Error(), "predates the login recovery Move check") {
+			t.Fatalf("old worker preparation: %v", err)
+		}
+		if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) || moveSessionLoadSession(t).LastProfile != controller.InPlaceSourceProfile {
+			t.Fatalf("old worker received Move work or changed profile: %v", statErr)
+		}
+		return
+	}
+	moveSessionMust(t, err)
+	outcome, err := state.startLoginRecoveryMove(ctx, request, "expired login", nil)
+	moveSessionMust(t, err)
+	moved := moveSessionLoadMove(t)
+	if outcome.Outcome != "completed" || !moved.InPlace || !reflect.DeepEqual(moved.LoginRecovery, &binding) || moveSessionLoadSession(t).LastProfile != controller.InPlaceDestinationProfile {
+		t.Fatalf("outcome %+v, move %+v", outcome, moved)
+	}
+	// In-place Moves check idle at restart. RequestQuiesce belongs to checkpoint transfers.
+	log := string(moveSessionMustRead(t, logPath))
+	const want = "hold_in_place_move_dispatch\nrestart_harness_in_place login_recovery\nrelease_in_place_move_dispatch\n"
+	if log != want {
+		t.Fatalf("worker requests:\n%s", log)
 	}
 }

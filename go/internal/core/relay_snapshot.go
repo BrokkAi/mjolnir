@@ -1598,7 +1598,9 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext) IdleVerdict {
 			adjusted.suspendTurn = "a context clear is in progress"
 		case facts.SteeringSettling:
 			adjusted.suspendTurn = "steering is settling"
-		case s.AuthenticationRetryIntent != nil:
+		// A login recovery Move carries the owed authentication retry to the
+		// destination login, so only it may proceed past the intent.
+		case s.AuthenticationRetryIntent != nil && adjusted.movePurpose != MovePurposeLoginRecovery:
 			adjusted.suspendTurn = "an authentication retry is waiting"
 		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery.Armed():
 			adjusted.suspendTurn = "a quota recovery is armed"
@@ -1665,7 +1667,7 @@ func (s *RelayOperationalState) SafeToMove(harness HarnessKind, purpose MovePurp
 func (s *RelayOperationalState) SafeToMoveIn(ctx IdleContext) bool {
 	switch ctx.movePurpose {
 	case MovePurposeManual:
-	case MovePurposeQuotaRetry:
+	case MovePurposeQuotaRetry, MovePurposeLoginRecovery:
 		if s.Execution == RelayExecutionStateClosed || s.CheckpointOnly || s.HarnessPreparationFailed() || (s.Steering != nil && s.Steering.HoldsQueue()) {
 			return false
 		}
@@ -1679,11 +1681,18 @@ func (s *RelayOperationalState) SafeToMoveIn(ctx IdleContext) bool {
 // Only observable work can finish. A foreign barrier or unknown provider
 // inventory still fails admission, but is not a job to wait for.
 func (s *RelayOperationalState) QuotaMoveWorkInFlight() bool {
+	return s.MoveWorkInFlight(MovePurposeQuotaRetry)
+}
+
+// MoveWorkInFlight is QuotaMoveWorkInFlight for an automatic Move of either
+// purpose: the work a login recovery Move carries (the owed authentication
+// retry) is not work it waits for.
+func (s *RelayOperationalState) MoveWorkInFlight(purpose MovePurpose) bool {
 	if !s.NativeSessionIsReady() || s.HarnessPreparationFailed() {
 		return false
 	}
 	// The harness only adds inventory checks, which cannot signal completion.
-	ctx := NewMoveIdleContext("", MovePurposeQuotaRetry)
+	ctx := NewMoveIdleContext("", purpose)
 	ctx.IgnoreCheckpointBarrier = true
 	return s.IdleFor(&ctx).hasKnownWork()
 }

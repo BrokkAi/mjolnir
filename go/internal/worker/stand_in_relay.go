@@ -741,13 +741,17 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 		}
 		standInAppendLine(filepath.Join(root, "upgrade-requests.log"), name, "log an upgrade request")
 	}
-	if _, record := os.LookupEnv("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS"); record {
+	if mode, record := os.LookupEnv("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS"); record {
 		name := ""
-		switch request.Request.(type) {
-		case core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestRestartHarnessInPlace,
-			core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestSubmitFront,
-			core.RelayRequestReleaseInPlaceMoveDispatch:
-			name = core.RelayRequestMethodName(request.Request)
+		switch req := request.Request.(type) {
+		case core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestDiscardHeldMoveCommands,
+			core.RelayRequestSubmitFront, core.RelayRequestReleaseInPlaceMoveDispatch:
+			name = core.RelayRequestMethodName(req)
+		case core.RelayRequestRestartHarnessInPlace:
+			name = core.RelayRequestMethodName(req)
+			if mode == "purpose" {
+				name += " " + string(req.IdleFor)
+			}
 		default:
 		}
 		if standInSubmits[core.RelayCommandInstallPromptContext](request.Request) {
@@ -1006,6 +1010,9 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 	}
 	standInMust(err, "open the test relay journal")
 	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	if os.Getenv("MJ_TEST_CLAUDE_RELAY") == "1" {
+		relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	}
 	// The harness session starts: the worker claims its Move first.
 	standInMust(relay.BeginPendingParkedMove(), "claim the parked Move")
 	if relay.OperationalState().NativeSessionID == nil {

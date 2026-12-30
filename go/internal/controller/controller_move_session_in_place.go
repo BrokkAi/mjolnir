@@ -27,6 +27,12 @@ func PreReleaseWorkerQuotaNotice(sessionID string) l10n.Message {
 		sessionID, core.RelayIdleMoveProtocol, core.MjCommand("restart --session "+sessionID))
 }
 
+// Only a worker that checks login recovery Moves can carry the owed retry.
+func PreReleaseWorkerLoginRecoveryNotice(sessionID string) l10n.Message {
+	return l10n.Msg("automatic login recovery Move skipped for %s: this session's worker predates the login recovery Move check (relay protocol %d required). Run `%s` first.",
+		sessionID, core.RelayLoginRecoveryMoveProtocol, core.MjCommand("restart --session "+sessionID))
+}
+
 // Format a deferred environment change notice for a same-target Move.
 func DeferredEnvironmentChangeNotice(change string) l10n.Message {
 	return l10n.Msg("%s takes effect when this session's environment is next recreated", change)
@@ -36,6 +42,9 @@ func DeferredEnvironmentChangeNotice(change string) l10n.Message {
 func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, idleFor core.MovePurpose) error {
 	if idleFor == core.MovePurposeQuotaRetry && workerProtocol < core.RelayIdleMoveProtocol {
 		return l10n.NewError("%s", PreReleaseWorkerQuotaNotice(sessionID))
+	}
+	if idleFor == core.MovePurposeLoginRecovery && workerProtocol < core.RelayLoginRecoveryMoveProtocol {
+		return l10n.NewError("%s", PreReleaseWorkerLoginRecoveryNotice(sessionID))
 	}
 	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {
 		return l10n.NewError("%s", PreReleaseWorkerManualRefusal(sessionID))
@@ -48,11 +57,13 @@ func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, id
 
 // CheckMoveActivity binds the interruption warning to the same worker
 // capability and activity checks at preparation and acceptance. Older
-// in-place workers may interrupt work that starts during staging.
-func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOperationalState, harness core.HarnessKind, quota bool) core.MovePurpose {
+// in-place workers may interrupt work that starts during staging. automatic
+// is the purpose of an unattended Move (quota_retry or login_recovery), or ""
+// for a person's Move.
+func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOperationalState, harness core.HarnessKind, automatic core.MovePurpose) core.MovePurpose {
 	purpose := core.MovePurposeManual
-	if quota && preparation.InPlace && !preparation.CrossHarness {
-		purpose = core.MovePurposeQuotaRetry
+	if automatic != "" && preparation.InPlace && !preparation.CrossHarness {
+		purpose = automatic
 	}
 	if preparation.InPlace && purpose == core.MovePurposeManual &&
 		(state.RelayProtocolVersion == nil || *state.RelayProtocolVersion < core.RelayIdleMoveProtocol) {

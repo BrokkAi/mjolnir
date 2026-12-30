@@ -15648,6 +15648,12 @@
         "internal/daemon/daemon_delegation_policy.go"
       ]
     },
+    "Profile %s: its login expired and %d session is waiting, because no other profile can take it over. Run `%s` to sign in again.": {
+      "in": [
+        "internal/daemon/daemon_delegation_policy.go"
+      ],
+      "other": "Profile %s: its login expired and %d sessions are waiting, because no other profile can take them over. Run `%s` to sign in again."
+    },
     "Profile capability hydration failed: %s": {
       "in": [
         "internal/tui/setup_events.go"
@@ -20224,6 +20230,11 @@
       ]
     },
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Switched from %s to %s in place because the login for %s expired; the workspace and environment were kept. Queued work was accepted.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
@@ -25137,6 +25148,11 @@
     "automatic budget": {
       "in": [
         "internal/client/settings_page.go"
+      ]
+    },
+    "automatic login recovery Move skipped for %s: this session's worker predates the login recovery Move check (relay protocol %d required). Run `%s` first.": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
       ]
     },
     "automatic quota Move skipped for %s: this session's worker predates the final activity check for in-place Move (relay protocol %d required). Waiting for quota reset, or run `%s` first.": {

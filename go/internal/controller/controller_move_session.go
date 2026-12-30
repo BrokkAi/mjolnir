@@ -732,6 +732,47 @@ func QuotaMoveFingerprint(sessionID string, base string, operational *core.Relay
 	})
 }
 
+// A login recovery Move carries the worker's own authentication retry to the
+// new login, so it holds only while the worker still owes that retry for the
+// turn the Move was prepared for.
+var (
+	ErrLoginRecoveryMoveSuperseded = errors.New("login recovery Move was superseded: the worker no longer owes an authentication retry for the failed turn")
+	ErrLoginRecoveryMoveBusy       = errors.New("automatic login recovery Move aborted because the session is working")
+)
+
+// checkLoginRecoveryMove compares the binding with what the worker publishes
+// now. AuthenticationRetryIntent is the rejected login hash of the failed
+// turn the worker still owes a retry for; the worker clears it when anything
+// newer is accepted or started, so it alone proves the turn is still the last.
+// TurnCompletion is that turn's completion identity, the ordinal the daemon
+// recorded as binding.CompletedOrdinal.
+func checkLoginRecoveryMove(binding *core.MoveLoginRecovery, operational *core.RelayOperationalState) error {
+	if operational.AuthenticationRetryIntent == nil || *operational.AuthenticationRetryIntent != binding.RejectedLogin ||
+		operational.TurnCompletion == nil || operational.TurnCompletion.CompletedOrdinal != binding.CompletedOrdinal {
+		return ErrLoginRecoveryMoveSuperseded
+	}
+	return nil
+}
+
+// LoginRecoveryMoveFingerprint binds an automatic expired-login Move to the
+// failed turn it recovers.
+func LoginRecoveryMoveFingerprint(sessionID string, base string, binding *core.MoveLoginRecovery, operational *core.RelayOperationalState) (string, error) {
+	var protocol uint32
+	if operational.RelayProtocolVersion != nil {
+		protocol = *operational.RelayProtocolVersion
+	}
+	if err := EnsureWorkerSupportsInPlaceMove(sessionID, protocol, core.MovePurposeLoginRecovery); err != nil {
+		return "", core.RefusalPrecondition(err.Error()).WithCode(QuotaMoveSafetyRefusal)
+	}
+	if err := checkLoginRecoveryMove(binding, operational); err != nil {
+		return "", err
+	}
+	if operational.MoveWorkInFlight(core.MovePurposeLoginRecovery) {
+		return "", ErrLoginRecoveryMoveBusy
+	}
+	return digest([]any{base, binding})
+}
+
 func setChildQuotaMoveCommand(operation *core.MoveOperation, child bool, continuation core.QuotaMoveContinuation, ordinal *uint64, relayProtocolVersion *uint32) error {
 	if child &&
 		continuation == core.QuotaMoveContinuationPrompt &&

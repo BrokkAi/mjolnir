@@ -429,7 +429,10 @@ const (
 	// RelayUnrequestedProcessCheckProtocol adds atomic process checks for
 	// unrequested reservations and conditional background task stops.
 	RelayUnrequestedProcessCheckProtocol uint32 = 136
-	RelayProtocolVersion                        = RelayUnrequestedProcessCheckProtocol
+	// 137 adds the login_recovery Move purpose: an in-place Move that carries
+	// the worker's owed authentication retry to another profile.
+	RelayLoginRecoveryMoveProtocol uint32 = 137
+	RelayProtocolVersion                  = RelayLoginRecoveryMoveProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
