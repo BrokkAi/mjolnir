@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -339,13 +341,20 @@ func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
 // Discovery accepts only a worker of this test binary's build, so
 // MJ_WORKER_BINARY must name an mj-worker built with the test identity:
 // `MJ_WORKER_INPUTS_ID=` and 40 zeros for scripts/build.sh, as the opencode
-// job in .github/workflows/go.yml builds it.
+// job in .github/workflows/go.yml builds it. The worker runs the managed
+// OpenCode, so the test installs MJ_OPENCODE_TEST_BINARY as that in a cache of
+// its own; discovery downloads nothing.
 func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 	opencode := os.Getenv("MJ_OPENCODE_TEST_BINARY")
 	if opencode == "" || os.Getenv("MJ_WORKER_BINARY") == "" {
 		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming the pinned OpenCode and MJ_WORKER_BINARY naming an mj-worker built with the test identity")
 	}
 	isolated := t.TempDir()
+	cacheEnvironment := map[string]string{"XDG_CACHE_HOME": filepath.Join(isolated, "cache")}
+	if runtime.GOOS == "windows" {
+		cacheEnvironment = map[string]string{"LOCALAPPDATA": filepath.Join(isolated, "cache")}
+	}
+	installOpencodeAsManaged(t, opencode, cacheEnvironment)
 	stored := filepath.Join(isolated, "stored", "opencode")
 	if err := os.MkdirAll(stored, 0o777); err != nil {
 		t.Fatal(err)
@@ -379,6 +388,7 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 	for _, home := range []string{stored, legacy} {
 		profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
 		profile.LegacySubagents = nil
+		profile.Environment = core.EnvironmentFromMap(cacheEnvironment)
 		choices, err := probeProfile("opencode-database-login-test", &profile, nil, new(atomic.Bool))
 		if err != nil {
 			t.Fatal(err)
@@ -388,6 +398,55 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 		}) {
 			t.Fatalf("%s: discovered models: %v", home, choices.Models)
 		}
+	}
+}
+
+// installOpencodeAsManaged publishes executable as the pinned managed
+// OpenCode in the managed harness cache environment names, as the installer
+// leaves it. A hard link saves copying the executable when both are on one
+// file system.
+func installOpencodeAsManaged(t *testing.T, executable string, environment map[string]string) {
+	t.Helper()
+	kind := core.HarnessKindOpenCode
+	cache, err := core.ManagedHarnessCacheRoot(environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := core.Pin(kind)
+	install := core.ManagedHarnessInstallDir(cache, kind)
+	entrypoint := filepath.Join(install, selected.Entrypoint)
+	if runtime.GOOS == "windows" {
+		entrypoint += ".exe"
+	}
+	if err := os.MkdirAll(filepath.Dir(entrypoint), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(executable, entrypoint); err != nil {
+		source, err := os.Open(executable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Close()
+		target, err := os.OpenFile(entrypoint, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(target, source); err != nil {
+			t.Fatal(err)
+		}
+		if err := target.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest, err := json.Marshal(core.ManagedHarnessManifestForInstall(kind, selected.InstallID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, core.ManifestFile), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, core.LeaseFile), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
