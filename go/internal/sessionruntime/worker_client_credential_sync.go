@@ -3799,8 +3799,8 @@ func reconcileCredentialsObserved(ctx context.Context, relay *RelayClient, targe
 				}
 				incoming := core.CredentialSnapshotOf(kind, received)
 				step = core.LoginStepOf(&view, core.LoginReplyReceived{
-					Incoming:          &incoming,
-					HoldsRefreshToken: core.CredentialHoldsRefreshToken(kind, received),
+					Incoming:  &incoming,
+					Adoptable: core.CredentialAdoptableAsCanonical(kind, received),
 				})
 				if _, adopt := step.(core.LoginStepAdopt); adopt {
 					// Into where the profile's login is kept: its file, or on

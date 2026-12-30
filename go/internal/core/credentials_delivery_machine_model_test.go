@@ -1649,8 +1649,8 @@ func (m ldDelivery) step(job *ldJob, input ldStepInput) LoginStep {
 	case ldStepReceived:
 		incoming := ldSnapshot(kind, modelSome(input.login))
 		return LoginStepOf(&view, LoginReplyReceived{
-			Incoming:          &incoming,
-			HoldsRefreshToken: CredentialHoldsRefreshToken(kind, ldBytes(kind, input.login)),
+			Incoming:  &incoming,
+			Adoptable: CredentialAdoptableAsCanonical(kind, ldBytes(kind, input.login)),
 		})
 	case ldStepAdopted:
 		if m.mutant == ldMutantPulledAfterAdoption {

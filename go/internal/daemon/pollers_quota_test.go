@@ -925,7 +925,7 @@ func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *test
 		t.Fatalf("check = %+v, want failed", check)
 	}
 	publication := accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity()}
-	if !publication.ObserveGrant("claude1", check, true) {
+	if !publication.ObserveGrant("claude1", core.HarnessKindClaude, check, true) {
 		t.Fatal("a failed renewal changes the publication")
 	}
 	if report := publication.EffectiveReport("claude1"); report == nil || report.Error == nil {
@@ -954,7 +954,7 @@ func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *test
 	if waiting, isWaiting := check.(accounts.GrantCheckWaiting); !isWaiting || waiting.DueAtMs == nil {
 		t.Fatalf("check = %+v", check)
 	}
-	if !publication.ObserveGrant("claude1", check, true) {
+	if !publication.ObserveGrant("claude1", core.HarnessKindClaude, check, true) {
 		t.Fatal("a delivered replacement changes the publication")
 	}
 	if report := publication.EffectiveReport("claude1"); report == nil || report.Error != nil {
@@ -1387,4 +1387,12 @@ func TestRemovedProfileReportsCredentialChangeEvenWhenLoggingPanics(t *testing.T
 		t.Fatalf("expected a successful refresh for %q, got %+v", healthy, report)
 	}
 	requireFinished(t, nextQuotaUpdate(t, updates), 3)
+}
+
+func TestCodexGrantOnlyRefusal(t *testing.T) {
+	var p accounts.QuotaReportPublication
+	p.ObserveGrant("codex", core.HarnessKindCodex, accounts.GrantCheckFailed{Cause: "refused"}, true)
+	if report := p.EffectiveReport("codex"); report == nil || report.Harness != core.HarnessKindCodex {
+		t.Fatalf("grant-only report: %#v", report)
+	}
 }

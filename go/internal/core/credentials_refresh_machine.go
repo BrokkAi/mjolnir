@@ -21,6 +21,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -41,9 +42,7 @@ const (
 	// InstallPolicyCanonical is the profile's own login: only a strictly
 	// newer copy replaces it, and a copy without a refresh token never
 	// replaces one that has it, because that would drop the grant the daemon
-	// alone refreshes. Where copies omit the refresh token (Claude, Codex), only a
-	// copy holding one replaces it at all, so a host without a login (after a
-	// logout) is not handed a stripped session copy nothing can renew.
+	// alone refreshes. A stripped session copy cannot restore a logged-out profile.
 	InstallPolicyCanonical InstallPolicy = iota
 	// InstallPolicySessionCopy is a harness's copy of the login. Also
 	// replaced by a same-expiry copy without a refresh token, which is how a
@@ -85,16 +84,15 @@ func replaces(
 		incomingHoldsGrant := CredentialHoldsRefreshToken(kind, incomingBytes)
 		return policy == InstallPolicySessionCopy ||
 			incomingHoldsGrant ||
-			(!kind.CopiesOmitRefreshToken() && !CredentialHoldsRefreshToken(kind, currentBytes))
+			(CredentialAdoptableAsCanonical(kind, incomingBytes) && !CredentialHoldsRefreshToken(kind, currentBytes))
 	}
 	return policy == InstallPolicySessionCopy &&
 		kind.CopiesOmitRefreshToken() &&
 		!CredentialHoldsRefreshToken(kind, incomingBytes) &&
 		current.Present &&
-		current.FreshnessEpochMs != nil &&
-		incoming.FreshnessEpochMs != nil &&
-		*current.FreshnessEpochMs == *incoming.FreshnessEpochMs &&
-		current.Fingerprint != incoming.Fingerprint
+		current.Fingerprint != incoming.Fingerprint &&
+		((current.FreshnessEpochMs != nil && incoming.FreshnessEpochMs != nil && *current.FreshnessEpochMs == *incoming.FreshnessEpochMs) ||
+			(current.FreshnessEpochMs == nil && incoming.FreshnessEpochMs == nil && bytes.Equal(CredentialCopyForHarness(kind, currentBytes), incomingBytes)))
 }
 
 // ---------------------------------------------------------------------------

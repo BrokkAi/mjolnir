@@ -852,7 +852,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			reports := p.reports.Lock()
 			defer p.reports.Unlock()
 			publication, found := (*reports)[request.ProfileID]
-			changed := found && publication.ObserveGrant(request.ProfileID, update.Check, len(update.RejectedLogins) > 0)
+			changed := found && publication.ObserveGrant(request.ProfileID, request.Harness, update.Check, len(update.RejectedLogins) > 0)
 			if found {
 				(*reports)[request.ProfileID] = publication
 			}

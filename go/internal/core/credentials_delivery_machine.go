@@ -23,11 +23,8 @@ package core
 // SessionCopyAction: which way a session's copy and the profile's login
 // converge. desired is the profile's login as the session may hold it.
 //
-// A harness whose copies omit the refresh token never lets a copy replace the
-// profile unless it is strictly newer (it carries its own login): a copy that
-// merely expires later has no refresh token to adopt. Otherwise the session
-// is pushed whenever it differs from desired, so a copy staged before that
-// rule, which still holds the refresh token, converges at the same expiry.
+// Push a stripped copy even at the same expiry. With no dates, strip only
+// an exact match for the profile and leave unrelated logins alone.
 func SessionCopyAction(kind HarnessKind, canonical, desired, session *CredentialSnapshot) SyncAction {
 	action := Reconcile(canonical, session)
 	if !kind.CopiesOmitRefreshToken() || action == SyncActionPull {
@@ -40,7 +37,7 @@ func SessionCopyAction(kind HarnessKind, canonical, desired, session *Credential
 		return SyncActionPush
 	}
 	if session.Fingerprint == desired.Fingerprint ||
-		(canonical.FreshnessEpochMs == nil && session.FreshnessEpochMs == nil) {
+		(canonical.FreshnessEpochMs == nil && session.FreshnessEpochMs == nil && session.Fingerprint != canonical.Fingerprint) {
 		return SyncActionNone
 	}
 	return SyncActionPush
@@ -95,8 +92,8 @@ type LoginReplyInstalled struct{ Snapshot *CredentialSnapshot }
 
 // LoginReplyReceived: `ReadCredentials` returned the session's copy.
 type LoginReplyReceived struct {
-	Incoming          *CredentialSnapshot
-	HoldsRefreshToken bool
+	Incoming  *CredentialSnapshot
+	Adoptable bool
 }
 
 // LoginReplyAdopted: the profile's owner decided on the received copy.
@@ -228,19 +225,15 @@ func LoginStepOf(view *LoginView, reply LoginReply) LoginStep {
 		}
 		return LoginStepReread{Session: *installed, Pulled: false}
 	case LoginReplyReceived:
-		// A copy without the refresh token cannot become the profile's
-		// login, however late it expires, nor bring back a login the host no
-		// longer has (a logout).
-		if kind.CopiesOmitRefreshToken() && !reply.HoldsRefreshToken {
+		// A stripped copy cannot restore the profile after logout.
+		if !reply.Adoptable {
 			return LoginStepDone{End: LoginEndCopyIgnored{}}
 		}
 		return LoginStepAdopt{}
 	case LoginReplyAdopted:
 		if reply.Installed {
 			if kind.CopiesOmitRefreshToken() {
-				// The adopted login still sits in the session with its
-				// refresh token: reread the profile and push the copy
-				// without it back.
+				// Push the stripped form back if the adopted login holds a grant.
 				return LoginStepReread{Session: *session, Pulled: true}
 			}
 			return LoginStepDone{End: LoginEndPulled{}}

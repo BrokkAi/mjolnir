@@ -21,10 +21,10 @@ import (
 // and the refusal record, so whichever runs second finds a current login and
 // does nothing.
 func RefreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate) GrantCheck {
-	return refreshCodexGrant(ctx, request, gate, CodexLauncherHost)
+	return refreshCodexGrant(ctx, request, gate, CodexLauncherHost, codexUsageRequestTimeout)
 }
 
-func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, launcher CodexLauncher) GrantCheck {
+func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, launcher CodexLauncher, timeout time.Duration) GrantCheck {
 	if _, chatGPT := request.CodexSource.(core.CodexQuotaSourceChatGptLogin); request.Harness != core.HarnessKindCodex || !chatGPT {
 		return GrantCheckNotApplicable{}
 	}
@@ -102,6 +102,16 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 		return GrantCheckWaiting{DueAtMs: dueAfter(&facts)}
 	}
 
+	var client *CodexUsageClient
+	_, failure := codexPrepareClient(ctx, logger, &client, request.Cwd, environment, launcher, &prepared, timeout)
+	if failure != nil {
+		return failed("refresh", failure)
+	}
+	defer func() {
+		if client != nil {
+			client.Shutdown(context.WithoutCancel(ctx), logger)
+		}
+	}()
 	// A refresh token is spent before the new login is persisted, so the
 	// exchange must not be cut short: the daemon's handoff waits for it once
 	// it has begun, and is not delayed by one that has not.
@@ -110,16 +120,8 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 		slog.Debug("deferring the Codex login renewal until after the daemon handoff", "error", quotaDisplay(err.Error()))
 		return GrantCheckDeferred{}
 	}
-	defer admission.Release()
-
-	// Once admitted, the exchange is not cancelled with ctx: a cancellation
-	// could stop the app-server after it spent the refresh token and before
-	// it saved the new login. codexUsageRequestTimeout still bounds it.
-	var client *CodexUsageClient
-	failure := refreshLoginWithCacheRoot(context.WithoutCancel(ctx), logger, &client, request.Cwd, environment, launcher, &prepared)
-	if client != nil {
-		defer client.Shutdown(context.WithoutCancel(ctx), logger)
-	}
+	failure = codexRunRefreshToken(logger, &client, true)
+	admission.Release()
 	if failure != nil {
 		if failure.refused && facts.RefreshFingerprint != nil {
 			// Only a refusal of the grant this check started from is recorded:

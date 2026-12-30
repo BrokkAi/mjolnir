@@ -1770,3 +1770,54 @@ func TestAStrippedCopyOfAnUndatedLoginIsInSyncNotUnordered(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexLoginAdoption(t *testing.T) {
+	kind := HarnessKindCodex
+	empty := CredentialSnapshotAbsent()
+	host := []byte(`{"tokens":{"refresh_token":"grant"}}`)
+	current := CredentialSnapshotOf(kind, host)
+	for _, tc := range []struct {
+		login string
+		want  bool
+	}{
+		{`{"OPENAI_API_KEY":"sk-demo"}`, true},
+		{`{"OPENAI_API_KEY":"sk-demo","last_refresh":"2026-01-01T00:00:00Z"}`, true},
+		{`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-demo","tokens":null,"last_refresh":null}`, true},
+		{`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-demo"}`, false},
+		{`{"tokens":{"refresh_token":""},"OPENAI_API_KEY":"sk-demo"}`, false},
+		{`{}`, false},
+	} {
+		body := []byte(tc.login)
+		incoming := CredentialSnapshotOf(kind, body)
+		got, err := HarvestableLoginBytes(kind, body)
+		if err != nil || got != tc.want {
+			t.Errorf("harvest %s: %v %v", body, got, err)
+		}
+		_, adopt := LoginStepOf(&LoginView{Kind: kind}, LoginReplyReceived{Adoptable: CredentialAdoptableAsCanonical(kind, body)}).(LoginStepAdopt)
+		if adopt != tc.want || replaces(InstallPolicyCanonical, kind, &empty, nil, &incoming, body) != tc.want {
+			t.Errorf("unexpected adoption for %s", body)
+		}
+		if replaces(InstallPolicyCanonical, kind, &current, host, &incoming, body) {
+			t.Errorf("lost host grant to %s", body)
+		}
+	}
+}
+
+func TestCodexUndatedLoginDelivery(t *testing.T) {
+	kind := HarnessKindCodex
+	host := []byte(`{"tokens":{"access_token":"one","refresh_token":"grant"}}`)
+	canonical := CredentialSnapshotOf(kind, host)
+	copyBytes, desired := DesiredLogin(kind, &canonical, host)
+	for _, held := range [][]byte{host, []byte(`{"tokens":{"access_token":"two","refresh_token":"other"}}`)} {
+		session := CredentialSnapshotOf(kind, held)
+		step := LoginStepOf(&LoginView{Kind: kind, Canonical: &canonical, Desired: &desired, Session: &session}, LoginReplyObserved{})
+		replace := replaces(InstallPolicySessionCopy, kind, &session, held, &desired, copyBytes)
+		if session.Fingerprint == canonical.Fingerprint {
+			if _, push := step.(LoginStepPush); !push || !replace {
+				t.Fatalf("legacy copy: %#v replace=%v", step, replace)
+			}
+		} else if step != (LoginStepDone{End: LoginEndInSync{Unordered: true}}) || replace {
+			t.Fatalf("other login: %#v replace=%v", step, replace)
+		}
+	}
+}

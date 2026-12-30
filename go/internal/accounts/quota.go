@@ -342,8 +342,9 @@ type QuotaRefreshOutcome struct {
 type QuotaReportPublication struct {
 	// LoginError is the renewal failure, independent of the usage API
 	// result.
-	LoginError    *string
-	CacheIdentity string
+	LoginError        *string
+	LoginErrorHarness core.HarnessKind
+	CacheIdentity     string
 	// Report is the latest probe, including a failure. Display surfaces keep
 	// showing that failure through EffectiveReport.
 	Report *wiretypes.ProfileQuota
@@ -354,7 +355,7 @@ type QuotaReportPublication struct {
 	LastGood *wiretypes.ProfileQuota
 }
 
-func (p *QuotaReportPublication) ObserveGrant(profileID string, check GrantCheck, rejected bool) bool {
+func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.HarnessKind, check GrantCheck, rejected bool) bool {
 	var loginError *string
 	if rejected {
 		failed := false
@@ -370,10 +371,14 @@ func (p *QuotaReportPublication) ObserveGrant(profileID string, check GrantCheck
 			loginError = &message
 		}
 	}
-	if (p.LoginError == nil) == (loginError == nil) && (loginError == nil || *p.LoginError == *loginError) {
+	if loginError == nil {
+		harness = ""
+	}
+	if p.LoginErrorHarness == harness && (p.LoginError == nil) == (loginError == nil) && (loginError == nil || *p.LoginError == *loginError) {
 		return false
 	}
 	p.LoginError = loginError
+	p.LoginErrorHarness = harness
 	return true
 }
 
@@ -386,9 +391,13 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.Pr
 	case p.LoginError == nil:
 		return nil
 	default:
+		harness := p.LoginErrorHarness
+		if harness == "" {
+			harness = core.HarnessKindClaude
+		}
 		report = wiretypes.ProfileQuota{
 			ProfileID:               profileID,
-			Harness:                 core.HarnessKindClaude,
+			Harness:                 harness,
 			Windows:                 []wiretypes.QuotaWindow{},
 			RefreshedAtEpochSeconds: core.EpochSeconds(),
 		}

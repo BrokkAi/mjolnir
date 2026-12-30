@@ -42,7 +42,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 	request := codexQuotaRequest(directory, environment)
 	launcher := codexGrantLauncher(directory)
 
-	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher); !isRenewed(check) {
+	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout); !isRenewed(check) {
 		t.Fatalf("a due login: %#v", check)
 	}
 	if got := codexStarts(log); got != 1 {
@@ -54,7 +54,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 		}
 	}
 	// The rotation is now current: the next check starts nothing.
-	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher); !isWaiting(check) {
+	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout); !isWaiting(check) {
 		t.Fatalf("a current login: %#v", check)
 	}
 	if got := codexStarts(log); got != 1 {
@@ -83,7 +83,7 @@ printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"refresh failed"}}'
 	// that cannot be prepared still reports the refusal.
 	unpreparable := codexLauncherProgram("\xff")
 	for attempt, launcher := range []CodexLauncher{launcher, unpreparable} {
-		check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher)
+		check := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout)
 		if failed, ok := check.(GrantCheckFailed); !ok || failed.Cause != "refused" {
 			t.Fatalf("attempt %d: %#v", attempt, check)
 		}
@@ -92,7 +92,7 @@ printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"refresh failed"}}'
 		}
 	}
 	replaceRefreshToken(t, filepath.Join(directory, "auth.json"), "refresh")
-	if _, ok := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher).(GrantCheckFailed); !ok {
+	if _, ok := refreshCodexGrant(t.Context(), &request, core.NewGate(), launcher, codexUsageRequestTimeout).(GrantCheckFailed); !ok {
 		t.Fatal("a replaced login is tried again, and refused again")
 	}
 	if got := codexStarts(log); got != 2 {
@@ -119,7 +119,9 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan GrantCheck, 1)
-	go func() { result <- refreshCodexGrant(ctx, &request, core.NewGate(), codexGrantLauncher(directory)) }()
+	go func() {
+		result <- refreshCodexGrant(ctx, &request, core.NewGate(), codexGrantLauncher(directory), 500*time.Millisecond)
+	}()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(log + ".exchanging"); err == nil {
@@ -131,6 +133,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
+	time.Sleep(600 * time.Millisecond)
 	if err := os.WriteFile(log+".cancelled", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -141,3 +144,51 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 
 func isRenewed(check GrantCheck) bool { _, ok := check.(GrantCheckRenewed); return ok }
 func isWaiting(check GrantCheck) bool { _, ok := check.(GrantCheckWaiting); return ok }
+
+func TestCodexGrantInitializationCanStop(t *testing.T) {
+	for _, name := range []string{"cancel", "timeout"} {
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			writeCodexAuth(t, directory, 600*time.Second, 3000*time.Second)
+			environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+while IFS= read -r line; do printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"; done
+`)
+			request := codexQuotaRequest(directory, environment)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			timeout := 500 * time.Millisecond
+			if name == "cancel" {
+				timeout = codexUsageRequestTimeout
+			}
+			result := make(chan GrantCheck, 1)
+			go func() {
+				result <- refreshCodexGrant(ctx, &request, core.NewGate(), codexGrantLauncher(directory), timeout)
+			}()
+			if name == "cancel" {
+				for {
+					if _, err := os.Stat(log); err == nil {
+						break
+					}
+					select {
+					case check := <-result:
+						t.Fatalf("early result %#v", check)
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				cancel()
+			}
+			select {
+			case check := <-result:
+				if _, ok := check.(GrantCheckFailed); !ok {
+					t.Fatalf("unexpected result %#v", check)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("initialization did not stop")
+			}
+			messages := codexRequestLog(t, log)
+			if len(messages) != 1 || codexMessage(messages[0], "/method") != "initialize" {
+				t.Fatalf("requests: %v", messages)
+			}
+		})
+	}
+}

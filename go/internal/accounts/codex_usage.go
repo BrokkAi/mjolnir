@@ -505,7 +505,7 @@ type codexRequestOutcome struct {
 // the deadline. A request still running at the deadline is abandoned with
 // its client, which the caller then discards; the client is stopped before
 // this returns, so the abandoned request ends with its pipes.
-func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
+func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, timeout time.Duration, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
 	previous := *client
 	if err := codexUsageStart(ctx, logger, client, cwd, env, launcher, prepared); err != nil {
 		return codexRequestOutcome{failure: codexAsQueryError(err)}
@@ -517,26 +517,23 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 	done := make(chan error, 1)
 	go func() {
 		ready, err := codexUsagePrepare(ctx, &slot)
-		if err == nil {
+		if err == nil && request != nil {
 			err = request(ctx, ready)
 		}
 		done <- err
 	}()
-	timer := time.NewTimer(codexUsageRequestTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case err := <-done:
 		if err == nil {
 			return codexRequestOutcome{}
 		}
-		failure := codexAsQueryError(err)
-		diagnostics := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		evidence := codexGrantRefused(diagnostics)
-		return codexRequestOutcome{
-			failure:              failure,
-			refused:              startedHere && evidence,
-			suspectCachedRefusal: !startedHere && evidence,
+		if request == nil {
+			discardFailedClient(ctx, logger, client, true)
+			return codexRequestOutcome{failure: codexAsQueryError(err)}
 		}
+		return codexRequestFailed(ctx, logger, client, startedHere, err)
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -551,7 +548,7 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 // session worker.
 func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) CodexUsageStatus {
 	var report CodexUsageReport
-	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
+	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, codexUsageRequestTimeout, func(ctx context.Context, ready *CodexUsageClient) error {
 		var err error
 		report, err = ready.query(ctx, logger)
 		return err
@@ -603,9 +600,43 @@ func (f *LoginRefreshFailure) Error() string { return f.Detail }
 // the loser's turn dies. Rotating early on the host, so the sync can push
 // the new file, keeps container copies away from that instant.
 func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) *LoginRefreshFailure {
-	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
-		return ready.refreshToken(ctx)
-	})
+	startedHere, failure := codexPrepareClient(ctx, logger, client, cwd, env, launcher, prepared, codexUsageRequestTimeout)
+	if failure != nil {
+		return failure
+	}
+	return codexRunRefreshToken(logger, client, startedHere)
+}
+
+func codexPrepareClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, timeout time.Duration) (bool, *LoginRefreshFailure) {
+	if err := ctx.Err(); err != nil {
+		return false, &LoginRefreshFailure{Detail: err.Error(), Reason: err.Error()}
+	}
+	previous := *client
+	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, timeout, nil)
+	if outcome.failure == nil && !outcome.timedOut && ctx.Err() != nil {
+		discardFailedClient(ctx, logger, client, true)
+		outcome.timedOut = true
+	}
+	return *client != previous, outcome.loginFailure()
+}
+
+// Once Codex may have spent the single-use token, neither cancellation nor
+// a Mjolnir timer may interrupt it before it saves the replacement.
+func codexRunRefreshToken(logger *slog.Logger, client **CodexUsageClient, startedHere bool) *LoginRefreshFailure {
+	ctx := context.Background()
+	if err := (*client).refreshToken(ctx); err != nil {
+		return codexRequestFailed(ctx, logger, client, startedHere, err).loginFailure()
+	}
+	return nil
+}
+
+func codexRequestFailed(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, startedHere bool, err error) codexRequestOutcome {
+	failure := codexAsQueryError(err)
+	evidence := codexGrantRefused(discardFailedClient(ctx, logger, client, failure.needsFreshClient()))
+	return codexRequestOutcome{failure: failure, refused: startedHere && evidence, suspectCachedRefusal: !startedHere && evidence}
+}
+
+func (outcome codexRequestOutcome) loginFailure() *LoginRefreshFailure {
 	if outcome.timedOut {
 		return &LoginRefreshFailure{Detail: "request timed out", Reason: "request timed out"}
 	}

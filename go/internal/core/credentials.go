@@ -681,6 +681,25 @@ func CredentialHoldsRefreshToken(kind HarnessKind, bytes []byte) bool {
 	return ok && token != ""
 }
 
+// CredentialAdoptableAsCanonical reports whether the login can stand alone
+// on the host. Codex API keys need no refresh grant.
+func CredentialAdoptableAsCanonical(kind HarnessKind, body []byte) bool {
+	if !kind.CopiesOmitRefreshToken() || CredentialHoldsRefreshToken(kind, body) {
+		return true
+	}
+	if kind != HarnessKindCodex {
+		return false
+	}
+	login, err := jsonvalue.Parse(body)
+	if err != nil {
+		return false
+	}
+	key, _ := jvString(jvPointer(login, "/OPENAI_API_KEY"))
+	mode, _ := jvString(jvPointer(login, "/auth_mode"))
+	tokens, _ := jvPointer(login, "/tokens")
+	return key != "" && mode != "chatgpt" && tokens == nil
+}
+
 // museLoginExpiryMs reads Muse's Meta login access-token expiry, recorded in
 // epoch seconds. A refresh moves it forward, so it both orders copies and
 // says when the login runs out. A stored API key has none.
@@ -3012,9 +3031,7 @@ func CopiedLoginRelativePath(kind HarnessKind) (string, bool) {
 	}
 }
 
-// HarvestableLoginBytes reports whether bytes are a copied login worth
-// harvesting: a valid payload which, for a harness whose copies omit the
-// refresh grant, still holds one.
+// HarvestableLoginBytes reports whether a staged login can become the profile login.
 func HarvestableLoginBytes(kind HarnessKind, bytes []byte) (bool, error) {
 	if _, ok := CopiedLoginRelativePath(kind); !ok {
 		return false, nil
@@ -3022,7 +3039,7 @@ func HarvestableLoginBytes(kind HarnessKind, bytes []byte) (bool, error) {
 	if err := ValidateCredentialPayload(kind, bytes); err != nil {
 		return false, err
 	}
-	return !kind.CopiesOmitRefreshToken() || CredentialHoldsRefreshToken(kind, bytes), nil
+	return CredentialAdoptableAsCanonical(kind, bytes), nil
 }
 
 // ReadStagedOwnership returns the marker if the worker has one.
