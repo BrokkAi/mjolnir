@@ -14,21 +14,24 @@ import (
 func TestFramesWordTheirNoticesForEachClientWithoutChangingTheSharedFrame(t *testing.T) {
 	words := l10n.Msg("Settings")
 	notices := []RuntimeNotice{{ID: 1, Text: words.English(), Words: &words}, {ID: 2, Text: "made as a sentence"}}
-	snapshot := RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &RuntimeProjection{Metadata: RuntimeMetadata{Notices: notices}}}
-	delta := RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{Metadata: &RuntimeMetadata{Notices: notices}}}
+	diagnostics := []StartupDiagnostic{{Text: words.English(), Words: &words}}
+	shared := RuntimeMetadata{Notices: notices, StartupDiagnostics: diagnostics}
+	snapshot := RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &RuntimeProjection{Metadata: shared}}
+	delta := RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{Metadata: &shared}}
 	french := l10n.For("fr")
 	for name, frame := range map[string]RuntimeFrame{"snapshot": snapshot, "delta": delta} {
 		var shown []RuntimeNotice
+		var diagnosed []StartupDiagnostic
 		if frame.Projection != nil {
-			shown = frame.In(french).Projection.Metadata.Notices
+			shown, diagnosed = frame.In(french).Projection.Metadata.Notices, frame.In(french).Projection.Metadata.StartupDiagnostics
 		} else {
-			shown = frame.In(french).Changes.Metadata.Notices
+			shown, diagnosed = frame.In(french).Changes.Metadata.Notices, frame.In(french).Changes.Metadata.StartupDiagnostics
 		}
-		if shown[0].Text != "Paramètres" || shown[1].Text != "made as a sentence" {
-			t.Errorf("%s: worded notices %+v", name, shown)
+		if shown[0].Text != "Paramètres" || shown[1].Text != "made as a sentence" || diagnosed[0].Text != "Paramètres" {
+			t.Errorf("%s: worded notices %+v, startup diagnostics %+v", name, shown, diagnosed)
 		}
-		if notices[0].Text != "Settings" {
-			t.Errorf("%s: wording a frame changed the shared notice: %+v", name, notices[0])
+		if notices[0].Text != "Settings" || diagnostics[0].Text != "Settings" {
+			t.Errorf("%s: wording a frame changed the shared notice %+v or diagnostic %+v", name, notices[0], diagnostics[0])
 		}
 		var english []RuntimeNotice
 		if frame.Projection != nil {

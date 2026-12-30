@@ -439,9 +439,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 	root := core.Ec2RecordsDir()
 	if err := controller.CheckEc2RecordsOwner(root); err != nil {
 		slog.Warn("EC2 records ownership check returned a warning", "error", err)
-		if worded, ok := err.(l10n.Worded); ok {
-			r.pushNoticeMsg("", worded.Words())
-		}
+		r.warnAtStartup(l10n.Msg("%s", err))
 	}
 	records, failures, err := controller.Ec2RecordsTolerant(root)
 	if err != nil {
@@ -462,7 +460,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		if err := controller.RecordEc2HostTermination(&records[i]); err != nil {
 			if errors.Is(err, store.ErrEc2TerminationConflict) {
 				slog.Warn("could not import EC2 termination; conflicting metadata", "operation", records[i].Operation, "error", err)
-				r.pushNotice("", l10n.F("EC2 host record %s conflicts with recorded termination metadata: %s", records[i].Operation, err.Error()))
+				r.warnAtStartup(l10n.Msg("EC2 host record %s conflicts with recorded termination metadata: %s", records[i].Operation, err))
 				continue
 			}
 			return fmt.Errorf("import EC2 termination %s: %w", records[i].Operation, err)
@@ -504,7 +502,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		}
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
-			r.pushNoticef("", "EC2 host %s record %s could not be read: %s", string(name), operation, err)
+			r.warnAtStartup(l10n.Msg("EC2 host %s record %s could not be read: %s", string(name), operation, err))
 			r.markEc2OperationUnreadable(identity, string(name), operation, "unreadable EC2 record")
 			continue
 		}

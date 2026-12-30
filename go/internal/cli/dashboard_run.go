@@ -1305,6 +1305,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	attachedNotices := noticeSource.BorrowAndUpdate()
 	dashboard.SetStagingWarning(attachedNotices.StagingWarning)
 	reportedNotices := wiretypes.RuntimeNoticeCursorAfter(attachedNotices.Incarnation, attachedNotices.Notices)
+	showStartupDiagnostics(dashboard, &reportedNotices, attachedNotices)
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
 	uiRequestCursor := wiretypes.UiRequestCursorAfter(uiRequestSource.BorrowAndUpdate())

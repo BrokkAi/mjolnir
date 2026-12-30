@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,23 +294,15 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 	resumeMust(t, err)
 	release()
 	path := filepath.Join(brokenOp, "resources.json")
-	notices := r.notices.Lock()
-	defer r.notices.Unlock()
-	for _, n := range *notices {
-		if !strings.Contains(n.notice.Text, brokenOp) {
-			continue
+	diagnostic := requireOneStartupDiagnostic(t, r, brokenOp)
+	for lang, want := range map[l10n.Language]string{
+		"en": "EC2 host broken record " + brokenOp + " could not be read: read " + path,
+		"fr": "Impossible de lire le registre " + brokenOp + " de l’hôte EC2 broken : lecture de " + path,
+	} {
+		if got := diagnostic.In(l10n.For(lang)); !strings.HasPrefix(got, want) {
+			t.Errorf("%s startup diagnostic = %q, want prefix %q", lang, got, want)
 		}
-		for lang, want := range map[l10n.Language]string{
-			"en": "EC2 host broken record " + brokenOp + " could not be read: read " + path,
-			"fr": "Impossible de lire le registre " + brokenOp + " de l’hôte EC2 broken : lecture de " + path,
-		} {
-			if got := n.notice.In(l10n.For(lang)).Text; !strings.HasPrefix(got, want) {
-				t.Errorf("%s startup notice = %q, want prefix %q", lang, got, want)
-			}
-		}
-		return
 	}
-	t.Fatal("missing broken-target notice")
 }
 
 func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
@@ -642,6 +635,11 @@ func TestEc2StartupImportConflictAndConfiguredAdmission(t *testing.T) {
 	if _, err := r.acquireEc2AdmissionGuard(&cfg, "spot-conflict"); !errors.As(err, &refusal) {
 		t.Fatalf("conflicting terminated target admitted: %v", err)
 	}
+	conflict := requireOneStartupDiagnostic(t, r, conflictOp)
+	if english, french := conflict.English(), conflict.In(l10n.For("fr")); !strings.HasPrefix(english, "EC2 host record "+conflictOp+" conflicts with recorded termination metadata: ") ||
+		french == english || !strings.Contains(french, conflictOp) {
+		t.Fatalf("conflict startup diagnostic: English %q, French %q", english, french)
+	}
 
 	// Manual destroy records SQLite termination before config removal; a live
 	// daemon must refuse configured admission immediately and after restart.
@@ -670,7 +668,7 @@ func TestEc2StartupImportConflictAndConfiguredAdmission(t *testing.T) {
 	}
 }
 
-func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
+func TestEc2StartupOwnerWarningIsAStartupDiagnostic(t *testing.T) {
 	sharedConfig := t.TempDir()
 	t.Setenv("MJ_CONFIG_DIR", sharedConfig)
 	root := core.Ec2RecordsDir()
@@ -689,11 +687,8 @@ func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
 			t.Fatalf("first startup did not record owner before first EC2 host: %q %v", body, err)
 		}
 		firstDB = strings.TrimSpace(string(body))
-		notices := first.notices.Lock()
-		got := append([]surfaceNotice(nil), (*notices)...)
-		first.notices.Unlock()
-		if len(got) != 0 {
-			t.Fatalf("unexpected notices on first store: %+v", got)
+		if got := startupDiagnosticsOf(first); len(got) != 0 {
+			t.Fatalf("unexpected startup diagnostics on first store: %+v", got)
 		}
 	})
 
@@ -709,28 +704,45 @@ func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
 		if body, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(body)) != firstDB {
 			t.Fatalf("second startup overwrote owner: got %q (%v), want %q", body, err, firstDB)
 		}
-		notices := second.notices.Lock()
-		found := false
-		for _, n := range *notices {
-			if strings.Contains(n.notice.Text, firstDB) && strings.Contains(n.notice.Text, root) && strings.Contains(n.notice.Text, marker) {
-				if n.notice.Words == nil || n.notice.Words.IsZero() {
-					second.notices.Unlock()
-					t.Fatalf("startup ownership notice missing l10n words: %+v", n.notice)
-				}
-				if spanish := n.notice.In(l10n.For("es")).Text; spanish == n.notice.Text || !strings.Contains(spanish, firstDB) {
-					second.notices.Unlock()
-					t.Fatalf("startup ownership notice not localized per client: %q", spanish)
-				}
-				found = true
-				break
-			}
+		diagnostic := requireOneStartupDiagnostic(t, second, firstDB)
+		if english := diagnostic.English(); !strings.Contains(english, root) || !strings.Contains(english, marker) {
+			t.Fatalf("startup ownership diagnostic = %q", english)
 		}
-		got := append([]surfaceNotice(nil), (*notices)...)
-		second.notices.Unlock()
-		if !found {
-			t.Fatalf("missing startup ownership notice for %q in %+v", firstDB, got)
+		if english, spanish := diagnostic.English(), diagnostic.In(l10n.For("es")); spanish == english || !strings.Contains(spanish, firstDB) {
+			t.Fatalf("startup ownership diagnostic not localized per client: %q", spanish)
 		}
 	})
+}
+
+// startupDiagnosticsOf is what startup recorded with warnAtStartup.
+func startupDiagnosticsOf(r *RuntimeState) []l10n.Message {
+	diagnostics := r.startupDiagnostics.Lock()
+	defer r.startupDiagnostics.Unlock()
+	return slices.Clone(*diagnostics)
+}
+
+// requireOneStartupDiagnostic is the one startup diagnostic that names
+// subject, and checks that startup pushed no notice naming it: a notice
+// published before clients attach is one no surface reports (#2870).
+func requireOneStartupDiagnostic(t *testing.T, r *RuntimeState, subject string) l10n.Message {
+	t.Helper()
+	var named []l10n.Message
+	for _, diagnostic := range startupDiagnosticsOf(r) {
+		if strings.Contains(diagnostic.English(), subject) {
+			named = append(named, diagnostic)
+		}
+	}
+	if len(named) != 1 {
+		t.Fatalf("%d startup diagnostics name %q, want 1: %+v", len(named), subject, startupDiagnosticsOf(r))
+	}
+	r.notices.With(func(notices *[]surfaceNotice) {
+		for _, entry := range *notices {
+			if strings.Contains(entry.notice.Text, subject) {
+				t.Errorf("startup also pushed a notice naming %q: %q", subject, entry.notice.Text)
+			}
+		}
+	})
+	return named[0]
 }
 
 // unreadableEc2Destination is a daemon over an isolated store whose "ec2"

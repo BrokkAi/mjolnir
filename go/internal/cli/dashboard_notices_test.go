@@ -1317,6 +1317,63 @@ func TestStagingWarningSurvivesNoticeRolloverAndFeedRecovery(t *testing.T) {
 	}
 }
 
+// A daemon's startup diagnostics were published before any dashboard could
+// attach (#2870). A dashboard that attaches later reports them once, and
+// again only for a daemon that replaces it, never for a later publication of
+// the same daemon.
+func TestStartupDiagnosticsReachAColdStartedDashboardOncePerDaemon(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_STARTUP_DIAGNOSTICS_CHILD") {
+		return
+	}
+	const diagnostic = "EC2 host spot record 0123 could not be read: permission denied"
+	const earlier = "Published before the dashboard attached"
+	worker := idleRemoteDashboardWorker()
+	publication := daemonfeed.NoticePublication{
+		Incarnation:        "first",
+		Notices:            []wiretypes.RuntimeNotice{{ID: 1, Text: earlier}},
+		StartupDiagnostics: []wiretypes.StartupDiagnostic{{Text: diagnostic}},
+	}
+	worker.Notices.SendReplace(publication)
+	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
+	requireNotice(t, c.dashboard, diagnostic)
+	logged := func(text string) int {
+		count := 0
+		for _, record := range c.notices.History() {
+			if record.Text == text {
+				count++
+			}
+		}
+		return count
+	}
+
+	for id := uint64(2); id <= 3; id++ {
+		publication.Notices = append(publication.Notices, wiretypes.RuntimeNotice{ID: id, Text: fmt.Sprintf("Update %d", id)})
+		worker.Notices.SendReplace(publication)
+		c.drainRuntimeNotices()
+		requireNotice(t, c.dashboard, fmt.Sprintf("Update %d", id))
+	}
+	failure := "Feed unavailable"
+	c.dashboard.SetFeedFailure(&failure)
+	worker.Notices.SendReplace(publication)
+	c.drainRuntimeNotices()
+	c.dashboard.SetFeedFailure(nil)
+	requireNotice(t, c.dashboard, "Update 3")
+	if got := logged(diagnostic); got != 1 {
+		t.Fatalf("one daemon's startup diagnostic was logged %d times, want 1", got)
+	}
+
+	publication = daemonfeed.NoticePublication{Incarnation: "second", StartupDiagnostics: publication.StartupDiagnostics}
+	worker.Notices.SendReplace(publication)
+	c.drainRuntimeNotices()
+	requireNotice(t, c.dashboard, diagnostic)
+	if got := logged(diagnostic); got != 2 {
+		t.Fatalf("startup diagnostic logged %d times after a replacement daemon, want 2", got)
+	}
+	if got := logged(earlier); got != 0 {
+		t.Fatalf("replayed a notice published before the dashboard attached %d times", got)
+	}
+}
+
 // idleRemoteDashboardWorker is a remote worker poller whose feeds hold
 // nothing and never change unless a test sends to them.
 func idleRemoteDashboardWorker() daemonfeed.RemoteDashboardWorkerPoller {

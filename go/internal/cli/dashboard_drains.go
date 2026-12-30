@@ -359,8 +359,18 @@ func (c *dashboardContext) drainRuntimeNotices() {
 		return
 	}
 	c.dashboard.SetStagingWarning(latest.StagingWarning)
+	showStartupDiagnostics(c.dashboard, &c.reportedNotices, latest)
 	for _, notice := range c.reportedNotices.TakeNew(latest.Incarnation, latest.Notices) {
 		c.showRuntimeNotice(latest.Incarnation, notice)
+	}
+}
+
+// showStartupDiagnostics reports what the daemon found wrong while it
+// started, once per daemon, however the surface reached it: attaching after
+// startup, polling, or following a daemon replacement.
+func showStartupDiagnostics(dashboard *tui.DashboardState, cursor *wiretypes.RuntimeNoticeCursor, publication daemonfeed.NoticePublication) {
+	for _, diagnostic := range cursor.TakeStartupDiagnostics(publication.Incarnation, publication.StartupDiagnostics) {
+		dashboard.SetSessionNotice("", diagnostic.Text, chat.NoticeKey{})
 	}
 }
 

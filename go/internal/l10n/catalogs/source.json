@@ -2575,6 +2575,7 @@
         "internal/core/transcript.go",
         "internal/daemon/daemon_continuation_quota.go",
         "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_ec2_admission.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
         "internal/daemon/review_host_selection.go",

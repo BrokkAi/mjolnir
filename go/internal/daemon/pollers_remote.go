@@ -261,10 +261,11 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 
 func noticePublication(incarnation string, metadata *wiretypes.RuntimeMetadata) daemonfeed.NoticePublication {
 	return daemonfeed.NoticePublication{
-		Incarnation:       incarnation,
-		Notices:           metadata.Notices,
-		CreationNoticeIDs: metadata.CreationNoticeIDs,
-		StagingWarning:    metadata.StagingWarning,
+		Incarnation:        incarnation,
+		Notices:            metadata.Notices,
+		CreationNoticeIDs:  metadata.CreationNoticeIDs,
+		StagingWarning:     metadata.StagingWarning,
+		StartupDiagnostics: metadata.StartupDiagnostics,
 	}
 }
 
