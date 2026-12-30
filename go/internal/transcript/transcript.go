@@ -94,40 +94,26 @@ const (
 )
 
 // Sanitize a freshly parsed diagnostic before JSON encoding can hide
-// terminal controls inside escapes. History also redacts keys and values.
-func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
-	changed := false
-	clean := func(text string) string {
-		s := core.SanitizeTerminalText(text)
-		if redact {
-			s = core.RedactHistorySecrets(s)
-		}
-		changed = changed || s != text
-		return s
-	}
+// terminal controls inside escapes.
+func sanitizeJSONValueStrings(value any) any {
 	var walk func(*any)
 	walk = func(node *any) {
 		switch v := (*node).(type) {
 		case string:
-			*node = clean(v)
+			*node = core.SanitizeTerminalText(v)
 		case []any:
 			for i := range v {
 				walk(&v[i])
 			}
 		case jsonvalue.Object:
 			for i := range v {
-				v[i].Key = clean(v[i].Key)
-				if redact && core.IsHistoryCredentialField(v[i].Key) {
-					changed = changed || v[i].Value != credentialMarker
-					v[i].Value = credentialMarker
-				} else {
-					walk(&v[i].Value)
-				}
+				v[i].Key = core.SanitizeTerminalText(v[i].Key)
+				walk(&v[i].Value)
 			}
 		}
 	}
 	walk(&value)
-	return value, changed
+	return value
 }
 
 // Only escaped backslashes in a clipped string are inert for terminal
@@ -145,10 +131,16 @@ func unsafeJSONTail(tail string) bool {
 	return false
 }
 
-// unsafeTruncatedJSON checks a clipped diagnostic without treating ordinary
-// bracketed log prefixes or quoted paths as incomplete JSON.
-func unsafeTruncatedJSON(trimmed string) bool {
-	candidate := strings.TrimSuffix(trimmed, "…")
+// unsafeHistoryJSON scans every JSON token in trimmed, including nested and
+// repeated object members. When clipped is true, it checks truncated
+// diagnostics without treating ordinary bracketed log prefixes or quoted paths
+// as incomplete JSON; when clipped is false, trimmed is expected to be complete
+// JSON and any unexpected decode error is treated as unsafe.
+func unsafeHistoryJSON(trimmed string, clipped bool) bool {
+	candidate := trimmed
+	if clipped {
+		candidate = strings.TrimSuffix(trimmed, "…")
+	}
 	dec := json.NewDecoder(strings.NewReader(candidate))
 	dec.UseNumber()
 	var stack []json.Delim
@@ -157,6 +149,9 @@ func unsafeTruncatedJSON(trimmed string) bool {
 	for {
 		token, err := dec.Token()
 		if err != nil {
+			if !clipped {
+				return err != io.EOF || len(stack) != 0
+			}
 			if err != io.ErrUnexpectedEOF && !(err == io.EOF && len(stack) != 0) {
 				return false
 			}
@@ -181,8 +176,8 @@ func unsafeTruncatedJSON(trimmed string) bool {
 		case string:
 			// A retained line can start at a member of a pretty-printed
 			// object. Give the decoder object context for the value.
-			if len(stack) == 0 && candidate[0] == '"' && strings.HasPrefix(strings.TrimSpace(candidate[lastSafeOffset:]), ":") {
-				return unsafeTruncatedJSON("{" + candidate)
+			if clipped && len(stack) == 0 && candidate[0] == '"' && strings.HasPrefix(strings.TrimSpace(candidate[lastSafeOffset:]), ":") {
+				return unsafeHistoryJSON("{"+candidate, true)
 			}
 			if core.SanitizeTerminalText(v) != v || core.RedactHistorySecrets(v) != v {
 				return true
@@ -204,8 +199,24 @@ func unsafeTruncatedJSON(trimmed string) bool {
 	}
 }
 
+// unsafeTruncatedJSON checks a clipped diagnostic without treating ordinary
+// bracketed log prefixes or quoted paths as incomplete JSON.
+func unsafeTruncatedJSON(trimmed string) bool {
+	return unsafeHistoryJSON(trimmed, true)
+}
+
+// RedactToolJSON preserves sanitized JSON text byte-for-byte when every token
+// in it (including any earlier repeated object members) is already clean;
+// otherwise it re-encodes parsed through core.RedactHistoryJSONValue.
+func RedactToolJSON(text string, parsed any) string {
+	if !unsafeHistoryJSON(strings.TrimSpace(text), false) {
+		return text
+	}
+	return string(mustMarshalJSONValue(core.RedactHistoryJSONValue(parsed)))
+}
+
 // safeToolDiagnostic protects both new and already clipped diagnostics.
-// Pass a freshly parsed value when available. Only re-encode changed JSON.
+// Pass a freshly parsed value when available. Only re-encode unsafe JSON.
 func safeToolDiagnostic(text string, parsed any) string {
 	text = core.SanitizeTerminalText(text)
 	if parsed == nil {
@@ -220,9 +231,7 @@ func safeToolDiagnostic(text string, parsed any) string {
 		}
 	}
 	if parsed != nil {
-		if cleaned, changed := sanitizeJSONValueStrings(parsed, true); changed {
-			text = string(mustMarshalJSONValue(cleaned))
-		}
+		text = RedactToolJSON(text, parsed)
 	}
 	return core.RedactHistorySecrets(text)
 }
@@ -2530,7 +2539,7 @@ func ToolErrorDetail(rawOutput json.RawMessage) *string {
 	if !ok || diagnostic == nil {
 		return nil
 	}
-	diagnostic, _ = sanitizeJSONValueStrings(diagnostic, false)
+	diagnostic = sanitizeJSONValueStrings(diagnostic)
 	text := jsonValueText(diagnostic)
 	if text == "" {
 		return nil

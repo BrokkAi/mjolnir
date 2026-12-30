@@ -327,6 +327,11 @@ func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) 
 		{"json string then cr plain", "\n\"curl --password \\\"alpha beta\\\"\"\rplain text", `"curl [redacted:credential]"`},
 		{"json object then plain", "{\"cause\":\"curl --password \\\"alpha beta\\\"\"}\nplain text", `{"cause":"curl [redacted:credential]"}`},
 		{"json array then plain", "[\"curl --password \\\"alpha beta\\\"\"]\nplain text", `["curl [redacted:credential]"]`},
+		{"duplicate key plain token", `{"cause":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}`, `{"cause":"ok"}`},
+		{"duplicate key escaped ansi token", `{"cause":"ghp_` + strings.Repeat("A", 16) + `\u001b[31m` + strings.Repeat("B", 16) + `","cause":"ok"}`, `{"cause":"ok"}`},
+		{"duplicate key opaque password", `{"password":"opaque-secret","password":"[redacted:credential]"}`, `{"password":"[redacted:credential]"}`},
+		{"nested escaped duplicate key", `{"outer":{"ca\u0075se":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}}`, `{"outer":{"cause":"ok"}}`},
+		{"duplicate key then plain line", "{\"cause\":\"ghp_" + strings.Repeat("A", 16) + "\\u001b[31m" + strings.Repeat("B", 16) + "\",\"cause\":\"ok\"}\nplain text", `{"cause":"ok"}`},
 	} {
 		if got, ok := ToolErrorSnippet(tc.input); !ok || got != tc.want {
 			t.Fatalf("%s = (%q, %v), want (%q, true)", tc.name, got, ok, tc.want)

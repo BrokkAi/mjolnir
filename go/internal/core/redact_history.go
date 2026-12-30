@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
 // SanitizeAndRedactHistory removes terminal escape sequences and draw controls
@@ -192,15 +194,26 @@ func IsHistoryCredentialField(name string) bool {
 	return false
 }
 
+// RedactHistoryJSONValue returns a copy of v with every JSON object key and
+// string leaf sanitized and redacted, and every credential field's whole value
+// replaced with "[redacted:credential]". It never writes into its argument.
 func RedactHistoryJSONValue(v any) any {
 	switch t := v.(type) {
 	case string:
 		return SanitizeAndRedactHistory(t)
 	case []any:
-		for i, x := range t {
-			t[i] = RedactHistoryJSONValue(x)
+		if t == nil {
+			return t
 		}
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = RedactHistoryJSONValue(x)
+		}
+		return out
 	case map[string]any:
+		if t == nil {
+			return t
+		}
 		out := make(map[string]any, len(t))
 		for _, k := range slices.Sorted(maps.Keys(t)) {
 			cleanKey := SanitizeTerminalText(k)
@@ -210,6 +223,21 @@ func RedactHistoryJSONValue(v any) any {
 				continue
 			}
 			out[outKey] = RedactHistoryJSONValue(t[k])
+		}
+		return out
+	case jsonvalue.Object:
+		if t == nil {
+			return t
+		}
+		out := make(jsonvalue.Object, len(t))
+		for i, member := range t {
+			cleanKey := SanitizeTerminalText(member.Key)
+			outKey := RedactHistorySecrets(cleanKey)
+			if IsHistoryCredentialField(cleanKey) {
+				out[i] = jsonvalue.Member{Key: outKey, Value: "[redacted:credential]"}
+				continue
+			}
+			out[i] = jsonvalue.Member{Key: outKey, Value: RedactHistoryJSONValue(member.Value)}
 		}
 		return out
 	}

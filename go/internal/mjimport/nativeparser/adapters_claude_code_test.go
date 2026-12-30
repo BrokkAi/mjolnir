@@ -431,6 +431,31 @@ func TestCommonTitleAndOutputsSanitizeEscapesBeforeRedactionAndBounds(t *testing
 			`{"access\u001b[31m_token":"opaque-secret","ok":"keep"}`,
 			`{"access_token":"[redacted:credential]","ok":"keep"}`,
 		},
+		{
+			"duplicate key plain token",
+			`{"cause":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}`,
+			`{"cause":"ok"}`,
+		},
+		{
+			"duplicate key escaped ansi token",
+			`{"cause":"ghp_` + strings.Repeat("A", 16) + `\u001b[31m` + strings.Repeat("B", 16) + `","cause":"ok"}`,
+			`{"cause":"ok"}`,
+		},
+		{
+			"duplicate key opaque password",
+			`{"password":"opaque-secret","password":"[redacted:credential]"}`,
+			`{"password":"[redacted:credential]"}`,
+		},
+		{
+			"nested escaped duplicate key",
+			`{"outer":{"ca\u0075se":"ghp_` + strings.Repeat("A", 36) + `","cause":"ok"}}`,
+			`{"outer":{"cause":"ok"}}`,
+		},
+		{
+			"harmless multiline duplicate keeps exact layout",
+			"{\n  \"cause\": \"first\",\n  \"cause\": \"second\"\n}",
+			"{\n  \"cause\": \"first\",\n  \"cause\": \"second\"\n}",
+		},
 	} {
 		if got := boundedRedactedOutput(tc.input); got != tc.want {
 			t.Fatalf("%s = %q, want %q", tc.name, got, tc.want)
