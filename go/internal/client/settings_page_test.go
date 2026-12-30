@@ -679,3 +679,102 @@ func TestWindowsMachineDraftDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentProfilesSplitsDisabledIntoSeparateGroupBelowPrimary(t *testing.T) {
+	rowLabels := func(group SettingsGroup) []string {
+		labels := make([]string, len(group.Rows))
+		for i, row := range group.Rows {
+			labels[i] = row.Label
+		}
+		return labels
+	}
+
+	// All enabled: one unnamed primary group, no Disabled section.
+	allEnabled := settingsJSON(t, `{"profiles": {
+		"claude": {"kind": "claude", "home": "/p/claude", "enabled": true},
+		"codex": {"kind": "codex", "home": "/p/codex", "enabled": true}
+	}}`)
+	page, err := RenderPage(allEnabled, []string{"profiles"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Groups) != 1 || page.Groups[0].Heading != nil || !slices.Equal(rowLabels(page.Groups[0]), []string{"claude", "codex"}) {
+		t.Fatalf("all-enabled groups = %+v", page.Groups)
+	}
+
+	// Mixed enabled and disabled: enabled first in primary group, disabled below under Disabled.
+	mixed := settingsJSON(t, `{"profiles": {
+		"claude": {"kind": "claude", "home": "/p/claude", "enabled": true},
+		"codex-a": {"kind": "codex", "home": "/p/codex-a", "enabled": false},
+		"codex-b": {"kind": "codex", "home": "/p/codex-b", "enabled": true},
+		"glm": {"kind": "codex", "home": "/p/glm", "enabled": false},
+		"kimi": {"kind": "kimi", "home": "/p/kimi"}
+	}}`)
+	profiles := settingsGet(mixed, "profiles")
+	if keys := VisibleKeys([]string{"profiles"}, profiles); !slices.Equal(keys, []string{"claude", "codex-b", "kimi", "codex-a", "glm"}) {
+		t.Fatalf("VisibleKeys = %v", keys)
+	}
+	plan := PagePlan([]string{"profiles"}, profiles, VisiblePaths([]string{"profiles"}, profiles))
+	wantPlan := []PageRow{
+		PageRowSetting{Value: 0},
+		PageRowSetting{Value: 1},
+		PageRowSetting{Value: 2},
+		PageRowGap{},
+		PageRowHeading{Value: "Disabled"},
+		PageRowSetting{Value: 3},
+		PageRowSetting{Value: 4},
+	}
+	if !reflect.DeepEqual(plan, wantPlan) {
+		t.Fatalf("PagePlan = %#v, want %#v", plan, wantPlan)
+	}
+	page, err = RenderPage(mixed, []string{"profiles"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Groups) != 2 ||
+		page.Groups[0].Heading != nil || !slices.Equal(rowLabels(page.Groups[0]), []string{"claude", "codex-b", "kimi"}) ||
+		page.Groups[1].Heading == nil || *page.Groups[1].Heading != "Disabled" || !slices.Equal(rowLabels(page.Groups[1]), []string{"codex-a", "glm"}) {
+		t.Fatalf("mixed groups = %+v", page.Groups)
+	}
+
+	// Toggling enabled moves the profile between the two groups on re-render.
+	if _, err := Toggle(&mixed, []string{"profiles", "codex-b", "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Toggle(&mixed, []string{"profiles", "codex-a", "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	page, err = RenderPage(mixed, []string{"profiles"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Groups) != 2 ||
+		!slices.Equal(rowLabels(page.Groups[0]), []string{"claude", "codex-a", "kimi"}) ||
+		!slices.Equal(rowLabels(page.Groups[1]), []string{"codex-b", "glm"}) {
+		t.Fatalf("after toggles groups = %+v", page.Groups)
+	}
+
+	// All disabled: single Disabled group with no leading gap.
+	allDisabled := settingsJSON(t, `{"profiles": {
+		"codex-a": {"kind": "codex", "home": "/p/codex-a", "enabled": false},
+		"glm": {"kind": "codex", "home": "/p/glm", "enabled": false}
+	}}`)
+	allDisabledProfiles := settingsGet(allDisabled, "profiles")
+	allDisabledPlan := PagePlan([]string{"profiles"}, allDisabledProfiles, VisiblePaths([]string{"profiles"}, allDisabledProfiles))
+	wantAllDisabledPlan := []PageRow{
+		PageRowHeading{Value: "Disabled"},
+		PageRowSetting{Value: 0},
+		PageRowSetting{Value: 1},
+	}
+	if !reflect.DeepEqual(allDisabledPlan, wantAllDisabledPlan) {
+		t.Fatalf("all-disabled PagePlan = %#v, want %#v", allDisabledPlan, wantAllDisabledPlan)
+	}
+	page, err = RenderPage(allDisabled, []string{"profiles"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Groups) != 1 || page.Groups[0].Heading == nil || *page.Groups[0].Heading != "Disabled" ||
+		!slices.Equal(rowLabels(page.Groups[0]), []string{"codex-a", "glm"}) {
+		t.Fatalf("all-disabled groups = %+v", page.Groups)
+	}
+}
