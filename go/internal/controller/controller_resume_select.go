@@ -359,14 +359,15 @@ func verifiedRecoveryCopies(ctx context.Context, session *core.SessionRecord, co
 	return candidates, failures
 }
 
-func (c restoreCandidate) holdsNativeConversation(session *core.SessionRecord) bool {
+func (c restoreCandidate) holdsRecordedConversation(session *core.SessionRecord) bool {
 	if c.archive != nil {
-		return checkpoint.ArchiveHoldsNativeConversation(&c.archive.Manifest)
+		id, ok := c.archive.nativeSessionToLoad(true)
+		return ok && id == *session.NativeSessionID
 	}
 	source := c.source.(restoreSourceMirror)
-	harness, _, err := source.value.capturedBy(session)
-	if err != nil {
-		harness = session.HarnessKind
+	captured, err := mirrorArchiveSession(session, &source.value, c.fields, true)
+	if err != nil || captured.NativeSessionID != *session.NativeSessionID {
+		return false
 	}
 	var paths []string
 	for _, file := range c.mirror.Manifest().Files {
@@ -374,7 +375,7 @@ func (c restoreCandidate) holdsNativeConversation(session *core.SessionRecord) b
 			paths = append(paths, path)
 		}
 	}
-	return checkpoint.NativeArtifactsHoldConversation(harness, paths)
+	return checkpoint.NativeArtifactsHoldConversation(captured.HarnessKind, paths)
 }
 
 func (c restoreCandidate) unsealedHistoryOnly() bool {
@@ -454,8 +455,8 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 	// so the mirror wins a tie.
 	sort.SliceStable(candidates, func(a, b int) bool {
 		if scope == restoreScopeNativeHistory && session.NativeSessionID != nil {
-			hasNativeA := candidates[a].holdsNativeConversation(session)
-			hasNativeB := candidates[b].holdsNativeConversation(session)
+			hasNativeA := candidates[a].holdsRecordedConversation(session)
+			hasNativeB := candidates[b].holdsRecordedConversation(session)
 			if hasNativeA != hasNativeB {
 				return !hasNativeA
 			}

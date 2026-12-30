@@ -1218,6 +1218,35 @@ func mirrorConversationFile(t *testing.T, id string) checkpoint.ManifestFile {
 	return wholeFileManifestEntry("native/sessions/native-session.jsonl", "log", data)
 }
 
+func publishDamagedConversationMirror(t *testing.T, id string, generation int64, nativeID string) {
+	t.Helper()
+	files := MirrorGitParts(id, []string{"project"})
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	data, err := core.SerdeJSON(core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{
+		Version: 1, NativeSessionID: nativeID, Usage: core.NativeSessionUseUnknown,
+	}})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "other-fields"), data, 0o600))
+	fields := slices.IndexFunc(files, func(f checkpoint.ManifestFile) bool { return f.Path == "fields.json" })
+	files[fields] = wholeFileManifestEntry("fields.json", "other-fields", data)
+	log := mirrorConversationFile(t, id)
+	log.Path = "native/sessions/" + nativeID + ".jsonl"
+	preflightPublishManifest(t, id, generation, "other-thread", &checkpoint.Manifest{
+		Files: append(files, log), Trigger: "test", Git: core.GitCaptureCaptured{},
+	})
+	requireNoError(t, os.Remove(filepath.Join(root, files[0].Storage)))
+}
+
+func verifiedNativeHistory(t *testing.T, session *core.SessionRecord, config *core.Config) restoreSelection {
+	t.Helper()
+	selected, err := selectRestoreSource(session, config, restoreScopeNativeHistory, nil)
+	requireNoError(t, err)
+	if len(selected.Failures) != 0 {
+		t.Fatalf("native verification failed: %v", selected.Failures)
+	}
+	return selected
+}
+
 func TestNativeHistoryPrefersFreshMirrorWithoutUsableGit(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -1312,6 +1341,28 @@ func TestNativeHistoryPrefersFreshMirrorWithoutUsableGit(t *testing.T) {
 		selected, err = selectRestoreSource(&record, &config, restoreScopeNativeHistory, nil)
 		requireNoError(t, err)
 		requireMirrorSource(t, selected)
+	})
+
+	t.Run("unknown capture harness", func(t *testing.T) {
+		db, err := store.OpenConnection(store.DatabasePath())
+		requireNoError(t, err)
+		_, err = db.Exec("UPDATE session_mirror_captures SET harness_kind = 'unknown' WHERE session_id = ?1", session.ID)
+		requireNoError(t, db.Close())
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, verifiedNativeHistory(t, &session, &config))
+	})
+
+	publishDamagedConversationMirror(t, session.ID, 4, "other-thread")
+	t.Run("recorded conversation outranks recency", func(t *testing.T) {
+		record := session
+		record.NativeSessionID = ctlStr("native-session")
+		requireLegacyArchiveSource(t, verifiedNativeHistory(t, &record, &config))
+
+		record.NativeSessionID = ctlStr("other-thread")
+		future := archive
+		future.CreatedAt = "9999-01-01T00:00:00Z"
+		record.Checkpoint = &future
+		requireMirrorSource(t, verifiedNativeHistory(t, &record, &config))
 	})
 
 	// Legacy Restart rebuilds a full archive after recreating the container.

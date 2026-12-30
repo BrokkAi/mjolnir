@@ -449,3 +449,27 @@ func TestRetainedNativeHistoryRepairIgnoresInvalidMirrorCheckout(t *testing.T) {
 		t.Fatalf("expected native repair to reach worker preparation, got %v", err)
 	}
 }
+
+func TestRetainedNativeHistoryRepairPrefersMatchingArchive(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, "0123456789abcdef0123456789abcdef")
+	archive := WriteCheckpointArchiveWithNativeState(directory, session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	session.NativeSessionID = ctlStr("native-session")
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+	controller.Config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	publishDamagedConversationMirror(t, session.ID, 1, "other-thread")
+	requireLegacyArchiveSource(t, verifiedNativeHistory(t, &session, &controller.Config))
+
+	staging := errors.New("worker preparation requested")
+	_, err := controller.recoverMissingParentData(t.Context(), session.ID, resumeRepair{}, missingNativeHistoryExecutor(), LifecycleWorker{Request: staging})
+	if !errors.Is(err, staging) {
+		t.Fatalf("expected native repair to reach worker preparation, got %v", err)
+	}
+}
