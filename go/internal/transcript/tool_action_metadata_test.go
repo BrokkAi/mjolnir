@@ -272,12 +272,34 @@ func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) 
 		}
 	}
 	secret := "sk-abcdef012345678901234567890123"
+	splitSecret := secret[:9] + "\x1b[31m" + secret[9:] + "\x1b[0m"
 	call := &unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"command": strings.Repeat("x", 240) + " " + secret})}
 	if got := ToolCommandPreview(call); got == nil || strings.Contains(*got, "sk-abcdef") {
 		t.Fatalf("preview = %v", got)
 	}
+	for _, tc := range []struct {
+		name  string
+		input map[string]any
+		want  string
+	}{
+		{"shell split secret", map[string]any{"command": "echo " + strings.Repeat("x", 240) + " " + splitSecret}, "echo [redacted:credential]"},
+		{"argv split secret", map[string]any{"cmd": []string{"echo", strings.Repeat("x", 240), splitSecret}}, "echo [redacted:credential]"},
+		{"path split secret", map[string]any{"path": "/tmp/" + strings.Repeat("x", 240) + "/" + splitSecret}, ""},
+	} {
+		call := &unstable.ToolCall{RawInput: actionJSON(t, tc.input)}
+		got := ToolCommandPreview(call)
+		if got == nil || strings.Contains(*got, "sk-abcdef") || strings.Contains(*got, "[31m") || strings.ContainsRune(*got, '\x1b') {
+			t.Fatalf("%s preview = %v", tc.name, stringValue(got))
+		}
+		if tc.want != "" && *got != tc.want {
+			t.Fatalf("%s preview = %q, want %q", tc.name, *got, tc.want)
+		}
+	}
 	if got, ok := ToolErrorSnippet(`{"message":"` + strings.Repeat("x", 108) + ` ` + secret + `"}`); !ok || strings.Contains(got, "sk-abcdef") {
 		t.Fatalf("snippet = %q, %v", got, ok)
+	}
+	if got, ok := ToolErrorSnippet(strings.Repeat("x", 108) + " " + splitSecret); !ok || strings.Contains(got, "sk-abcdef") || strings.Contains(got, "[31m") {
+		t.Fatalf("split snippet = %q, %v", got, ok)
 	}
 }
 

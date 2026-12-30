@@ -381,6 +381,74 @@ func TestCommonTitleRedactsBeforeTheEightyCharacterCap(t *testing.T) {
 	}
 }
 
+func TestCommonTitleAndOutputsSanitizeEscapesBeforeRedactionAndBounds(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("A", 16) + strings.Repeat("B", 16)
+	splitSecret := secret[:10] + "\x1b[31m" + secret[10:] + "\x1b[0m"
+	for _, tc := range []struct {
+		name   string
+		prompt string
+	}{
+		{"short title", "fix " + splitSecret},
+		{"boundary title", strings.Repeat("T", 65) + " " + splitSecret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout-test.jsonl")
+			event := cdaObject{
+				"type":    "event_msg",
+				"payload": cdaObject{"type": "user_message", "message": tc.prompt},
+			}
+			cdaWriteFile(t, path, cdaJSON(t, event)+"\n")
+			session := parseByName(t, "codex", path)
+			if strings.Contains(session.Title, secret[:10]) || strings.Contains(session.Title, "[31m") || strings.ContainsRune(session.Title, '\x1b') {
+				t.Fatalf("title leaked split secret or escape: %q", session.Title)
+			}
+		})
+	}
+
+	// Tool outputs near the 8 KiB boundary and Codex JSON exceptions past 8 KiB
+	// must sanitize and redact before bounding.
+	bounded := boundedRedactedOutput(strings.Repeat("x", maxToolOutputBytes-10) + " " + splitSecret)
+	if strings.Contains(bounded, secret[:10]) || strings.Contains(bounded, "[31m") || strings.ContainsRune(bounded, '\x1b') {
+		t.Fatalf("bounded output leaked split secret: %q", bounded[max(len(bounded)-64, 0):])
+	}
+	path := filepath.Join(t.TempDir(), "rollout-exc.jsonl")
+	longJSON := `{"message":"failed ` + strings.Repeat("x", 105) + ` ` + secret[:10] + `\u001b[31m` + secret[10:] + `","stack":"` + strings.Repeat("s", maxToolOutputBytes+128) + `"}`
+	events := []cdaObject{
+		{"type": "response_item", "payload": cdaObject{"type": "custom_tool_call", "name": "exec", "call_id": "exc-1", "input": "throw 1"}},
+		{"type": "response_item", "payload": cdaObject{"type": "custom_tool_call_output", "call_id": "exc-1", "output": []any{
+			cdaObject{"text": "Script failed\nOutput:\n"},
+			cdaObject{"text": "Script error:\n" + longJSON},
+		}}},
+	}
+	var body strings.Builder
+	for _, ev := range events {
+		body.WriteString(cdaJSON(t, ev) + "\n")
+	}
+	cdaWriteFile(t, path, body.String())
+	session := parseByName(t, "codex", path)
+	var tool *Message
+	for i := range session.Messages {
+		if session.Messages[i].Role == RoleTool {
+			tool = &session.Messages[i]
+			break
+		}
+	}
+	if tool == nil {
+		t.Fatal("missing tool message")
+	}
+	compacted, err := tool.Tool.(*ToolEventSummary).Summary.CompactNativeTool(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compacted.Presentation == nil || compacted.Presentation.ErrorSnippet == nil {
+		t.Fatalf("missing error snippet: %+v", compacted.Presentation)
+	}
+	got := *compacted.Presentation.ErrorSnippet
+	if strings.Contains(got, secret[:10]) || strings.Contains(got, "[31m") || !strings.Contains(got, "[redacted:github]") {
+		t.Fatalf("error snippet = %q", got)
+	}
+}
+
 func TestClaudeWriteArgsRedactASecretPastTheOldPreviewCap(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "claude-session.jsonl")

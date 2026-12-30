@@ -553,7 +553,7 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 				output, isError, exception := codexUnwrapOutputValue(jsIndex(payload, "output"))
 				var snippet *string
 				if exception != "" {
-					if text, ok := transcript.ToolErrorSnippet(boundedRedactedOutput(exception)); ok {
+					if text, ok := transcript.ToolErrorSnippet(exception); ok {
 						snippet = &text
 					}
 				}

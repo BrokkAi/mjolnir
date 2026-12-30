@@ -77,7 +77,7 @@ func (r reader) legacySearch(q core.HistoryQuerySearchSession) (object, error) {
 	spans := make([][][2]int, len(s.Messages))
 	include := make([]bool, len(s.Messages))
 	for i, m := range s.Messages {
-		text := nativeparser.Redact(core.SanitizeTerminalText(nativeparser.NFC(strings.TrimSpace(m.Text))))
+		text := nativeparser.Redact(nativeparser.NFC(strings.TrimSpace(m.Text)))
 		s.Messages[i].Text = text
 		spans[i] = literalSpans(text, terms)
 		if len(spans[i]) > 0 {

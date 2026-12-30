@@ -1040,7 +1040,7 @@ func redactCommand(text string) (string, bool) {
 // and its value may be separate entries, and quoting can hide the match.
 func (source toolSummarySourceArgv) sensitivePreview() string {
 	argv := source.words
-	flat := strings.Join(argv, " ")
+	flat := core.SanitizeTerminalText(strings.Join(argv, " "))
 	if masked, sensitive := redactCommand(flat); sensitive {
 		if !strings.HasPrefix(masked, argv[0]+" ") {
 			return credentialMarker
@@ -1066,7 +1066,7 @@ func commandPreview(source toolSummarySource) string {
 	var preview string
 	switch display := displaySource(source).(type) {
 	case toolSummarySourceShell:
-		preview = display.script
+		preview = core.SanitizeTerminalText(display.script)
 	case toolSummarySourceArgv:
 		words := make([]string, len(display.words))
 		for i, arg := range display.words {
@@ -1076,7 +1076,7 @@ func commandPreview(source toolSummarySource) string {
 			}
 			words[i] = quoted
 		}
-		preview = strings.Join(words, " ")
+		preview = core.SanitizeTerminalText(strings.Join(words, " "))
 	}
 	if masked, sensitive := redactCommand(preview); sensitive {
 		var name string
@@ -1125,9 +1125,9 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 		if preview == "" && prior != nil && prior.CommandPreview != nil {
 			preview = *prior.CommandPreview
 		}
-		preview = core.RedactHistorySecrets(preview)
+		preview = core.RedactHistorySecrets(core.SanitizeTerminalText(preview))
 	}
-	preview = OneLine(core.SanitizeTerminalText(preview), commandPreviewLimit)
+	preview = OneLine(preview, commandPreviewLimit)
 	if preview == "" {
 		return nil
 	}
