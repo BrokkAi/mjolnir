@@ -255,9 +255,14 @@ model stay the same. Every other session on A is listed with the reason it
 was skipped; move it on its own with `--session`. The command shows the list
 and asks once before it moves anything; `--yes` skips the question and
 `--dry-run` only shows the list. A session whose state changes after the list
-is shown is refused by the daemon and reported as skipped. If the connection
-to the daemon ends during a Move, that session is reported as `ambiguous` and
-is not tried again: check it before you run the command again. With `--json`
+is shown is refused by the daemon and reported as skipped. B must be an
+enabled profile; A may be disabled or removed while sessions still use it. A
+session whose check fails for another reason, such as a lost connection, is
+reported as `failed`, and the command fails, `--dry-run` included. If the
+connection to the daemon ends during a Move, that session is reported as
+`ambiguous` and is not tried again: check it before you run the command again.
+Ctrl-C stops the batch after the Move in progress; a second Ctrl-C stops
+waiting for that Move and reports it as `ambiguous`. With `--json`
 the command prints one object with `from_profile`, `to_profile`, `dry_run`,
 `sessions` (each with `session_id`, `title`, `status`, `reason` and
 `operation_id`) and `totals`. It exits with an error when any Move failed or

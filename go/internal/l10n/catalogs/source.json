@@ -4436,6 +4436,11 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "--from-profile %s is not an enabled profile and no session uses it": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "--from-profile and --to-profile name the same profile": {
       "in": [
         "internal/cli/move_profile.go"
@@ -4530,6 +4535,11 @@
     "--subnet requires exactly one --zone in one region": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "--to-profile %s is not an enabled profile": {
+      "in": [
+        "internal/cli/move_profile.go"
       ]
     },
     "--workspace NAME (one of: %s)": {
@@ -19722,6 +19732,11 @@
         "internal/controller/controller_checkpoint_latched.go"
       ]
     },
+    "Stopping: no further Move starts. Press Ctrl-C again to stop waiting for a Move in progress.": {
+      "in": [
+        "internal/cli/move_profile.go"
+      ]
+    },
     "Storage directory": {
       "in": [
         "internal/client/settings_schema.go"
@@ -24570,6 +24585,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "active work will be interrupted; confirm Move again with interruption acknowledgement": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "adaptive effort is no longer supported": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -28942,6 +28962,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "pending work requires an explicit queue choice: discard or start": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents": {
       "in": [
         "internal/cli/api_commands.go"
@@ -30620,6 +30645,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "session, pending work, or destination configuration changed; prepare and confirm Move again": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "session_id must not be blank": {
       "in": [
         "internal/core/history.go"
@@ -31444,6 +31474,11 @@
         "internal/cli/main.go"
       ],
       "other": "the Mjolnir daemon was left running; %d sessions did not stop:\n  %s"
+    },
+    "the Move's environment decision changed after it was sealed; prepare and confirm the Move again": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
     },
     "the S3 cache prefix cannot contain IAM wildcards or policy variables": {
       "in": [

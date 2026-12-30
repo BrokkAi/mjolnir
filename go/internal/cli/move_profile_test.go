@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 
 	"slices"
 	"strings"
@@ -31,7 +32,16 @@ func TestMoveProfileBatch(t *testing.T) {
 	var mu sync.Mutex
 	var requests []string
 	var cancel context.CancelFunc
-	var cancelPrepare string
+	var cancelPrepare, failPrepare, stallMove string
+	var interrupt chan<- os.Signal
+	defaultInterrupts := profileMoveInterrupts
+	profileMoveInterrupts = func(signals chan<- os.Signal) func() {
+		mu.Lock()
+		defer mu.Unlock()
+		interrupt = signals
+		return func() {}
+	}
+	t.Cleanup(func() { profileMoveInterrupts = defaultInterrupts })
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -43,6 +53,10 @@ func TestMoveProfileBatch(t *testing.T) {
 		}
 		path := r.Method + " " + r.URL.RequestURI()
 		switch path {
+		case "GET /api/v1/options":
+			// Profile a is no longer enabled; its sessions can still leave it.
+			requests = append(requests, "options")
+			reply(`{"revision":1,"profiles":[{"id":"b","harness":"codex"}],"targets":[],"bundles":[]}`)
 		case "GET /api/v1/sessions?all=true":
 			requests = append(requests, "list")
 			reply(`{"sessions":[
@@ -75,6 +89,11 @@ func TestMoveProfileBatch(t *testing.T) {
 				reply(`{"error":"owner unavailable"}`)
 				return
 			}
+			if id == failPrepare {
+				w.WriteHeader(http.StatusInternalServerError)
+				reply(`{"error":"database is locked"}`)
+				return
+			}
 			if id == cancelPrepare {
 				// Ctrl-C while this preparation is in flight.
 				cancel()
@@ -101,6 +120,13 @@ func TestMoveProfileBatch(t *testing.T) {
 			requests = append(requests, "move "+id)
 			if path != "POST /api/v1/sessions/"+id+"/lifecycle/move" || req.Queue != nil || req.AcknowledgeInterruption || req.Preparation.OperationID != "op-"+id {
 				t.Errorf("unexpected %s: %+v", path, req)
+			}
+			if id == stallMove {
+				// A Move that never answers, and Ctrl-C twice.
+				interrupt <- os.Interrupt
+				interrupt <- os.Interrupt
+				<-r.Context().Done()
+				return
 			}
 			switch id {
 			case "g":
@@ -172,7 +198,7 @@ func TestMoveProfileBatch(t *testing.T) {
 		requests = nil
 	}
 	assertRequests(nil)
-	preview := []string{"list",
+	preview := []string{"options", "list",
 		"prepare a",
 		"prepare b",
 		"prepare c",
@@ -258,7 +284,7 @@ func TestMoveProfileBatch(t *testing.T) {
 	if want := "0/skipped a/not-started b/skipped c/skipped d/skipped e/skipped f/skipped g/not-started h/not-started i/not-started j/not-started k/not-started l/not-started m/not-started n/not-started"; code == 0 || strings.Join(rows, " ") != want || report.Totals["planned"] != 1 || report.Error != "Move cancelled" {
 		t.Fatalf("cancelled preparation: exit %d %s %s", code, output, stderr)
 	}
-	assertRequests(preview[:8])
+	assertRequests(preview[:9])
 	mu.Lock()
 	cancel, cancelPrepare = nil, ""
 	mu.Unlock()
@@ -268,4 +294,59 @@ func TestMoveProfileBatch(t *testing.T) {
 	}
 	assertGolden(t, "move-profile-dry-run.txt", output)
 	assertRequests(preview)
+
+	statuses := func(output string) (profileMoveReport, string) {
+		t.Helper()
+		var report profileMoveReport
+		check(t, json.Unmarshal([]byte(output), &report))
+		var rows []string
+		for _, row := range report.Sessions {
+			rows = append(rows, row.ID+"/"+row.Status)
+		}
+		return report, strings.Join(rows, " ")
+	}
+	// The second Ctrl-C stops waiting for a Move that never answers: it is
+	// ambiguous, not sent again, and nothing after it starts.
+	mu.Lock()
+	stallMove = "a"
+	mu.Unlock()
+	code, output, stderr = invoke(t.Context(), "--json "+pair+"--yes")
+	report, got := statuses(output)
+	if want := "0/skipped a/ambiguous b/skipped c/skipped d/skipped e/skipped f/skipped g/not-started h/not-started i/not-started j/not-started k/skipped l/not-started m/not-started n/skipped"; code == 0 || got != want || report.Error != "Move cancelled" {
+		t.Fatalf("second interrupt: exit %d %s %s", code, output, stderr)
+	}
+	assertRequests(append(slices.Clone(preview), "move a"))
+	// A preparation that failed without a refusal decided nothing: the row
+	// fails and so does the command, a dry run included.
+	mu.Lock()
+	stallMove, failPrepare = "", "g"
+	mu.Unlock()
+	for _, mode := range []string{"--dry-run", "--yes"} {
+		code, output, stderr = invoke(t.Context(), "--json "+pair+mode)
+		report, got = statuses(output)
+		if code == 0 || !strings.Contains(got, "g/failed") || report.Totals["failed"] < 1 || report.Error == "" {
+			t.Fatalf("%s with a failed preparation: exit %d %s %s", mode, code, output, stderr)
+		}
+		mu.Lock()
+		moved := slices.Contains(requests, "move g")
+		requests = nil
+		mu.Unlock()
+		if moved {
+			t.Fatalf("%s moved a session whose preparation failed", mode)
+		}
+	}
+	mu.Lock()
+	failPrepare = ""
+	mu.Unlock()
+	// Profiles are checked before any session is prepared.
+	for flags, want := range map[string][]string{
+		"--from-profile x --to-profile b": {"no session uses it", "options", "list"},
+		"--from-profile a --to-profile y": {"is not an enabled profile", "options"},
+	} {
+		code, output, stderr = invoke(t.Context(), "--json --dry-run "+flags)
+		if code == 0 || !strings.Contains(output, want[0]) {
+			t.Fatalf("%s: exit %d %s %s", flags, code, output, stderr)
+		}
+		assertRequests(want[1:])
+	}
 }

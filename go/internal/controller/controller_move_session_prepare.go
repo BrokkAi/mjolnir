@@ -736,7 +736,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			return none, core.RefusalPreconditionf("Prepare Move again and confirm the container settings replacement.")
 		}
 		if checked.Fingerprint != prepared.Fingerprint {
-			return none, errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+			return none, core.RefusalPreconditionf("session, pending work, or destination configuration changed; prepare and confirm Move again")
 		}
 		// Preserve the warning the person accepted, including old workers
 		// whose child admission cannot be drained before interruption.
@@ -803,10 +803,10 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		// A locked retry only finishes queue admission on the destination.
 		// Activity there cannot be interrupted by a source stop.
 		if !lockedQueue && checked.Active && !request.AcknowledgeInterruption {
-			return none, errors.New("active work will be interrupted; confirm Move again with interruption acknowledgement")
+			return none, core.RefusalPreconditionf("active work will be interrupted; confirm Move again with interruption acknowledgement")
 		}
 		if len(checked.QueuedCommands) != 0 && request.Queue == nil && !lockedQueue {
-			return none, errors.New("pending work requires an explicit queue choice: discard or start")
+			return none, core.RefusalPreconditionf("pending work requires an explicit queue choice: discard or start")
 		}
 		timestamp := now()
 		var operation core.MoveOperation
@@ -817,7 +817,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			if refusal, refused := core.ValidateMoveRetry(&operation, checked.InPlace, queue); refused {
 				switch refusal {
 				case core.RetryRefusalEnvironmentChanged:
-					return none, errors.New("the Move's environment decision changed after it was sealed; prepare and confirm the Move again")
+					return none, core.RefusalPreconditionf("the Move's environment decision changed after it was sealed; prepare and confirm the Move again")
 				case core.RetryRefusalQueueChanged:
 					return none, errors.New("queued work may already have run; retry with the original queue choice on the same destination")
 				}
@@ -1065,7 +1065,7 @@ func (c *Controller) AcceptMoveWithExpectedProvider(request *core.MoveSessionReq
 		id := *selection.ProfileID
 		prepared, ok := c.Config.EnabledProfile(id)
 		if !ok || !profile.Equal(prepared) {
-			return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+			return core.RefusalPreconditionf("session, pending work, or destination configuration changed; prepare and confirm Move again")
 		}
 	}
 	if request.Preparation.ContainerResize {

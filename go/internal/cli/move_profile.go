@@ -123,8 +123,33 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 	if !args.yes && !r.DryRun && !stdinAndStdoutAreTerminals() {
 		return l10n.Errorf("non-interactive moves require --yes")
 	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
-	defer stop()
+	// The first Ctrl-C stops the batch: no further preparation or Move
+	// starts, and a Move in flight is waited for so its real outcome is
+	// reported. The second stops waiting for it.
+	batch, stopBatch := context.WithCancel(ctx)
+	defer stopBatch()
+	waiting, stopWaiting := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopWaiting()
+	signals := make(chan os.Signal, 2)
+	defer profileMoveInterrupts(signals)()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for stage := 0; stage < 2; stage++ {
+			select {
+			case <-signals:
+			case <-done:
+				return
+			}
+			if stage == 0 {
+				stopBatch()
+				fmt.Fprintln(os.Stderr, l10n.T("Stopping: no further Move starts. Press Ctrl-C again to stop waiting for a Move in progress."))
+			} else {
+				stopWaiting()
+			}
+		}
+	}()
+	ctx = batch
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return l10n.Errorf("connect to move daemon: %w", err)
@@ -134,9 +159,24 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 	if err != nil {
 		return err
 	}
+	options, err := client.HttpGetJSON[server.LaunchOptions](ctx, api, "/api/v1/options")
+	if err != nil {
+		return err
+	}
+	enabled := func(id string) bool {
+		return slices.ContainsFunc(options.Profiles, func(p server.LaunchProfile) bool { return p.ID == id })
+	}
+	if !enabled(r.To) {
+		return l10n.Errorf("--to-profile %s is not an enabled profile", r.To)
+	}
 	list, err := client.HttpGetJSONQuery[server.SessionListResponse](ctx, api, "/api/v1/sessions", [][2]string{{"all", "true"}})
 	if err != nil {
 		return err
+	}
+	// Sessions may still use a profile that was disabled or removed; moving
+	// them off it is what the command is for.
+	if !enabled(r.From) && !slices.ContainsFunc(list.Sessions, func(s server.ApiSession) bool { return s.ProfileID == r.From }) {
+		return l10n.Errorf("--from-profile %s is not an enabled profile and no session uses it", r.From)
 	}
 	slices.SortFunc(list.Sessions, func(a, b server.ApiSession) int { return strings.Compare(a.ID, b.ID) })
 	for _, s := range list.Sessions {
@@ -154,10 +194,16 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 			row.Status = "not-started"
 		default:
 			p, err := api.PrepareMoveSession(ctx, core.MoveSelection{SessionID: s.ID, ProfileID: &r.To})
-			if err != nil && ctx.Err() != nil {
-				row.Status = "not-started"
-			} else if err != nil {
-				row.Reason = client.FailureText(err)
+			if err != nil {
+				if text, refused := client.RefusalText(err); refused {
+					row.Reason = text
+				} else if ctx.Err() != nil {
+					row.Status = "not-started"
+				} else {
+					// Nothing decided whether the session could move.
+					row.Status = "failed"
+					row.Reason = client.FailureText(err)
+				}
 			} else if reason, ok := r.eligible(s.ID, &p); !ok {
 				row.Reason = reason
 			} else {
@@ -193,9 +239,9 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 		if ctx.Err() != nil {
 			break
 		}
-		// Interrupt stops the batch between moves. Keep reading an accepted
-		// request so we never turn a known outcome into an ambiguous one.
-		outcome, err := daemon.MoveSession(context.WithoutCancel(ctx), core.MoveSessionRequest{Preparation: *row.preparation})
+		// A second Ctrl-C ends the wait; the Move is then ambiguous and is
+		// never sent again.
+		outcome, err := daemon.MoveSession(waiting, core.MoveSessionRequest{Preparation: *row.preparation})
 		if err != nil {
 			if text, refused := client.RefusalText(err); refused {
 				row.Status = "skipped"
@@ -228,6 +274,13 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 		}
 	}
 	return cancelled(ctx)
+}
+
+// profileMoveInterrupts delivers Ctrl-C to signals until the returned stop
+// is called. Tests replace it to interrupt deterministically.
+var profileMoveInterrupts = func(signals chan<- os.Signal) (stop func()) {
+	signal.Notify(signals, os.Interrupt)
+	return func() { signal.Stop(signals) }
 }
 
 func cancelled(ctx context.Context) error {
