@@ -579,6 +579,9 @@ func (r *DurableRelay) noteBackgroundWork() error {
 	}
 	r.knownBackgroundWork = current
 	if started {
+		// Work the journal does not show: it can start a process and end
+		// again without moving the latest ordinal (see unjournaledAdmissions).
+		r.unjournaledAdmissions++
 		return r.spoilCheckpointCut()
 	}
 	return nil

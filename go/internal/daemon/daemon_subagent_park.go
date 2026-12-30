@@ -71,16 +71,20 @@ func (r *RuntimeState) workLiveness(ctx context.Context, sessionID string) core.
 	return livenessOf(view)
 }
 
-// Ask an idle child's worker to stop the background tasks its harness
-// tracks, the capability behind `mj stop-task`. Nothing is stopped while a
-// turn runs or a prompt is queued, or once the child has completed a turn
-// other than `judgedOrdinal`, the one the park was decided on: the tasks are
-// read from a view idle at that turn, so a task a newer turn started is never
-// among them, and the view is read again before each stop. One failed stop
-// never skips the rest, and a task that already ended is not a failure. The
-// whole step is bound by [`PARK_TIMEOUT`], the park's own bound; a step that
-// runs out leaves the idle reservation to refuse the park, which is retried.
-func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string, judgedOrdinal uint64) {
+// Ask an idle worker to stop the background tasks its harness tracks, the
+// capability behind `mj stop-task`, before a replacement nobody asked for
+// reserves it: a told child's park (the parent's turn gave permission), or
+// an automatic upgrade, whose idle context (`upgrade`, nil for a park) must
+// find the view idle and Jev must judge the tasks unneeded. Nothing is
+// stopped while a turn runs or a prompt is queued, or once the session has
+// completed a turn other than `judgedOrdinal`, the one the decision was made
+// on: the tasks are read from a view idle at that turn, so a task a newer
+// turn started is never among them, and the view (with the upgrade's idle
+// verdict and Jev's judgment) is read again before each stop. One failed
+// stop never skips the rest, and a task that already ended is not a failure.
+// The whole step is bound by parkTimeout; a step that runs out leaves the
+// idle reservation to refuse, and the caller retries.
+func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string, judgedOrdinal uint64, upgrade *core.IdleContext) {
 	handle, err := r.sessionManager.Client().Session(ctx, sessionID)
 	if err != nil {
 		return
@@ -100,8 +104,14 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 		if last := snapshot.Materialized.LastTurnOutcome; last == nil || last.CompletedOrdinal != judgedOrdinal {
 			return nil, false
 		}
+		op := snapshot.Operational.Get()
+		// The upgrade's own verdict, so that nothing it would refuse for
+		// (a person's shell, a goal) lets the tasks be stopped.
+		if upgrade != nil && (!op.IdleFor(upgrade).IsIdle() || !core.BackgroundUnneeded(op.BackgroundNeeded)) {
+			return nil, false
+		}
 		stoppable := []string{}
-		for _, command := range snapshot.Operational.Get().BackgroundCommands {
+		for _, command := range op.BackgroundCommands {
 			if command.CanStop {
 				stoppable = append(stoppable, command.ID)
 			}
@@ -109,11 +119,16 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 		return stoppable, true
 	}
 	wanted, idle := tasks(handle)
-	if !idle {
+	if !idle || len(wanted) == 0 {
 		return
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, parkTimeout)
 	defer cancel()
+	why := "sub-agent park"
+	if upgrade != nil {
+		why = "automatic worker upgrade"
+	}
+	log := slog.With("session_id", sessionID, "reason", why)
 	stopped := 0
 	for _, task := range wanted {
 		// A turn that started since leaves the rest to its own judgement.
@@ -132,15 +147,15 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 		if now, known := tasks(handle); !known || !slices.Contains(now, task) {
 			continue
 		}
-		slog.Warn("could not stop a sub-agent's background task before its park", "session_id", sessionID, "task", task, "error", errorChainText(err))
+		log.Warn("could not stop background task", "task", task, "error", errorChainText(err))
 	}
 	switch {
 	case ctx.Err() != nil:
 		// The requester left: nothing more to report.
 	case stopCtx.Err() != nil:
-		slog.Warn("stopping a sub-agent's background tasks outlasted the park bound", "session_id", sessionID)
+		log.Warn("timed out stopping background tasks")
 	case stopped > 0:
-		slog.Info("stopped a told sub-agent's background tasks before its park", "session_id", sessionID, "stopped", stopped)
+		log.Info("stopped background tasks", "stopped", stopped)
 	}
 }
 
@@ -191,7 +206,7 @@ func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string, 
 		// to stop them. Doing it here, in the serialized decision,
 		// means a later message waits for this park instead of
 		// finding its tasks gone.
-		state.stopIdleBackgroundTasks(ctx, sessionID, completedOrdinal)
+		state.stopIdleBackgroundTasks(ctx, sessionID, completedOrdinal, nil)
 		loaded, err := blocking(ctx, controller.ControllerLoad)
 		if err != nil {
 			return nil, err
@@ -201,7 +216,12 @@ func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string, 
 		if err != nil {
 			return nil, err
 		}
-		slog.Info("sub-agent park finished", "session_id", sessionID, "outcome", parkOutcomeName(outcome))
+		// A busy park repeats until the child's detached processes exit.
+		level := slog.LevelInfo
+		if outcome == core.ParkOutcomeBusy {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "sub-agent park finished", "session_id", sessionID, "outcome", parkOutcomeName(outcome))
 		return daemonLifecycleResultPark{value: outcome}, nil
 	}
 	terminated, err := blocking(ctx, func() (bool, error) {

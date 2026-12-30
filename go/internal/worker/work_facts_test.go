@@ -525,7 +525,7 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 		HarnessAgeMs:     700_000,
 		Launch:           workFactsFirstLaunch,
 		HarnessRoot:      root,
-		HarnessHelpers:   []string{"codex-code-mode-host"},
+		HarnessHelpers:   []core.LazyHelper{{Exe: "codex-code-mode-host"}},
 		ResolutionMs:     1_000,
 		OwnExe:           workFactsPtr("/bin/mj-worker"),
 		ObserverChildren: map[uint32]struct{}{},
@@ -555,6 +555,130 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 	}
 }
 
+// Muse's reviewer host is another `muse serve`, started by the muse-acp
+// binary after readiness; the same binary is the sandbox wrapper of every tool
+// command and the agent can run it. Only a `muse` that muse-acp itself started
+// is the harness's own: wrappers, the command inside them and a muse the agent
+// ran (as a shell's last command it replaces the shell, so it keeps the
+// shell's harness-owned parent) stay the agent's work.
+func TestMuseHostsStartedByTheBridgeAreNotTheAgentsWork(t *testing.T) {
+	const root = "/harness/muse"
+	const bridge = "/cache/npx/node_modules/@brokkai/muse-acp/native/x86_64-unknown-linux-gnu/muse-acp"
+	museExe := workFactsPtr(root + "/bin/muse")
+	described := map[uint32]Described{
+		101: {Command: "supervisor", Exe: workFactsPtr("/bin/supervisor"), Identity: "boot:101"},
+		105: {Command: bridge, Exe: workFactsPtr(bridge), ExeAuthoritative: true, Identity: "boot:105"},
+		// The main host, before readiness.
+		106: {Command: root + "/bin/muse serve --trust-workspace", Exe: museExe, ExeAuthoritative: true, Identity: "boot:106"},
+		// The reviewer host, started at a session's first turn, and a main
+		// host the bridge restarted.
+		110: {Command: root + `/bin/muse serve -c reasoning_effort="low" --no-session-log --disable-write --disable-shell`, Exe: museExe, ExeAuthoritative: true, Identity: "boot:110"},
+		111: {Command: root + "/bin/muse serve --trust-workspace", Exe: museExe, ExeAuthoritative: true, Identity: "boot:111"},
+		// A tool command: the shell, the sandbox wrapper chain (the muse
+		// binary again) and the command inside it.
+		120: {Command: "/bin/sh -c cargo build", Exe: workFactsPtr("/bin/sh"), ExeAuthoritative: true, Identity: "boot:120"},
+		121: {Command: "/proc/self/exe --tbh-bwrap-kind embedded", Exe: museExe, ExeAuthoritative: true, Identity: "boot:121"},
+		122: {Command: "/proc/self/exe __tbh_internal_bwrap --new-session", Exe: museExe, ExeAuthoritative: true, Identity: "boot:122"},
+		123: {Command: "cargo build", Exe: workFactsPtr("/usr/bin/cargo"), ExeAuthoritative: true, Identity: "boot:123"},
+		// The agent ran the managed binary: as the shell's last command it
+		// took the shell's place under the main host, or it runs under the
+		// shell.
+		124: {Command: root + "/bin/muse serve --port 9", Exe: museExe, ExeAuthoritative: true, Identity: "boot:124"},
+		125: {Command: root + "/bin/muse serve --port 9", Exe: museExe, ExeAuthoritative: true, Identity: "boot:125"},
+		// Not proven: an executable read from listing text, and one outside
+		// the install.
+		126: {Command: root + "/bin/muse serve", Exe: museExe, Identity: "boot:126"},
+		127: {Command: "/usr/local/bin/muse serve", Exe: workFactsPtr("/usr/local/bin/muse"), ExeAuthoritative: true, Identity: "boot:127"},
+	}
+	rows := []ProcRow{
+		workFactsRow(101, workFactsWorker, 800_000, true),
+		workFactsRow(105, 101, 800_000, true),
+		workFactsRow(106, 105, 799_000, true),
+		workFactsRow(110, 105, 300_000, true),
+		workFactsRow(111, 105, 5_000, true),
+		workFactsRow(120, 106, 30_000, true),
+		workFactsRow(121, 106, 29_000, true),
+		workFactsRow(122, 121, 28_000, true),
+		workFactsRow(123, 122, 27_000, true),
+		workFactsRow(124, 106, 20_000, true),
+		workFactsRow(125, 120, 20_000, true),
+		workFactsRow(126, 105, 20_000, true),
+		workFactsRow(127, 105, 20_000, true),
+	}
+	describe := func(row *ProcRow) Described { return described[row.Pid] }
+	scan := ScanContext{
+		WorkerPID:        workFactsWorker,
+		HarnessAgeMs:     700_000,
+		Launch:           workFactsFirstLaunch,
+		HarnessRoot:      root,
+		HarnessHelpers:   core.HarnessKindMuse.LazyHelpers(),
+		ResolutionMs:     1_000,
+		OwnExe:           workFactsPtr("/bin/mj-worker"),
+		ObserverChildren: map[uint32]struct{}{},
+	}
+	reported := func(scan *ScanContext) []uint32 {
+		facts := selectProcesses(rows, scan, describe)
+		pids := make([]uint32, 0, len(facts.Identities))
+		for _, identity := range facts.Identities {
+			pids = append(pids, identity.Pid)
+		}
+		slices.Sort(pids)
+		return pids
+	}
+	if got, want := reported(&scan), []uint32{120, 121, 122, 123, 124, 125, 126, 127}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	// A parent whose executable is not authoritatively known proves nothing.
+	unproven := described[105]
+	unproven.ExeAuthoritative = false
+	described[105] = unproven
+	if got, want := reported(&scan), []uint32{110, 111, 120, 121, 122, 123, 124, 125, 126, 127}; !slices.Equal(got, want) {
+		t.Fatalf("unproven parent: got %v, want %v", got, want)
+	}
+}
+
+// The Windows reader reports the image path, with its extension and the case
+// the file has; a declared helper has neither, and Linux file names are exact.
+func TestHelperProvenanceFollowsTheNamingRuleOfThePlatform(t *testing.T) {
+	codex := []core.LazyHelper{{Exe: "codex-code-mode-host"}}
+	muse := []core.LazyHelper{{Exe: "muse", Parent: "muse-acp"}}
+	for _, test := range []struct {
+		name    string
+		exe     string
+		parent  string
+		root    string
+		helpers []core.LazyHelper
+		windows bool
+		want    bool
+	}{
+		{"extension on Windows", `C:\cache\codex\bin\codex-code-mode-host.exe`, "", `C:\cache\codex`, codex, true, true},
+		{"upper case on Windows", `C:\CACHE\CODEX\BIN\CODEX-CODE-MODE-HOST.EXE`, "", `c:\cache\codex`, codex, true, true},
+		{"no extension on Windows", `C:\cache\codex\bin\codex-code-mode-host`, "", `C:\cache\codex`, codex, true, true},
+		{"other helper on Windows", `C:\cache\codex\bin\codex.exe`, "", `C:\cache\codex`, codex, true, false},
+		{"outside the root on Windows", `C:\other\codex-code-mode-host.exe`, "", `C:\cache\codex`, codex, true, false},
+		{"parent on Windows", `C:\cache\muse\bin\muse.exe`, `C:\npx\MUSE-ACP.EXE`, `C:\cache\muse`, muse, true, true},
+		{"other parent on Windows", `C:\cache\muse\bin\muse.exe`, `C:\cache\muse\bin\muse.exe`, `C:\cache\muse`, muse, true, false},
+		{"extension is not stripped elsewhere", "/cache/codex/bin/codex-code-mode-host.exe", "", "/cache/codex", codex, false, false},
+		{"case is exact elsewhere", "/cache/codex/bin/CODEX-CODE-MODE-HOST", "", "/cache/codex", codex, false, false},
+		{"case of the root is exact elsewhere", "/Cache/codex/bin/codex-code-mode-host", "", "/cache/codex", codex, false, false},
+		{"exact name elsewhere", "/cache/codex/bin/codex-code-mode-host", "", "/cache/codex", codex, false, true},
+		{"parent elsewhere", "/cache/muse/bin/muse", "/npx/muse-acp", "/cache/muse", muse, false, true},
+		{"parent extension elsewhere", "/cache/muse/bin/muse", "/npx/muse-acp.exe", "/cache/muse", muse, false, false},
+	} {
+		var parent *string
+		if test.parent != "" {
+			parent = &test.parent
+		}
+		if got := workFactsProvenance(test.exe, parent, test.root, test.helpers, test.windows); got != test.want {
+			t.Errorf("%s: got %v, want %v", test.name, got, test.want)
+		}
+	}
+	// A helper that names a parent is not proven without one.
+	if workFactsProvenance("/cache/muse/bin/muse", nil, "/cache/muse", muse, false) {
+		t.Error("a helper that names its parent is proven without it")
+	}
+}
+
 func workFactsPtr(s string) *string { return &s }
 
 // The scan reads readiness, the install root and its declared helpers
@@ -564,7 +688,7 @@ func TestAScanReadsTheInstallRootFromTheSharedOwner(t *testing.T) {
 	observer := workFactsTestObserver("shared-owner", worker)
 	sampledMs := core.EpochMillis()
 	root := "/harness/root"
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, bridgeStart: workFactsFirstLaunch, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, bridgeStart: workFactsFirstLaunch, Root: root, Helpers: []core.LazyHelper{{Exe: "codex-code-mode-host"}}})
 	described := map[uint32]Described{
 		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
 		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
@@ -609,7 +733,7 @@ func TestAScanCannotMixTwoLaunchesReadinessAndRoot(t *testing.T) {
 	observer := workFactsTestObserver("one-launch", worker)
 	sampledMs := core.EpochMillis()
 	root := "/harness/root"
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, bridgeStart: workFactsFirstLaunch, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, bridgeStart: workFactsFirstLaunch, Root: root, Helpers: []core.LazyHelper{{Exe: "codex-code-mode-host"}}})
 	described := map[uint32]Described{
 		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
 		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
@@ -621,7 +745,7 @@ func TestAScanCannotMixTwoLaunchesReadinessAndRoot(t *testing.T) {
 	}
 	facts := scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
 		// The restart stores its launch while the table is being read.
-		observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, bridgeStart: workFactsFirstLaunch, Root: "/other/root", Helpers: []string{"codex-code-mode-host"}})
+		observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, bridgeStart: workFactsFirstLaunch, Root: "/other/root", Helpers: []core.LazyHelper{{Exe: "codex-code-mode-host"}}})
 		return ProcessTable{
 			Rows: []ProcRow{
 				row(11, worker, 800_000),

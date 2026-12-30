@@ -535,7 +535,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			ProtocolVersion: capProtocol(maxProtocol, request.ProtocolVersion),
 			Body:            body,
 		}
-	case parkRequestOf(request.Request) != nil && standInExists(filepath.Join(root, "park-processes")):
+	case parkRequestOf(request.Request) != nil:
 		envelope := *request
 		envelope.ProtocolVersion = core.RelayProtocolVersion
 		response = standInParkAnswer(relay, &envelope, filepath.Join(root, "park-processes"))
@@ -651,9 +651,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 	return latchFrameContinue
 }
 
-// standInParkAnswer answers a reservation with park terms, or the question that
-// precedes it, as the worker does. path holds how many processes the worker
-// finds running.
+// standInParkAnswer answers a reservation nobody asked for, or the question
+// that precedes a park, as the worker does. path holds how many processes the
+// worker finds running; no file means none.
 func standInParkAnswer(relay *DurableRelay, request *core.RelayRequestEnvelope, path string) core.RelayResponseEnvelope {
 	// Not closed: that would shut down the relay, which this stand-in keeps
 	// using. The cell's idle writer ends with the process.
@@ -663,6 +663,9 @@ func standInParkAnswer(relay *DurableRelay, request *core.RelayRequestEnvelope, 
 	return decidePark(context.Background(), cell, *request, *parkRequestOf(request.Request), nil, &WorkObserver{}, nil,
 		func(*WorkObserver) core.Observed[core.ProcessFacts] {
 			data, err := os.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				return core.ObservedKnown(core.ProcessFacts{})
+			}
 			standInMust(err, "read the process count")
 			running, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
 			standInMust(err, "parse the process count")

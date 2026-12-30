@@ -118,7 +118,7 @@ Mjolnir asks **Jev**, a hosted classifier, to read a few things that are hard to
 
 When Jev is confident that a running turn is waiting for you, the session is marked as waiting (`mj wait` returns `input_required`) even though the harness may still be running. When a finished reply leaves background tasks listed, Jev decides whether the agent is idle or expecting to continue. Low confidence, rate limits and failed requests change nothing: the session keeps its ordinary status, and failed requests are retried after a minute, backing off to five.
 
-Jev also helps decide when a session is quiet, meaning its worker can be replaced by an upgrade, checkpointed, or moved without losing anything. A turn, a tool call, a queued message, or an active goal always keeps a session busy. When the only thing left is a background command, such as an idle watcher or a server left up for later, a confident "nobody needs this" lets the session count as quiet and the process stops with the worker. Without a confident answer, any leftover background work keeps the session busy. Your own shells are never judged this way.
+Jev also helps decide when a session is quiet, meaning its worker can be replaced by an upgrade, checkpointed, or moved without losing anything. A turn, a tool call, a queued message, or an active goal always keeps a session busy. When the only thing left is a background command, such as an idle watcher or a server left up for later, a confident "nobody needs this" lets the session count as quiet, and the command stops with the worker. An automatic upgrade also waits for any other process the agent started that the worker can see. Without a confident answer, any leftover background work keeps the session busy. Your own shells are never judged this way.
 
 Each Jev request is also recorded in `jev-decisions/` under the daemon data directory and each worker root (four rotating 8 MiB files per owner) so you can see what was sent and what Mjolnir did with the answer. These files contain conversation text, and old entries expire through rotation. When Jev identifies a running turn as waiting for input, the transcript shows: **Classifier: The agent appears to be waiting for you. The harness may still be running.** When it ends a stale turn, the notice says the agent appeared to be wrapping up and that the harness may still be running.
 
@@ -338,16 +338,17 @@ sub-agent holds hundreds of processes and threads against the container's
 process limit, even when it is only waiting. So when a sub-agent's turn ends
 and its parent has been told, Mjolnir parks it:
 
-- Its worker and harness stop, so it holds no harness processes. Parking
-  stops the harness and the processes under it; a process the agent started
-  detached, for example with `setsid`, is not part of that tree and may keep
-  running. So when a sub-agent's turn ends, its worker observes which
-  processes it can find in the worker's process tree or carrying this
-  session's marker, and what the working tree holds, before it publishes the
-  turn's outcome. The two are read together, and the facts are part of the
-  outcome record, so the report the parent receives lists them as Mjolnir's
-  observation, ahead of the child's own text, and nothing waits for them
-  afterwards. A process outside that scope, such as a job started with
+- Its worker and harness stop, so it holds no harness processes. Parking stops
+  the harness and the background commands it tracks. It does not park the
+  sub-agent while the worker sees any other process the agent started,
+  including one started detached, for example with `setsid`, and tries again
+  until that process exits. So when a sub-agent's turn ends, its worker
+  observes which processes it can find in the worker's process tree or
+  carrying this session's marker, and what the working tree holds, before it
+  publishes the turn's outcome. The two are read together, and the facts are
+  part of the outcome record, so the report the parent receives lists them as
+  Mjolnir's observation, ahead of the child's own text, and nothing waits for
+  them afterwards. A process outside that scope, such as a job started with
   `env -i setsid` whose launching shell has exited, is not seen. There is no
   time limit on the observation: the sub-agent's next turn starts after it. It
   ends early only if the harness stops or exits, and the outcome then says the
@@ -791,7 +792,7 @@ While an unfinished move still needs a container or instance, for example the so
 
 Only older current-v1 workers without ownership markers need `--profile` and `--bundle`. To delete an orphan instead, `mj recover destroy` requires the exact session ID twice—once as `--session` and once as `--confirm`—and, for a container or EC2 instance, its name as `--resource`. Without `--resource`, it changes nothing and prints the complete command for each container or instance it could remove. Use it only after verifying the work is not recoverable. If this Mjolnir instance has no ownership record for the environment, it stops only the worker and lists what the scan identified.
 
-After a Mjolnir upgrade, live workers are replaced at their next quiet point, when no prompt, shell command, or queued work is active. A continuously busy session keeps its original worker until it becomes quiet or is suspended.
+After a Mjolnir upgrade, live workers are replaced at their next quiet point, when no prompt, shell command, or queued work is active. An automatic upgrade also waits while the worker sees a process the agent started, such as a server left running; an upgrade you request ends it. A continuously busy session keeps its original worker until it becomes quiet or is suspended.
 
 Continue with [durability and recovery](/durability/) for the archive guarantees, or [troubleshooting](/troubleshooting/) when a launch, checkpoint, or resume fails.
 

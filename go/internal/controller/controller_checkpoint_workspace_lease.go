@@ -265,8 +265,9 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 			// with the reservation, so the reservation says which kind it is.
 			unrequested := replacement.Unrequested()
 			if park != nil {
-				// Never the plain reservation: it does not look for the
-				// processes that a park would end.
+				// The terms of an idle park go with the reservation. A
+				// reservation without them looks at the processes too, but
+				// asks nothing more of the session.
 				refused, err := connection.ReserveIdleForPark(ctx, commandID, *park)
 				if err != nil || refused != "" {
 					return reservation{refused: refused}, err

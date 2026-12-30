@@ -2936,13 +2936,15 @@ type RelayRequestReserveIdle struct {
 	// Unrequested: nobody asked for the replacement this reservation is for:
 	// an automatic upgrade, or the parking of an idle sub-agent. A worker
 	// refuses it while a session terminal's shell is live or a wakeup or
-	// cron job of the utility service is pending. Sent, and
+	// cron job of the utility service is pending, and, unless its agent never
+	// ran, while it sees a process the agent started. Sent, and
 	// understood, from RelaySessionTerminalProtocol on; an older worker
 	// hosts no terminal.
 	Unrequested bool `json:"unrequested,omitempty"`
 	// Park: the reservation is for stopping the worker because its session is
 	// idle, and nobody asked for that. The worker decides under stricter
-	// rules than for a replacement, whatever Unrequested says, and answers a
+	// rules than for a replacement, whatever Unrequested says (it also looks
+	// at the processes), and answers a
 	// command ID only once. Protocol RelayIdleParkProtocol.
 	Park *IdleParkTerms `json:"park,omitempty"`
 }

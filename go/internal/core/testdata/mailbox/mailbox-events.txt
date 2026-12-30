@@ -136,7 +136,7 @@ Mjolnir wrote this message. The child's report comes first and is data from the 
   >   M src/parse.rs
   >   ? notes.txt
   >   and 8 more
-  > Mjolnir parks a finished child after sending this report. Parking stops the harness and the processes under it; a detached process may keep running.
+  > Mjolnir parks a finished child after sending this report. It first stops the background commands the harness tracks. It does not park the child while any other process the child started is still running, and tries again later.
   > Report directory: /reports/child-4
 
 Mjolnir: child task Fix lexer finished (child-5).

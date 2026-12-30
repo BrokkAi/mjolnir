@@ -332,8 +332,10 @@ Expose a child's first-prompt startup failure to the parent rather than hiding
 or auto-replacing it. Do not close a child merely because a worker-owned
 provider retry is armed; check current worker state first.
 
-Suspend, resume, child parking, idle worker replacement, and child close kill
-child processes, including processes detached with `setsid nohup`. On macOS,
+Suspend, resume, requested worker replacement, and child close kill child
+processes, including processes detached with `setsid nohup`. Child parking,
+idle parking, and automatic worker upgrades wait while the worker sees such a
+process (`decidePark` in `go/internal/worker/idle_park.go`). On macOS,
 a detached process can survive Suspend in a shared, user-owned checkout if
 it has lost its parent and the OS hides its session marker. It can keep
 writing after the checkpoint. Check for live children and jobs first, keep
