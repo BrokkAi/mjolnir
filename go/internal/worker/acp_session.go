@@ -1705,7 +1705,7 @@ func (s *servedSession) restoreExecutionMode(requestID string, offered *schema.S
 		// succeed. Its reply replaces these choices before publication.
 		options = append(slices.Clone(options), *offered)
 	}
-	warning, hasWarning, err := leavePlanForPolicy(s.ctx, s.connection, s.sessionID, s.spec.Harness, s.enforcement, &options, modes)
+	warning, hasWarning, err := leavePlanForPolicy(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, s.enforcement, &options, modes)
 	if err != nil {
 		var mismatch *unconfirmedSelection
 		if s.planRecovery != nil && errors.As(err, &mismatch) {
@@ -1878,7 +1878,9 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 	option := core.FindSessionConfigOption(s.configOptions, key)
 	modelChange := (option != nil && option.Category != nil && *option.Category == schema.SessionConfigOptionCategoryModel) ||
 		key == "model"
-	applied, err := applySessionSelector(s.ctx, s.connection, s.sessionID, &s.configOptions, spec.Harness, key, value)
+	// The end of the connection ends this wait, so an answer the bridge gave
+	// before it exited still counts. A cancelled context would discard it.
+	applied, err := applySessionSelector(context.WithoutCancel(s.ctx), s.connection, s.sessionID, &s.configOptions, spec.Harness, key, value)
 	if err == nil {
 		model, hasModel := sessionModel(s.configOptions)
 		if modelChange || model != previousModel || hasModel != hadModel {
