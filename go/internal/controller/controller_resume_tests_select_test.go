@@ -862,7 +862,7 @@ func resumeMissingCheckoutExecutor() *ctlTestExecutor {
 		case "probe retained environment directory":
 			stdout = "absent"
 		case "probe Mjolnir worker root":
-			stdout = "checkout-partial"
+			stdout = "recoverable"
 		default:
 			return core.CommandOutput{}, &unexpectedRepairCommand{purpose: command.Purpose}
 		}

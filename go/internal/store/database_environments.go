@@ -904,7 +904,11 @@ func orderRetirementWorkers(connection Queryer, ownerID string, workers []Enviro
 // decides whether the reopen takes effect: false rolls it back and returns a
 // cancellation, so a cancel that wins the race leaves the stopped record
 // and the retiring environment as they were. A nil grant always grants.
-func ReopenKeptEnvironment(session *core.SessionRecord, grant func() bool) error {
+//
+// A non-nil resumeIntent (ReopenedKept, bound to the environment reopened)
+// is accepted in the same transaction, so the reopen and the durable record
+// of the Resume that caused it commit or roll back together.
+func ReopenKeptEnvironment(session *core.SessionRecord, resumeIntent *SessionResumeIntent, grant func() bool) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("reopen kept environment", func(connection *Connection) (unitResult, error) {
 		if sessionCopy.State != core.SessionStateError || sessionCopy.Target == nil {
@@ -959,6 +963,15 @@ func ReopenKeptEnvironment(session *core.SessionRecord, grant func() bool) error
 		}
 		if _, err := settleRecipientMailboxWith(tx, sessionCopy.ID, "recipient lost before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
 			return unitResult{}, err
+		}
+		if resumeIntent != nil {
+			intent := *resumeIntent
+			if !intent.ReopenedKept || intent.SessionID != sessionCopy.ID || intent.BindingEnvironmentID != environment.ID {
+				return unitResult{}, errors.New("the Resume intent does not describe this reopened environment")
+			}
+			if _, err := acceptSessionResumeIntentWith(tx, &intent, nil); err != nil {
+				return unitResult{}, err
+			}
 		}
 		if grant != nil && !grant() {
 			return unitResult{}, core.OperationCancelled("Resume cancelled before it reopened the stopped target")
@@ -1334,6 +1347,10 @@ func BeginSessionDestroy(sessionID string) ([]string, error) {
 		}
 		defer transaction.Rollback()
 		if _, err := transaction.Exec("UPDATE sessions SET state='destroying', close_kind='close', destroy_started=1 WHERE session_id=?1", sessionID); err != nil {
+			return nil, err
+		}
+		// Destroy owns the session from here; no Resume repair outlives it.
+		if err := deleteSessionResumeIntentWith(transaction, sessionID, nil); err != nil {
 			return nil, err
 		}
 		if _, err := settleRecipientMailboxWith(transaction, sessionID, "recipient destroyed before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {

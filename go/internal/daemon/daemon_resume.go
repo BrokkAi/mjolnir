@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -70,7 +71,7 @@ func (r *RuntimeState) resumeSessionForHostReplacement(ctx context.Context, cand
 	request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: session.LastProfile, TargetTemplateID: targetName}
 	origin := &hostReplacementResume{replacementID, candidate.ExpectedUpdatedAt, expectedNewOp}
 	control := NewLifecycleControl()
-	started, err := r.startResumeSessionInner(ctx, request, control, false, false, nil, origin)
+	started, err := r.startResumeSessionInner(ctx, request, control, false, false, nil, origin, nil)
 	if err != nil {
 		return "failed", err
 	}
@@ -142,7 +143,7 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // says. When that size is unknown, the lease is sized like any other resume,
 // as the repair of a failed session is, rather than refusing a sizeless
 // lease and leaving the kept checkout with no way back.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest, reopenedKept bool) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -166,7 +167,7 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		if launch.allocation == nil {
 			launch.allocation = session.ResourceAllocation
 		}
-		if session.State == core.SessionStateStopped && session.Target != nil {
+		if (session.State == core.SessionStateStopped || reopenedKept) && session.Target != nil {
 			if counted := core.CountedContainerAllocation(session); counted != nil {
 				launch.allocation = counted
 				launch.defaultForBundle = nil
@@ -517,7 +518,7 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 			}
 			hosts = &inventory
 		}
-		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts, nil)
+		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts, nil, nil)
 		if !errors.Is(err, errWindowsCreateDestinationChanged) {
 			return started, err
 		}
@@ -589,7 +590,7 @@ func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *c
 	return resumeRestore, c.ValidateResumeLaunch(session, profileID, targetID, r.accountHolds())
 }
 
-func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
+func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume, replay *store.SessionResumeIntent) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
 		return startedLifecycle{}, err
@@ -624,7 +625,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	if retry != nil && replacement == nil {
+	if retry != nil && replacement == nil && replay == nil {
 		record := *retry
 		if err := validateFailedLaunchRequest(request, &record); err != nil {
 			return startedLifecycle{}, err
@@ -643,6 +644,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	targetTemplateID := request.TargetTemplateID
 	workspaceID := request.WorkspaceID
 	operationSessionID := sessionID
+	requestJSON, err := json.Marshal(request)
+	if err != nil {
+		return startedLifecycle{}, err
+	}
 	var encodedKey []byte
 	if fromParent || fromAutoSuspended {
 		encodedKey, err = core.SerdeJSON([]any{request, fromParent, fromAutoSuspended})
@@ -660,9 +665,24 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	accept := sync.OnceFunc(func() { accepted.SendReplace(&async.Result[struct{}]{}) })
 	var preparedDestination *core.TargetsTargetLocator
 	destinationChecked := false
-	result, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindResume,
-		lifecycleStartRequest(key, &workspaceID, &control),
-		acceptance, admissionModeFreshRequest, false,
+	start := lifecycleStartRequest(key, &workspaceID, &control)
+	mode := admissionModeFreshRequest
+	if replay != nil {
+		start.replayResumeID = &replay.OperationID
+		mode = admissionModeReplay
+		if replay.ReopenedKept {
+			control.GrantCommit()
+		}
+		accept()
+	}
+	origin := store.SessionResumeOriginOrdinary
+	if fromParent {
+		origin = store.SessionResumeOriginParent
+	} else if fromAutoSuspended {
+		origin = store.SessionResumeOriginAutoSuspended
+	}
+	fanOut := origin == store.SessionResumeOriginOrdinary && replacement == nil
+	result, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindResume, start, acceptance, mode, false,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission, prepared *controller.PreparedWorker) (_ daemonLifecycleResult, passErr error) {
 			// Check local refusals under admission, then take the running no-op.
 			// Provisioning prepares its helper, rechecks the prepared destination
@@ -678,6 +698,17 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					accepted.Close()
 				}
 			}()
+			if replay != nil && replay.Phase == store.SessionResumePhasePostRunning {
+				loaded, err := blocking(ctx, controller.ControllerLoad)
+				if err != nil {
+					return nil, err
+				}
+				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+				if err := loaded.FinishPublishedResume(ctx, sessionID, request.DiscardQueue, &executor); err != nil {
+					return nil, err
+				}
+				return state.finishResume(ctx, sessionID, &control, fanOut)
+			}
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
 				return nil, err
@@ -698,7 +729,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return daemonLifecycleResultDone{idleSkipped: true}, nil
 				}
 			}
-			if fromAutoSuspended {
+			if fromAutoSuspended && replay == nil {
 				if session == nil {
 					return nil, errors.New("child session no longer exists")
 				}
@@ -712,7 +743,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					}
 				}
 			}
-			if fromParent {
+			if fromParent && replay == nil {
 				scheduled, err := blocking(ctx, func() (bool, error) {
 					child, err := store.LoadSubagent(sessionID)
 					if err != nil {
@@ -732,6 +763,12 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if err != nil {
 				return nil, err
 			}
+			// The original request remains the join key. Replay uses the placement
+			// currently bound to the session, including any adopted Move.
+			request := request
+			if replay != nil && session != nil {
+				request.ProfileID, request.TargetTemplateID = session.LastProfile, session.TargetTemplateID
+			}
 			effectiveTarget := request.TargetTemplateID
 			if effectiveTarget == "" {
 				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
@@ -746,7 +783,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				defer releaseEc2Guard()
 			}
 			route := resumeRestore
-			if replacement == nil && session != nil {
+			if replay == nil && replacement == nil && session != nil {
 				var connected bool
 				if session.State == core.SessionStateRunning {
 					handle, err := state.sessionManager.FindSession(ctx, sessionID)
@@ -766,16 +803,16 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			if route == resumeRestore && effectiveTarget != "" {
+			if replay == nil && route == resumeRestore && effectiveTarget != "" {
 				if _, err := blocking(ctx, func() (struct{}, error) {
 					return struct{}{}, store.Ec2PlacementRefusal(checked.Config.Ec2TargetOperation(effectiveTarget), effectiveTarget)
 				}); err != nil {
 					return nil, err
 				}
 			}
-			if route == resumeAlreadyRunning {
+			if route == resumeAlreadyRunning && replay == nil {
 				accept()
-				if !fromAutoSuspended {
+				if fanOut {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
 						return nil, err
 					}
@@ -806,7 +843,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			// a second lifecycle cannot acquire this session now. A
 			// target that keeps a checkout no recovery copy covers stays,
 			// and Resume restarts it in place.
-			if session != nil && session.State == core.SessionStateStopped && session.Target != nil {
+			if replay == nil && session != nil && session.State == core.SessionStateStopped && session.Target != nil {
 				syncExclusion, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
 				if err != nil {
 					return nil, err
@@ -828,7 +865,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			capacity, err := state.reserveResumeContainerCapacity(ctx, &request)
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &request, replay != nil && replay.ReopenedKept)
 			if err != nil {
 				return nil, err
 			}
@@ -898,7 +935,22 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			options.MachineFingerprint = capacity.machineFingerprint
 			// A cancel that wins the race before the reopen of a kept target
 			// commits stops the Resume; after it, the repair finishes.
-			options.CommitGrant = func() bool { return control.GrantCommit() || control.isCommitted() }
+			if replacement == nil {
+				active := withOwner(state, func(owner *runtimeStateOwner) *activeLifecycle { return owner.lifecycle[sessionID] })
+				options.Durable = &store.SessionResumeDurable{
+					OperationID: active.operationID, Origin: origin, RequestJSON: requestJSON,
+				}
+				options.CommitGrant = func() bool {
+					// Publish before reading the control. Cancel reads the ID
+					// after changing the control, so either it sees our ID and
+					// queues deletion behind this write, or this grant fails.
+					active.resumeIntent.Store(&active.operationID)
+					if session != nil && session.State == core.SessionStateStopped {
+						return control.GrantCommit() || control.isCommitted()
+					}
+					return control.isCancellable()
+				}
+			}
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,
@@ -915,41 +967,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			); err != nil {
 				return nil, err
 			}
-			// The projection stays where it was written. A viewer reads
-			// it from the store; shipping it back through the daemon
-			// reply put a whole transcript in one IPC frame.
-			resumed := sessionID
-			if _, err := blocking(ctx, func() (struct{}, error) {
-				child, err := store.LoadSubagent(resumed)
-				if err != nil {
-					return struct{}{}, err
-				}
-				if child != nil && child.ResumeWithParent {
-					if err := store.SetSubagentResumeWithParent(resumed, false); err != nil {
-						return struct{}{}, err
-					}
-				}
-				operation, err := store.LoadMoveOperation(resumed)
-				if err != nil {
-					return struct{}{}, err
-				}
-				if operation != nil && core.MayRetireAfterExplicitResume(operation) {
-					core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindExplicitResumeRetired})
-					operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
-					if err := store.SaveMoveOperation(operation); err != nil {
-						return struct{}{}, err
-					}
-				}
-				return struct{}{}, nil
-			}); err != nil {
-				return nil, err
-			}
-			if !fromParent && !fromAutoSuspended && replacement == nil {
-				if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
-					return nil, err
-				}
-			}
-			return daemonLifecycleResultDone{}, nil
+			return state.finishResume(ctx, sessionID, &control, fanOut)
 		})
 	if err != nil {
 		accepted.Close()
@@ -967,6 +985,44 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	})
 	r.setLifecycleResumeDestination(operationSessionID, profileID, targetTemplateID)
 	return result, nil
+}
+
+func (r *RuntimeState) finishResume(ctx context.Context, sessionID string, control *LifecycleControl, fanOut bool) (daemonLifecycleResult, error) {
+	// The projection stays where it was written. A viewer reads
+	// it from the store; shipping it back through the daemon
+	// reply put a whole transcript in one IPC frame.
+
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		child, err := store.LoadSubagent(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if child != nil && child.ResumeWithParent {
+			if err := store.SetSubagentResumeWithParent(sessionID, false); err != nil {
+				return struct{}{}, err
+			}
+		}
+		operation, err := store.LoadMoveOperation(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if operation != nil && core.MayRetireAfterExplicitResume(operation) {
+			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindExplicitResumeRetired})
+			operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+			if err := store.SaveMoveOperation(operation); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		return nil, err
+	}
+	if fanOut {
+		if err := r.resumeOwnedChildren(ctx, sessionID, control); err != nil {
+			return nil, err
+		}
+	}
+	return daemonLifecycleResultDone{}, nil
 }
 
 func (r *RuntimeState) resumeOwnedChildren(ctx context.Context, parentID string, control *LifecycleControl) error {
@@ -2037,4 +2093,64 @@ func (r *RuntimeState) resumeAutoSuspendedChild(ctx context.Context, childSessio
 		r.publishRevision()
 	}
 	return err
+}
+
+// recoverResumes partitions ownership before any replay begins. A dormant
+// in-place Move left its worker reload to Resume, including its queue hold.
+func (r *RuntimeState) recoverResumes(ctx context.Context, moves []core.MoveOperation, skip map[string]struct{}) (map[string]struct{}, []core.MoveOperation, error) {
+	intents, err := store.LoadSessionResumeIntents()
+	if err != nil {
+		return nil, nil, err
+	}
+	owned := map[string]struct{}{}
+	var pending []store.SessionResumeIntent
+	for _, intent := range intents {
+		id := intent.SessionID
+		if _, ok := skip[id]; ok {
+			owned[id] = struct{}{}
+			continue
+		}
+		session, err := store.ReadDurableSessionRecord(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		env, err := store.SessionEnvironment(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if session == nil || session.Archived || session.State == core.SessionStateDestroying || session.State == core.SessionStateClosing || session.State == core.SessionStateDestroyedWithDataLoss ||
+			session.State == core.SessionStateStopped || session.State == core.SessionStateParked || session.State == core.SessionStateLost ||
+			env == nil || env.ID != intent.BindingEnvironmentID {
+			if err := store.DeleteSessionResumeIntent(id, intent.OperationID); err != nil {
+				return nil, nil, err
+			}
+			slog.Info("retired stale Resume intent", "session_id", id, "reference", intent.OperationID)
+			continue
+		}
+		owned[id] = struct{}{}
+		pending = append(pending, intent)
+	}
+	moves = slices.DeleteFunc(moves, func(move core.MoveOperation) bool {
+		if _, ok := owned[move.Selection.SessionID]; ok && !move.IsActive() && move.AwaitsWorkerReload() {
+			controller.RestoreMoveQueueHold(&move)
+			return true
+		}
+		return false
+	})
+	for _, intent := range pending {
+		var request client.ResumeSessionRequest
+		if err := json.Unmarshal(intent.RequestJSON, &request); err != nil {
+			return nil, nil, fmt.Errorf("decode Resume intent request for %s: %w", intent.SessionID, err)
+		}
+		started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), intent.Origin == store.SessionResumeOriginParent, intent.Origin == store.SessionResumeOriginAutoSuspended, nil, nil, &intent)
+		if err != nil {
+			return nil, nil, err
+		}
+		started.acceptance.Close()
+		endWithLifecycle("resume recovery", intent.SessionID, started.result, func() {
+			r.removeCompletedLifecycle(started.result)
+			started.result.Close()
+		})
+	}
+	return owned, moves, nil
 }

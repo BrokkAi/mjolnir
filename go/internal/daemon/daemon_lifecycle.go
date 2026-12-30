@@ -46,6 +46,7 @@ type lifecycleStart struct {
 	// stopping the source, when it is too late to replay their work.
 	checkpointWorker       bool
 	withoutCheckpoint      bool
+	replayResumeID         *string
 	idleAutoSuspend        bool
 	automaticQuotaRecovery bool
 	origin                 core.LifecycleOrigin
@@ -736,9 +737,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			return startedLifecycle{}, core.RefusalPreconditionf("session %s is closing; its worker was not started", sessionID)
 		}
 	}
-	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, core.MoveQueueHeldRefusal()
-	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
 			if operation := committed.Moves.GetShared(sessionID); operation != nil &&
@@ -816,6 +814,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}, nil
 	}
 
+	// A replay resumes the owner of a dormant in-place reload. The queue
+	// remains held against new work throughout that reconciliation.
+	if start.replayResumeID == nil && !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
+	}
+
 	// A new lifecycle. What it takes before it is registered is released on
 	// every way out of this function that does not register it.
 	var held lifecycleReleases
@@ -828,6 +832,9 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	operationReference, err := core.NewCommandID("lifecycle")
 	if err != nil {
 		return startedLifecycle{}, err
+	}
+	if start.replayResumeID != nil {
+		operationReference = *start.replayResumeID
 	}
 	// The wait notice asks the lifecycle registry for the stage
 	// when it renders; the gate keeps no copy.
@@ -1033,6 +1040,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		acceptance:        acceptance.Clone(),
 		wakeAccepted:      wakeAccepted,
 	}
+	lifecycle[sessionID].resumeIntent.Store(start.replayResumeID)
 	r.wakeMailboxSessionLocked(lifecycleOwner, sessionID)
 	r.publishRevision()
 	receipt := client.LifecycleReceipt{SessionID: sessionID, OperationID: operationReference}
@@ -1367,11 +1375,15 @@ func (t *lifecycleTask) run() {
 	}
 	// One read of the control: which cancel won, and whether shutdown has
 	// stopped the work's commands.
+	var resumeIntent *string
 	var cancelCause any
 	var recordSuspendCancel func() error
 	var cancelled, cancelledForFailure, shutdownCancel, stopped, deadHostInterrupted bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
+			if resumeIntent = active.resumeIntent.Load(); resumeIntent != nil {
+				active.control.GrantCommit() // End cancellation before deciding who owns the row.
+			}
 			if kind == lifecycleKindSuspend {
 				// Finish the race with direct phone cancellation too. The
 				// control retains the winning cause even if shutdown later
@@ -1418,6 +1430,20 @@ func (t *lifecycleTask) run() {
 		// Only a clean replacement rollback transfers the retry.
 		failure, failed := lifecycleFailureOfResult(result)
 		handedOff = failed && failure.replacementResumeHandedOff
+		if resumeIntent != nil {
+			var err error
+			if failed && !cancelled && !cancelledForFailure && !deadHostInterrupted &&
+				(stopped || shutdownCancel || isUpgradeHandoffRefusal(lifecycleResultError(result.Err))) {
+				var row *store.SessionResumeIntent
+				row, err = store.LoadSessionResumeIntent(sessionID)
+				handedOff = row != nil && row.OperationID == *resumeIntent
+			} else {
+				err = store.DeleteSessionResumeIntent(sessionID, *resumeIntent)
+			}
+			if err != nil {
+				result = failedLifecycleResult(lifecycleFailureOf(err))
+			}
+		}
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stopped

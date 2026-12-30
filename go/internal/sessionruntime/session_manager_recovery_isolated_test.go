@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -231,6 +232,162 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func markedDirectoryFailure(t *testing.T, directory string) (*ownedRecoveryFixture, string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owned := newOwnedRecoveryFixture(t, sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:     core.TargetLocatorLocalBare{WorkerRoot: root},
+		LivenessProbe:    smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
+		ReadExitFromRoot: true,
+	})
+	owned.deferRestart = true
+	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "current", State: worker.LaunchAccepted}
+	launch, err := json.Marshal(owned.initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := "worker working directory " + directory + " is unavailable: no such file or directory"
+	exit := fmt.Sprintf(`{"launch_id":"current","reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, diagnostic, diagnostic)
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), launch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), []byte(exit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return owned, diagnostic
+}
+
+type failedDirectoryProbe struct {
+	core.CommandExecutor
+	purpose string
+	err     error
+}
+
+func (e failedDirectoryProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == e.purpose {
+		return core.CommandOutput{}, e.err
+	}
+	return e.CommandExecutor.Execute(command)
+}
+
+func TestPOSIXRecoveryRechecksMarkedWorkingDirectory(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	directory := filepath.Join(t.TempDir(), "private checkout")
+	owned, _ := markedDirectoryFailure(t, directory)
+	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
+	var observations []MissingTargetObservation
+	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
+		observations = append(observations, obs)
+		return true, nil, nil
+	}
+	before, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || before == nil {
+		t.Fatalf("session: %v", err)
+	}
+
+	// The same launch and session revision can outlive changes on disk.
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := owned.run(false)
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || !outcome.ExitCause.IsZero() || len(observations) != 0 {
+		t.Fatalf("restored directory: %+v, %v, observations %+v", outcome, err, observations)
+	}
+	if err := os.Remove(directory); err != nil {
+		t.Fatal(err)
+	}
+	probeErr := errors.New("directory probe interrupted")
+	probe := workerstaging.DirectoryPresenceCommand(&owned.plan.LaunchLocator, directory)
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return failedDirectoryProbe{executor, probe.Purpose, probeErr}
+	}
+	if outcome, err := owned.run(false); !errors.Is(err, probeErr) || len(observations) != 0 {
+		t.Fatalf("failed probe: %+v, %v, observations %+v", outcome, err, observations)
+	}
+	owned.wrap = nil
+	after, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || after == nil || after.UpdatedAt != before.UpdatedAt || after.State != before.State || !before.Target.SameResource(after.Target) || after.LastError != nil {
+		t.Fatalf("session changed after failed probe: %+v, %v", after, err)
+	}
+	outcome, err = owned.run(false)
+	want := MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: before.UpdatedAt}
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindWorkspaceMissing || outcome.WorkspaceMissing != directory || len(observations) != 1 || observations[0] != want {
+		t.Fatalf("missing directory: %+v, %v, observations %+v, want %+v", outcome, err, observations, want)
+	}
+}
+
+func TestPOSIXRecoveryStopsAtObstructedWorkingDirectory(t *testing.T) {
+	for _, obstruction := range []string{"regular_file", "file_ancestor", "dangling_link"} {
+		t.Run(obstruction, func(t *testing.T) {
+			if !ownedRecoveryChild(t) {
+				return
+			}
+			t.Setenv("MJ_INSTANCE", "directory-failure")
+			path := filepath.Join(t.TempDir(), "private checkout")
+			directory := path
+			if obstruction == "file_ancestor" {
+				directory = filepath.Join(path, "project")
+			}
+			owned, diagnostic := markedDirectoryFailure(t, directory)
+			if obstruction == "dangling_link" {
+				if err := os.Symlink("missing-destination", path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
+			expectPrivateDirectoryFailure(t, owned, directory, diagnostic)
+		})
+	}
+}
+
+func TestMarkedDirectoryFailureWithoutWorkspaceKeepsDiagnosticInDaemonLog(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	t.Setenv("MJ_INSTANCE", "directory-failure")
+	const directory = "/private/checkout"
+	owned, diagnostic := markedDirectoryFailure(t, directory)
+	expectPrivateDirectoryFailure(t, owned, directory, diagnostic)
+}
+
+func expectPrivateDirectoryFailure(t *testing.T, owned *ownedRecoveryFixture, directory, diagnostic string) {
+	t.Helper()
+	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
+		return false, nil, fmt.Errorf("unexpected missing target observation: %+v", obs)
+	}
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	defer slog.SetDefault(previous)
+	owned.expect(false, WorkerRecoveryOutcomeKindHarnessStartupFailed)
+	id := core.LeasedRelaySession
+	failed, err := store.ReadDurableSessionRecord(id)
+	if err != nil || failed == nil || failed.State != core.SessionStateError || failed.LastError == nil {
+		t.Fatalf("failed session: %+v, %v", failed, err)
+	}
+	if !owned.plan.SourceTarget.SameResource(failed.Target) {
+		t.Fatalf("failed session lost its placement: %+v", failed.Target)
+	}
+	want := workerstaging.WorkspaceMissingDetail(id)
+	var obstruction string
+	if owned.plan.Workspace != nil {
+		want = workerstaging.WorkspaceObstructedDetail(id)
+		obstruction = "not a directory: " + core.RustDebugString(directory)
+	}
+	trace := "mj --instance=directory-failure trace --session " + id
+	if *failed.LastError != want || strings.Contains(*failed.LastError, directory) || !strings.Contains(*failed.LastError, trace) {
+		t.Fatalf("last error = %q, want path-free %q with %q", *failed.LastError, want, trace)
+	}
+	checkDirectoryFailureWarning(t, logs, id, diagnostic, obstruction)
 }
 
 func probeAndRestartPlan() sessiontypes.WorkerRecoveryPlan {
@@ -928,5 +1085,76 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	}
 	if failed.State != core.SessionStateError || failed.LastError == nil || *failed.LastError != cause {
 		t.Fatalf("state = %s, last error = %v", failed.State, failed.LastError)
+	}
+}
+
+func TestMissingWorkspaceActorRetriesUnrecordedLoss(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RECOVERY_UNRECORDED_LOSS_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"rejected", nil},
+		{"error", errors.New("recording failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := smRecoveryActor(t)
+			dir := t.TempDir()
+			probes := filepath.Join(dir, "probes")
+			t.Setenv("MJ_PROBES", probes)
+			plan := a.target.WorkerRecovery
+			plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: filepath.Join(dir, "missing")}
+			plan.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo probe >> "$MJ_PROBES"; echo dead`}))
+			calls, finishes := 0, 0
+			a.updates.MissingTarget.Set(func(_ context.Context, id string, obs MissingTargetObservation) (bool, func(), error) {
+				calls++
+				if !obs.WorkspaceMissing || !a.updates.SessionGate.IsBusy(id) {
+					t.Errorf("expected workspace loss under recovery admission, got %+v", obs)
+				}
+				if calls == 1 {
+					return false, nil, tc.err
+				}
+				return true, func() {
+					finishes++
+					if a.updates.SessionGate.IsBusy(id) || a.targetMissing() {
+						t.Error("finish must run after admission release and before terminal publication")
+					}
+				}, nil
+			})
+			fail := func() {
+				t.Helper()
+				if a.tickFailed(NewRelayTransportDead("relay proxy exited")) {
+					t.Fatal("actor stopped")
+				}
+			}
+			a.failures = unreachableFailureThreshold - 1
+			start := time.Now()
+			fail()
+			delay := reconnectDelay(a.reconnectDelayBase(), a.failures)
+			if calls != 1 || a.targetMissing() || a.schedule.deadline.Before(start.Add(delay)) {
+				t.Fatalf("first loss: calls=%d view=%v reconnect in %v, want at least %v", calls, a.viewTx.Borrow().Error, a.schedule.deadline.Sub(start), delay)
+			}
+			if tc.err != nil {
+				if a.probeErrorStreak != 1 || a.recoveryProbeCooledDown() {
+					t.Fatal("recording error did not back off the probe")
+				}
+				fail()
+				if calls != 1 || a.targetMissing() {
+					t.Fatal("retried loss during probe cooldown")
+				}
+				a.recoveryClock(0, restartCooldownFor(1))
+			} else if !a.lastRecoveryProbe.IsZero() {
+				t.Fatal("rejected observation delayed the next probe")
+			}
+			fail()
+			if calls != 2 || finishes != 1 || !a.targetMissing() || smFileLines(t, probes) != 2 {
+				t.Fatalf("retry: calls=%d finishes=%d view=%v probes=%d", calls, finishes, a.viewTx.Borrow().Error, smFileLines(t, probes))
+			}
+		})
 	}
 }

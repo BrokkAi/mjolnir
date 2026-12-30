@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // A container engine that cannot run the probe, such as `docker exec` on a
@@ -27,11 +28,11 @@ exec "$@"
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	missing := filepath.Join(t.TempDir(), "missing")
 	running := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "running"}
-	if present, err := directoryAvailable(running, missing, core.ProcessExecutor{}); err != nil || present {
+	if present, err := workerstaging.DirectoryAvailable(running, missing, core.ProcessExecutor{}); err != nil || present {
 		t.Fatalf("running container: present=%v err=%v, want absent", present, err)
 	}
 	stopped := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "stopped"}
-	present, err := directoryAvailable(stopped, missing, core.ProcessExecutor{})
+	present, err := workerstaging.DirectoryAvailable(stopped, missing, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "container stopped is not running") {
 		t.Fatalf("stopped container: present=%v err=%v, want the engine's error", present, err)
 	}

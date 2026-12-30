@@ -764,6 +764,9 @@ type activeLifecycle struct {
 	recordSuspendCancel func() error
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
+	// Published by the store writer before testing cancellation. The
+	// writer cannot acquire the owner lock, which can span store writes.
+	resumeIntent atomic.Pointer[string]
 	// The bound intent is a legacy Restart fallback that a final refusal
 	// ended. Completion retires it once the refusal is saved.
 	retireRefusedRestart bool

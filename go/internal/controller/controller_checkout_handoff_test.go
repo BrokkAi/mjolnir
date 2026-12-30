@@ -78,13 +78,13 @@ func testCheckoutHandoff(t *testing.T, restart bool) {
 	result := make(chan error, 1)
 	go func() {
 		if restart {
-			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, false, nil, executor, nil)
+			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, resumeRepair{}, nil, executor)
 			result <- err
 			return
 		}
 		swap, err := core.UpgradeActivityUnlessDraining(checkoutSwapLabel)
 		if err == nil {
-			_, err = c.repairExistingEnvironment(ctx, id, retainedWorkerReserved{v0: swap}, false, executor, nil, LifecycleWorker{}, nil)
+			_, err = c.repairExistingEnvironment(ctx, id, retainedWorkerReserved{v0: swap}, resumeRepair{}, executor, LifecycleWorker{}, nil)
 		}
 		result <- err
 	}()
@@ -306,7 +306,7 @@ func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
 		f.before.State = core.SessionStateError
 		f.before.LastError = &original
 		requireNoError(t, store.SaveLifecycleSession(f.before))
-		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{}, nil)
+		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, resumeRepair{}, f.executor, LifecycleWorker{}, nil)
 		after, loadErr := store.LoadSessionRecord(f.id)
 		requireNoError(t, loadErr)
 		if !optionalStringsEqual(after.LastError, f.before.LastError) || after.State != f.before.State || after.UpdatedAt != f.before.UpdatedAt {

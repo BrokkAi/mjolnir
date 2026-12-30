@@ -92,13 +92,14 @@ func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, r
 
 // The persisted checkout intent; materialization may run alongside worker setup.
 type preparedManagedCheckout struct {
+	exact       *core.ExactCheckout
 	worktree    core.ManagedWorktree
 	upstream    *string
 	githubToken core.GithubTokenSource
 }
 
 func (p *preparedManagedCheckout) Execute(executor core.CommandExecutor) error {
-	return createManagedWorktree(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean, p.githubToken)
+	return createManagedWorktreeAt(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean, p.githubToken, p.exact)
 }
 
 // Keep recovery data when neither the checkout nor its retained branch
@@ -567,36 +568,35 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		return preparedManagedCheckout{}, false, errors.New("raw project directory is outside its repository")
 	}
 	worktreeRoot := core.Join(inspection.sourceRepository, filepath.Join(".mj", "clones", sessionID))
-	// The worktree branch is created from the repository's HEAD, or from
-	// the requested launch base, so record that commit as the session base
-	// rather than rediscovering it later.
-	branch, start, err := managedCloneStartingBranch(executor, target, inspection.sourceRepository, session.LaunchBranch, githubToken)
-	if err != nil {
-		return preparedManagedCheckout{}, false, err
-	}
-	var baseCommit string
-	if session.LaunchBase != nil {
-		stdout, err := managedGitStdout(
-			executor,
-			target,
-			inspection.sourceRepository,
-			[]string{"rev-parse", "--verify", "--end-of-options", *session.LaunchBase + "^{commit}"},
-			"resolve the launch base",
-		)
+	var branch, start string
+	if exact := session.Checkout; exact != nil {
+		if err := exact.Validate(); err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		start = exact.Commit
+		if exact.Branch != nil {
+			branch = *exact.Branch
+		}
+	} else {
+		branch, start, err = managedCloneStartingBranch(executor, target, inspection.sourceRepository, session.LaunchBranch, githubToken)
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
-		baseCommit = strings.TrimSpace(stdout)
-	} else {
-		baseCommit, err = managedGitStdout(
-			executor,
-			target,
-			inspection.sourceRepository,
-			[]string{"rev-parse", "--verify", start + "^{commit}"},
-			"resolve selected branch tip",
-		)
+	}
+	baseCommit := start
+	if session.LaunchBase != nil || session.Checkout == nil {
+		args, purpose := []string{"rev-parse", "--verify", start + "^{commit}"}, "resolve selected branch tip"
+		if session.LaunchBase != nil {
+			args, purpose = []string{"rev-parse", "--verify", "--end-of-options", *session.LaunchBase + "^{commit}"}, "resolve the launch base"
+		}
+		baseCommit, err = managedGitStdout(executor, target, inspection.sourceRepository, args, purpose)
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
+		}
+		// A cutoff checkpoint excludes the literal object ID. Peeling a
+		// tag here would leave that ID missing from the restricted clone.
+		if session.Checkout != nil && session.Checkout.NoLaterHistory && baseCommit != *session.LaunchBase {
+			return preparedManagedCheckout{}, false, errors.New("history cutoff base is not a commit object")
 		}
 	}
 	managed := core.ManagedWorktree{
@@ -624,7 +624,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if err := c.persistSessionState(sessionID); err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
-	return preparedManagedCheckout{worktree: managed, upstream: inspection.upstream, githubToken: githubToken}, true, nil
+	return preparedManagedCheckout{exact: session.Checkout, worktree: managed, upstream: inspection.upstream, githubToken: githubToken}, true, nil
 }
 
 // A directory alone is not a checkout: it may have been recreated empty, or
@@ -1222,7 +1222,7 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 	if err != nil {
 		return "", false, err
 	}
-	repository, err := core.MainWorkingTree(root, common, func(directory string, args []string) (string, error) {
+	repository, err := core.MainWorkingTree(managedTargetOS(target), root, common, func(directory string, args []string) (string, error) {
 		return managedGitStdout(executor, target, directory, args, "check whether the project repository is bare")
 	})
 	if err != nil {
@@ -1387,14 +1387,6 @@ func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManif
 	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
-// originlessRawRefusal answers a raw checkpoint that records no Git origin, so
-// nothing outside the checkout can rebuild it. It also answers after a
-// confirmed host loss, when the original target is gone, so it names no
-// target.
-func originlessRawRefusal() core.Refusal {
-	return core.RefusalPreconditionf("This raw session has no Git origin remote, so its checkout cannot move to another target.").Final()
-}
-
 func rawRecoveryBundleRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.").Final()
 }
@@ -1406,7 +1398,7 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
 	}
 	if metadata.Origin == "" {
-		return rawToWorkspaceConversion{}, originlessRawRefusal()
+		return rawToWorkspaceConversion{}, client.OriginlessRawRefusal()
 	}
 	if metadata.CheckoutSubdirectory != nil {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
@@ -3024,11 +3016,17 @@ const (
 // githubToken authenticates the fetch from origin a managed clone may need
 // (seedCloneFromRemote); nil gives none.
 func createManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement, githubToken core.GithubTokenSource) error {
+	return createManagedWorktreeAt(executor, worktree, upstream, requirement, githubToken, nil)
+}
+
+func createManagedWorktreeAt(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement, githubToken core.GithubTokenSource, exact *core.ExactCheckout) error {
 	if err := ensureManagedWorktreeExcluded(executor, worktree.Target, worktree.SourceRepository, worktree.Kind); err != nil {
 		return err
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		return createManagedClone(executor, worktree, githubToken)
+		seed := cloneSeedModeFreshBranch{exact: exact, restoring: requirement == primaryCheckoutRequirementAny}
+		_, err := createManagedCloneWithSnapshot(executor, worktree, seed, githubToken)
+		return err
 	}
 	if requirement == primaryCheckoutRequirementClean {
 		status, err := managedGitStdout(
@@ -3088,17 +3086,24 @@ func createManagedWorktree(executor core.CommandExecutor, worktree *core.Managed
 //sumtype:decl
 type cloneSeedMode interface{ isCloneSeedMode() }
 
-type cloneSeedModeFreshBranch struct{}
+type cloneSeedModeFreshBranch struct {
+	exact *core.ExactCheckout
+	// Repair can rebuild a missing checkout before applying its checkpoint.
+	// A failed repair must leave that checkpoint's pins in place.
+	restoring bool
+}
 
 type cloneSeedModeFreshHead struct{}
 
 // Apply the snapshot with `git`, which carries the caller's cancellation.
 type cloneSeedModeLocalSnapshot struct {
-	snapshot *checkpoint.WorkspaceSnapshot
-	git      checkpoint.GitCommandRunner
+	cutoffRoots []string
+	snapshot    *checkpoint.WorkspaceSnapshot
+	git         checkpoint.GitCommandRunner
 }
 
 type cloneSeedModeRemoteSnapshot struct {
+	cutoffRoots  []string
 	objectFormat string
 	originURL    *string
 	// prerequisites are the snapshot's commits that its pack omits.
@@ -3287,9 +3292,40 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		return nil, err
 	}
 	published := false
+	var launchPins []string
 	seedFromSource := true
 	objectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode)
-	if snapshot {
+	var exact *core.ExactCheckout
+	var cutoffRoots []string
+	switch seed := mode.(type) {
+	case cloneSeedModeFreshBranch:
+		exact = seed.exact
+		if exact != nil {
+			if err := exact.Validate(); err != nil {
+				return nil, err
+			}
+			if exact.NoLaterHistory {
+				cutoffRoots = []string{exact.Commit}
+				if checkout.BaseCommit != nil && *checkout.BaseCommit != exact.Commit {
+					cutoffRoots = append(cutoffRoots, *checkout.BaseCommit)
+				}
+				objectFormat, err = managedGitStdout(executor, checkout.Target, checkout.SourceRepository, []string{"rev-parse", "--show-object-format"}, "read cutoff repository object format")
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+	case cloneSeedModeLocalSnapshot:
+		cutoffRoots = seed.cutoffRoots
+		if seed.snapshot.Metadata.HistoryCutoff != (cutoffRoots != nil) {
+			return nil, errors.New("snapshot history cutoff does not match the managed checkout")
+		}
+	case cloneSeedModeRemoteSnapshot:
+		cutoffRoots = seed.cutoffRoots
+	case cloneSeedModeFreshHead:
+	}
+	cutoff := cutoffRoots != nil
+	if snapshot && !cutoff {
 		seedFromSource, err = snapshotCloneSeedsFromSource(executor, checkout.Target, checkout.SourceRepository, objectFormat)
 		if err != nil {
 			return nil, err
@@ -3299,14 +3335,14 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	var historyURL string
 	fromRemote := !seedFromSource
 	var recorded checkpoint.RecordedOrigin
-	if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok {
+	if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok && !cutoff {
 		if recorded, err = checkpoint.ResolveRecordedOrigin(origin, checkout.WorktreeRoot); err != nil {
 			return nil, err
 		}
 	} else if !seedFromSource {
 		return nil, errors.New("origin-seeded managed clone requires a snapshot origin URL")
 	}
-	if seedFromSource {
+	if seedFromSource && !cutoff {
 		if originURLs, err = managedRemoteURLs(executor, checkout.Target, checkout.SourceRepository, core.RemoteURLArgs("origin"), "read remote URLs"); err != nil {
 			return nil, err
 		}
@@ -3359,33 +3395,86 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			}
 			start = *checkout.BaseCommit
 		}
+		prerequisites := cloneSeedModeSnapshotPrerequisites(mode)
+		if exact != nil {
+			if start != exact.Commit {
+				prerequisites = []string{start}
+			}
+			start = exact.Commit
+		}
 		var relocated relocatedCloneOrigin
-		if fromRemote {
-			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken, &relocated); err != nil {
+		if cutoff {
+			// A local clone copies even unreachable objects. Fetch only the
+			// specified roots into an independent empty object database.
+			if err := initializeManagedClone(executor, checkout, staging, objectFormat); err != nil {
+				return nil, err
+			}
+			sessionID, ok := core.ProjectFileNameForSSH(managedTargetOS(checkout.Target), checkout.WorktreeRoot)
+			if !ok {
+				return nil, errors.New("cutoff clone has no session ID")
+			}
+			refs, err := cutoffSourceRefs(sessionID, cutoffRoots)
+			if err != nil {
+				return nil, err
+			}
+			// The checkpoint omits these objects. Keep them in the source
+			// before the first fetch, even if its branches move later.
+			for i, ref := range refs {
+				if _, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository,
+					[]string{"--git-dir=.git", "update-ref", "--no-deref", ref, cutoffRoots[i]}, "pin cutoff commit in source"); err != nil {
+					return nil, err
+				}
+				if seed, fresh := mode.(cloneSeedModeFreshBranch); fresh && !seed.restoring {
+					launchPins = append(launchPins, ref)
+				}
+			}
+			if err := seedCloneFromSource(executor, checkout, staging, false, cutoffRoots...); err != nil {
+				return nil, err
+			}
+		} else if fromRemote {
+			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, prerequisites, githubToken, &relocated); err != nil {
 				return nil, err
 			}
 		} else {
-			lent := start
-			if freshHead {
-				lent = ""
+			var starts []string
+			if !freshHead && !snapshot {
+				starts = append([]string{start}, prerequisites...)
 			}
-			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, lent, &relocated); err != nil {
+			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, &relocated, starts...); err != nil {
 				return nil, err
 			}
 		}
 		if cloneSeedModeIsFreshBranch(mode) {
+			args := []string{"switch", "--no-track", "-C", checkout.Branch, start}
+			base := "HEAD"
+			if exact != nil {
+				kind, err := managedGitStdout(executor, checkout.Target, staging, []string{"cat-file", "-t", start}, "check exact checkout commit")
+				if err != nil {
+					return nil, err
+				}
+				if kind != "commit" {
+					return nil, errors.New("exact checkout object is not a commit")
+				}
+				if checkout.BaseCommit != nil {
+					base = *checkout.BaseCommit
+				}
+				args = []string{"switch", "--detach", start}
+				if exact.Branch != nil {
+					args = []string{"switch", "--no-track", "-C", *exact.Branch, start}
+				}
+			}
 			switchBranch := managedGitCommand(
 				core.SshTrafficClassControl,
 				checkout.Target,
 				staging,
-				[]string{"switch", "--no-track", "-C", checkout.Branch, start},
+				args,
 				"select managed clone starting branch",
 			)
 			switchBranch = targets.WritesPathOnManagedTarget(switchBranch, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
 				return nil, err
 			}
-			// The session's changes are compared with this start, which
+			// The session's changes are compared with this base, which
 			// no branch keeps once the session rewrites its own, so Git
 			// would prune it as it does in a workspace (#2712). The clone
 			// is this session's alone and goes with it.
@@ -3393,13 +3482,13 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				core.SshTrafficClassControl,
 				checkout.Target,
 				staging,
-				[]string{"update-ref", core.HistoryCutoffBaseRef, "HEAD"},
+				[]string{"update-ref", core.HistoryCutoffBaseRef, base},
 				"keep managed clone starting commit",
 			)
 			if _, err := targets.ExecuteChecked(executor, retainBase); err != nil {
 				return nil, err
 			}
-			if len(originURLs) != 0 {
+			if exact == nil && len(originURLs) != 0 {
 				if err := trackCloneBranch(executor, checkout.Target, staging, checkout.Branch); err != nil {
 					return nil, err
 				}
@@ -3435,6 +3524,14 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		}
 		published = true
 		// Moving the checkout can activate different includeIf.gitdir rules.
+		if cutoff && exact != nil {
+			checked := func(args []string) (string, error) {
+				return managedGitStdout(executor, checkout.Target, checkout.WorktreeRoot, args, "configure history cutoff clone")
+			}
+			if err := configureWorkspaceWithoutOrigin(checked, &exact.Commit, *checkout.BaseCommit); err != nil {
+				return nil, err
+			}
+		}
 		if err := relocated.verify(executor, checkout.Target, checkout.WorktreeRoot); err != nil {
 			return nil, err
 		}
@@ -3451,6 +3548,11 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		cleanup = checkout.WorktreeRoot
 	}
 	if createErr != nil {
+		if !published && len(launchPins) != 0 {
+			if err := deleteCutoffSourceRefs(executor, checkout, launchPins); err != nil {
+				slog.Warn("failed to remove cutoff pins after clone creation failed", "checkout", checkout.WorktreeRoot, "error", err)
+			}
+		}
 		if _, err := targets.RemoveTreeOnManagedTarget(executor, checkout.Target, cleanup, "remove failed managed clone staging directory"); err != nil {
 			return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
 		}
@@ -3462,7 +3564,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // seedCloneFromCheckout makes staging a copy of the checkout's repository,
 // with the checkout's origin, its cached origin branches and its local
 // preferences, and the commit start when given (seedCloneFromSource).
-func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, start string, relocated *relocatedCloneOrigin) error {
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, relocated *relocatedCloneOrigin, starts ...string) error {
 	clone := targets.ManagedTargetCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
@@ -3493,7 +3595,7 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 			return err
 		}
 	}
-	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, start); err != nil {
+	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, starts...); err != nil {
 		return err
 	}
 	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
@@ -3525,6 +3627,20 @@ type cloneFetchError struct {
 func (e cloneFetchError) Error() string { return e.message }
 func (e cloneFetchError) Unwrap() error { return e.cause }
 
+func initializeManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string) error {
+	args := []string{"init", "--quiet"}
+	if objectFormat != "" {
+		args = append(args, "--object-format="+objectFormat)
+	}
+	initialize := targets.ManagedTargetCommand(core.SshTrafficClassControl, checkout.Target, "git",
+		append(args, "--", staging)).WithPurpose("initialize managed clone for fetch")
+	initialize = targets.WritesPathOnManagedTarget(initialize, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
+		return err
+	}
+	return nil
+}
+
 // seedCloneFromRemote takes complete history first, then asks the checkout
 // only for missing objects. The remote is the snapshot's recorded origin,
 // the checkout's origin or, without either, a temporary source of objects.
@@ -3534,14 +3650,7 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	} else {
 		githubToken = githubToken.Once()
 	}
-	args := []string{"init", "--quiet"}
-	if objectFormat != "" {
-		args = append(args, "--object-format="+objectFormat)
-	}
-	initialize := targets.ManagedTargetCommand(core.SshTrafficClassControl, checkout.Target, "git",
-		append(args, "--", staging)).WithPurpose("initialize managed clone for remote fetch")
-	initialize = targets.WritesPathOnManagedTarget(initialize, checkout.Target, staging)
-	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
+	if err := initializeManagedClone(executor, checkout, staging, objectFormat); err != nil {
 		return err
 	}
 	hasOrigin := len(originURLs) != 0
@@ -4685,7 +4794,7 @@ func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorkt
 // Recreate a retired checkout from the session branch. Returns whether this
 // call created it, so a failed resume can put the session back into its
 // stopped, checkout-free state.
-func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest, githubToken core.GithubTokenSource) (managedCloneRestoreOutcome, error) {
+func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest, githubToken core.GithubTokenSource, cutoffRoots ...string) (managedCloneRestoreOutcome, error) {
 	if worktree.Kind != core.ManagedCheckoutKindClone {
 		return nil, errors.New("origin delta resume requires an independent managed clone")
 	}
@@ -4693,6 +4802,15 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 		return nil, errors.New("origin delta resume requires exactly one repository")
 	}
 	repository := &manifest.Repositories[0]
+	metadata := repository.Metadata.OriginDelta
+	if metadata == nil {
+		return nil, errors.New("origin delta metadata is missing")
+	}
+	// A rewrite can leave the pin out of the pack prerequisites. The next
+	// capture still excludes both original roots, so restore them both.
+	if metadata.HistoryCutoff != (cutoffRoots != nil) {
+		return nil, errors.New("snapshot history cutoff does not match the managed checkout")
+	}
 	holdsGit, err := sourceRepositoryHoldsGit(executor, worktree)
 	if err != nil {
 		return nil, err
@@ -4715,8 +4833,9 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 		snapshot := spooled.Snapshot()
 		git := executorGitLocal(executor)
 		notices, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeLocalSnapshot{
-			snapshot: &snapshot,
-			git:      &git,
+			cutoffRoots: cutoffRoots,
+			snapshot:    &snapshot,
+			git:         &git,
 		}, githubToken)
 		if err != nil {
 			return nil, err
@@ -4727,11 +4846,8 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 		// invokes `mj-worker worker restore-checkpoint` with
 		// `restore_repositories = true` so the snapshot is unpacked and
 		// applied directly on the SSH host.
-		metadata := repository.Metadata.OriginDelta
-		if metadata == nil {
-			return nil, errors.New("origin delta metadata is missing")
-		}
 		if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeRemoteSnapshot{
+			cutoffRoots:   cutoffRoots,
 			objectFormat:  metadata.ObjectFormat,
 			originURL:     metadata.OriginURL,
 			prerequisites: metadata.Prerequisites,
@@ -5157,6 +5273,10 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 }
 
 func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree, githubToken core.GithubTokenSource) (bool, error) {
+	return restoreManagedWorktreeAt(executor, sessionID, worktree, githubToken, nil)
+}
+
+func restoreManagedWorktreeAt(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree, githubToken core.GithubTokenSource, exact *core.ExactCheckout) (bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return false, err
@@ -5165,7 +5285,7 @@ func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, wor
 		return false, nil
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		if err := createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementAny, githubToken); err != nil {
+		if err := createManagedWorktreeAt(executor, worktree, nil, primaryCheckoutRequirementAny, githubToken, exact); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -5389,15 +5509,38 @@ func preserveRetainedManagedWorktreeBranch(executor core.CommandExecutor, worktr
 	return "", fmt.Errorf("check retained managed worktree recovery ref failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
+func cutoffSourceRefs(sessionID string, roots []string) ([]string, error) {
+	if err := core.ValidateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	refs := make([]string, len(roots))
+	for i, oid := range roots {
+		if !core.IsObjectID(oid) {
+			return nil, errors.New("invalid history cutoff prerequisite")
+		}
+		refs[i] = "refs/mj/cutoff/" + sessionID + "/" + oid
+	}
+	return refs, nil
+}
+
+func deleteCutoffSourceRefs(executor core.CommandExecutor, worktree *core.ManagedWorktree, refs []string) error {
+	var failures error
+	for _, ref := range refs {
+		_, err := managedGitStdout(core.NewShutdownOnly(executor), worktree.Target, worktree.SourceRepository,
+			[]string{"--git-dir=.git", "update-ref", "--no-deref", "-d", ref}, "remove cutoff pin from source")
+		failures = errors.Join(failures, err)
+	}
+	return failures
+}
+
 // Whether retiring a managed clone still depends on its launch commit in
 // `source_repository`.
 //
 // Legacy checkpoints resume a clone by re-cloning `source_repository` and
 // selecting `base_commit`, so retiring the clone requires that commit to
-// remain reachable there. `OriginDelta` checkpoints seed from `origin` and
-// carry every other required object in their pack, and permanent destroys or
-// rollbacks do not retain a legacy recovery checkpoint, so they do not depend
-// on `source_repository`.
+// remain reachable there. Ordinary origin deltas seed from origin and carry
+// other required objects in their pack. A bare cutoff delta instead relies
+// on refs/mj/cutoff/<session-id>/ in SourceRepository until Destroy.
 type cloneRetirementPrerequisite int
 
 const (
@@ -5561,8 +5704,9 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 // registration relative to Git's common directory and leave host paths in
 // the daemon log, where trace can find them even after session deletion.
 func (removal missingWorktreeRemoval) keptNotice(worktree *core.ManagedWorktree) l10n.Message {
-	name, _ := core.ProjectFileName(worktree.WorktreeRoot)
-	registration, _ := core.ProjectFileName(removal.adminDir)
+	targetOS := managedTargetOS(worktree.Target)
+	name, _ := core.ProjectFileNameForSSH(targetOS, worktree.WorktreeRoot)
+	registration, _ := core.ProjectFileNameForSSH(targetOS, removal.adminDir)
 	sessionID := strings.TrimPrefix(worktree.Branch, "mj/")
 	slog.Warn("keeping a deleted managed worktree's Git registration",
 		"session_id", sessionID, "repository", worktree.SourceRepository,
@@ -5617,7 +5761,8 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 	// Every managed worktree is at this path in its repository. Unlike the full
 	// path, it needs no quoting, which differs between shells. The name alone can
 	// also match another worktree.
-	name, ok := core.ProjectFileName(worktree.WorktreeRoot)
+	targetOS := managedTargetOS(worktree.Target)
+	name, ok := core.ProjectFileNameForSSH(targetOS, worktree.WorktreeRoot)
 	if !ok {
 		return errors.New("checkout has no name")
 	}
@@ -5641,7 +5786,7 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 			relative, trace).Wrap(cause)
 	}
 	// Git names the registration, which need not match the worktree's name.
-	registration, ok := core.ProjectFileName(removal.adminDir)
+	registration, ok := core.ProjectFileNameForSSH(targetOS, removal.adminDir)
 	if !ok {
 		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.adminDir)
 	}

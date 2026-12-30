@@ -2151,7 +2151,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	if !a.recoverAfterParkRefusal && a.updates.DeadWorkerPark != nil {
 		offer, _ = a.updates.DeadWorkerPark.Get()
 	}
-	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer)
+	var missingTarget MissingTargetHandler
+	if a.updates.MissingTarget != nil {
+		missingTarget, _ = a.updates.MissingTarget.Get()
+	}
+	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer, missingTarget)
 	// This result supersedes any cause the previous probe found.
 	a.recoveryDetail = l10n.Message{}
 	if err != nil {
@@ -2232,8 +2236,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindSuppressed:
 		slog.Info("automatic worker recovery suppressed by durable lifecycle or target change", "session_id", id)
-		// Suppression performed no probe. Retry recovery on the next
-		// backed-off reconnect when ownership permits.
+		// A probe whose observation was rejected also needs a fresh
+		// attempt on the next backed-off reconnect.
 		a.lastRecoveryProbe = time.Time{}
 		// Only the desired-target owner retires this actor. Exiting here
 		// makes reconciliation respawn it with a fresh failure count,
@@ -2245,37 +2249,21 @@ func (a *sessionActor) recoverWorker(cause error) {
 			// Every viewer reads the detail, so it names no path; this line
 			// keeps the path in the daemon log, which the trace it points to
 			// shows.
-			slog.Warn("worker working directory is missing", "session_id", id, "path", outcome.WorkspaceMissing)
-			detail = WorkspaceMissingDetail(id)
+			slog.Warn("worker working directory is missing", "session_id", id, "path", outcome.WorkspaceMissing, "failure", outcome.workspaceFailure)
+			detail = workerstaging.WorkspaceMissingDetail(id)
 		}
 		for _, pending := range a.finalPending {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})
 		}
 		a.finalPending = nil
 		a.livePending = nil
-		failure := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail}
-		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
-			snapshot := a.viewTx.Borrow().Snapshot
-			PublishView(id, client.ManagedSessionView{Snapshot: snapshot, Error: failure, WorkspaceMissing: true}, a.viewTx, a.updates)
-		} else {
-			a.publishFailure(failure)
-		}
+		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail})
 	}
 	// Refusal, suppression and a park offer clear the probe timestamp.
 	// Only a completed probe ends a run of probe errors.
 	if !a.lastRecoveryProbe.IsZero() {
 		a.probeErrorStreak = 0
 	}
-}
-
-// WorkspaceMissingDetail is what the actor reports when its worker's working
-// directory is missing. Whether Resume can rebuild the directory depends on a
-// recovery copy, which the daemon learns only when it records the loss, so
-// this names no remedy; RecordedWorkspaceMissingDetail does. Every viewer
-// reads it, so it names no path; the trace shows the daemon log's warning,
-// which does.
-func WorkspaceMissingDetail(sessionID string) string {
-	return fmt.Sprintf("the worker working directory is missing; run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+sessionID))
 }
 
 // RecordedWorkspaceMissingDetail words the remedy the store chose when it
@@ -2292,7 +2280,7 @@ func RecordedWorkspaceMissingDetail(sessionID string, recovery store.WorkspaceRe
 	case store.WorkspaceUnrecoverable:
 		detail = "the worker working directory is missing, and the session has no recovery copy to rebuild it from"
 	}
-	return fmt.Sprintf("%s; run `%s` on the computer that runs Mjolnir to see which directory is missing", detail, core.MjCommand("trace --session "+sessionID))
+	return workerstaging.WithWorkspaceTrace(sessionID, detail)
 }
 
 // isClearContext is whether command asks to clear the conversation, as a

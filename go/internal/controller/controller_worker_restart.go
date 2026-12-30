@@ -320,7 +320,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
-func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -341,7 +341,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, errors.New("missing reconnect command")
 	}
 	reconnect := plan.Commands[0]
-	clearID, err := core.NewCommandID("resume-clear-queue")
+	clearID, err := resume.clearQueueID(sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -349,17 +349,39 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		return core.MaterializedSession{}, err
 	}
 	for {
-		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, discardQueue, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID, rebindWorkspaceID)
+		repaired, result, err := c.restartParentAfterCheckoutRecoveryAttempt(ctx, sessionID, resume, stagedAwsProfile, executor, &backend, root, &reconnect, harness, clearID)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
 		if repaired {
 			return result, nil
 		}
-		if err := sleepWithContext(ctx, time.Second); err != nil {
+		if err := waitForCheckoutSwap(ctx, executor, func(waitCtx context.Context) error {
+			return sleepWithContext(waitCtx, time.Second)
+		}); err != nil {
 			return core.MaterializedSession{}, err
 		}
 	}
+}
+
+// waitForCheckoutSwap runs a wait of the checkout repair under the lifecycle's
+// own cancellation. A person's Cancel sets the executor's flag, not ctx, so the
+// wait would otherwise outlast it and the repair could reserve the worker once
+// a drain lapsed. The flag is read again after the wait for a Cancel that
+// landed between two polls of the cancellation context.
+func waitForCheckoutSwap(ctx context.Context, executor core.CommandExecutor, wait func(context.Context) error) (err error) {
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	waitCtx, finish := core.CommandExecutorCancellationContext(ctx, executor, "resume checkout worker swap")
+	defer finish(&err)
+	if err := wait(waitCtx); err != nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	return nil
 }
 
 // One pass of the loop in `restart_worker_after_checkout_recovery`: connect,
@@ -367,13 +389,13 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 // parent is still waiting. It reports whether the repair ran. The connection
 // and the swap admission are given up on every exit, as the loop body's
 // scope ends in Rust.
-func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string, rebindWorkspaceID *string) (bool, core.MaterializedSession, error) {
+func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, resume resumeRepair, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, workerRestartTimeout)
 	if err != nil {
 		return false, core.MaterializedSession{}, err
 	}
 	defer connection.Close()
-	if discardQueue {
+	if resume.discardQueue {
 		if _, err := connection.Submit(ctx, clearID, core.RelayCommandClearQueuedPrompts{}); err != nil {
 			return false, core.MaterializedSession{}, err
 		}
@@ -381,8 +403,18 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness); err != nil {
 		return false, core.MaterializedSession{}, err
 	}
-	swap, err := core.UpgradeActivityUnlessDraining("resume checkout worker swap")
-	if err != nil {
+	// A drain that lapses without a handoff is not a reason to abandon the
+	// repair: wait for it to lapse or for the gate to close. Holding nothing
+	// while waiting lets the handoff close.
+	var swap *core.UpgradeWork
+	if err := waitForCheckoutSwap(ctx, executor, func(waitCtx context.Context) error {
+		var err error
+		swap, err = core.UpgradeGate().EnterAfterDrainingContext(waitCtx, "resume checkout worker swap")
+		return err
+	}); err != nil {
+		if swap != nil {
+			swap.Release()
+		}
 		return false, core.MaterializedSession{}, err
 	}
 	defer swap.Release()
@@ -413,7 +445,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.
-			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
+			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, resume.withoutQueueClear(), executor, LifecycleWorker{}, nil)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
 			}

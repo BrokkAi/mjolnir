@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -19,6 +20,44 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+type smLockedLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *smLockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *smLockedLog) count(level, message string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	found := 0
+	for _, line := range strings.Split(l.text.String(), "\n") {
+		if strings.Contains(line, "level="+level+" ") && strings.Contains(line, message) {
+			found++
+		}
+	}
+	return found
+}
+
+func checkDirectoryFailureWarning(t *testing.T, logs *smLockedLog, id, diagnostic, obstruction string) {
+	t.Helper()
+	// The text handler escapes Windows backslashes and quoted POSIX paths.
+	failure := fmt.Sprintf("failure=%q", diagnostic)
+	current := logs.count("WARN", "current_obstruction=") == 0
+	if obstruction != "" {
+		current = logs.count("WARN", fmt.Sprintf("current_obstruction=%q", obstruction)) == 1
+	}
+	if logs.count("WARN", "") != 1 || logs.count("WARN", "session_id="+id+" ") != 1 || logs.count("WARN", failure) != 1 || !current {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		t.Fatalf("want one session warning with failure %q and current obstruction %q: %s", diagnostic, obstruction, logs.text.String())
+	}
+}
 
 // Each fixture owns its isolated store; fence commands are answered by the
 // stand-in while all other commands exercise the real recovery plan.
@@ -33,14 +72,15 @@ func ownedRecoveryChild(t *testing.T) bool {
 }
 
 type ownedRecoveryFixture struct {
-	offer    DeadWorkerPark
-	t        *testing.T
-	plan     sessiontypes.WorkerRecoveryPlan
-	record   worker.LaunchRecord
-	initial  worker.LaunchRecord
-	settings []byte
-	wrap     func(core.CancellableProcessExecutor) core.CommandExecutor
-	gate     *core.RecoveryGate
+	offer         DeadWorkerPark
+	missingTarget MissingTargetHandler
+	t             *testing.T
+	plan          sessiontypes.WorkerRecoveryPlan
+	record        worker.LaunchRecord
+	initial       worker.LaunchRecord
+	settings      []byte
+	wrap          func(core.CancellableProcessExecutor) core.CommandExecutor
+	gate          *core.RecoveryGate
 	// deferRestart runs recovery as the actor does while a restart waits.
 	deferRestart bool
 }
@@ -112,7 +152,7 @@ func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) 
 			underlying = f.wrap(executor)
 		}
 		return &ownedRecoveryExecutor{CommandExecutor: underlying, f: f}
-	}, f.offer)
+	}, f.offer, f.missingTarget)
 }
 func (f *ownedRecoveryFixture) expect(restart bool, want WorkerRecoveryOutcomeKind) {
 	f.t.Helper()

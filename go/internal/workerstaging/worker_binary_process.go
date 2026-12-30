@@ -415,6 +415,32 @@ func WorkerRecoveryCommand(locator *core.TargetsTargetLocator, workerRoot string
 	return directoryProbeCommand(locator, workerRoot, true).WithPurpose("probe Mjolnir worker root")
 }
 
+// DirectoryAvailable checks for a directory on the target.
+// Only a confirmed absence returns false without an error.
+func DirectoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		return targets.OperationsFor(backend, ControlWorker{}).WindowsDirectoryExists(executor, directory)
+	}
+	command := DirectoryPresenceCommand(backend, directory)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("cannot inspect retained directory %s: %s", core.RustDebugString(directory), core.LossyUTF8(output.Stderr))
+	}
+	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
+	case "present":
+		return true, nil
+	case "absent":
+		return false, nil
+	case "not-directory":
+		return false, fmt.Errorf("%w: %s", core.ErrPathNotDirectory, core.RustDebugString(directory))
+	default:
+		return false, fmt.Errorf("unexpected directory presence response %s", core.RustDebugString(value))
+	}
+}
+
 // DirectoryPresenceCommand: positive directory presence/absence; lookup
 // failures, and a directory that cannot be read, remain errors.
 func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory string) core.CommandSpec {
@@ -437,12 +463,17 @@ func entriesNamed(directory string, names ...string) string {
 // provePathAbsent: a failed file test is not absence. Climb to a readable
 // ancestor directory: if it holds the next component, the failed lookup is
 // Unknown. Only a readable directory without that component proves absence.
-func provePathAbsent(path, answer string) string {
+func provePathAbsent(path, answer string, requireDirectory bool) string {
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
 		name, ok := pathFileName(ancestor)
 		if !ok {
 			continue
+		}
+		if requireDirectory {
+			// POSIX test cannot distinguish a dangling link from EACCES or EIO
+			// looking up its target. Both return ErrPathNotDirectory to keep placement.
+			fmt.Fprintf(&missing, `p=%s; if [ ! -d "$p" ] && { [ -e "$p" ] || [ -L "$p" ]; }; then printf 'not-directory\n'; exit 0; fi; `, core.PosixQuote(strings.TrimRight(ancestor, "/")))
 		}
 		parent, ok := pathParent(ancestor)
 		if !ok || parent == "" {
@@ -455,7 +486,7 @@ func provePathAbsent(path, answer string) string {
 }
 
 func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string, relayContents bool) core.CommandSpec {
-	missing := provePathAbsent(directory, "absent")
+	missing := provePathAbsent(directory, "absent", !relayContents)
 	present := "ls -- \"$root\" >/dev/null || exit 1; printf 'present\\n';"
 	if relayContents {
 		receipts := []string{"resume-checkout-recovery.json", "resume-parent-recovery.json"}
@@ -545,7 +576,7 @@ func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot strin
 func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, name string) core.CommandSpec {
 
 	path := workerRoot + "/" + name
-	missing := provePathAbsent(path, "null")
+	missing := provePathAbsent(path, "null", false)
 	script := "path=" + core.PosixQuote(path) + "; " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
@@ -569,8 +600,8 @@ func WorkerRecoveryRecordsCommand(locator *core.TargetsTargetLocator, workerRoot
 		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; printf '\\n'; " +
 		"if [ -e \"$peer\" ]; then printf '\"present\"\\n'; " +
 		"if cat -- \"$peer\"; then printf '\\n\"ok\"\\n'; else printf '\\n\"unreadable\"\\n'; fi; exit 0; fi; " +
-		"( " + provePathAbsent(peer, `"absent"`) + " exit 1 ) || printf '\"unreadable\"\\n'; exit 0; fi; " +
-		provePathAbsent(marker, "absent") + " exit 1"
+		"( " + provePathAbsent(peer, `"absent"`, false) + " exit 1 ) || printf '\"unreadable\"\\n'; exit 0; fi; " +
+		provePathAbsent(marker, "absent", false) + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("read worker ownership marker")
 }
@@ -1001,13 +1032,10 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	diagnostic := probe.String()
 	if probe.Exit != nil && probe.Exit.HarnessStartupFailure != nil {
-		// The worker may have died after accepting the initial relay
-		// connection. Keep the probe text for diagnosis, and put the
-		// failure it recorded, untouched, outermost: its message and kind
-		// are what callers classify, and the exit reason around it can say
-		// something else.
+		// The marker can differ from the surrounding exit reason. Keep it
+		// outermost for callers to classify, with any private paths removed.
 		return &startupFailureContext{
-			failure: *probe.Exit.HarnessStartupFailure,
+			failure: *ReportStartupFailure(sessionID, probe.Exit.HarnessStartupFailure),
 			err:     fmt.Errorf("%s: %w", diagnostic, err),
 		}
 	}
@@ -1226,6 +1254,40 @@ func (r *WorkerExitRecord) ReportsNoSpace() bool {
 	return (failure != nil && core.ReportsNoSpace(failure.Message)) || core.ReportsNoSpace(r.Reason)
 }
 
+const missingWorkingDirectory = "the worker working directory is missing"
+
+// WorkspaceMissingDetail points to the private diagnostic. Only the store
+// deciding the session's fate knows whether a recovery copy can restore it.
+func WorkspaceMissingDetail(sessionID string) string {
+	return WithWorkspaceTrace(sessionID, missingWorkingDirectory)
+}
+
+// WorkspaceObstructedDetail gives recovery steps without exposing the private path.
+func WorkspaceObstructedDetail(sessionID string) string {
+	return fmt.Sprintf("the worker working directory is not a directory; restore the directory, then resume the session, or run `%s` on the computer that runs Mjolnir to see why", core.MjCommand("trace --session "+sessionID))
+}
+
+// WithWorkspaceTrace adds the same trace command before and after the
+// recovery-copy decision.
+func WithWorkspaceTrace(sessionID, detail string) string {
+	return fmt.Sprintf("%s; run `%s` on the computer that runs Mjolnir to see which directory is missing", detail, core.MjCommand("trace --session "+sessionID))
+}
+
+// ReportStartupFailure keeps the marker but replaces the worker's private
+// directory and OS error before a lifecycle operation can publish either.
+func ReportStartupFailure(sessionID string, failure *core.WorkerHarnessStartupFailure) *core.WorkerHarnessStartupFailure {
+	if !failure.WorkingDirectoryUnavailable() {
+		return failure
+	}
+	slog.Warn("worker working directory is missing", "session_id", sessionID, "failure", failure.Message)
+	public := *failure
+	if public.NoSpace == nil {
+		public.NoSpace = new(failure.IsNoSpace())
+	}
+	public.Message = WorkspaceMissingDetail(sessionID)
+	return &public
+}
+
 // HarnessFailedToOpen is the marked failure of a harness that could not
 // open its session, which starting the same harness again would only
 // repeat. Nil when there is none.
@@ -1250,6 +1312,9 @@ func (r *WorkerExitRecord) HarnessFailedToOpen() *core.WorkerHarnessStartupFailu
 func (r *WorkerExitRecord) ClientCause() string {
 	if r == nil {
 		return ""
+	}
+	if r.HarnessStartupFailure.WorkingDirectoryUnavailable() {
+		return missingWorkingDirectory
 	}
 	if r.Refusal != nil {
 		if text := strings.TrimSpace(*r.Refusal); text != "" {
@@ -1288,6 +1353,9 @@ func (p *WorkerProbe) String() string {
 		return "the worker ownership is unknown: " + p.HolderError
 	}
 	if p.Exit != nil && !p.Alive() {
+		if p.Exit.HarnessStartupFailure.WorkingDirectoryUnavailable() {
+			return "the worker exited: " + missingWorkingDirectory
+		}
 		return "the worker exited: " + p.Exit.Reason
 	}
 	step, stepped := p.Step()

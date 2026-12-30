@@ -705,7 +705,7 @@ func TestRepairRefusesToRestartAFailedHarnessOnAHeldAccount(t *testing.T) {
 	holds := AccountHolds(func(profileID string) (l10n.Message, bool) {
 		return l10n.Msg("run `mj quota --profile %s`", profileID), profileID == session.LastProfile
 	})
-	_, err = controller.repairExistingEnvironment(owner.Scope(ctx), core.LeasedRelaySession, retainedWorkerLive{}, false, executor, nil, LifecycleWorker{}, holds)
+	_, err = controller.repairExistingEnvironment(owner.Scope(ctx), core.LeasedRelaySession, retainedWorkerLive{}, resumeRepair{}, executor, LifecycleWorker{}, holds)
 	if !isAccountHold(err) || slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "Restarting that worker") }) {
 		t.Fatalf("repair of a failed harness on a held account: %v, notices %q", err, notices)
 	}

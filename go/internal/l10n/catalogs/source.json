@@ -5372,6 +5372,11 @@
         "internal/daemon/daemon_container_upgrade.go"
       ]
     },
+    "Another Resume of this session is already accepted.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
+      ]
+    },
     "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
       "in": [
         "internal/daemon/daemon_close_workspace.go"
@@ -6554,6 +6559,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Checkout recovery completed; any current files and parent history were kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Checkout restored. Waiting to restart the parent: active prompt %s, queued prompts: %d, tools: %d, terminals: %d, shells: %d; accepted work and children are kept.": {
       "in": [
         "internal/controller/controller_worker_restart.go"
@@ -7561,6 +7571,11 @@
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not check the parent worker before checkout recovery. Everything was kept. Try Resume again.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
       ]
     },
     "Could not check the session store: %s": {
@@ -19214,7 +19229,11 @@
     },
     "Start the workspace checked out at this full commit ID in the bundle's primary repository": {
       "in": [
-        "internal/cli/acp.go",
+        "internal/cli/acp.go"
+      ]
+    },
+    "Start the workspace checked out at this full commit ID in the project's primary repository": {
+      "in": [
         "internal/cli/api_commands.go"
       ]
     },
@@ -21015,6 +21034,11 @@
         "internal/cli/ui_command.go"
       ]
     },
+    "The parent worker is starting. Try Resume again once it starts.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
+      ]
+    },
     "The path is percent-encoded, as `--ls` shows a path that is not valid UTF-8": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21356,6 +21380,11 @@
     "The session's project is unknown: %s": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "The session's retained environment changed while Resume was waiting. Resume again.": {
+      "in": [
+        "internal/controller/controller_resume_intent.go"
       ]
     },
     "The session's target failed, so there is no conversation to open.": {
@@ -21932,7 +21961,7 @@
     },
     "This raw session has no Git origin remote, so its checkout cannot move to another target.": {
       "in": [
-        "internal/controller/controller_worktree.go"
+        "internal/client/target.go"
       ]
     },
     "This repository has no remote. Resume on %s with the retained checkout.": {
@@ -23946,12 +23975,6 @@
     "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": {
       "in": [
         "internal/core/remote_git.go"
-      ]
-    },
-    "`at` requires `bundle_id`: it checks out the bundle's primary repository": {
-      "in": [
-        "internal/controller/controller.go",
-        "internal/server/server_api_sessions.go"
       ]
     },
     "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": {

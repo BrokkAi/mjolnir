@@ -201,6 +201,7 @@ func TestWorkspaceExportBlockers(t *testing.T) {
 		"orphanWorker": "INSERT INTO environments VALUES('env','missing',NULL,'active','{}');INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,target_template_id) VALUES('lease','env','a','local','local')",
 		"retiring":     "INSERT INTO environments VALUES('env','a',NULL,'retiring','{}')",
 		"restart":      "INSERT INTO session_restart_intents(session_id,operation_id,phase,updated_at) VALUES('a','op','stopping','now')",
+		"resume":       "INSERT INTO session_resume_intents VALUES('a','op','repairing','env','ordinary',0,'{}',NULL,'now','now')",
 		"worker":       "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES('a','op','{}','build','prepared')",
 		"move":         "",
 		"ec2":          `INSERT INTO ec2_host_replacements(target_name,replacement_id,old_operation,old_instance_id,region,account,phase,started_at,updated_at,placements_json,sessions_to_resume_json,resumed_sessions_json,reap_timestamps_json) VALUES('host','id','op','instance','region','account','fencing','now','now','[]','[{"session_id":"a"}]','{}','[]')`,

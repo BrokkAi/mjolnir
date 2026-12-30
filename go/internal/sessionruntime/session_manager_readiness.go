@@ -32,6 +32,19 @@ func (f HarnessStartupFailure) CauseText() string {
 // reports whether it handled the failure, including a queued startup notice.
 type HarnessFailureHandler func(ctx context.Context, sessionID string, failure HarnessStartupFailure) (bool, error)
 
+// MissingTargetObservation identifies the record checked under the worker
+// permit. For a missing workspace the store chooses the detail from the
+// recovery copy, so the directory itself never crosses this boundary.
+type MissingTargetObservation struct {
+	WorkspaceMissing bool
+	Detail           string
+	ObservedRevision string
+}
+
+// MissingTargetHandler records the loss under recovery admission. Only
+// after releasing admission does recovery call finish to start follow-up work.
+type MissingTargetHandler func(ctx context.Context, sessionID string, obs MissingTargetObservation) (recorded bool, finish func(), err error)
+
 // harnessStartupWait is the watch's state: a sealed interface over
 // harnessStartupWaitLegacy, harnessStartupWaitStarted and
 // harnessStartupWaitApplied.

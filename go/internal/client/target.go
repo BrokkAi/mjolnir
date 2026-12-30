@@ -72,6 +72,14 @@ func ResumeCompatibility(session *core.SessionRecord, config *core.Config, targe
 	return ResumeCompatibilityWithCheckout(session, checkout, config, targetID)
 }
 
+// OriginlessRawRefusal answers a raw checkpoint that records no Git origin, so
+// nothing outside the checkout can rebuild it. It also answers after a
+// confirmed host loss, when the original target is gone, so it names no
+// target.
+func OriginlessRawRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This raw session has no Git origin remote, so its checkout cannot move to another target.").Final()
+}
+
 // ResumeCompatibilityWithCheckout is the same compatibility decision using a
 // checkout resolved by State when the caller has the session's sub-agent
 // relationship available.
@@ -140,6 +148,11 @@ func ResumeCompatibilityWithCheckout(
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); !local {
 		return 0, core.RefusalUnusableMsg(l10n.Msg("this session works directly in %s on %s; resume it on a bare target there",
 			directory, managedWorktreeLocation(worktree.Target)))
+	}
+	// A cutoff clone deliberately has no origin from which a new target
+	// could recover the commits excluded from its checkpoint.
+	if session.Checkout != nil && session.Checkout.NoLaterHistory {
+		return 0, OriginlessRawRefusal()
 	}
 	// A whole managed worktree on this machine converts: the resume
 	// re-snapshots it against the owning checkout's network remote.

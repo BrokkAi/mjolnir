@@ -1681,6 +1681,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
 			return err
 		}
+		// A full restore takes over the session: Provisioning, not an
+		// intent's retained repair, is what a later daemon finishes.
+		if err := deleteSessionResumeIntentWith(tx, session.ID, nil); err != nil {
+			return err
+		}
 	}
 	var bundle, workspace string
 	if err := tx.QueryRow("SELECT bundle_id, workspace_id FROM session_contexts WHERE session_id = ?1", session.ID).
@@ -2057,7 +2062,7 @@ func publishAdoptionConnectedWith(connection *Connection, expected *core.Session
 		if current.NativeSessionID != nil {
 			return core.SessionRecord{}, errors.New("adoption attachment ownership changed")
 		}
-		if err := markSessionWorkerConnectedWith(tx, expected.ID, nativeSessionID, updatedAt); err != nil {
+		if err := markSessionWorkerConnectedWith(tx, expected.ID, nativeSessionID, updatedAt, nil); err != nil {
 			return core.SessionRecord{}, err
 		}
 	}
@@ -2280,6 +2285,30 @@ type closingConsentRecord struct {
 	CancelRequested bool                           `json:"cancel_requested,omitempty"`
 	Consent         *core.SuspendConsent           `json:"consent"`
 	AcceptedOrigins map[string]core.AcceptedOrigin `json:"accepted_origins,omitempty"`
+	// SourceState is the state the session had when this close was accepted,
+	// recorded only for a Parked, Error or Lost source. Absent in older
+	// records, and for any other source.
+	SourceState core.SessionState `json:"source_state,omitempty"`
+}
+
+// validCloseSource is whether state is one the store records as the source
+// of a close: the states whose recovery must not turn into Running.
+func validCloseSource(state core.SessionState) bool {
+	return state == core.SessionStateParked || state == core.SessionStateError || state == core.SessionStateLost
+}
+
+// withCloseSource records source in stored (creating the record when the close
+// has no consent) when it is a state worth restoring. A source that is not one
+// leaves stored as it is.
+func withCloseSource(stored *closingConsentRecord, source core.SessionState) *closingConsentRecord {
+	if !validCloseSource(source) {
+		return stored
+	}
+	if stored == nil {
+		stored = &closingConsentRecord{}
+	}
+	stored.SourceState = source
+	return stored
 }
 
 // decodeClosingConsent reads a stored value: the current record, or the bare
@@ -2291,8 +2320,13 @@ func decodeClosingConsent(text string) (closingConsentRecord, error) {
 	}
 	var current closingConsentRecord
 	if syntax["consent"] != nil {
-		err := core.SerdeDecodeStruct([]byte(text), &current, false)
-		return current, err
+		if err := core.SerdeDecodeStruct([]byte(text), &current, false); err != nil {
+			return current, err
+		}
+		if current.SourceState != "" && !validCloseSource(current.SourceState) {
+			return closingConsentRecord{}, fmt.Errorf("invalid close source state %q", current.SourceState)
+		}
+		return current, nil
 	}
 	var legacy core.SuspendConsent
 	if err := json.Unmarshal([]byte(text), &legacy); err == nil {
@@ -2523,14 +2557,20 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		case core.SessionStateProvisioning, core.SessionStateStartupCleanup, core.SessionStateClosing,
 			core.SessionStateDestroying, core.SessionStateStopped, core.SessionStateLost,
 			core.SessionStateError, core.SessionStateDestroyedWithDataLoss:
-			if _, public := record.PublicError(); public {
-				record.LastError = nil
+			// An Error or Lost source keeps its failure: the close can still
+			// roll back to it, and a Destruction failure marks an interrupted
+			// destroy that Suspend must not hide.
+			if source := record.StateBeforeClose(); source != core.SessionStateError && source != core.SessionStateLost {
+				if _, public := record.PublicError(); public {
+					record.LastError = nil
+				}
 			}
 		}
 		operation, err := loadMoveOperationWith(tx, record.ID)
 		if err != nil {
 			return SuspensionIntent{}, err
 		}
+		closedByMove := false
 		if operation != nil {
 			if operation.IsResolved() {
 				if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
@@ -2550,6 +2590,7 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				// rows.
 				if record.State != core.SessionStateDestroying {
 					record.State = core.SessionStateClosing
+					closedByMove = true
 				}
 				if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=?2 WHERE session_id=?1 AND operation_id=?2",
 					record.ID, operation.OperationID); err != nil {
@@ -2583,6 +2624,11 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		if err := updateLifecycleFields(tx, &record); err != nil {
 			return SuspensionIntent{}, err
 		}
+		if record.State == core.SessionStateClosing || persistsCloseKind(record.State) {
+			if err := deleteSessionResumeIntentWith(tx, record.ID, nil); err != nil {
+				return SuspensionIntent{}, err
+			}
+		}
 		if persistsCloseKind(record.State) {
 			if err := settleRecipientKeep(tx, record.ID); err != nil {
 				return SuspensionIntent{}, err
@@ -2606,6 +2652,12 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 					stored = &closingConsentRecord{}
 				}
 				stored.Consent = consent
+			}
+			// The first acceptance records where the close came from. A
+			// repeat on a Closing row keeps the stored source, and a Move's
+			// close has no source to restore.
+			if !closedByMove && (previous.State != core.SessionStateParked || record.State == core.SessionStateClosing) {
+				stored = withCloseSource(stored, previous.State)
 			}
 			if err := saveClosingConsentRecord(tx, record.ID, stored); err != nil {
 				return SuspensionIntent{}, err
@@ -2707,6 +2759,15 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 		if wasParked {
 			if err := updateLifecycleFields(tx, &record); err != nil {
 				return core.SessionRecord{}, err
+			}
+			if record.State == core.SessionStateClosing {
+				stored, err := loadClosingConsentRecordWith(tx, sessionID)
+				if err != nil {
+					return core.SessionRecord{}, err
+				}
+				if err := saveClosingConsentRecord(tx, sessionID, withCloseSource(stored, core.SessionStateParked)); err != nil {
+					return core.SessionRecord{}, err
+				}
 			}
 		} else {
 			if err := pruneChildMailboxAfterStateWith(tx, &record); err != nil {
@@ -4541,16 +4602,17 @@ func setSessionACPTitleTo(path string, sessionID string, title *string) error {
 // When ctx carries the session's worker permit, the boot's pending
 // AWS settings are published in the same write.
 func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (core.WorkerAWS, error) {
-	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil)
+	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil, nil)
 }
 
 // MarkSessionWorkerConnectedInWorkspace marks the worker connected and, when
 // workspaceID is set, moves the session and its detached drafts to that
-// workspace in the same transaction.
-func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string) (core.WorkerAWS, error) {
+// workspace in the same transaction. A non-nil resumeOperationID settles that
+// Resume operation by advancing its intent to post_running.
+func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string, resumeOperationID *string) (core.WorkerAWS, error) {
 	ownsWorker := Current(ctx, sessionID) != nil
 	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (core.WorkerAWS, error) {
-		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID)
+		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID, resumeOperationID)
 	})
 }
 
@@ -4574,10 +4636,10 @@ func adoptNativeSessionIDTo(path string, sessionID string, nativeSessionID strin
 }
 
 func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (core.WorkerAWS, error) {
-	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil)
+	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil, nil)
 }
 
-func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string) (core.WorkerAWS, error) {
+func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string, resumeOperationID *string) (core.WorkerAWS, error) {
 	if isRustBlank(updatedAt) {
 		return core.WorkerAWS{}, errors.New("worker connection timestamp is empty")
 	}
@@ -4596,7 +4658,7 @@ func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nati
 			return core.WorkerAWS{}, err
 		}
 	}
-	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt); err != nil {
+	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt, resumeOperationID); err != nil {
 		return core.WorkerAWS{}, err
 	}
 	var boot *string
@@ -4617,7 +4679,7 @@ func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nati
 	return aws, tx.Commit()
 }
 
-func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string) error {
+func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string, resumeOperationID *string) error {
 	if err := updateOneSession(tx, sessionID, `UPDATE sessions
          SET state = 'running', close_kind = NULL,
              native_session_id = coalesce(?2, native_session_id),
@@ -4628,6 +4690,11 @@ func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSes
 	}
 	if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
 		return err
+	}
+	if resumeOperationID != nil {
+		if err := AdvanceSessionResumeIntentPostRunning(tx, sessionID, *resumeOperationID); err != nil {
+			return err
+		}
 	}
 	// The create commits in this write: nothing is left for a later daemon.
 	return settleCreateIntentForState(tx, sessionID, core.SessionStateRunning)
@@ -4817,6 +4884,9 @@ func saveLostIfNoCheckpointWith(connection *Connection, session *core.SessionRec
 		return false, nil
 	}
 	if err := updateLifecycleFields(tx, session); err != nil {
+		return false, err
+	}
+	if err := deleteSessionResumeIntentWith(tx, session.ID, nil); err != nil {
 		return false, err
 	}
 	if _, err := settleRecipientMailboxWith(tx, session.ID, "recipient lost before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
@@ -5131,6 +5201,10 @@ type SessionResumeOptions struct {
 	// session's kept target and immediately before it commits, whether the
 	// resume still goes ahead (false: a cancel won). Nil grants.
 	CommitGrant func() bool
+	// Durable asks the Resume to record its accepted retained-environment
+	// repair in session_resume_intents before it acknowledges. Nil records
+	// nothing (restart recovery, container upgrade, Move).
+	Durable *SessionResumeDurable
 }
 
 func clearSubagentAutoSuspendAndParkedAt(tx Queryer, sessionID string) error {

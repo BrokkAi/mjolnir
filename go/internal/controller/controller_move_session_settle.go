@@ -311,7 +311,6 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if !found || exit == nil || (layout.RequireLaunchID && exit.LaunchID != record.OperationID) || exit.HarnessStartupFailure == nil {
 		return committedReloadFailure{}, false, nil
 	}
-	failure := exit.HarnessStartupFailure
 	liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, id, root)
 	if err != nil {
 		return committedReloadFailure{}, false, err
@@ -329,6 +328,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if !found {
 		return committedReloadFailure{}, false, nil
 	}
+	failure := workerstaging.ReportStartupFailure(id, exit.HarnessStartupFailure)
 	return committedReloadFailure{message: failure.Message, aws: launch.WorkerAWS(backend.HostOS())}, true, nil
 }
 

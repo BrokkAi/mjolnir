@@ -191,7 +191,8 @@ type newArgs struct {
 	// checkout on the controller host for discovering an isolated project.
 	projectDirectory *string
 	// at starts the workspace checked out at this full commit ID in the
-	// bundle's primary repository (`--at SHA`).
+	// bundle's primary repository, or the bare project's managed clone
+	// (`--at SHA`).
 	at *string
 	// noLaterHistory, with --at, gives the workspace the full history up to
 	// that commit and --base, and nothing later: no later commits, branches,
@@ -266,7 +267,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("target", "Target template the session is provisioned on. Omit it to use the saved default, as for `--profile`, without changing it", storeOptional(&args.target))
 	meta.option("bundle", "Existing bundle to run. Bare targets use `--project-directory` instead", storeOptional(&args.bundle))
 	meta.option("project_directory", "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project", storeOptional(&args.projectDirectory), pathValue())
-	meta.option("at", "Start the workspace checked out at this full commit ID in the bundle's primary repository", storeOptional(&args.at), withValueName("SHA"))
+	meta.option("at", "Start the workspace checked out at this full commit ID in the project's primary repository", storeOptional(&args.at), withValueName("SHA"))
 	meta.flag(&args.noLaterHistory, "no_later_history", "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. Resume and Move keep this limit: the workspace gets back only that history and the session's own work", requires("at"))
 	meta.option("branch", "With --at, the new branch to create there; otherwise the existing branch to check out", storeOptional(&args.branch))
 	meta.option("base", "Record this Git revision as the diff base, when it should not be --at", storeOptional(&args.base), withValueName("REV"))

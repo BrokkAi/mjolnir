@@ -480,7 +480,7 @@ func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+				done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher, nil)
 			}()
 			if err := child.Wait(); err == nil {
 				t.Fatal("child finished without being stopped")
@@ -539,7 +539,7 @@ func TestSuspendProgressDoesNotDelayCheckoutHolders(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		stop()
-		done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+		done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher, nil)
 	}()
 	select {
 	case err := <-done:
@@ -568,7 +568,7 @@ func TestQuickSuspendDrainWritesNoProgress(t *testing.T) {
 	root := t.TempDir()
 	capture := core.SuspendCapture{Operation: "quick", Checkout: t.TempDir()}
 	publisher := newSuspendProgressPublisher(root, nil)
-	err := terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+	err := terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher, nil)
 	publisher.close()
 	if err != nil {
 		t.Fatal(err)
@@ -604,7 +604,7 @@ func TestSuspendReportsStalledRelayFlushUntilProcessDrain(t *testing.T) {
 	clientDone := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- finishAcceptedSuspendOf(relay, cancel, clientDone, root, "test-flush", request)
+		done <- finishAcceptedSuspendOf(relay, cancel, clientDone, root, "test-flush", request, nil)
 	}()
 	checkProgress := func(phase string) {
 		t.Helper()

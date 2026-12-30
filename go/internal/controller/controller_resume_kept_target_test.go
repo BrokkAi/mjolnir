@@ -196,11 +196,18 @@ type keptTargetResume struct {
 // the daemon's: a first-pass preparation request, and the commit grant.
 func resumeKeptTargetWith(t *testing.T, controller *Controller, keptTargetID string, host *keptTargetHost, profileID, targetID string, grant func() bool, prep LifecycleWorker) keptTargetResume {
 	t.Helper()
+	return resumeKeptTargetDurably(t, controller, keptTargetID, host, profileID, targetID, grant, prep, nil)
+}
+
+// resumeKeptTargetDurably is resumeKeptTargetWith for a Resume the daemon
+// accepts durably (nil: it records nothing).
+func resumeKeptTargetDurably(t *testing.T, controller *Controller, keptTargetID string, host *keptTargetHost, profileID, targetID string, grant func() bool, prep LifecycleWorker, durable *store.SessionResumeDurable) keptTargetResume {
+	t.Helper()
 	var result keptTargetResume
 	result.err = store.WorkerTestScope(context.Background(), keptTargetID, func(ctx context.Context) error {
 		_, err := controller.ResumeSessionWithConfirmedLoss(
 			ctx, keptTargetID, profileID, targetID,
-			store.SessionResumeOptions{CommitGrant: grant}, nil, nil, host.executor(),
+			store.SessionResumeOptions{CommitGrant: grant, Durable: durable}, nil, nil, host.executor(),
 			func() { result.accepted = true }, nil, prep, nil,
 		)
 		return err
@@ -305,6 +312,58 @@ func TestResumeOfAKeptTargetCancelledBeforeTheCommitChangesNothing(t *testing.T)
 	requireKeptTargetStopped(t, keptTargetID, want)
 	if cached := controller.State.Sessions.GetShared(keptTargetID); cached.State != core.SessionStateStopped {
 		t.Fatalf("the controller holds %v", cached.State)
+	}
+}
+
+// A durable Resume records its intent in the transaction that reopens the
+// target, so a cancel that wins the race leaves no row, and a Resume that is
+// replayed after the reopen committed repairs the Error session in place
+// without reopening it again, as the first pass did.
+func TestDurableResumeOfAKeptTargetRecordsItsIntentWithTheReopenAndReplaysWithoutReopening(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, keptTargetID := keptTargetController(t)
+	durable := &store.SessionResumeDurable{OperationID: "resume-operation", Origin: store.SessionResumeOriginOrdinary}
+	host := &keptTargetHost{t: t, id: keptTargetID, state: "exited"}
+
+	cancelled := resumeKeptTargetDurably(t, controller, keptTargetID, host, "codex", "podman", func() bool { return false }, LifecycleWorker{}, durable)
+	if !errors.Is(cancelled.err, core.ErrOperationCancelled) || cancelled.accepted {
+		t.Fatalf("cancelled resume = %v, accepted %v", cancelled.err, cancelled.accepted)
+	}
+	if row, err := store.LoadSessionResumeIntent(keptTargetID); err != nil || row != nil {
+		t.Fatalf("a cancelled reopen left the intent %+v (%v)", row, err)
+	}
+
+	firstPass := errors.New("prepare the worker, then resume again")
+	for pass := range 2 {
+		result := resumeKeptTargetDurably(t, controller, keptTargetID, host, "codex", "podman", nil, LifecycleWorker{Request: firstPass}, durable)
+		if result.err == nil || errors.Is(result.err, firstPass) || !result.accepted {
+			t.Fatalf("pass %d: resume error = %v, accepted %v, want the repair's own failure after acceptance", pass, result.err, result.accepted)
+		}
+		row, err := store.LoadSessionResumeIntent(keptTargetID)
+		requireNoError(t, err)
+		if row == nil || row.OperationID != "resume-operation" || !row.ReopenedKept || row.Phase != store.SessionResumePhaseRepairing {
+			t.Fatalf("pass %d: intent = %+v", pass, row)
+		}
+	}
+
+	// A replay that finds the retained environment confirmed lost refuses: it
+	// does not restore a recovery copy or place the session afresh.
+	before := readKeptTargetStore(t, keptTargetID)
+	var refusal error
+	requireNoError(t, store.WorkerTestScope(context.Background(), keptTargetID, func(ctx context.Context) error {
+		_, refusal = controller.ResumeSessionWithConfirmedLoss(ctx, keptTargetID, "codex", "podman",
+			store.SessionResumeOptions{Durable: durable}, nil, TargetLossClassificationLost{Value: &ConfirmedTargetLoss{}},
+			host.executor(), func() {}, nil, LifecycleWorker{}, nil)
+		return nil
+	}))
+	if _, refused := core.RefusalOf(refusal); !refused || !strings.Contains(refusal.Error(), "retained environment changed") {
+		t.Fatalf("a replay over a lost environment = %v", refusal)
+	}
+	if after := readKeptTargetStore(t, keptTargetID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused replay changed the store from %+v to %+v", before, after)
 	}
 }
 
@@ -487,7 +546,7 @@ func TestAStaleDeferredCleanupAndAReopenOfAKeptTargetExcludeEachOther(t *testing
 		reopened := *before.record
 		reopened.State = core.SessionStateError
 		reopened.LastError, reopened.LastFailure = nil, nil
-		requireNoError(t, store.ReopenKeptEnvironment(&reopened, nil))
+		requireNoError(t, store.ReopenKeptEnvironment(&reopened, nil, nil))
 		host := &keptTargetHost{t: t, id: keptTargetID, state: "running"}
 
 		_, err := lifecycleAScope(t, keptTargetID, func(ctx context.Context) (struct{}, error) {
@@ -519,7 +578,7 @@ func TestAStaleDeferredCleanupAndAReopenOfAKeptTargetExcludeEachOther(t *testing
 		host := &keptTargetHost{t: t, id: keptTargetID, state: "exited"}
 
 		err = store.WorkerTestScope(context.Background(), keptTargetID, func(context.Context) error {
-			return controller.reopenKeptTarget(&stale, "codex", "podman", host.executor(), nil)
+			return controller.reopenKeptTarget(&stale, "codex", "podman", host.executor(), nil, nil)
 		})
 
 		if err == nil || !strings.Contains(err.Error(), "changed before Resume reopened") {
@@ -567,14 +626,14 @@ func TestRepairClearsTheStopRecordsOfAKeptTargetOnlyForADeadWorker(t *testing.T)
 			reopened := *controller.State.Sessions.GetShared(keptTargetID)
 			reopened.State = core.SessionStateError
 			reopened.LastError, reopened.LastFailure = nil, nil
-			requireNoError(t, store.ReopenKeptEnvironment(&reopened, nil))
+			requireNoError(t, store.ReopenKeptEnvironment(&reopened, nil, nil))
 			controller.State.Sessions.Insert(keptTargetID, reopened)
 			host := &keptTargetHost{t: t, id: keptTargetID, state: "running"}
 
 			// The host cannot launch a worker, so the repair ends after the
 			// step under test.
 			_ = store.WorkerTestScope(context.Background(), keptTargetID, func(ctx context.Context) error {
-				_, err := controller.repairExistingEnvironment(ctx, keptTargetID, tc.worker(t), false, host.executor(), nil, LifecycleWorker{}, nil)
+				_, err := controller.repairExistingEnvironment(ctx, keptTargetID, tc.worker(t), resumeRepair{}, host.executor(), LifecycleWorker{}, nil)
 				return err
 			})
 

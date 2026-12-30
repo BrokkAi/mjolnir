@@ -306,15 +306,10 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 		}
 	}
 
-	// The upgrade has replaced nothing yet, so a harness that fails now is the
-	// source's. Its failure is recorded, and Cancel leaves it for Resume.
-	missing := client.ManagedSessionView{
-		Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "the source container was removed"},
-	}
 	// A running upgrade that has not committed can wait for a long time, and
 	// it lets recovery run while it stages the worker.
 	whilePending = func(id string) {
-		if _, _, found := state.missingTargetRecord(id, &missing); !found {
+		if !state.missingTargetEligible(id, source.UpdatedAt) {
 			t.Error("a running pending upgrade hid its source's missing target")
 		}
 	}
@@ -330,7 +325,7 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
 		sessions.Insert(source.ID, *observed)
 	})
-	if _, _, found := state.missingTargetRecord(source.ID, &missing); !found {
+	if !state.missingTargetEligible(source.ID, observed.UpdatedAt) {
 		t.Error("a failed pending upgrade hid its source's missing target")
 	}
 	recovery := sessiontypes.WorkerRecoveryPlan{
@@ -556,12 +551,10 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 		t.Fatal("the recovered lifecycle accepted a cancel")
 	}
 
-	missing := client.ManagedSessionView{
-		Connected:            false,
-		ConnectionGeneration: 0,
-		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "retained source was renamed"},
-	}
-	if _, _, found := state.missingTargetRecord("session-1", &missing); found {
+	feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+		sessions.Insert(record.ID, record)
+	})
+	if state.missingTargetEligible(record.ID, record.UpdatedAt) {
 		t.Fatal("a retained upgrade source was recorded as a missing target")
 	}
 	if _, changed, err := store.MarkSessionTargetMissing("session-1", "stale missing-target observation", "later"); err != nil || changed {

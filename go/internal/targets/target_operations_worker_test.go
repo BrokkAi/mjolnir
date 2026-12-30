@@ -2,6 +2,7 @@ package targets
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -242,5 +243,32 @@ func TestRestoreKeepS3ViaWorker(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(root, "payload"))
 	if err != nil || !reflect.DeepEqual(got, payload) {
 		t.Fatalf("payload mismatch: %v", err)
+	}
+}
+
+func TestWindowsDirectoryExistsProbeObstructions(t *testing.T) {
+	const parent = `C:\worker is not a directory`
+	const path = parent + `\leads to no directory`
+	const link = parent + " leads to no directory: CreateFile " + parent + ": "
+	for _, tc := range []struct {
+		status         int
+		stdout, stderr string
+		obstructed     bool
+	}{
+		{0, "not-directory\r\n", "", true},
+		{1, "", path + " is not a directory\n", true},
+		{1, "", parent + " is not a directory\r\n", true},
+		{1, "", link + "The system cannot find the path specified.\n", true},
+		{1, "", link + "Access is denied.\n", false},
+		{1, "", "CreateFile " + path + ": Access is denied.\n", false},
+		{1, "", "ssh: " + path + " is not a directory\n", false},
+		{255, "", path + " is not a directory\n", false},
+		{0, "unknown\n", "", false},
+	} {
+		fixture := &windowsCleanupFixture{output: core.CommandOutput{Status: tc.status, Stdout: []byte(tc.stdout), Stderr: []byte(tc.stderr)}}
+		exists, err := OperationsFor(windowsLocator(), fixture).WindowsDirectoryExists(&testExecutor{}, path)
+		if exists || err == nil || errors.Is(err, core.ErrPathNotDirectory) != tc.obstructed {
+			t.Errorf("%+v: exists=%v err=%v", tc, exists, err)
+		}
 	}
 }

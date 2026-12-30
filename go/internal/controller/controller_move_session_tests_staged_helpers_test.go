@@ -63,6 +63,7 @@ func stagedIsolated(t *testing.T) bool {
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
+		"TestReplayedResumeAfterInPlaceMoveAdoption",
 		"TestRepairOfACommittedMoveRefusesAHeldDestinationAccount",
 		"TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount",
 		"TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount",

@@ -249,6 +249,27 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			onAccepted()
 		}
 	}
+	durable, err := loadDurableRepair(sessionID, &options)
+	if err != nil {
+		return none, err
+	}
+	// acceptRepair is the one place a Resume of a retained environment is
+	// acknowledged. A durable Resume first records its row, so a daemon that
+	// stops during the repair leaves it for the next daemon, and refuses
+	// without acknowledging when the row cannot be recorded: a cancel won, or
+	// the session no longer holds the environment this repair owns.
+	acceptRepair := func() error {
+		if accepted {
+			return nil
+		}
+		if durable != nil {
+			if err := durable.accept(sessionID); err != nil {
+				return err
+			}
+		}
+		accept()
+		return nil
+	}
 	transferringWorkspace := moveOperation != nil
 	if _, missing := classification.(TargetLossClassificationMissing); missing && !transferringWorkspace {
 		if err := c.settleMissingMoveContainer(ctx, sessionID, executor); err != nil {
@@ -275,7 +296,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, fmt.Errorf("unknown session %s", sessionID)
 	}
 	previous := *previousShared
-	if options.RebindWorkspaceID != nil {
+	if durable.replaying() {
+		// A committed in-place Move may have changed placement since acceptance.
+		profileID, targetID = previous.LastProfile, previous.TargetTemplateID
+	}
+	// A disconnected Running session can repair its container without moving
+	// workspaces. A replay already passed admission and the publication
+	// transaction still validates the destination.
+	if options.RebindWorkspaceID != nil && *options.RebindWorkspaceID != previous.WorkspaceID && !durable.replaying() {
 		if err := store.ValidateResumableSessionWorkspaceAssignment(sessionID, *options.RebindWorkspaceID); err != nil {
 			return none, err
 		}
@@ -284,26 +312,30 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// copy covers (StoppedCheckoutKept) resumes in that target, through the
 	// repair of a failed session that keeps its environment. Any other
 	// stopped target is retired before Resume restores a recovery copy.
-	reopenedKeptTarget := false
+	// A replay finds the kept target already reopened, in Error.
+	reopenedKeptTarget := durable.reopenedKept()
 	if !transferringWorkspace && previous.State == core.SessionStateStopped && previous.Target != nil {
 		kept, err := c.StoppedCheckoutKept(ctx, &previous)
 		if err != nil {
 			return none, err
 		}
 		if kept {
-			if err := c.reopenKeptTarget(&previous, profileID, targetID, executor, options.CommitGrant); err != nil {
+			if err := c.reopenKeptTarget(&previous, profileID, targetID, executor, durable, options.CommitGrant); err != nil {
 				return none, err
 			}
+			durable.reopened()
 			accept()
 			previous = *c.State.Sessions.GetShared(sessionID)
 			reopenedKeptTarget = true
-			// The repair stages the worker in this pass, under the lease
-			// this Resume holds, instead of asking the daemon to prepare it
-			// and resume again: the retained container is charged to the
-			// lease already, and a second pass would charge it twice.
-			// prep.Prepared, when there is one, still reaches the repair.
-			prep.Request = nil
 		}
+	}
+	if reopenedKeptTarget {
+		// The repair stages the worker in this pass, under the lease this
+		// Resume holds, instead of asking the daemon to prepare it and resume
+		// again: the retained container is charged to the lease already, and
+		// a second pass would charge it twice. prep.Prepared, when there is
+		// one, still reaches the repair.
+		prep.Request = nil
 	}
 	sourceRecord := previous
 	if moveOperation != nil && moveOperation.Checkpoint != nil {
@@ -314,6 +346,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if !transferringWorkspace {
 		condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
 	}
+	if durable.replaying() {
+		switch condition.(type) {
+		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentRetainedContainerMissing, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown:
+		default:
+			// The accepted repair owns the retained environment it recorded.
+			// One that is gone or replaced is not restored over or placed
+			// afresh behind the person's back.
+			return none, changedRetainedEnvironment()
+		}
+	}
 	if reopenedKeptTarget {
 		// The record is now a failed session that keeps its environment, so
 		// only a repair of that environment may follow. Anything that would
@@ -323,6 +365,32 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown:
 		default:
 			return none, c.settleRepairFailure(sessionID, executor, errors.New("the kept target changed while Resume reopened it; Resume again"))
+		}
+	}
+	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable}
+	if durable.replaying() && durable.intent.Phase == store.SessionResumePhaseCheckoutPublished {
+		switch environment := condition.(type) {
+		case resumeEnvironmentUnknown:
+			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
+		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentCheckoutMissing:
+		default:
+			return none, changedRetainedEnvironment()
+		}
+		if err := acceptRepair(); err != nil {
+			return none, err
+		}
+		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, nil, prep, executor, accountHolds)
+	}
+	if _, missing := condition.(resumeEnvironmentCheckoutMissing); missing && durable.replaying() {
+		ready, err := c.readyCheckoutRecovery(ctx, sessionID, executor)
+		if err != nil {
+			return none, err
+		}
+		if ready != nil {
+			if err := acceptRepair(); err != nil {
+				return none, err
+			}
+			return c.completeReadyCheckoutRecovery(ctx, sessionID, resume, *ready, prep, executor, accountHolds)
 		}
 	}
 	var pinnedGeneration *int64
@@ -390,10 +458,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, errors.New("the session's checkpoint changed; run Resume again")
 		}
 	}
+
 	if condition != nil {
 		_, retainedContainerMissing := condition.(resumeEnvironmentRetainedContainerMissing)
-		if previous.State == core.SessionStateRunning && !retainedContainerMissing {
-			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
+		if !retainedContainerMissing && !durable.replaying() {
+			if err := refuseRunningResume(&previous); err != nil {
+				return none, err
+			}
 		}
 		if observation.repairsInPlace() {
 			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
@@ -408,11 +479,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			settledReload := false
 			awaitingReload := storedMove != nil && storedMove.AwaitsWorkerReload()
 			if awaitingReload && !retainedContainerMissing {
+				if err := acceptRepair(); err != nil {
+					return none, err
+				}
 				if !live && prep.Request != nil {
-					accept()
 					return none, prep.Request
 				}
-				accept()
 				if live {
 					// Live observation may settle a Move and clear queued
 					// prompts. It must never be replayed.
@@ -456,7 +528,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		switch environment := condition.(type) {
 		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing:
-			accept()
+			if err := acceptRepair(); err != nil {
+				return none, err
+			}
 			var worker retainedWorker = retainedWorkerMissing{}
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
 				// Live observation may settle a Move and clear queued prompts
@@ -464,19 +538,23 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				prep = LifecycleWorker{}
 				worker = retainedWorkerLive{}
 			}
-			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep, accountHolds)
+			return c.repairExistingEnvironment(ctx, sessionID, worker, resume, executor, prep, accountHolds)
 		case resumeEnvironmentParentDataMissing:
 			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
-			accept()
-			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, prep)
+			if err := acceptRepair(); err != nil {
+				return none, err
+			}
+			return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
 		case resumeEnvironmentRetainedContainerMissing:
 			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
-			accept()
-			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, accountHolds); err != nil {
+			if err := acceptRepair(); err != nil {
+				return none, err
+			}
+			if err := c.recoverRemovedResumeContainer(ctx, sessionID, resume, executor, accountHolds); err != nil {
 				return none, err
 			}
 			restored, err := store.LoadMaterializedSession(sessionID)
@@ -491,8 +569,26 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := c.ensureRecoveryCopyOwned(selection.Source, sessionID); err != nil {
 				return none, err
 			}
-			accept()
-			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID, prep)
+			if !durable.replaying() {
+				backend, root, err := c.workerPlacement(ctx, sessionID)
+				if err != nil {
+					return none, err
+				}
+				pending, err := c.pendingCheckoutRecovery(sessionID, &backend, root, executor)
+				if err != nil {
+					if errors.Is(err, errCheckoutIdentityChanged) {
+						return none, err
+					}
+					return none, fmt.Errorf("%w: %w", errCheckoutIdentityChanged, err)
+				}
+				if pending != nil && !checkoutSourceMatches(pending, selection.Source, c.State.Sessions.Index(sessionID).Checkpoint) {
+					return none, errCheckoutIdentityChanged
+				}
+			}
+			if err := acceptRepair(); err != nil {
+				return none, err
+			}
+			return c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, prep, accountHolds)
 		case resumeEnvironmentUnknown:
 			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
 		case resumeEnvironmentAbsent:
@@ -773,14 +869,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		plan = client.ResumePlanRawToWorkspace
 	}
-	isHistoryCutoffOriginDelta := false
-	if manifestHasHistoryCutoffOriginDelta(archiveManifest) {
-		_, hasCutoff, err := sessionHistoryCutoff(&previous)
-		if err != nil {
-			return none, err
-		}
-		isHistoryCutoffOriginDelta = hasCutoff
+	cutoff, hasCutoff, err := sessionHistoryCutoff(&previous)
+	if err != nil {
+		return none, err
 	}
+	isHistoryCutoffOriginDelta := hasCutoff && manifestHasHistoryCutoffOriginDelta(archiveManifest)
 	originDelta := checkpoint.ManifestUsesOriginDelta(archiveManifest)
 	rawHistoryOnly := isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
 		(markedHistoryOnly || (loss != nil && historyOnlyArchive && selectedIsLegacy))
@@ -796,7 +889,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
 		})
 		if originless {
-			return none, originlessRawRefusal()
+			return none, client.OriginlessRawRefusal()
 		}
 		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
 			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.").Final()
@@ -1266,7 +1359,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	result, resultErr := func() (core.MaterializedSession, error) {
 		if originDelta {
 			switch {
-			case isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace:
+			case plan == client.ResumePlanRawToWorkspace:
 				// Provisioning clones from the origin/bundle; restore_into_target
 				// then applies the origin-delta snapshot into the workspace.
 			case plan == client.ResumePlanWorkspaceToRaw:
@@ -1283,7 +1376,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					remoteOriginDeltaCloneRestore = true
 				}
 			case previousManagedWorktree != nil:
-				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest, checkoutToken)
+				var roots []string
+				if hasCutoff {
+					roots = cutoff.Commits()
+				}
+				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest, checkoutToken, roots...)
 				if err != nil {
 					return none, err
 				}
@@ -1327,7 +1424,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				// restore_into_target applies the original legacy archive
 				// directly (preserving archived untracked files & stashes).
 			} else {
-				if historyOnlyArchive && worktree.Kind == core.ManagedCheckoutKindClone {
+				if historyOnlyArchive && worktree.Kind == core.ManagedCheckoutKindClone && previous.Checkout == nil {
 					freshHead, restored, err := restoreManagedCloneFreshHead(executor, worktree, checkoutToken)
 					if err != nil {
 						return none, err
@@ -1340,7 +1437,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recreatedManagedWorktree = true
 					}
 				} else {
-					recreatedManagedWorktree, err = restoreManagedWorktree(executor, sessionID, worktree, checkoutToken)
+					recreatedManagedWorktree, err = restoreManagedWorktreeAt(executor, sessionID, worktree, checkoutToken, previous.Checkout)
 					if err != nil {
 						return none, err
 					}
@@ -1585,8 +1682,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		case lostRawHistoryOnly:
 			restoreRepositories = false
 		case originDelta:
-			restoreRepositories = isHistoryCutoffOriginDelta ||
-				plan == client.ResumePlanRawToWorkspace ||
+			restoreRepositories = plan == client.ResumePlanRawToWorkspace ||
 				remoteOriginDeltaCloneRestore ||
 				(plan == client.ResumePlanInPlace &&
 					resumedProjectDirectory == nil &&
@@ -1988,6 +2084,14 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 
 // A parked source may be restored only by the Move that retained its
 // environment and captured it. Ordinary Resume cannot unpark it here.
+// refuseRunningResume refuses a fresh Resume of a session that is running.
+func refuseRunningResume(previous *core.SessionRecord) error {
+	if previous.State == core.SessionStateRunning {
+		return fmt.Errorf("session %s is not stopped, lost, or retryable", previous.ID)
+	}
+	return nil
+}
+
 func validateResumeSourceState(previous *core.SessionRecord, move *core.MoveOperation, hasPinnedGeneration bool) error {
 	transferring := move != nil
 	parkedMove := transferring && move.HoldsSourceEnvironment() && previous.Target != nil &&
@@ -2159,7 +2263,7 @@ func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, target
 			return false
 		}
 	}
-	present, err := directoryAvailable(&backend, path, executor)
+	present, err := workerstaging.DirectoryAvailable(&backend, path, executor)
 	return err == nil && !present
 }
 

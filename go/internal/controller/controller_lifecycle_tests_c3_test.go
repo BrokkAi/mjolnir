@@ -339,6 +339,14 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 // repeats it in `legacy_closing_with_idle_relay_enters_origin_delta_and_refuses_without_consent`
 // and `legacy_closing_with_running_relay_enters_origin_delta_and_refuses_without_consent`.
 func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool, settlement SuspendSettlement) {
+	lifecycleCClosingWithUntracked(t, running, settlement, "", false)
+}
+
+// source is Error or Lost when the close was accepted from that state. With
+// direct, the Suspend itself runs against the Closing row and holds no relay
+// lease when its preflight refuses; otherwise recovery syncs the live relay
+// first and hands it to the suspend.
+func lifecycleCClosingWithUntracked(t *testing.T, running bool, settlement SuspendSettlement, source core.SessionState, direct bool) {
 	t.Helper()
 	installIsolatedWriter(t)
 	ctx := t.Context()
@@ -358,18 +366,41 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool, settlement
 		attachLocalManagedClone(session, clone, origin)
 	}()
 	PersistControllerFixture(&controller)
+	if source != "" {
+		session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+		session.State = source
+		session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		requireNoError(t, store.SaveLifecycleSession(session))
+		// The intent keeps an Error or Lost row where it is and records it as
+		// the source of the close that publishes Closing next.
+		requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+		session.State = core.SessionStateClosing
+		requireNoError(t, store.SaveLifecycleSession(session))
+		stored, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if stored.StateBeforeClose() != source {
+			t.Fatalf("the close was accepted from %v, want %v", stored.StateBeforeClose(), source)
+		}
+		controller.State.Sessions.Insert(core.LatchRelaySession, *stored)
+	}
 
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	_, err := controller.RecoverInterruptedCloseManaged(
-		ctx,
-		&admission,
-		core.LatchRelaySession,
-		core.ProcessExecutor{},
-		&channels.Control,
-		&core.SuspendConsent{},
-		func(context.Context) error { return nil },
-		settlement,
-	)
+	var err error
+	if direct {
+		_, err = controller.SuspendSessionManagedControlledReserved(ctx, &admission, core.LatchRelaySession, core.ProcessExecutor{},
+			&channels.Control, &core.SuspendConsent{}, func(context.Context) error { return nil }, settlement, CheckpointRetryAfterRepair, nil)
+	} else {
+		_, err = controller.RecoverInterruptedCloseManaged(
+			ctx,
+			&admission,
+			core.LatchRelaySession,
+			core.ProcessExecutor{},
+			&channels.Control,
+			&core.SuspendConsent{},
+			func(context.Context) error { return nil },
+			settlement,
+		)
+	}
 	what := "legacy Closing with Idle relay and untracked file must refuse"
 	if running {
 		what = "legacy Closing with Running relay and untracked file must refuse"
@@ -378,12 +409,53 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool, settlement
 	if chain := lifecycleCLossyChain(err); !strings.Contains(chain, "the stop requested before the upgrade needs consent") {
 		t.Fatalf("expected pre-upgrade consent notice, got: %s", chain)
 	}
-	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
-		t.Fatalf("state = %v", got)
+	// A refusal that synced a live harness runs the session again. One that
+	// touched no worker leaves an Error or Lost session as it was, with its
+	// failure.
+	want, wantLastError := core.SessionStateRunning, false
+	if direct {
+		want, wantLastError = source, true
+	}
+	got := controller.State.Sessions.Index(core.LatchRelaySession)
+	if got.State != want || (source != "" && (got.LastError != nil) != wantLastError) {
+		t.Fatalf("state = %v, last error %v; want %v, last error present %v", got.State, got.LastError, want, wantLastError)
+	}
+	if source != "" {
+		durable, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if durable.State != want || (durable.LastError != nil) != wantLastError {
+			t.Fatalf("durable state = %v, last error %v; want %v, last error present %v", durable.State, durable.LastError, want, wantLastError)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(clone, "untracked.txt")); err != nil {
 		t.Fatalf("the untracked file is gone: %v", err)
 	}
+}
+
+// An Error or Lost session's close that is refused in preflight returns it to
+// Running when the refusal synced a live harness on the relay, and otherwise
+// leaves it as it was: only an observed harness changes the session's state.
+func TestLegacyClosingOfAnErrorOrLostSessionRollsBackOnlyWhatItObserved(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_LEGACY_CLOSING_FAILED_SOURCE"
+	mode := os.Getenv(child)
+	if mode == "" {
+		name := targets.TestName(lifecycleTestsModule, t.Name())
+		for _, mode := range []string{"error-relay", "lost-relay", "error-direct", "lost-direct"} {
+			t.Run(mode, func(t *testing.T) {
+				runIsolatedChild(t, targets.NewIsolatedTest(name).
+					Env(child, mode).
+					Env("MJ_INSTANCE", "legacy-closing-failed-source").
+					IsolatedStore(t.TempDir()))
+			})
+		}
+		return
+	}
+	source := core.SessionStateError
+	if strings.HasPrefix(mode, "lost") {
+		source = core.SessionStateLost
+	}
+	lifecycleCClosingWithUntracked(t, true, SuspendSettlementSuspend, source, strings.HasSuffix(mode, "direct"))
 }
 
 func TestLegacyClosingWithIdleRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {

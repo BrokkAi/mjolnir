@@ -673,6 +673,10 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	start := lifecycleStartRequest(string(encoded), nil, &control)
 	start.origin = origin
 	start.checkpointWorker = refused == nil
+	if start.checkpointWorker && prepared == nil {
+		_, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
+		start.checkpointWorker = err == nil
+	}
 	start.withoutCheckpoint = consent.WithoutCheckpoint
 	if invocation == suspendInvocationIdleParked {
 		label := "idle parked orchestrator auto-suspend"

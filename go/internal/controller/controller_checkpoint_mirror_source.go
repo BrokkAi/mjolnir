@@ -39,10 +39,7 @@ func (c *Controller) mirrorRepositoryTemplates(session *core.SessionRecord, mani
 	var destinations []destination
 	projectDirectory, hasProjectDirectory := checkout.ProjectDirectory()
 	if hasProjectDirectory {
-		name, ok := core.HostPathFileName(projectDirectory)
-		if session.TargetRuntime != nil && session.TargetRuntime.HostOS().IsWindows() {
-			name, ok = core.ProjectFileName(projectDirectory)
-		}
+		name, ok := core.ProjectFileNameForSSH(session.HostOS(&c.Config), projectDirectory)
 		if !ok {
 			return "", nil, errors.New("checkout has no directory name")
 		}

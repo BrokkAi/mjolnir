@@ -3,7 +3,6 @@
 package sessionruntime
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -23,29 +22,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
-
-type smLockedLog struct {
-	mu   sync.Mutex
-	text bytes.Buffer
-}
-
-func (l *smLockedLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.text.Write(p)
-}
-
-func (l *smLockedLog) count(level, message string) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	found := 0
-	for _, line := range strings.Split(l.text.String(), "\n") {
-		if strings.Contains(line, "level="+level+" ") && strings.Contains(line, message) {
-			found++
-		}
-	}
-	return found
-}
 
 // smRefuseWrites makes every statement of one kind (INSERT, UPDATE) on one
 // store table fail, while reads still work, until the returned function is

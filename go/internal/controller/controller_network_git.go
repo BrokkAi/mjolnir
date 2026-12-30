@@ -111,9 +111,19 @@ func (c *Controller) verifyHistoryCutoffWorkspace(sessionID string, backend *cor
 	if repository == nil {
 		return errors.New("cutoff repository is missing")
 	}
-	workspaceDirectory := core.Join(targets.WorkspaceRoot(backend, session.ContainerWorkspace, session.ID), repository.Destination)
-	directory := workspaceDirectory
-	if projectDirectory, ok := session.RecordCheckout().ProjectDirectory(); ok {
+	directory := core.Join(targets.WorkspaceRoot(backend, session.ContainerWorkspace, session.ID), repository.Destination)
+	if worktree := session.RecordCheckout().ManagedWorktree(); worktree != nil {
+		// Never let Git walk up from a missing clone to its source and
+		// remove the user's remotes.
+		directory = worktree.WorktreeRoot
+		own, _, err := holdsOwnGitCheckout(executor, worktree.Target, directory)
+		if err != nil {
+			return err
+		}
+		if !own {
+			return errors.New("history cutoff clone is missing its Git checkout")
+		}
+	} else if projectDirectory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		directory = projectDirectory
 	}
 	_, checked, _ := networkGitRunners(executor, backend, sessionID, directory, core.SshTrafficClassControl, "verify workspace history cutoff")

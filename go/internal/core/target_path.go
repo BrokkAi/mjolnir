@@ -64,42 +64,70 @@ func IsAbsoluteOnHostOrTarget(path string) bool {
 	return filepath.IsAbs(path) || IsAbsolute(path)
 }
 
-// ProjectFileName is the final name of a project path. A drive path splits on
-// both `/` and `\` on every controller, where Path::file_name would not on a
-// POSIX one; a drive root has none.
+// ProjectFileName is ProjectFileNameForSSH for a path whose target is not
+// known: one Windows reads as absolute is taken for a Windows path, which a
+// POSIX path such as `//srv/x` can also be. Where the target is known, use
+// ProjectFileNameForSSH.
 func ProjectFileName(path string) (string, bool) {
-	if !IsAbsoluteForSSH(SshHostOsWindows, path) {
-		// Absolute POSIX project paths keep literal backslashes even on
-		// Windows. Relative input (such as a draft) follows host rules.
-		if strings.HasPrefix(path, "/") {
-			return lastFileName(pathComponentsForOS(path, false))
-		}
-		return pathFileName(path)
+	if IsAbsoluteForSSH(SshHostOsWindows, path) {
+		return ProjectFileNameForSSH(SshHostOsWindows, path)
 	}
-	trimmed := strings.TrimRight(path, `/\`)
-	cut := strings.LastIndexAny(trimmed, `/\`)
-	if cut < 0 || len(trimmed) <= 2 {
-		return "", false
+	// Absolute POSIX project paths keep literal backslashes even on
+	// Windows. Relative input (such as a draft) follows host rules.
+	if strings.HasPrefix(path, "/") {
+		return ProjectFileNameForSSH(SshHostOsPosix, path)
 	}
-	return trimmed[cut+1:], true
+	return pathFileName(path)
 }
 
-// ProjectParent is the parent of a project path. A drive path is cut at its
-// last `/` or `\` on every controller and keeps its root: the parent of
-// `D:/.git` is `D:/`, and a drive root has no parent.
-func ProjectParent(path string) (string, bool) {
-	if !IsAbsoluteForSSH(SshHostOsWindows, path) {
-		return pathParent(path)
+// ProjectFileNameForSSH is the final name of a project path on a machine
+// running os, as Path::file_name reads it there. A Windows path splits on both
+// `/` and `\` on every controller, and a POSIX one keeps `\` in its names. A
+// root has no name, except that a network share's root is named by its share
+// (`share` for `\\server\share\`, also spelled `\\?\UNC\server\share\`).
+func ProjectFileNameForSSH(os SshHostOs, path string) (string, bool) {
+	components := pathComponentsForOS(path, os.IsWindows())
+	if name, ok := lastFileName(components); ok {
+		return name, true
 	}
-	trimmed := strings.TrimRight(path, `/\`)
-	parent := ParentForSSH(SshHostOsWindows, path)
-	if strings.HasPrefix(parent, `\\`) {
-		parent = strings.TrimRight(parent, `\`)
-	}
-	if len(parent) >= len(trimmed) {
+	// Only a root ends in a prefix or a root separator.
+	if len(components) == 0 || components[len(components)-1].kind > pathComponentRootDir {
 		return "", false
 	}
-	return path[:len(parent)], true
+	name, _, ok := windowsShare(components[0])
+	return name, ok
+}
+
+// ProjectParentForSSH is the parent of a project path on a machine running
+// os, as Path::parent reads it there. A parent that is a root keeps its
+// separator: the parent of `D:/.git` is `D:/`, of `\\?\C:\x` is `\\?\C:\`, of
+// `\\.\C:\x` is `\\.\C:\` and of `\\?\Volume{…}\x` is `\\?\Volume{…}\`. Only
+// an ordinary network share's root is spelled as the share: the parent of
+// `\\server\share\x` is `\\server\share`. A root has no parent.
+func ProjectParentForSSH(os SshHostOs, path string) (string, bool) {
+	components := pathComponentsForOS(path, os.IsWindows())
+	parent, ok := componentsParent(path, components)
+	if ok && len(components) == 3 && components[1].kind == pathComponentRootDir {
+		if _, ordinary, share := windowsShare(components[0]); share && ordinary {
+			parent = path[:components[0].end]
+		}
+	}
+	return parent, ok
+}
+
+// windowsShare is the name of the network share a Windows volume component
+// names, and whether the volume spells it ordinarily (`\\server\share`)
+// rather than verbatim (`\\?\UNC\server\share`). ok is false for any other
+// component, including a drive, device or volume GUID.
+func windowsShare(component pathComponent) (name string, ordinary, ok bool) {
+	if component.kind != pathComponentPrefix {
+		return "", false, false
+	}
+	share, ok := WindowsDriveOrSharePath(component.text)
+	if !ok || !strings.HasPrefix(share, `\\`) {
+		return "", false, false
+	}
+	return share[strings.LastIndexByte(share, '\\')+1:], share == component.text, true
 }
 
 // IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or an absolute Windows path
@@ -454,43 +482,15 @@ func ParentForSSH(os SshHostOs, target string) string {
 	return trimmed[:i]
 }
 
-// windowsTargetRootLength identifies roots without cleaning any path component.
+// windowsTargetRootLength is the length of the root of a Windows path: its
+// volume (windowsVolumeNameLen) and the separator after it, if any. It does
+// not clean any path component.
 func windowsTargetRootLength(text string) int {
-	if IsWindowsAbsolute(text) {
-		return 3
+	root := windowsVolumeNameLen(text)
+	if root < len(text) && isPathSeparatorForOS(text[root], true) {
+		root++
 	}
-	if strings.HasPrefix(text, `\\`) {
-		start := 2
-		if strings.HasPrefix(text, `\\?\`) || strings.HasPrefix(text, `\\.\`) {
-			start = 4
-			if len(text) >= 7 && IsWindowsAbsolute(text[4:]) {
-				return 7
-			}
-			if len(text) >= 8 && strings.EqualFold(text[4:8], `UNC\`) {
-				start = 8
-			} else {
-				end := strings.IndexByte(text[start:], '\\')
-				if end < 0 {
-					return len(text)
-				}
-				return start + end + 1
-			}
-		}
-		serverEnd := strings.IndexByte(text[start:], '\\')
-		if serverEnd < 0 {
-			return len(text)
-		}
-		shareStart := start + serverEnd + 1
-		shareEnd := strings.IndexByte(text[shareStart:], '\\')
-		if shareEnd < 0 {
-			return len(text)
-		}
-		return shareStart + shareEnd + 1
-	}
-	if strings.HasPrefix(text, `\`) {
-		return 1
-	}
-	return 0
+	return root
 }
 
 // StripPrefixForSSH returns a target-relative suffix. Windows comparison is
@@ -527,7 +527,8 @@ func StripPrefixForSSH(os SshHostOs, target, base string) (string, bool) {
 }
 
 // JoinForSSH is Join for a target of the given operating system. A Windows
-// target joins with `\`, and an absolute `relative` replaces the base.
+// target joins with `\`, and a `relative` absolute there (IsAbsoluteForSSH:
+// a drive, network, verbatim or device path) replaces the base.
 func JoinForSSH(os SshHostOs, base, relative string) string {
 	switch os {
 	case SshHostOsPosix:
@@ -540,7 +541,7 @@ func JoinForSSH(os SshHostOs, base, relative string) string {
 		return base + relative
 	case SshHostOsWindows:
 		relative = TextForSSH(os, relative)
-		if IsWindowsAbsolute(relative) {
+		if windowsPathIsAbsolute(relative) {
 			return relative
 		}
 		joined := TextForSSH(os, base)
@@ -840,7 +841,11 @@ func rootedOnVolume(volume, part string) string {
 // pathParent is Rust's `Path::parent`: the text before the last component,
 // or false for a path that ends in its root or prefix, or is empty.
 func pathParent(path string) (string, bool) {
-	components := pathComponents(path)
+	return componentsParent(path, pathComponents(path))
+}
+
+// componentsParent is pathParent of path split into components.
+func componentsParent(path string, components []pathComponent) (string, bool) {
 	if len(components) == 0 {
 		return "", false
 	}

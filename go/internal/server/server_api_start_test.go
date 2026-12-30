@@ -274,6 +274,38 @@ func TestStartWithoutLaterHistoryNeedsAtAndReachesTheController(t *testing.T) {
 	}
 }
 
+// A bare target's managed clone takes `at` as a bundle's repository does: the
+// handler forwards it, and the controller validates it.
+func TestStartOnABareTargetForwardsAtBranchBaseAndNoLaterHistory(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+
+	at := "0123456789abcdef0123456789abcdef01234567"
+	base := "89abcdef0123456789abcdef0123456789abcdef"
+	response, request := startSessionAwaitingAction(t, app, server, fmt.Sprintf(
+		`{"profile_id":"codex-1","target_id":"raw","project_directory":"/work/project","at":"%s","branch":"fix","base":"%s","no_later_history":true}`,
+		at, base))
+	action := requireNewAction(t, request)
+	if action.At == nil || *action.At != at {
+		t.Fatalf("at = %v, want %s", action.At, at)
+	}
+	if action.Branch == nil || *action.Branch != "fix" {
+		t.Fatalf("branch = %v, want fix", action.Branch)
+	}
+	if action.Base == nil || *action.Base != base {
+		t.Fatalf("base = %v, want %s", action.Base, base)
+	}
+	if !action.NoLaterHistory {
+		t.Fatal("no_later_history was not forwarded")
+	}
+	if action.DirectoryLaunch || action.ProjectDirectory == nil || *action.ProjectDirectory != "/work/project" {
+		t.Fatalf("directory launch = %v, project directory = %v", action.DirectoryLaunch, action.ProjectDirectory)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+}
+
 // Hard-won: d91504f8: API-created container sessions had no CPU or memory limits.
 func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.T) {
 	backend := &FakeBackend{}

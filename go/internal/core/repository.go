@@ -799,7 +799,7 @@ func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	root, err := MainWorkingTree(gitCheckoutRoot, common, func(directory string, args []string) (string, error) {
+	root, err := MainWorkingTree(hostOS, gitCheckoutRoot, common, func(directory string, args []string) (string, error) {
 		command := NewCommandSpec("git", append([]string{"-C", directory}, args...)).
 			WithPurpose("check whether the project repository is bare")
 		command.Env["LC_ALL"] = "C"

@@ -292,12 +292,19 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		if worktree.Kind == core.ManagedCheckoutKindClone {
 			source = l10n.F("Clone of %s", worktree.SourceProjectDirectory)
 		}
-		facts = append(facts, fact(l10n.T("Checkout"), source))
-		branch := worktree.Branch
-		if worktree.BaseCommit != nil {
-			branch = l10n.F("%s from %s", worktree.Branch, shortCommit(*worktree.BaseCommit))
+		if worktree.Kind == core.ManagedCheckoutKindClone && session.Checkout != nil {
+			facts = append(facts, fact(l10n.T("Checkout"), l10n.F("%s at %s", source, shortCommit(session.Checkout.Commit))))
+			if session.Checkout.Branch != nil {
+				facts = append(facts, fact(l10n.T("Branch"), *session.Checkout.Branch))
+			}
+		} else {
+			facts = append(facts, fact(l10n.T("Checkout"), source))
+			branch := worktree.Branch
+			if worktree.BaseCommit != nil {
+				branch = l10n.F("%s from %s", worktree.Branch, shortCommit(*worktree.BaseCommit))
+			}
+			facts = append(facts, fact(l10n.T("Branch"), branch))
 		}
-		facts = append(facts, fact(l10n.T("Branch"), branch))
 	} else if directory, ok := checkout.ProjectDirectory(); ok {
 		facts = append(facts, fact(l10n.T("Checkout"), l10n.F("%s (in place)", directory)))
 	} else if exact := session.Checkout; exact != nil {

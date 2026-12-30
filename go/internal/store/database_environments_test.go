@@ -776,7 +776,7 @@ func TestReopenKeptEnvironmentReturnsTheStoppedSessionAndItsEnvironmentToService
 	if !closeKind.Valid || !consent.Valid {
 		t.Fatalf("the fixture's stop left close_kind = %v, closing_consent = %v", closeKind, consent)
 	}
-	mailboxTestMust(t, ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil))
+	mailboxTestMust(t, ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil, nil))
 	durable, err := ReadDurableSessionRecord(id)
 	mailboxTestMust(t, err)
 	if durable.State != core.SessionStateError || !reflect.DeepEqual(durable.Target, stopped.Target) || durable.LastError != nil || durable.LastFailure != nil {
@@ -825,7 +825,7 @@ func TestReopenKeptEnvironmentRefusesWithoutChangeWhenTheStoppedPlacementChanged
 			reopened := reopenKeptRecord(stopped)
 			change.apply(t, stopped, &reopened, environment)
 			before := reopenKeptSnapshot(t, id, environment.ID)
-			if err := ReopenKeptEnvironment(&reopened, nil); err == nil {
+			if err := ReopenKeptEnvironment(&reopened, nil, nil); err == nil {
 				t.Fatal("reopened an environment the stopped session no longer keeps")
 			}
 			if after := reopenKeptSnapshot(t, id, environment.ID); after != before {
@@ -835,7 +835,7 @@ func TestReopenKeptEnvironmentRefusesWithoutChangeWhenTheStoppedPlacementChanged
 	}
 	stopped, environment := reopenKeptFixture(t, "reopen-not-error")
 	before := reopenKeptSnapshot(t, stopped.ID, environment.ID)
-	if err := ReopenKeptEnvironment(&stopped, nil); err == nil {
+	if err := ReopenKeptEnvironment(&stopped, nil, nil); err == nil {
 		t.Fatal("stored a reopened session that is not in Error")
 	}
 	if after := reopenKeptSnapshot(t, stopped.ID, environment.ID); after != before {
@@ -856,7 +856,7 @@ func TestReopenKeptEnvironmentIsAtomicWhenTheLifecycleSaveFails(t *testing.T) {
 	if _, err := connection.Exec("CREATE TRIGGER refuse_reopen BEFORE UPDATE OF state ON sessions WHEN NEW.state='error' BEGIN SELECT RAISE(ABORT, 'forced lifecycle save failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	err := ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil)
+	err := ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "forced lifecycle save failure") {
 		t.Fatalf("reopen = %v, want the forced failure", err)
 	}
@@ -876,7 +876,7 @@ func TestReopenKeptEnvironmentRollsBackWhenTheCommitGrantIsRefused(t *testing.T)
 	stopped, environment := reopenKeptFixture(t, id)
 	before := reopenKeptSnapshot(t, id, environment.ID)
 	asked := 0
-	err := ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), func() bool {
+	err := ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil, func() bool {
 		asked++
 		return false
 	})
@@ -886,7 +886,7 @@ func TestReopenKeptEnvironmentRollsBackWhenTheCommitGrantIsRefused(t *testing.T)
 	if after := reopenKeptSnapshot(t, id, environment.ID); after != before {
 		t.Fatalf("a cancelled reopen changed the store:\nbefore %s\nafter  %s", before, after)
 	}
-	mailboxTestMust(t, ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), func() bool { return true }))
+	mailboxTestMust(t, ReopenKeptEnvironment(ptrTo(reopenKeptRecord(stopped)), nil, func() bool { return true }))
 	after, err := SessionEnvironment(id)
 	mailboxTestMust(t, err)
 	if after.Phase != EnvironmentPhaseActive {

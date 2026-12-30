@@ -89,7 +89,7 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 	defer owner.Release()
 	_, err = fixture.Controller.settleCommittedInPlaceReload(core.LatchRelaySession, stagedMoveExecutor())
 	requireNoError(t, err)
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, resumeRepair{}, stagedMoveExecutor(), LifecycleWorker{}, nil)
 	// A failed replacement harness is a settled destination failure, not a
 	// ready session: repair must report it and never publish Running.
 	if err == nil {
@@ -188,7 +188,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
 	_, err = fixture.Controller.settleCommittedInPlaceReload(core.LatchRelaySession, fencedExecutor)
 	requireNoError(t, err)
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil, LifecycleWorker{}, nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, resumeRepair{}, fencedExecutor, LifecycleWorker{}, nil)
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
 	}
@@ -305,7 +305,7 @@ func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, resumeRepair{}, stagedMoveExecutor(), LifecycleWorker{}, nil)
 	requireNoError(t, err)
 	operation, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -658,7 +658,7 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, resumeRepair{}, stagedMoveExecutor(), LifecycleWorker{}, nil)
 	requireNoError(t, err)
 	if hold := tbRelayHold(t, relayRoot); hold != nil {
 		t.Fatalf("the worker still holds its queue: %+v", hold)

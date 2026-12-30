@@ -10,14 +10,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-func TestWindowsDirectoryProbeFailsForAFile(t *testing.T) {
+func TestWindowsDirectoryProbeReportsAFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, []byte("unsaved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{file, filepath.Join(file, "below")} {
-		if err := runWindowsProbe(workerCommandWindowsProbe{root: path, mode: "directory"}); err == nil {
-			t.Errorf("%s: the probe reported an answer", path)
+		if got, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: path, mode: "directory"}); err != nil || got != "not-directory\n" {
+			t.Errorf("%s: got %q, %v", path, got, err)
 		}
 	}
 }
