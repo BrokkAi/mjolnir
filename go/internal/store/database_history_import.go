@@ -45,7 +45,7 @@ func importParent(q Queryer, s *HistorySource, source string) error {
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?13,?14,0))
  ON CONFLICT(session_id) DO UPDATE SET source=excluded.source,root_key=excluded.root_key,source_key=excluded.source_key,change_token=excluded.change_token,
  title=excluded.title,project=excluded.project,started_at_ms=excluded.started_at_ms,ended_at_ms=excluded.ended_at_ms,archived_at_ms=excluded.archived_at_ms
- WHERE history_sessions.source=excluded.source OR (history_sessions.source='legacy_wiki' AND excluded.source='native')`, s.ID, source, s.Tool, s.Harness, s.Root, s.Path, s.Token, s.Native, core.RedactHistorySecrets(s.Title), s.Project, s.Target, s.Profile, s.Start, s.End, s.Archived)
+ WHERE history_sessions.source=excluded.source OR (history_sessions.source='legacy_wiki' AND excluded.source='native')`, s.ID, source, s.Tool, s.Harness, s.Root, s.Path, s.Token, s.Native, sanitizeAndRedactHistory(s.Title), s.Project, s.Target, s.Profile, s.Start, s.End, s.Archived)
 	return err
 }
 
@@ -89,6 +89,7 @@ func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
 // A later result can change an earlier action even in an append-only file.
 func nativeChanges(ctx context.Context, s *HistorySource) (string, error) {
 	var changes []HistoryMessage
+	present := make([]bool, len(s.Messages))
 	unchanged := make([]bool, len(s.Messages))
 	err := WithHistoryReadTx(ctx, func(q Queryer) error {
 		rows, err := q.Query(`SELECT m.item_key,m.sort_pos,m.role,m.created_at_ms,m.text,
@@ -117,6 +118,7 @@ func nativeChanges(ctx context.Context, s *HistorySource) (string, error) {
 				old.Action = &a
 			}
 			i := old.Position - 1
+			present[i] = true
 			unchanged[i] = reflect.DeepEqual(old, storedMessage(s.Messages[i]))
 		}
 		return rows.Err()
@@ -128,11 +130,15 @@ func nativeChanges(ctx context.Context, s *HistorySource) (string, error) {
 		if unchanged[i] {
 			continue
 		}
+		m = storedMessage(m)
 		if strings.TrimSpace(m.Text) == "" {
+			if !present[i] {
+				continue
+			}
 			m.Text = ""
 			m.Action = nil
 		}
-		changes = append(changes, storedMessage(m))
+		changes = append(changes, m)
 	}
 	if len(changes) == 0 {
 		return "", nil

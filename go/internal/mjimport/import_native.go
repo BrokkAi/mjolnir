@@ -557,7 +557,7 @@ func nativeCandidateFromMetadata(adapter nativeparser.Adapter, sourcePath string
 	}
 	title := nativeSessionID
 	if metadata.Title != nil && strings.TrimSpace(*metadata.Title) != "" {
-		title = nativeparser.Truncate(nativeparser.Redact(*metadata.Title), 80)
+		title = nativeparser.Truncate(nativeparser.Redact(core.SanitizeTerminalText(*metadata.Title)), 80)
 	}
 	modifiedAt := info.ModTime()
 	if metadata.UpdatedAt != nil {
