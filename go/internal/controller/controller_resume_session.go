@@ -330,11 +330,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	if reopenedKeptTarget {
-		// The repair stages the worker in this pass, under the lease this
-		// Resume holds, instead of asking the daemon to prepare it and resume
-		// again: the retained container is charged to the lease already, and
-		// a second pass would charge it twice. prep.Prepared, when there is
-		// one, still reaches the repair.
+		// Ordinary kept-target repair stays in this pass. A surviving
+		// parent with a missing checkout still needs a private replacement.
 		prep.Request = nil
 	}
 	sourceRecord := previous
@@ -379,9 +376,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err := acceptRepair(); err != nil {
 			return none, err
 		}
-		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, nil, prep, executor, accountHolds)
+		return c.continuePublishedCheckout(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, prep, executor, accountHolds)
 	}
-	if _, missing := condition.(resumeEnvironmentCheckoutMissing); missing && durable.replaying() {
+	if checkout, missing := condition.(resumeEnvironmentCheckoutMissing); missing && durable.replaying() {
 		ready, err := c.readyCheckoutRecovery(ctx, sessionID, executor)
 		if err != nil {
 			return none, err
@@ -390,7 +387,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := acceptRepair(); err != nil {
 				return none, err
 			}
-			return c.completeReadyCheckoutRecovery(ctx, sessionID, resume, *ready, prep, executor, accountHolds)
+			return c.completeReadyCheckoutRecovery(ctx, sessionID, resume, *ready, checkout.worker(prep), executor, accountHolds)
 		}
 	}
 	var pinnedGeneration *int64
@@ -471,10 +468,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			// An in-place Move whose reload may have committed decides the
-			// profile the worker launches. A pass that only asks for worker
-			// preparation leaves it as it is. The pass that repairs accepts,
-			// settles the Move and classifies again, so every repair stages,
-			// and checks the account of, the profile the worker launches.
+			// profile the worker launches. A binary refresh can precede
+			// settlement. A live checkout replacement must prepare
+			// the adopted profile, after settlement and reclassification.
 			_, live := condition.(resumeEnvironmentLiveWorker)
 			settledReload := false
 			awaitingReload := storedMove != nil && storedMove.AwaitsWorkerReload()
@@ -482,7 +478,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				if err := acceptRepair(); err != nil {
 					return none, err
 				}
-				if !live && prep.Request != nil {
+				checkout, _ := condition.(resumeEnvironmentCheckoutMissing)
+				if !live && !checkout.live && prep.Request != nil {
 					return none, prep.Request
 				}
 				if live {
@@ -594,7 +591,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := acceptRepair(); err != nil {
 				return none, err
 			}
-			return c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, prep, accountHolds)
+			return c.recoverMissingCheckout(ctx, sessionID, resume, executor, &selection, environment.worker(prep), accountHolds)
 		case resumeEnvironmentUnknown:
 			return none, retainedEnvironmentUnknownError(sessionID, environment.value)
 		case resumeEnvironmentAbsent:

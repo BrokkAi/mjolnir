@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
-	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // swapObservingExecutor notes that a command ran while the repair held its
@@ -83,7 +82,7 @@ func exerciseCheckoutDrain(t *testing.T, end string) {
 	result := make(chan error, 1)
 	go func() {
 		result <- store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, repair, &workerlaunch.StagedWorkerProfile{}, executor)
+			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, repair, nil, executor)
 			return err
 		})
 	}()

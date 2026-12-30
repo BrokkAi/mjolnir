@@ -42,7 +42,7 @@ func TestRestartWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
 func TestResumeRepairWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing"})
+	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing", "resume-published"})
 }
 
 // Hard-won: #1991: a parked Move held the session while uploading its worker.
@@ -118,7 +118,7 @@ case "$command" in
    step=upload;;
  *mj-worker-store*hel.prepared-upgrade-stage*)
    # The replacement can reuse the initial upload from the binary store.
-   if [ -f retry ]; then step=stage; else exec sh -c "$command"; fi;;
+   if [ -f retry ] || [ -f published ]; then step=stage; else exec sh -c "$command"; fi;;
  *mj-worker-promote*) step=promote;;
  *) exec sh -c "$command";;
 esac
@@ -201,6 +201,9 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	}
 	ctl, s := sshRecordedSource(t, dir)
 	s.State = core.SessionStateParked
+	published := mode == "resume-published"
+	var liveWorker []byte
+	settings := root + "/" + core.CurrentWorkerSettingsName(false)
 	if resume {
 		s.State = core.SessionStateError
 		s.NativeSessionID = nil
@@ -212,6 +215,22 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 			fencedMustNoError(t, "remove root", os.RemoveAll(path(root)))
 		} else if mode == "resume-live" {
 			core.InstallScriptOnlyFake(path(root), "hel", "#!/bin/sh\necho alive\n")
+		} else if published {
+			core.InstallScriptOnlyFake(path(root), "hel", `#!/bin/sh
+case "$2" in
+ liveness) echo alive ;;
+ probe) echo '{"startup":null,"exit":null,"pids":[]}' ;;
+ *) exit 1 ;;
+esac
+`)
+			write("old-worker", nil)
+			write("published", nil)
+			write("upload.release", nil)
+			write("harness.release", nil)
+			write(settings, []byte(`{"live":true}`))
+			var err error
+			liveWorker, err = os.ReadFile(path(root + "/hel"))
+			fencedMustNoError(t, "read live worker", err)
 		} else {
 			core.InstallScriptOnlyFake(path(root), "hel", "#!/bin/sh\necho dead\n")
 		}
@@ -272,7 +291,19 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 				request.ProfileID = "changed"
 			}
 			var err error
-			started, err = state.startResumeSession(t.Context(), request, NewLifecycleControl())
+			if published {
+				env, loadErr := store.SessionEnvironment(id)
+				fencedMustNoError(t, "session environment", loadErr)
+				encoded, encodeErr := json.Marshal(request)
+				fencedMustNoError(t, "encode resume", encodeErr)
+				boot := "legacy-without-startup"
+				intent := store.SessionResumeIntent{SessionID: id, OperationID: "published", Origin: store.SessionResumeOriginOrdinary,
+					BindingEnvironmentID: env.ID, RequestJSON: encoded, Phase: store.SessionResumePhaseCheckoutPublished, CheckoutSwapBootID: &boot}
+				fencedMustNoError(t, "record published checkout", store.AcceptSessionResumeIntent(intent, nil))
+				started, err = state.startResumeSessionInner(t.Context(), request, NewLifecycleControl(), false, false, nil, nil, &intent)
+			} else {
+				started, err = state.startResumeSession(t.Context(), request, NewLifecycleControl())
+			}
 			fencedMustNoError(t, "start resume", err)
 		}
 		acceptance = started.acceptance.Clone()
@@ -292,6 +323,7 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
 	defer func() {
 		write("teardown", nil)
+		write("stage.release", nil)
 		write("upload.release", nil)
 		write("promote.release", nil)
 		pollDaemonTest(t, daemonTestWait, "lifecycle finish", func() bool {
@@ -404,7 +436,26 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 		}
 		return
 	}
-	wait("upload")
+	if published {
+		// The private harness populated the binary store. The replacement
+		// now pins that binary without a second upload.
+		wait("stage")
+		if len(read("harness")) == 0 || !strings.Contains(string(read("log")), "harness-prepare-") {
+			t.Fatal("replacement skipped private harness preparation")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
+		if refusal != nil {
+			t.Fatalf("worker observation refused: %+v", refusal)
+		}
+		permit, err := store.WorkerPermitAcquire(ctx, id, attempt)
+		attempt.Release()
+		fencedMustNoError(t, "worker permit during staging", err)
+		permit.Release()
+	} else {
+		wait("upload")
+	}
 	if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
 		t.Fatalf("upload held foreground %v", labels)
 	}
@@ -578,7 +629,7 @@ esac
 			}
 		}()
 		switch mode {
-		case "resume-cancel":
+		case "resume-cancel", "resume-published":
 			fencedMustNoError(t, "cancel resume", state.CancelLifecycleWithIntent(t.Context(), id))
 			select {
 			case err := <-done:
@@ -590,6 +641,9 @@ esac
 			}
 			record, err := store.ReadDurableSessionRecord(id)
 			fencedMustNoError(t, "read cancelled session", err)
+			if published && (!bytes.Equal(read(root+"/hel"), liveWorker) || string(read(settings)) != `{"live":true}`) {
+				t.Fatal("cancelled replacement changed live worker or settings")
+			}
 			if record.State != core.SessionStateError || record.Target == nil || len(read("promote")) != 0 {
 				t.Fatal("cancel changed session or promoted worker")
 			}

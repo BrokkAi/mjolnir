@@ -84,7 +84,7 @@ func testCheckoutHandoff(t *testing.T, restart bool) {
 		}
 		swap, err := core.UpgradeActivityUnlessDraining(checkoutSwapLabel)
 		if err == nil {
-			_, err = c.repairExistingEnvironment(ctx, id, retainedWorkerReserved{v0: swap}, resumeRepair{}, executor, LifecycleWorker{}, nil)
+			_, err = c.repairExistingEnvironment(ctx, id, retainedWorkerReserved{swap}, resumeRepair{}, executor, LifecycleWorker{}, nil)
 		}
 		result <- err
 	}()

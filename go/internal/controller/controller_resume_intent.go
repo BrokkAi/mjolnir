@@ -11,7 +11,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -215,7 +214,7 @@ func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLo
 
 // continuePublishedCheckout never selects a recovery source again. Only the
 // boot observed before publication can still need a swap.
-func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID string, resume resumeRepair, before *string, staged *workerlaunch.StagedWorkerProfile, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID string, resume resumeRepair, before *string, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
 	fail := func(err error) (core.MaterializedSession, error) {
 		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
 	}
@@ -236,24 +235,72 @@ func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID st
 	if boot == "" {
 		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
 	}
-	if staged == nil {
-		if prep.Request != nil {
-			return core.MaterializedSession{}, prep.Request
+	prep = prep.forLiveCheckout()
+	if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, prep); err != nil {
+		// A preparation request ends this pass without failing the repair.
+		if prep.CheckoutRequest != nil && errors.Is(err, prep.CheckoutRequest) {
+			return core.MaterializedSession{}, err
 		}
-		if err := executor.BeginResumableWork(); err != nil {
-			return fail(err)
-		}
-		staged, err = prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
-		if err != nil {
-			return fail(fmt.Errorf("stage the worker that replaces the parent after checkout recovery: %w", err))
-		}
-		if err := executor.EndResumableWork("resume recovered checkout"); err != nil {
-			return fail(err)
-		}
+		return fail(err)
 	}
-	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
+	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, prep.Prepared, executor)
 	if err != nil {
 		return fail(err)
 	}
 	return result, nil
+}
+
+// A failure after reading the launch applies only to that launch. Without a
+// launch there is nothing to compare, and another pass would repeat the error.
+func (c *Controller) validateLiveCheckoutPrepared(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, prep LifecycleWorker) error {
+	if prep.Request != nil {
+		return prep.Request
+	}
+	p := prep.Prepared
+	if p.Err != nil && p.Launch == nil {
+		return p.Err
+	}
+	if _, err := workerlaunch.AdmitWorkerProfile(ctx, &c.Config, &c.State, sessionID, backend); err != nil {
+		return err
+	}
+	current, err := c.currentWorkerLaunchConfig(sessionID, backend)
+	if err != nil {
+		return err
+	}
+	matches, err := p.matchesLaunch(*backend, &current)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		if prep.CheckoutRequest != nil {
+			return prep.CheckoutRequest
+		}
+		return errors.New("worker placement or launch settings changed during checkout recovery")
+	}
+	if p.Err != nil {
+		return p.Err
+	}
+	if p.Candidate == nil {
+		return errors.New("missing prepared checkout worker")
+	}
+	return nil
+}
+
+func (checkout resumeEnvironmentCheckoutMissing) worker(prep LifecycleWorker) LifecycleWorker {
+	if checkout.live {
+		return prep.forLiveCheckout()
+	}
+	return prep
+}
+
+// A retained-binary refresh alone cannot replace a live parent. Re-enter
+// through the same lifecycle when the observed placement needs a full swap.
+func (r LifecycleWorker) forLiveCheckout() LifecycleWorker {
+	if p := r.Prepared; p == nil || (p.Err == nil && p.Launch == nil) {
+		r.Request = r.CheckoutRequest
+		if r.Request == nil {
+			r.Request = errors.New("no replacement prepared for the live checkout worker")
+		}
+	}
+	return r
 }
