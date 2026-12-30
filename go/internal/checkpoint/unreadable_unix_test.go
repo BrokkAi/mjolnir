@@ -2302,7 +2302,7 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, want := tc.build(t)
-			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			root := snapMust(core.Canonicalize(r.checkout))
 			owners := make(map[string][]string)
 			rootFolder := false
 			for _, folder := range tc.locked {
@@ -2316,7 +2316,7 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 			}
 			for _, folder := range tc.untracked {
 				owners[filepath.Base(folder)] = nil
-				dirty, err := statusDirty(fileGit{}, filepath.Join(r.checkout, filepath.Dir(folder)), submoduleStatus, true, "inspect untracked folder")
+				dirty, err := statusDirty(fileGit{}, filepath.Join(root, filepath.Dir(folder)), submoduleStatus, true, "inspect untracked folder")
 				t.Logf("untracked %s: dirty = %t, err = %v", folder, dirty, err)
 				if !dirty || err != nil {
 					t.Errorf("untracked %s: want dirty without refusal", folder)
@@ -2359,17 +2359,17 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 					}
 				}
 			}
-			_, err := statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			_, err := statusDirty(fileGit{}, root, submoduleStatus, true, "inspect submodules")
 			named("status", err)
 			if rootFolder {
 				arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
-				_, err = statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state")
+				_, err = statusDirty(fileGit{}, root, arguments, false, "inspect tracked state")
 				named("tracked status", err)
 				return
 			}
-			_, err = InspectSubmodules(fileGit{}, r.checkout)
+			_, err = InspectSubmodules(fileGit{}, root)
 			named("submodule inspection", err)
-			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout, CheckoutKey{}))
+			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, root, CheckoutKey{}))
 		})
 	}
 }
@@ -2389,7 +2389,7 @@ func TestTheSubmoduleChecksSkipHiddenPathsWhereGitCannotCompare(t *testing.T) {
 			snapGit(filepath.Join(r.checkout, "a"), "update-index", flag, "secret/file")
 			snapMustDo(os.Chmod(secret, 0))
 			want := []string{"a/nested"}
-			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			root := snapMust(core.Canonicalize(r.checkout))
 			named := func(what string, err error) {
 				t.Helper()
 				if plainGitFailure(err) {
@@ -2404,9 +2404,9 @@ func TestTheSubmoduleChecksSkipHiddenPathsWhereGitCannotCompare(t *testing.T) {
 					t.Errorf("%s: unreadable %v (%v), want %q", what, problem, err, want)
 				}
 			}
-			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			_, err := InspectSubmodules(fileGit{}, root)
 			named("submodule inspection", err)
-			_, err = statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			_, err = statusDirty(fileGit{}, root, submoduleStatus, true, "inspect submodules")
 			named("status", err)
 		})
 	}
@@ -2450,7 +2450,7 @@ func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
 			if !ok {
 				t.Fatalf("dirty = %t, error = %v, want %q named unreadable", dirty, err, want)
 			}
-			if problem, err = problem.from(snapMust(filepath.EvalSymlinks(r.checkout))); err != nil || !slices.Equal(problem.Folders, want) {
+			if problem, err = problem.from(r.checkout); err != nil || !slices.Equal(problem.Folders, want) {
 				t.Errorf("unreadable %v (%v), want %q", problem, err, want)
 			}
 			if !dirty {
@@ -3390,7 +3390,7 @@ func TestStatusPreservesGitFailuresAndRefusesSilentlySkippedSubmodules(t *testin
 			dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "status")
 			problem, refused := errors.AsType[*unreadableCheckoutError](err)
 			if refused {
-				problem = snapMust(problem.from(snapMust(filepath.EvalSymlinks(r.checkout))))
+				problem = snapMust(problem.from(r.checkout))
 			}
 			switch {
 			case tc.want == nil && (refused || err == nil):

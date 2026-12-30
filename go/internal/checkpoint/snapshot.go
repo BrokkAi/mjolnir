@@ -5928,21 +5928,11 @@ func keepUnreadable(root string, found *unreadableCheckoutError, err error) (*un
 // scanned, is led by that checkout's path from root.
 func (e *unreadableCheckoutError) from(root string) (*unreadableCheckoutError, error) {
 	relative, ok := checkpointStripPrefix(e.Checkout, root)
-	if !ok {
-		if checkout, err := core.Canonicalize(e.Checkout); err == nil {
-			if canonicalRoot, err := core.Canonicalize(root); err == nil {
-				relative, ok = checkpointStripPrefix(checkout, canonicalRoot)
-			}
-		}
-	}
 	switch {
 	case !ok:
 		return nil, fmt.Errorf("unreadable folders %q in %s are not in %s", e.Folders, e.Checkout, root)
 	case relative == "":
-		if checkpointPathEqual(e.Checkout, root) {
-			return e, nil
-		}
-		return &unreadableCheckoutError{Checkout: root, Folders: e.Folders, Problems: e.Problems}, nil
+		return e, nil
 	}
 	folders := make([]string, 0, len(e.Folders))
 	for _, folder := range e.Folders {
