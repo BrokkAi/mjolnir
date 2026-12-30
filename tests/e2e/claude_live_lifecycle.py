@@ -458,6 +458,9 @@ class Lab:
         self.gates = self.root / "gates"
         self.profile = self.root / "profile"
         self.settings = lab_settings(self.root)
+        # A mark only this run's processes inherit; teardown signals nothing without it (or a lab worker's binary).
+        self.run_id = uuid.uuid4().hex
+        self.settings["CLAUDE_LIVE_RUN"] = self.run_id
         # Nothing of the calling shell's mj session, logins, proxies or Git repository reaches the instance.
         env = {k: os.environ[k] for k in ("PATH", "USER", "LOGNAME", "TERM") if k in os.environ}
         env.update(self.settings)
@@ -636,21 +639,33 @@ class Lab:
         return failures
 
     def leftover_processes(self):
-        """Processes started by this run, as (pid, command): their command line or environment names its directory."""
+        """Processes this run started, as (pid, command), by a proof of ownership only this run can give.
+
+        Either the process inherited this run's CLAUDE_LIVE_RUN (the CLI, the daemon, the bridge, Claude Code
+        and the commands it runs), or it is a lab worker: the worker rebuilds its environment from the login
+        shell and drops the mark, so it is known by its binary, staged in the run directory or the --worker
+        binary with the run directory as an argument. Merely naming the run directory, as a `tail -f` of a
+        lab log does, is not ownership."""
         found = []
-        root = str(self.root).encode()
+        mark = f"CLAUDE_LIVE_RUN={self.run_id}".encode()
+        root = str(self.root)
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit() or int(entry.name) == os.getpid():
                 continue
             try:
-                command = (entry / "cmdline").read_bytes()
-                blob = command + (entry / "environ").read_bytes()
+                if entry.stat().st_uid != os.geteuid():
+                    continue
+                arguments = (entry / "cmdline").read_bytes().split(b"\0")
+                inherited = mark in (entry / "environ").read_bytes().split(b"\0")
+                exe = Path(os.readlink(entry / "exe")).resolve()
             except OSError:
                 continue
-            if root in blob:
-                found.append((int(entry.name), command.replace(b"\0", b" ").decode("utf-8", "replace")[:100]))
+            texts = [a.decode("utf-8", "replace") for a in arguments if a]
+            worker = exe.is_relative_to(self.root) or (
+                exe == self.args.worker and any(a == root or a.startswith(root + "/") for a in texts[1:]))
+            if inherited or worker:
+                found.append((int(entry.name), " ".join(texts)[:100]))
         return found
-
 
 def wait_for(description, condition, timeout=120, interval=0.2):
     deadline = time.monotonic() + timeout
