@@ -886,7 +886,7 @@ func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 			if tc.included != "" {
 				included := filepath.Join(f.home, "cache.gitconfig")
 				gitIn(t, f.home, "config", "--file", included, "core.sshCommand", tc.included)
-				homePhysical, err := filepath.EvalSymlinks(f.home)
+				homePhysical, err := core.EvalSymlinks(f.home)
 				if err != nil {
 					t.Fatal(err)
 				}

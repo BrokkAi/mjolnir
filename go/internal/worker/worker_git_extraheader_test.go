@@ -109,7 +109,7 @@ extraHeader = Authorization: unrelated
 					env["GIT_CONFIG_KEY_0"] = "includeIf.hasconfig:remote.*.url:" + repo + ".path"
 					env["GIT_CONFIG_VALUE_0"] = filepath.ToSlash(included)
 				} else {
-					physicalDir, err := filepath.EvalSymlinks(dir)
+					physicalDir, err := core.EvalSymlinks(dir)
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -1800,7 +1800,7 @@ func TestToolCacheFreezesRelativeToolPaths(t *testing.T) {
 }
 
 func TestToolCacheLaunchersStayUnderWorkerRoot(t *testing.T) {
-	login, err := filepath.EvalSymlinks(core.ShortTempDir(t))
+	login, err := core.EvalSymlinks(core.ShortTempDir(t))
 	toolCacheMust(t, err)
 	t.Chdir(login)
 	checkout := filepath.Join(login, "checkout")
