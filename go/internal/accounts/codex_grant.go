@@ -16,7 +16,7 @@ import (
 // so a profile that is disabled, or held by a usage rate limit, still has its
 // grant renewed while a session's copy depends on it.
 func RefreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, rejected map[string]struct{}) GrantCheck {
-	return refreshCodexGrant(ctx, request, gate, rejected, CodexLauncherHost, codexUsageRequestTimeout)
+	return refreshCodexGrant(ctx, request, gate, rejected, CodexLauncherManaged, codexUsageRequestTimeout)
 }
 
 func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *core.Gate, rejected map[string]struct{}, launcher CodexLauncher, timeout time.Duration) GrantCheck {

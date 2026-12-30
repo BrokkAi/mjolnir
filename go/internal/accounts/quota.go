@@ -1102,18 +1102,19 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 // refreshCodexChatGPT lets the grant refresher renew first. The usage
 // probe never starts on a login due for renewal.
 func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string, gate *core.Gate) (CodexUsageReport, error) {
-	launcher := CodexLauncherHost
+	launcher, grantLauncher := CodexLauncherHost, CodexLauncherManaged
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
 	if cacheRoot != nil {
 		launcher = codexLauncherProgram(filepath.Join(core.ManagedHarnessInstallDir(*cacheRoot, core.HarnessKindCodex), core.CodexCLIEntrypoint))
+		grantLauncher = launcher
 	}
 	grantRequest := QuotaRefreshRequest{
 		Harness: core.HarnessKindCodex, ProfileID: profileID,
 		SourceHome: filepath.Dir(credentialPath), Cwd: cwd, Environment: environment,
 		CodexSource: core.CodexQuotaSourceChatGptLogin{},
 	}
-	switch check := refreshCodexGrant(ctx, &grantRequest, gate, nil, launcher, codexUsageRequestTimeout).(type) {
+	switch check := refreshCodexGrant(ctx, &grantRequest, gate, nil, grantLauncher, codexUsageRequestTimeout).(type) {
 	case GrantCheckDeferred:
 		return CodexUsageReport{}, errors.New("Codex login renewal deferred until after the daemon handoff")
 	case GrantCheckFailed:

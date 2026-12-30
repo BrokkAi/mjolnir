@@ -138,8 +138,8 @@ type ManagedPreparationFailure struct {
 // harness each request would otherwise install inline. The caller passes
 // only requests that run a host harness, filtered with
 // QuotaRefreshRequest.RunsHostHarness on a blocking goroutine, because it
-// may read the profile's login file; they are prepared only on a host that
-// does not provide the harness. The installer caches per
+// may read the profile's login file. Codex login renewal and Antigravity
+// need the managed runtime even on hosts with a CLI. The installer caches per
 // `XDG_CACHE_HOME`/`HOME`, so work is grouped by (harness, cache root):
 // groups run concurrently, and within a group the profiles are tried in
 // order until one preparation succeeds, so one profile's broken environment
@@ -173,12 +173,16 @@ func PrepareManaged(ctx context.Context, requests []QuotaRefreshRequest) []Manag
 		)
 		if request.Harness == core.HarnessKindAntigravity {
 			candidate = quotaHarnessCandidate{
-				antigravity: true,
+				managedOnly: true,
 				environment: antigravityRuntimeEnvironment(os.Environ(), core.ThisMachineOS(), request.SourceHome, environment),
 			}
 			search = candidate.environment
 		} else {
-			candidate = quotaHarnessCandidate{environment: environment}
+			_, chatGPT := request.CodexSource.(core.CodexQuotaSourceChatGptLogin)
+			candidate = quotaHarnessCandidate{
+				environment: environment,
+				managedOnly: runtime.GOOS != "windows" && request.Harness == core.HarnessKindCodex && chatGPT,
+			}
 			search = searchEnvironment(environment)
 		}
 		root, err := core.ManagedHarnessCacheRoot(search)
@@ -222,14 +226,7 @@ func PrepareManaged(ctx context.Context, requests []QuotaRefreshRequest) []Manag
 func prepareManagedGroup(ctx context.Context, cancellation context.Context, harness core.HarnessKind, candidates []quotaHarnessCandidate) []ManagedPreparationFailure {
 	failures := []ManagedPreparationFailure{}
 	for _, candidate := range candidates {
-		var prepared error
-		if candidate.antigravity {
-			located, err := antigravityManagedRuntime(ctx, candidate.environment)
-			if err == nil {
-				located.Release()
-			}
-			prepared = err
-		} else {
+		if !candidate.managedOnly {
 			// The PATH lookup is blocking filesystem reads that a stalled
 			// mount can hang, and shutdown must not wait for them. It only
 			// reads, so abandoning it on cancellation is safe. Racing here
@@ -251,32 +248,32 @@ func prepareManagedGroup(ctx context.Context, cancellation context.Context, harn
 				return append(failures, ManagedPreparationFailure{Harness: harness, Err: core.PreparationCancelled{}})
 			case host = <-done:
 			}
-			switch {
-			case host.err != nil:
-				prepared = host.err
-			case host.found:
+			if host.err != nil {
+				failures = append(failures, ManagedPreparationFailure{Harness: harness, Err: host.err})
 				continue
-			default:
-				located, err := managedInstallation(ctx, harness, candidate.environment)
-				if err == nil {
-					located.Release()
-				}
-				prepared = err
+			}
+			if host.found {
+				continue
 			}
 		}
-		if prepared == nil {
+		var located harnessinstall.Located
+		var err error
+		if harness == core.HarnessKindAntigravity {
+			located, err = antigravityManagedRuntime(ctx, candidate.environment)
+		} else {
+			located, err = managedInstallation(ctx, harness, candidate.environment)
+		}
+		if err == nil {
+			located.Release()
 			break
 		}
-		failures = append(failures, ManagedPreparationFailure{Harness: harness, Err: prepared})
+		failures = append(failures, ManagedPreparationFailure{Harness: harness, Err: err})
 	}
 	return failures
 }
 
-// quotaHarnessCandidate is one profile's way to the managed harness: through
-// the shared quota resolution (host CLI first), or Antigravity's, which has
-// no host step.
 type quotaHarnessCandidate struct {
-	antigravity bool
+	managedOnly bool
 	environment map[string]string
 }
 
@@ -294,6 +291,14 @@ func locate(ctx context.Context, harness core.HarnessKind, environment map[strin
 	if runtime.GOOS == "windows" {
 		return nil, fmt.Errorf("no %s to run for quota: Mjolnir has no managed installation on this platform and the CLI is not on PATH", name)
 	}
+	return locateManaged(ctx, harness, environment)
+}
+
+// locateManaged skips PATH on platforms with managed quota installations.
+func locateManaged(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*quotaProgram, error) {
+	if runtime.GOOS == "windows" {
+		return locate(ctx, harness, environment)
+	}
 	located, err := managedInstallation(ctx, harness, environment)
 	if err != nil {
 		return nil, err
@@ -301,9 +306,9 @@ func locate(ctx context.Context, harness core.HarnessKind, environment map[strin
 	program := &quotaProgram{installation: &located}
 	if located.CLIEntrypoint == nil {
 		program.release()
-		return nil, fmt.Errorf("no %s to run for quota: installation names no CLI", name)
+		return nil, fmt.Errorf("no %s to run for quota: installation names no CLI", harness.CLIBinaryName())
 	}
-	command, err = commandText(*located.CLIEntrypoint)
+	command, err := commandText(*located.CLIEntrypoint)
 	if err != nil {
 		program.release()
 		return nil, err

@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,7 +27,26 @@ func TestTheCodexGrantCheckRotatesADueLoginWithoutAUsageProbeAndLeavesACurrentOn
 	directory := t.TempDir()
 	// Ten minutes left on a one-hour token: inside the one-hour margin.
 	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
-	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+	log := filepath.Join(directory, "requests.jsonl")
+	environment := map[string]string{
+		"PATH":                 directory,
+		"XDG_CACHE_HOME":       directory,
+		"CODEX_USAGE_TEST_LOG": log,
+		"CODEX_AUTH_FILE":      filepath.Join(directory, "auth.json"),
+	}
+	core.InstallFakeCommand(directory, "codex", "exit 1")
+	node, err := json.Marshal(map[string]string{"version": "v" + core.NodeVersion, "execPath": filepath.Join(directory, "node")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeCommand(directory, "node", "echo "+core.PosixQuote(string(node)))
+	core.InstallFakeCommand(directory, "npm", "test \"$1\" = --version")
+	core.InstallFakeCommand(directory, "npx", "test \"$1\" = --version")
+	cache, err := core.ManagedHarnessCacheRoot(environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := installFakeManagedCodex(cache, `#!/bin/sh
 echo started >> "$CODEX_USAGE_TEST_LOG.starts"
 read_and_log() {
 IFS= read -r line || exit 1
@@ -39,10 +59,18 @@ read_and_log
 printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"next"},"last_refresh":"2099-01-01T00:00:00Z"}' > "$CODEX_AUTH_FILE"
 printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 `)
+	bridge := filepath.Join(install, core.Pin(core.HarnessKindCodex).Entrypoint)
+	core.InstallFakeCommand(filepath.Dir(bridge), filepath.Base(bridge), "exit 1")
 	request := codexQuotaRequest(directory, environment)
-	launcher := codexGrantLauncher(directory)
+	if failures := PrepareManaged(t.Context(), []QuotaRefreshRequest{request}); len(failures) != 0 {
+		t.Fatalf("preparing managed Codex: %v", failures)
+	}
+	// Even a warm install takes the installer lock. A PATH lookup alone leaves no lock file.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(install), ".install.lock")); err != nil {
+		t.Fatalf("prewarm skipped managed Codex: %v", err)
+	}
 
-	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), nil, launcher, codexUsageRequestTimeout); !isRenewed(check) {
+	if check := RefreshCodexGrant(t.Context(), &request, core.NewGate(), nil); !isRenewed(check) {
 		t.Fatalf("a due login: %#v", check)
 	}
 	if got := codexStarts(log); got != 1 {
@@ -54,7 +82,7 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 		}
 	}
 	// The rotation is now current: the next check starts nothing.
-	if check := refreshCodexGrant(t.Context(), &request, core.NewGate(), nil, launcher, codexUsageRequestTimeout); !isWaiting(check) {
+	if check := RefreshCodexGrant(t.Context(), &request, core.NewGate(), nil); !isWaiting(check) {
 		t.Fatalf("a current login: %#v", check)
 	}
 	if got := codexStarts(log); got != 1 {

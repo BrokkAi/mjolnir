@@ -414,19 +414,33 @@ printf '%s\n' '{"id":3,"result":{"rateLimits":{"planType":"pro","primary":{"used
 func TestACodexAppServerWithoutTheRefreshFlagStillReportsQuota(t *testing.T) {
 	directory := t.TempDir()
 	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
-	environment, _ := fakeCodexAppServer(directory, `#!/bin/sh
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+read_and_log() {
 IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+}
+read_and_log
 printf '%s\n' '{"id":1,"result":{}}'
-IFS= read -r line || exit 1
-IFS= read -r line || exit 1
+read_and_log
+read_and_log
 case "$line" in *'"refreshToken":true'*) echo '{"id":2,"error":{"code":-32601,"message":"unknown parameter"}}'; exit ;; esac
 printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
-IFS= read -r line || exit 1
+read_and_log
 printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":300}}}}'
 `)
 
-	if got := pollCodexProfile(t.Context(), directory, environment); got.Report.Error == nil {
-		t.Fatal("an unsupported renewal must stop the poll")
+	const reason = "installed Codex does not support login renewal"
+	check := checkCodexGrant(t.Context(), directory, environment, nil)
+	if failed, ok := check.(GrantCheckFailed); !ok || !strings.Contains(failed.Detail, reason) {
+		t.Fatalf("unsupported renewal: %#v", check)
+	}
+	if got := pollCodexProfile(t.Context(), directory, environment); got.Report.Error == nil || !strings.Contains(*got.Report.Error, reason) {
+		t.Fatalf("an unsupported renewal must stop the poll: %#v", got.Report)
+	}
+	for _, message := range codexRequestLog(t, log) {
+		if codexMessage(message, "/method") == "account/rateLimits/read" {
+			t.Fatal("quota read after unsupported renewal")
+		}
 	}
 	writeCodexAuth(t, directory, 10*time.Hour, time.Hour)
 	outcome := pollCodexProfile(t.Context(), directory, environment)

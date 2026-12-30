@@ -82,14 +82,16 @@ type CodexUsageWindow struct {
 // CodexLauncher is where a Codex quota check starts its app-server. The zero
 // value is CodexLauncherHost.
 type CodexLauncher struct {
-	// program is Rust's test-only `Program` variant: a program the caller
-	// chose. Empty is Host.
-	program string
+	managed bool
+	program string // explicit program for tests
 }
 
 // CodexLauncherHost is this host's installed CLI, otherwise the pinned
 // managed installation.
 var CodexLauncherHost = CodexLauncher{}
+
+// CodexLauncherManaged selects the pin verified for login renewal on Unix.
+var CodexLauncherManaged = CodexLauncher{managed: true}
 
 // codexLauncherProgram is Rust's `CodexLauncher::Program` (tests only).
 func codexLauncherProgram(command string) CodexLauncher {
@@ -97,6 +99,9 @@ func codexLauncherProgram(command string) CodexLauncher {
 }
 
 func (l CodexLauncher) prepare(ctx context.Context, env map[string]string) (*quotaProgram, error) {
+	if l.managed {
+		return locateManaged(ctx, core.HarnessKindCodex, env)
+	}
 	if l.program == "" {
 		return locate(ctx, core.HarnessKindCodex, env)
 	}
@@ -200,7 +205,7 @@ func (c *CodexUsageClient) refreshToken(ctx context.Context) error {
 	if err != nil {
 		var failure codexQueryError
 		if errors.As(err, &failure) && failure.kind == codexQueryUnsupported {
-			return nil
+			return codexQueryError{kind: codexQueryUnsupportedRenewal}
 		}
 		return err
 	}
@@ -709,6 +714,7 @@ const (
 	codexQueryNotSignedIn
 	codexQueryUnsupportedAccount
 	codexQueryUnsupported
+	codexQueryUnsupportedRenewal
 	codexQueryNoData
 	codexQueryProtocol
 )
@@ -748,7 +754,7 @@ func (e codexProtocolError) String() string {
 // process, so the poll interval bounds the cost.
 func (e codexQueryError) needsFreshClient() bool {
 	switch e.kind {
-	case codexQueryProtocol, codexQueryUnsupported, codexQueryNotSignedIn, codexQueryUnsupportedAccount:
+	case codexQueryProtocol, codexQueryUnsupported, codexQueryUnsupportedRenewal, codexQueryNotSignedIn, codexQueryUnsupportedAccount:
 		return true
 	default:
 		return false
@@ -768,6 +774,7 @@ func (e codexQueryError) userReason() string {
 		codexQueryLaunch:             "could not start Codex CLI",
 		codexQueryNotSignedIn:        "not signed in with ChatGPT",
 		codexQueryUnsupportedAccount: "ChatGPT subscription quota is not available for this account",
+		codexQueryUnsupportedRenewal: "installed Codex does not support login renewal",
 		codexQueryUnsupported:        "installed Codex does not support quota queries",
 		codexQueryNoData:             "no rate-limit data returned",
 		codexQueryProtocol:           "Codex quota request failed",
