@@ -261,7 +261,7 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 		}
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
-	branch, err := parseDefaultBranch(&output)
+	branch, err := ParseDefaultBranch(&output)
 	if err != nil {
 		return "", fmt.Errorf("parse default branch advertised by %s: %w", DisplayURL(fetchURL), err)
 	}
@@ -1023,7 +1023,13 @@ func rustLines(text string) []string {
 	return lines
 }
 
-func parseDefaultBranch(output *CommandOutput) (string, error) {
+// NoUsableDefaultBranch reports a successful query with no usable symbolic HEAD.
+func NoUsableDefaultBranch() Refusal {
+	return RefusalPreconditionf("The remote has no usable default branch. Set its default branch to a valid branch with at least one commit.")
+}
+
+// ParseDefaultBranch reads HEAD from a successful git ls-remote --symref.
+func ParseDefaultBranch(output *CommandOutput) (string, error) {
 	branch, commit, err := networkGitOutput(output)
 	if err != nil {
 		return "", err
@@ -1039,7 +1045,7 @@ func parseDefaultBranch(output *CommandOutput) (string, error) {
 		err = validateBranchName(*branch)
 	}
 	if err != nil {
-		return "", RefusalPreconditionf("The remote has no usable default branch. Set its default branch to a valid branch with at least one commit.").Wrap(err)
+		return "", NoUsableDefaultBranch().Wrap(err)
 	}
 	return *branch, nil
 }

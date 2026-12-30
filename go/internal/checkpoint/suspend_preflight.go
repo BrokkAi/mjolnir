@@ -35,16 +35,6 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 	for _, repo := range spec.Repositories {
 		var input RepositoryInput
 		var err error
-		// A Move of a raw checkout has one raw repository. The facts are read
-		// before the inventory so that a refusal's cause is known whatever
-		// the inventory then reports.
-		if spec.InspectRawMove && repo.Raw && result.RawMove == nil {
-			inspection, err := inspectRawMoveOnWorker(spec.SessionID, repo.Path, git)
-			if err != nil {
-				return core.WorkerSuspendPreflightResult{}, sessionError(repo.ID, err)
-			}
-			result.RawMove = &inspection
-		}
 		switch {
 		case repo.Raw:
 			input = RawSnapshotInput(repo.ID, repo.Path, nil, nil, "")
@@ -68,6 +58,19 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 			return core.WorkerSuspendPreflightResult{}, errors.New("session inventory returned no repository")
 		}
 		result.AcceptedOrigins[repo.ID] = inventory.ObservedOrigin
+		// A raw Move has a single checkout. Use the origin the inventory
+		// will report for acceptance. A refused conversion needs no estimate
+		// (which would itself contact the remote).
+		if spec.InspectRawMove && repo.Raw {
+			inspection, err := inspectRawMoveOnWorker(spec.SessionID, repo.Path, git, inventory.ObservedOrigin)
+			if err != nil {
+				return core.WorkerSuspendPreflightResult{}, sessionError(repo.ID, err)
+			}
+			result.RawMove = &inspection
+			if inspection.DefaultBranch == "" {
+				return result, nil
+			}
+		}
 
 		if input.KeepDir != nil {
 			keep.Scan(inventory.Checkout, *input.KeepDir, spec.DryRun)
@@ -135,10 +138,8 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 	return result, nil
 }
 
-// inspectRawMoveOnWorker is InspectRawMove for the raw checkout at path, run
-// where the checkout is, with the session's launch record read there. A
-// subdirectory of a checkout is reported alone, as Subdirectory.
-func inspectRawMoveOnWorker(sessionID, path string, git GitCommandRunner) (core.RawMoveInspection, error) {
+// A worker reads the source checkout without fetching into the user's refs.
+func inspectRawMoveOnWorker(sessionID, path string, git GitCommandRunner, origin *string) (core.RawMoveInspection, error) {
 	location, err := locateCheckout(git, path)
 	if err != nil {
 		return core.RawMoveInspection{}, err
@@ -146,37 +147,97 @@ func inspectRawMoveOnWorker(sessionID, path string, git GitCommandRunner) (core.
 	if location.subdirectory != nil {
 		return core.RawMoveInspection{Subdirectory: true}, nil
 	}
+	runner := newCaptureGit(git)
+	if dirty, err := moveSubmodules(runner, path); err != nil || len(dirty) != 0 {
+		return core.RawMoveInspection{DirtySubmodules: dirty}, err
+	}
+	if origin == nil || core.ValidateNetworkURL(*origin) != nil {
+		return core.RawMoveInspection{}, nil
+	}
 	launch, err := ReadLaunchRecord(git, path, sessionID)
 	if err != nil {
 		return core.RawMoveInspection{}, err
 	}
-	// Inspection on the source must not refresh its index or fetch into
-	// the user's remote-tracking refs.
-	return InspectRawMove(newCaptureGit(git), nil, path, CheckoutOwnershipRaw(launch))
+	head, err := inspectOrigin(git, path, *origin, "--symref", "--", "origin", "HEAD")
+	if err != nil {
+		return core.RawMoveInspection{}, err
+	}
+	branch, err := core.ParseDefaultBranch(&head)
+	if err != nil {
+		if _, refused := core.RefusalOf(err); refused {
+			// The daemon words the missing-HEAD refusal. Never forward Git output.
+			return core.RawMoveInspection{}, nil
+		}
+		return core.RawMoveInspection{}, err
+	}
+	exclusions, err := originCommits(git, nil, path)
+	if err != nil {
+		return core.RawMoveInspection{}, err
+	}
+	if len(exclusions) == 0 {
+		heads, err := inspectOrigin(git, path, *origin, "--heads", "--", "origin")
+		if err != nil {
+			return core.RawMoveInspection{}, err
+		}
+		// Branch names may contain arbitrary bytes. Only compare object IDs
+		// already present locally, without hydrating missing objects.
+		tips, _ := core.AdvertisedGitTips(string(heads.Stdout))
+		exclusions, err = tipsOfType(git, path, gitSortedKeys(tips), "commit")
+		if err != nil {
+			return core.RawMoveInspection{}, err
+		}
+	}
+	result, err := rawMoveDetails(runner, path, CheckoutOwnershipRaw(launch), exclusions)
+	result.DefaultBranch = branch
+	return result, err
 }
 
-// InspectRawMove reads what moving the raw checkout at path into an isolated
-// workspace carries and leaves behind: the branch, the commits not on origin,
-// the counts of changed files and the size of the untracked ones. The local
-// preview and a worker's preflight both call it, so they count alike.
-//
-// A dirty submodule cannot be captured. It is reported alone, as
-// DirtySubmodules, so the Move is refused before it stops the session.
-//
-// A non-nil executor allows a local preview to fetch missing origin refs.
+// Query origin by name in its checkout so Git can use the source's credentials.
+func inspectOrigin(git GitCommandRunner, path, url string, args ...string) (core.CommandOutput, error) {
+	spec := core.NewCommandSpec("git", append([]string{"ls-remote"}, args...))
+	spec.Cwd = &path
+	spec, err := core.UnattendedRemoteGit(url, spec, core.ProcessExecutor{})
+	if err != nil {
+		return core.CommandOutput{}, errors.New("could not prepare the origin query")
+	}
+	command := GitCommand{Arguments: spec.Args, ReadOnly: true}
+	for key, value := range spec.Env {
+		command.Env = append(command.Env, [2]string{key, value})
+	}
+	output, err := git.Run(path, &command)
+	if err != nil || output.Status != 0 {
+		return core.CommandOutput{}, errors.New("could not query the checkout's origin")
+	}
+	return core.CommandOutput{Stdout: output.Stdout}, nil
+}
+
+// InspectRawMove previews a local checkout. A local preview may fetch missing
+// origin refs. Both placements count the same selected history and files.
 func InspectRawMove(git GitCommandRunner, executor core.CommandExecutor, path string, ownership CheckoutOwnership) (core.RawMoveInspection, error) {
+	if dirty, err := moveSubmodules(git, path); err != nil || len(dirty) != 0 {
+		return core.RawMoveInspection{DirtySubmodules: dirty}, err
+	}
+	exclusions, err := originCommits(git, executor, path)
+	if err != nil {
+		return core.RawMoveInspection{}, err
+	}
+	return rawMoveDetails(git, path, ownership, exclusions)
+}
+
+func moveSubmodules(git GitCommandRunner, path string) ([]string, error) {
 	inspection, err := InspectSubmodules(git, path)
 	if err != nil {
-		return core.RawMoveInspection{}, fmt.Errorf("checkout %s: %w", path, err)
+		return nil, fmt.Errorf("checkout %s: %w", path, err)
 	}
 	for _, gitlink := range inspection.Unregistered {
 		slog.Warn("gitlink has no .gitmodules entry; the move carries the commit it points to, not its files",
 			"checkout", path, "gitlink", gitlink)
 	}
-	if len(inspection.Dirty) > 0 {
-		return core.RawMoveInspection{DirtySubmodules: inspection.Dirty}, nil
-	}
-	head, unpushed, err := previewCheckoutHistory(git, executor, path, ownership)
+	return inspection.Dirty, nil
+}
+
+func rawMoveDetails(git GitCommandRunner, path string, ownership CheckoutOwnership, exclusions []string) (core.RawMoveInspection, error) {
+	head, unpushed, err := PreviewSnapshotHistory(git, path, ownership, exclusions)
 	if err != nil {
 		return core.RawMoveInspection{}, err
 	}
@@ -198,34 +259,32 @@ func InspectRawMove(git GitCommandRunner, executor core.CommandExecutor, path st
 	}, nil
 }
 
-// previewCheckoutHistory is the displayed HEAD and the number of commits not on
-// origin's branches. A checkout that has never fetched has no origin refs yet.
-// It fetches once; a remote that cannot be reached leaves the count
-// unreported, not failed.
-func previewCheckoutHistory(git GitCommandRunner, executor core.CommandExecutor, path string, ownership CheckoutOwnership) (SnapshotHead, uint64, error) {
+// originCommits reads cached origin branches and allows a local preview
+// with an executor to fetch them once when missing.
+func originCommits(git GitCommandRunner, executor core.CommandExecutor, path string) ([]string, error) {
 	origin, err := readOriginBranches(git, path)
 	if err != nil {
-		return SnapshotHead{}, 0, err
+		return nil, err
 	}
 	if len(origin.ByBranch) == 0 && executor != nil {
 		fetch := core.NewCommandSpec("git", []string{"-C", path, "-c", core.GitRefLockWaitConfig, "fetch", "origin"}).
 			WithPurpose("fetch origin refs")
 		if err := core.UnattendedNetworkGit(&fetch, executor); err != nil {
-			return SnapshotHead{}, 0, err
+			return nil, err
 		}
 		if _, err := executor.Execute(&fetch); err != nil {
-			return SnapshotHead{}, 0, err
+			return nil, err
 		}
 		if origin, err = readOriginBranches(git, path); err != nil {
-			return SnapshotHead{}, 0, err
+			return nil, err
 		}
 	}
 	// Use the listed commit for each selected ref since a fetch can prune it.
-	exclusions := make([]string, 0, len(origin.ByBranch))
+	var exclusions []string
 	for _, reference := range origin.ByBranch {
 		exclusions = append(exclusions, reference.Commit)
 	}
-	return PreviewSnapshotHistory(git, path, ownership, exclusions)
+	return exclusions, nil
 }
 
 func readOriginBranches(git GitCommandRunner, path string) (core.OriginBranches, error) {

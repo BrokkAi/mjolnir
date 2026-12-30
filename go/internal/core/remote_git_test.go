@@ -172,12 +172,12 @@ func TestDefaultBranchRequiresSymbolicHeadAndCommit(t *testing.T) {
 		Status: 0,
 		Stdout: []byte("ref: refs/heads/main\tHEAD\n0123456789012345678901234567890123456789\tHEAD\n"),
 	}
-	branch, err := parseDefaultBranch(&output)
+	branch, err := ParseDefaultBranch(&output)
 	if err != nil || branch != "main" {
 		t.Fatalf("branch = %q, %v", branch, err)
 	}
 	missingCommit := CommandOutput{Status: 0, Stdout: []byte("ref: refs/heads/main\tHEAD\n")}
-	if _, err := parseDefaultBranch(&missingCommit); err == nil {
+	if _, err := ParseDefaultBranch(&missingCommit); err == nil {
 		t.Fatal("accepted a HEAD without a commit")
 	}
 }

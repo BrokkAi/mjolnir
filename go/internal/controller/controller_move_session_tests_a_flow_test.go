@@ -6,6 +6,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1909,8 +1910,7 @@ func TestMoveConfirmationPreservesConversionDestinations(t *testing.T) {
 	}
 }
 
-// Only the worker can see the attached checkout. The daemon can ask the
-// network remote for its default branch, but cannot run Git in the checkout.
+// Only the worker can see the attached checkout and contact origin.
 type attachedMoveExecutor struct {
 	*FixtureRemoteExecutor
 	t                *testing.T
@@ -1929,10 +1929,6 @@ func (e *attachedMoveExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutpu
 			{Name: "version", Stdout: "podman version 5.4.2"},
 			{Name: "info", Stdout: `{"host":{"security":{"rootless":true},"serviceIsRemote":false,"idMappings":{"uidmap":[{"container_id":0,"host_id":100000,"size":65536}]}}}`},
 		})}, nil
-	}
-	if cmd.Program == "git" && slices.Contains(cmd.Args, "ls-remote") && slices.Contains(cmd.Args, FixtureFetchURL) && !slices.Contains(cmd.Args, "-C") {
-		e.lookups++
-		return e.FixtureRemoteExecutor.Execute(cmd)
 	}
 	if cmd.Program == "ssh" {
 		if cmd.Purpose == "verify SSH connectivity" {
@@ -1982,15 +1978,49 @@ func (e *attachedMoveExecutor) ExecuteWithStdin(cmd *core.CommandSpec, input io.
 		return core.CommandOutput{}, fmt.Errorf("source worker unavailable")
 	}
 	spec.Repositories[0].Path = e.source
-	// The worker reads existing origin refs locally. FixtureRemoteExecutor
-	// would also rewrite ls-remote --get-url during origin validation.
-	git := executorGitLocal(core.ProcessExecutor{})
-	result, err := checkpoint.SuspendPreflight(&spec, &git)
+	result, err := checkpoint.SuspendPreflight(&spec, e)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
 	data, err := json.Marshal(result)
 	return core.CommandOutput{Stdout: data}, err
+}
+
+// Apply insteadOf only during transport. A persistent rewrite also changes
+// the origin reported by Git during local URL validation.
+func (e *attachedMoveExecutor) Run(repo string, cmd *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	args := cmd.Arguments
+	if i := slices.Index(args, "ls-remote"); i >= 0 && !slices.Contains(args, "--get-url") {
+		if e.remote == "" || repo != e.source {
+			e.t.Errorf("unexpected worker lookup in %q: %q", repo, args)
+			return checkpoint.GitOutput{}, fmt.Errorf("unexpected worker lookup")
+		}
+		lookup := args[i+1:]
+		switch {
+		case slices.Equal(lookup, []string{"--symref", "--", "origin", "HEAD"}):
+			e.lookups++
+		case slices.Equal(lookup, []string{"--heads", "--", "origin"}):
+		case len(lookup) == 1 && strings.HasPrefix(lookup[0], "mj-checkpoint-"):
+			// The independent size estimate uses a synthetic remote.
+			return checkpoint.GitOutput{Status: 128}, nil
+		default:
+			e.t.Errorf("unexpected worker lookup: %q", args)
+			return checkpoint.GitOutput{}, fmt.Errorf("unexpected worker lookup")
+		}
+		if !slices.Contains(cmd.Env, [2]string{"GIT_TERMINAL_PROMPT", "0"}) {
+			e.t.Error("worker origin probe permits credential prompts")
+		}
+		url := store.TestGit(repo, []string{"config", "--get", "remote.origin.url"})
+		copyCmd := *cmd
+		copyCmd.Arguments = append([]string{"-c", "url." + filepath.ToSlash(e.remote) + ".insteadOf=" + url}, args...)
+		cmd = &copyCmd
+	}
+	out, err := (checkpoint.SystemGit{}).Run(repo, cmd)
+	if slices.Contains(args, "--heads") {
+		// The only shared tip can have a branch name that isn't UTF-8.
+		out.Stdout = bytes.ReplaceAll(out.Stdout, []byte("refs/heads/shared"), []byte("refs/heads/\xff"))
+	}
+	return out, err
 }
 
 func (e *attachedMoveExecutor) ExecuteWithoutDeadline(cmd *core.CommandSpec) (core.CommandOutput, error) {
@@ -2053,7 +2083,7 @@ func TestMoveLiveSSHAttached(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	providePortableLinuxWorker(t)
-	for i, name := range []string{"origin", "tracking-and-push", "changed-origin", "subdirectory", "dirty-nested-submodule"} {
+	for i, name := range []string{"origin", "tracking-and-push", "unfetched-origin/independent", "unfetched-origin/shared", "private", "missing-head", "no-origin", "local-origin", "changed-origin", "subdirectory", "dirty-nested-submodule"} {
 		t.Run(name, func(t *testing.T) {
 			recorded, _, remote := CheckoutWithNetworkRemote(t)
 			session := RawSessionOn("ssh-bare", recorded)
@@ -2065,6 +2095,8 @@ func TestMoveLiveSSHAttached(t *testing.T) {
 			requireNoError(t, err)
 			session.Project = &project
 			config.Bundles[session.BundleID] = bundle
+			store.TestGit(remote, []string{"branch", "trunk", "master"})
+			store.TestGit(remote, []string{"symbolic-ref", "HEAD", "refs/heads/trunk"})
 			source := filepath.Join(t.TempDir(), "source-only")
 			requireNoError(t, os.Rename(recorded, source))
 			git := func(args ...string) { store.TestGit(source, args) }
@@ -2072,6 +2104,33 @@ func TestMoveLiveSSHAttached(t *testing.T) {
 			const otherURL = "https://other.example.test/other.git"
 			var refusal string
 			switch name {
+			case "unfetched-origin/independent", "unfetched-origin/shared":
+				source = CommittedRepository(t)
+				if name == "unfetched-origin/independent" {
+					git("commit", "--amend", "-m", "independent root")
+				} else {
+					git("push", remote, "HEAD:refs/heads/shared")
+					git("commit", "--allow-empty", "-m", "first local")
+				}
+				git("remote", "add", "origin", FixtureFetchURL)
+				if refs := store.TestGit(source, []string{"for-each-ref", "refs/remotes/origin/"}); refs != "" {
+					t.Fatalf("unexpected initial origin refs: %q", refs)
+				}
+			case "private":
+				git("remote", "set-url", "origin", "https://user:origin-secret@fetch.example.test/repo.git")
+				remote = filepath.Join(t.TempDir(), "private-token")
+				refusal = "could not inspect"
+			case "missing-head":
+				store.TestGit(remote, []string{"symbolic-ref", "HEAD", "refs/heads/missing"})
+				refusal = "default branch"
+			case "local-origin", "no-origin":
+				if name == "local-origin" {
+					git("remote", "set-url", "origin", remote)
+				} else {
+					git("remote", "remove", "origin")
+				}
+				remote = ""
+				refusal = "no git origin"
 			case "tracking-and-push":
 				git("remote", "set-url", "origin", "https://user:origin-secret@fetch.example.test/repo.git")
 				git("remote", "add", "upstream", "https://user:private-token@upstream.example.test/other.git")
@@ -2084,10 +2143,12 @@ func TestMoveLiveSSHAttached(t *testing.T) {
 				git("remote", "set-url", "origin", otherURL)
 				refusal = "different git repository"
 			case "subdirectory":
+				remote = ""
 				session.ProjectDirectory = ctlStr(filepath.Join(recorded, "nested"))
 				source = filepath.Join(source, "nested")
 				refusal = "subdirectory"
 			case "dirty-nested-submodule":
+				remote = ""
 				child := CommittedRepository(t)
 				store.TestGit(child, []string{"-c", "protocol.file.allow=always", "submodule", "add", CommittedRepository(t), "inner"})
 				store.TestGit(child, []string{"commit", "-m", "inner"})
@@ -2111,15 +2172,26 @@ func TestMoveLiveSSHAttached(t *testing.T) {
 			prepared, err := prepareAttachedMove(t, preflightController(config, session), session, source, remote, false)
 			if refusal != "" {
 				r, ok := core.RefusalOf(err)
-				if !ok || !strings.Contains(strings.ToLower(r.Message()), refusal) || strings.Contains(r.Message(), recorded) || strings.Contains(r.Message(), source) || strings.Contains(r.Message(), otherURL) {
-					t.Fatalf("expected redacted %s refusal, got %v", refusal, err)
+				if !ok || !strings.Contains(strings.ToLower(r.Message()), refusal) {
+					t.Fatalf("expected %s refusal, got %v", refusal, err)
+				}
+				for _, private := range []string{recorded, source, otherURL, "origin-secret", "private-token"} {
+					if strings.Contains(alternateErrorText(err), private) {
+						t.Fatalf("Move refusal disclosed %q", private)
+					}
 				}
 				return
 			}
 			requireNoError(t, err)
 			p := prepared.Conversion
-			if p.Checkout != recorded || p.Branch == nil || *p.Branch != "master" || p.FetchURL != FixtureFetchURL || p.DefaultBranch != "master" || !p.HostCheckoutRetained || p.StagedFiles != 1 || p.UnstagedFiles != 1 || p.UntrackedFiles != 1 || p.UntrackedBytes != 7 {
+			if p.Checkout != recorded || p.Branch == nil || *p.Branch != "master" || p.FetchURL != FixtureFetchURL || p.DefaultBranch != "trunk" || !p.HostCheckoutRetained || p.StagedFiles != 1 || p.UnstagedFiles != 1 || p.UntrackedFiles != 1 || p.UntrackedBytes != 7 {
 				t.Fatalf("wrong source preview: %+v", p)
+			}
+			if strings.HasPrefix(name, "unfetched-origin/") {
+				refs := store.TestGit(source, []string{"for-each-ref", "refs/remotes/origin/"})
+				if p.UnpushedCommits != 2 || refs != "" {
+					t.Fatalf("unpushed commits = %d, tracking refs = %q", p.UnpushedCommits, refs)
+				}
 			}
 			if name == "origin" && p.UnpushedCommits != 1 {
 				t.Fatalf("unpushed commits = %d", p.UnpushedCommits)

@@ -1807,7 +1807,7 @@ func TestSSHWorkspaceConversionDoesNotAdoptDaemonCheckoutAtSamePath(t *testing.T
 	}
 }
 
-func TestSSHWorkspaceConversionRefusesChangedMirrorIdentity(t *testing.T) {
+func TestLostRawSSHWorkspaceConversionUsesChangedMirrorOrigin(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	session := wtcAttachedSSHSession(&config, "/srv/project")
 	session.State = core.SessionStateStopped
@@ -1817,8 +1817,11 @@ func TestSSHWorkspaceConversionRefusesChangedMirrorIdentity(t *testing.T) {
 		ID: HostCheckoutRepository, Origin: origin,
 		OriginDelta: &core.WorkspaceSnapshotMetadata{OriginURL: &origin},
 	}
-	_, err := planRawToWorkspaceFromMetadata(&session, &metadata, &config, core.ProcessExecutor{})
-	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "different Git repository") {
-		t.Fatalf("restore accepted a different repository or gave the wrong refusal: %v", err)
+	// The source is gone. The captured checkout can no longer be repointed
+	// to the repository that was recorded at launch.
+	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &config, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if conversion.source.Network.FetchURL != origin {
+		t.Fatalf("restore source = %q, want captured origin %q", conversion.source.Network.FetchURL, origin)
 	}
 }

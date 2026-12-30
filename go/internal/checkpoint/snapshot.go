@@ -3880,11 +3880,12 @@ func (cut PinnedWorkspaceCut) committedTips(runner GitCommandRunner, checkout st
 }
 
 // PreviewSnapshotHistory reads the displayed HEAD and the commits outside
-// origin's branches from one cut. Without known origin branches the count
-// is unreported. Like EstimateDelta, it may write unreferenced stash objects.
+// origin's branches from one cut. A nil origin means the comparison is
+// unavailable. An empty list means no remote tip is present locally, so
+// all selected commits count. Like EstimateDelta, it may write stash objects.
 func PreviewSnapshotHistory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, origin []string) (SnapshotHead, uint64, error) {
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
-	if err != nil || len(origin) == 0 {
+	if err != nil || origin == nil {
 		return cut.Head, 0, err
 	}
 	refs, err := selectedRefs(runner, checkout, cut, ownership)
@@ -7018,6 +7019,11 @@ func isStashCommit(runner GitCommandRunner, checkout, commit string) (bool, erro
 }
 
 func missingTips(runner GitCommandRunner, checkout string, tips []string) ([]string, error) {
+	return tipsOfType(runner, checkout, tips, "missing")
+}
+
+// tipsOfType selects the object IDs for which cat-file reports kind.
+func tipsOfType(runner GitCommandRunner, checkout string, tips []string, kind string) ([]string, error) {
 	if len(tips) == 0 {
 		return []string{}, nil
 	}
@@ -7035,13 +7041,13 @@ func missingTips(runner GitCommandRunner, checkout string, tips []string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	missing := []string{}
+	selected := []string{}
 	for _, line := range gitLines(text) {
-		if oid, ok := strings.CutSuffix(line, " missing"); ok {
-			missing = append(missing, oid)
+		if oid, ok := strings.CutSuffix(line, " "+kind); ok {
+			selected = append(selected, oid)
 		}
 	}
-	return missing, nil
+	return selected, nil
 }
 
 // ---- helpers ----

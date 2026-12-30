@@ -1414,7 +1414,7 @@ func (c *Controller) previewSSHMove(session *core.SessionRecord, origin core.Acc
 	if inspection.Subdirectory {
 		return core.RawConversionPreview{}, rawSubdirectoryRefusal()
 	}
-	if origin.Kind != core.AcceptedOriginKindURL {
+	if origin.Kind != core.AcceptedOriginKindURL || core.ValidateNetworkURL(origin.URL) != nil {
 		return core.RawConversionPreview{}, client.OriginlessRawRefusal()
 	}
 	directory, _ := session.RecordCheckout().ProjectDirectory()
@@ -1428,6 +1428,19 @@ func (c *Controller) previewSSHMove(session *core.SessionRecord, origin core.Acc
 	conversion, err := planRawToWorkspaceFromSource(session, &metadata, &c.Config, executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
+	}
+	// A live checkout can be corrected before Move. Lost-host recovery
+	// must instead restore the origin captured with the mirror.
+	if session.Project != nil {
+		identity, err := core.CheckoutRemoteIdentity(directory, origin.URL)
+		if err != nil {
+			return core.RawConversionPreview{}, err
+		}
+		accepted := session.Project.Identities[conversion.repositoryID]
+		remote, isDirectory := accepted.(core.RepositoryIdentityRemoteDirectory)
+		if accepted != identity && !(isDirectory && remote.Root == directory && remote.Host == remoteRawHost(session)) {
+			return core.RawConversionPreview{}, rawRepositoryChanged(conversion.repositoryID)
+		}
 	}
 	return rawMovePreview(session, &conversion, inspection, executor)
 }
@@ -1539,17 +1552,6 @@ func planRawToWorkspaceFromSource(session *core.SessionRecord, metadata *core.Re
 	checkout := metadata.RelativeDestination
 	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		checkout = directory
-		if remoteAttached && session.Project != nil {
-			identity, err := core.CheckoutRemoteIdentity(directory, metadata.Origin)
-			if err != nil {
-				return rawToWorkspaceConversion{}, err
-			}
-			accepted := project.Identities[repository.ID]
-			remote, isDirectory := accepted.(core.RepositoryIdentityRemoteDirectory)
-			if accepted != identity && !(isDirectory && remote.Root == directory && remote.Host == remoteRawHost(session)) {
-				return rawToWorkspaceConversion{}, rawRepositoryChanged(repository.ID)
-			}
-		}
 	}
 	conversion := newRawToWorkspaceConversion(checkout, repository, project, core.ResolvedGitSource{Network: source}, retire)
 	conversion.remoteAttached = remoteAttached
@@ -2055,21 +2057,25 @@ func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceCo
 }
 
 // rawMovePreview is the preview of moving conversion's checkout, from what
-// InspectRawMove read of it, wherever it was read. The inspection holds no
-// URL: the fetch URL, default branch and destination come from the conversion
-// and the session.
+// InspectRawMove read of it. The conversion supplies the accepted fetch URL.
 func rawMovePreview(session *core.SessionRecord, conversion *rawToWorkspaceConversion, inspection *core.RawMoveInspection, executor core.CommandExecutor) (core.RawConversionPreview, error) {
 	// A dirty submodule cannot be captured, so say so now rather than failing
 	// after the session has been stopped.
 	if err := dirtyMoveSubmodules(inspection.DirtySubmodules); err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	// A source read from the checkout is asked by remote name inside it. A
-	// configured GitHub source is no remote of the checkout and is asked by
-	// URL, as the new workspace clones it (#3191).
-	defaultBranch, err := repositoryDefaultBranch(conversion.repositoryID, &conversion.source, executor)
-	if err != nil {
-		return core.RawConversionPreview{}, err
+	// An SSH checkout's origin may be accessible only from the source.
+	// An empty answer there means the worker found no usable HEAD.
+	defaultBranch := inspection.DefaultBranch
+	var err error
+	if defaultBranch == "" {
+		if conversion.remoteAttached {
+			return core.RawConversionPreview{}, core.NoUsableDefaultBranch()
+		}
+		defaultBranch, err = repositoryDefaultBranch(conversion.repositoryID, &conversion.source, executor)
+		if err != nil {
+			return core.RawConversionPreview{}, err
+		}
 	}
 	// A raw session has no container, so the move builds it one and the
 	// checkout lands in the per-session workspace this preview names. A session

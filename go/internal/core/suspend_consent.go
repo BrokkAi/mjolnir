@@ -708,6 +708,9 @@ type WorkerSuspendPreflightResult struct {
 // changes (DirtySubmodules), is reported with only that fact set; the counts
 // are not read for a Move that will be refused.
 type RawMoveInspection struct {
+	// A worker reports an empty default branch if the checkout cannot move
+	// or the remote did not advertise a usable HEAD.
+	DefaultBranch string `json:"default_branch,omitempty"`
 	// Branch is nil for a detached HEAD.
 	Branch          *string  `json:"branch"`
 	StagedFiles     uint64   `json:"staged_files"`
