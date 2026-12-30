@@ -316,10 +316,14 @@ func TestVerifiedOriginRefsHonorsServedRepositoryConditionalConfig(t *testing.T)
 	runTestGit(t, seed, "branch", "hidden")
 	served := filepath.Join(root, "served.git")
 	runTestGit(t, root, "clone", "-q", "--bare", seed, served)
+	servedPhysical, err := Canonicalize(served)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	global := filepath.Join(root, "global.gitconfig")
 	hiddenConfig := filepath.Join(root, "hidden.gitconfig")
-	if err := os.WriteFile(global, []byte("[includeIf \"gitdir:"+filepath.ToSlash(served)+"/\"]\n\tpath = "+filepath.ToSlash(hiddenConfig)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(global, []byte("[includeIf \"gitdir:"+filepath.ToSlash(servedPhysical)+"/\"]\n\tpath = "+filepath.ToSlash(hiddenConfig)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(hiddenConfig, []byte("[uploadpack]\n\thideRefs = refs/heads/hidden\n"), 0o600); err != nil {

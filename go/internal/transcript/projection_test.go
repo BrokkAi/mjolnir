@@ -2714,6 +2714,55 @@ func TestTerminalMetadataRetainsBoundedUnicodeOutputAcrossRestoreAndLateExit(t *
 	}
 }
 
+// Hard-won: #2068: Codex's exit_code -1 for a killed command dropped the whole terminal exit.
+func TestTerminalExitKeepsItsOutputWhenTheExitCodeIsOutsideACPRange(t *testing.T) {
+	session := core.MaterializedSessionEmpty("terminal-killed")
+	projectionApplyObservation(t, &session, projectionTerminalToolCall("call-1", "term-1"))
+	update := func(meta jsonvalue.Object) {
+		encoded := projectionRawJSON(t, jsonvalue.Object{
+			{Key: "sessionUpdate", Value: "tool_call_update"},
+			{Key: "toolCallId", Value: "call-1"},
+			{Key: "status", Value: "failed"},
+			{Key: "_meta", Value: meta},
+		})
+		projectionApplyObservation(t, &session, projectionUpdateJSON(t, string(encoded)))
+	}
+	killed := func(terminalID string) jsonvalue.Object {
+		return jsonvalue.Object{
+			{Key: "terminal_id", Value: terminalID},
+			{Key: "exit_code", Value: int64(-1)},
+			{Key: "signal", Value: nil},
+		}
+	}
+	update(jsonvalue.Object{{Key: "terminal_output", Value: jsonvalue.Object{
+		{Key: "terminal_id", Value: "term-1"},
+		{Key: "data", Value: "streamed\n"},
+	}}})
+
+	// The bridge's final snapshot arrives beside the kill and replaces the
+	// streamed chunks; ACP's exit status has no form for -1.
+	update(jsonvalue.Object{
+		{Key: "terminal_output", Value: jsonvalue.Object{
+			{Key: "terminal_id", Value: "term-1"},
+			{Key: "data", Value: "snapshot\n"},
+		}},
+		{Key: "terminal_exit", Value: killed("term-1")},
+	})
+	// A kill with no output still names its terminal.
+	update(jsonvalue.Object{{Key: "terminal_exit", Value: killed("term-2")}})
+
+	records := projectionAttachedTerminalOutputs(t, session.Transcript[0])
+	if len(records) != 2 {
+		t.Fatalf("records = %#v", records)
+	}
+	if records[0].Output.Text() != "snapshot\n" || records[0].ExitCode != nil || records[0].Signal != nil {
+		t.Fatalf("record = %q exit %v signal %v", records[0].Output.Text(), records[0].ExitCode, records[0].Signal)
+	}
+	if records[1].TerminalID != "term-2" || records[1].ExitCode != nil || records[1].Signal != nil {
+		t.Fatalf("record = %#v", records[1])
+	}
+}
+
 // Hard-won: 111f6dcd: Codex resent a revised tool call as a new item, changing identity and failing every recovery retry.
 func TestResentToolCallKeepsIdentityAndReplacesTheCallPayload(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")

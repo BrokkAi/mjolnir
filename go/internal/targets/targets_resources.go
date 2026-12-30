@@ -75,20 +75,22 @@ var ec2StoragePaths = [5]string{
 
 // Keep the OS identifier on the host. An unavailable ID or hash tool
 // leaves the fingerprint unknown without losing the resource sample.
+// Parenthesize case patterns so macOS /bin/sh (Bash 3.2 in POSIX mode)
+// can parse this script when embedded inside $(...).
 const machineFingerprintScript = `
 machine_fingerprint() {
     case "$platform" in
-        Linux)
+        (Linux)
             id=$(cat /etc/machine-id) || return
             set -- sha256sum ;;
-        Darwin)
+        (Darwin)
             id=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '$2 == "IOPlatformUUID" {print $4}') || return
             set -- shasum -a 256 ;;
-        *) return ;;
+        (*) return ;;
     esac
     id=$(printf '%s' "$id" | tr -d '-' | tr 'A-F' 'a-f') || return
     case "$id" in
-        *[!0-9a-f]*|00000000000000000000000000000000|ffffffffffffffffffffffffffffffff) return ;;
+        (*[!0-9a-f]*|00000000000000000000000000000000|ffffffffffffffffffffffffffffffff) return ;;
     esac
     [ "${#id}" = 32 ] || return
     digest=$(printf 'mjolnir:capacity:v1:%s:%s' "$platform" "$id" | "$@") || return

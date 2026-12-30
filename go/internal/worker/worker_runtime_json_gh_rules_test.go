@@ -340,9 +340,9 @@ func jsonGhRulesProviderDocument(port int, extra map[string]any) string {
 	return string(encoded)
 }
 
-// liveOpenCode is a real OpenCode 2.2.7 ACP process driven over stdio,
-// answering every permission request with the given option and recording
-// it.
+// liveOpenCode is a real OpenCode ACP process (the pinned build) driven
+// over stdio, answering every permission request with the given option and
+// recording it.
 type liveOpenCode struct {
 	t       *testing.T
 	child   *exec.Cmd
@@ -456,7 +456,7 @@ func (s *liveOpenCode) call(method string, params any, answer string) map[string
 func TestLiveOpencodeOffersMjAgentsDirectlyAndDropsDeniedTools(t *testing.T) {
 	// Rust: #[ignore]; run it by setting both binaries.
 	if os.Getenv("MJ_OPENCODE_TEST_BINARY") == "" || os.Getenv("MJ_WORKER_BINARY") == "" {
-		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming OpenCode 2.2.7 and MJ_WORKER_BINARY pointing to the current mj-worker build")
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming the pinned OpenCode and MJ_WORKER_BINARY naming an mj-worker build")
 	}
 	worker := os.Getenv("MJ_WORKER_BINARY")
 	for _, nativeSubagent := range []bool{false, true} {
@@ -685,7 +685,7 @@ func TestOpencodeApprovalsTurnAutomationsOffForTheSessionAndItsReviewer(t *testi
 func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *testing.T) {
 	// Rust: #[ignore]; run it by setting MJ_OPENCODE_TEST_BINARY.
 	if os.Getenv("MJ_OPENCODE_TEST_BINARY") == "" {
-		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming OpenCode 2.2.7")
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming the pinned OpenCode")
 	}
 	root := t.TempDir()
 	work := filepath.Join(root, "work")
@@ -890,7 +890,7 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 
 func TestLiveOpencodeGuardianCustomAgentKeepsAlwaysApproval(t *testing.T) {
 	if os.Getenv("MJ_OPENCODE_TEST_BINARY") == "" {
-		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming OpenCode 2.2.7")
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming the pinned OpenCode")
 	}
 	root := t.TempDir()
 	work := filepath.Join(root, "work")

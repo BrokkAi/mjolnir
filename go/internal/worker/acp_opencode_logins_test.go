@@ -56,10 +56,9 @@ func opencodeLogin(id, integration string, active bool, value any) map[string]an
 // refreshed login stays, a provider's newly selected login takes over, and a
 // login the profile dropped is gone.
 func TestLiveOpencodeReloadKeepsSessionRefreshesAndTheProfilesSelection(t *testing.T) {
-	acpDriveSkipUnlessIgnoredTestsRequested(t, "requires MJ_OPENCODE_TEST_BINARY naming an OpenCode 2 executable")
-	opencode, ok := os.LookupEnv("MJ_OPENCODE_TEST_BINARY")
-	if !ok {
-		t.Fatal("set an OpenCode 2 executable")
+	opencode := os.Getenv("MJ_OPENCODE_TEST_BINARY")
+	if opencode == "" {
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming the pinned OpenCode")
 	}
 	root := t.TempDir()
 	oauth := func(refresh string, expires uint64) map[string]any {

@@ -199,6 +199,69 @@ jobs:
     - name: fused multiply-add check
       run: go -C scripts/fmacheck run . ../..
 
+  # The tests that drive the pinned OpenCode itself (MJ_OPENCODE_TEST_BINARY)
+  # skip in the legs below, which have no OpenCode. Each runs OpenCode against
+  # a stub provider on loopback, or only imports logins into its database, so
+  # no model is called and no login is needed; they also pass with no network.
+  # The version and checksum come from OpenCode's runtime.json, so raising the
+  # pin changes what this job runs.
+  opencode:
+    name: Live OpenCode tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      TZ: UTC
+      LC_ALL: C.UTF-8
+      LANGUAGE: en
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ env.CI_COMMIT }}
+        persist-credentials: false
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+    # The archive installOpencode downloads (internal/harnessinstall).
+    - name: download the pinned OpenCode
+      run: |
+        read -r url checksum < <(python3 - <<'PY'
+        import json
+        with open("internal/harnessinstall/assets/opencode/runtime.json") as manifest:
+            pin = json.load(manifest)
+        platform = pin["platforms"]["linux-x86_64"]
+        target, version = platform["target"], pin["version"]
+        print(f"https://registry.npmjs.org/@opencode/cli-{target}/-/cli-{target}-{version}.tgz", platform["sha256"])
+        PY
+        )
+        archive="$RUNNER_TEMP/opencode.tgz"
+        curl -fsSL --retry 3 -o "$archive" "$url"
+        echo "$checksum  $archive" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/opencode"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/opencode" --strip-components=2 package/bin/opencode
+        echo "MJ_OPENCODE_TEST_BINARY=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
+    # The profile discovery test hands this worker to the code under test,
+    # which accepts only a worker of the test binary's own build: the test
+    # identity, whose worker input digest is all zeros (core.testRevision).
+    - name: build mj-worker with the test identity
+      env:
+        MJ_GO_PACKAGES: ./cmd/mj-worker
+        MJ_WORKER_INPUTS_ID: "0000000000000000000000000000000000000000"
+      run: |
+        MJ_GO_OUTPUT="$RUNNER_TEMP/worker" scripts/build.sh
+        echo "MJ_WORKER_BINARY=$RUNNER_TEMP/worker/mj-worker" >> "$GITHUB_ENV"
+    # Each test skips when its binaries are not set, so a skip fails the step:
+    # a test that stops finding its inputs does not pass unnoticed.
+    - name: go test -race
+      run: |
+        set -o pipefail
+        go test -race -count=1 -v -run '^TestLiveOpencode' ./internal/worker ./internal/profilecatalog | tee "$RUNNER_TEMP/opencode.log"
+        if grep -E '(^|[[:space:]])--- SKIP:|no tests to run' "$RUNNER_TEMP/opencode.log"; then
+          echo "A live OpenCode test did not run" >&2
+          exit 1
+        fi
+
   test:
     name: Go tests (${{ matrix.name }})
     runs-on: ubuntu-latest

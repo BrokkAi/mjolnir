@@ -1121,7 +1121,8 @@ func textChunksMergeable(last, next any) bool {
 // TerminalOutputRecord is what one client-run terminal produced, as hel
 // recorded it when the child was reaped. ExitCode and Signal mirror ACP
 // TerminalExitStatus; both are nil when the terminal was released before a
-// status was observed.
+// status was observed, or when the harness reported an exit code that ACP
+// cannot hold.
 type TerminalOutputRecord struct {
 	TerminalID string     `json:"terminal_id"`
 	Output     PackedText `json:"output"`
