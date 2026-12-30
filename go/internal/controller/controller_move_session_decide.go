@@ -123,7 +123,7 @@ func validatePreservedConfiguration(profileID string, accepted *core.AcceptedSes
 			for _, choice := range field.offered {
 				values = append(values, choice.Value)
 			}
-			return fmt.Errorf("destination profile %s does not offer the session's accepted %s %s; choices: %s",
+			return core.RefusalPreconditionf("destination profile %s does not offer the session's accepted %s %s; choices: %s",
 				core.RustDebugString(profileID), field.key, core.RustDebugString(value), strings.Join(values, ", "))
 		}
 	}

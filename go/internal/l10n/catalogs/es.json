@@ -5604,6 +5604,7 @@
     "destination must not be absolute": "el destino no debe ser absoluto",
     "destination must not contain '.'": "el destino no debe contener '.'",
     "destination must not contain '..'": "el destino no debe contener '..'",
+    "destination profile %s does not offer the session's accepted %s %s; choices: %s": "el perfil de destino %s no ofrece el valor de %s aceptado para la sesión (%s); opciones: %s",
     "destroy": "destrucción",
     "destroy recovered environment": "destrucción del entorno recuperado",
     "destroy retired-harness descendant": "destrucción de la sesión descendiente del harness retirado",

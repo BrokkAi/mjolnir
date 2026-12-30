@@ -44,15 +44,20 @@ import (
 // store, with a profile catalog installed.
 func moveTestRuntime(t *testing.T, controllerArg controller.Controller, manager sessionruntime.SessionManagerControl) *RuntimeState {
 	t.Helper()
-	recovery := manager.SessionGate
-	upgrades := WorkerUpgradeCoordinatorSpawn(manager, recovery)
-	state := runtimeStateNewWithControllerLoader(
-		manager, controllerArg, recovery, upgrades.Observer(), controller.ControllerLoad,
-	)
+	state := newMoveTestRuntime(controllerArg, manager)
 	if _, installed := state.profileCatalog.Get(); !installed {
 		state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
 	}
 	return state
+}
+
+// HTTP tests let the API install its own profile catalog.
+func newMoveTestRuntime(controllerArg controller.Controller, manager sessionruntime.SessionManagerControl) *RuntimeState {
+	recovery := manager.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(manager, recovery)
+	return runtimeStateNewWithControllerLoader(
+		manager, controllerArg, recovery, upgrades.Observer(), controller.ControllerLoad,
+	)
 }
 
 const (

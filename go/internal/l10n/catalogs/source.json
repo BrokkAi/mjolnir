@@ -26191,6 +26191,11 @@
         "internal/core/config_loading.go"
       ]
     },
+    "destination profile %s does not offer the session's accepted %s %s; choices: %s": {
+      "in": [
+        "internal/controller/controller_move_session_decide.go"
+      ]
+    },
     "destroy": {
       "in": [
         "internal/daemon/daemon.go"

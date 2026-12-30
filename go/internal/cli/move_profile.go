@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"slices"
@@ -120,9 +122,6 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 	if r.From == r.To {
 		return l10n.Errorf("--from-profile and --to-profile name the same profile")
 	}
-	if !args.yes && !r.DryRun && !stdinAndStdoutAreTerminals() {
-		return l10n.Errorf("non-interactive moves require --yes")
-	}
 	// The first Ctrl-C stops the batch: no further preparation or Move
 	// starts, and a Move in flight is waited for so its real outcome is
 	// reported. The second stops waiting for it.
@@ -189,20 +188,20 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 			row.Reason = l10n.F("Session state is %s", s.State)
 		// A failed turn (HasError) does not disqualify a session: a login that
 		// expired is the reason to move it. The list never carries Operation;
-		// prepare refuses a session with a lifecycle operation in flight.
+		// the daemon's prepare and Move admission own lifecycle conflicts.
 		case ctx.Err() != nil:
 			row.Status = "not-started"
 		default:
 			p, err := api.PrepareMoveSession(ctx, core.MoveSelection{SessionID: s.ID, ProfileID: &r.To})
 			if err != nil {
-				if text, refused := client.RefusalText(err); refused {
-					row.Reason = text
-				} else if ctx.Err() != nil {
-					row.Status = "not-started"
-				} else {
+				row.Reason = client.FailureText(err)
+				switch answer := answerOf(err); {
+				case answer == answerRefused:
+				case answer == answerNone && ctx.Err() != nil:
+					row.Status, row.Reason = "not-started", ""
+				default:
 					// Nothing decided whether the session could move.
 					row.Status = "failed"
-					row.Reason = client.FailureText(err)
 				}
 			} else if reason, ok := r.eligible(s.ID, &p); !ok {
 				row.Reason = reason
@@ -217,6 +216,10 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 		return cancelled(ctx)
 	}
 	if !args.yes && ctx.Err() == nil {
+		// Only a batch with something to move needs a person to confirm it.
+		if !stdinAndStdoutAreTerminals() {
+			return l10n.Errorf("non-interactive moves require --yes")
+		}
 		// The preview goes to stderr, as the single-session confirmation's
 		// does: stdout stays one JSON object, or the one final table.
 		r.count()
@@ -243,10 +246,12 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 		// never sent again.
 		outcome, err := daemon.MoveSession(waiting, core.MoveSessionRequest{Preparation: *row.preparation})
 		if err != nil {
-			if text, refused := client.RefusalText(err); refused {
-				row.Status = "skipped"
-				row.Reason = text
-			} else {
+			switch answerOf(err) {
+			case answerRefused:
+				row.Status, row.Reason = "skipped", client.FailureText(err)
+			case answerFailed:
+				row.Status, row.Reason = "failed", client.FailureText(err)
+			case answerNone:
 				row.Status = "ambiguous"
 				row.Reason = l10n.F("Move may still be running. Check the session before retrying. %s", err.Error())
 			}
@@ -274,6 +279,43 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 		}
 	}
 	return cancelled(ctx)
+}
+
+// moveAnswer is what a failed prepare or Move request says about the
+// session.
+type moveAnswer int
+
+const (
+	// answerRefused: the daemon decided the session cannot move now; it is
+	// left as it was.
+	answerRefused moveAnswer = iota
+	// answerFailed: the daemon answered, so it did not accept the request
+	// (the Move route answers an accepted Move with its outcome, never an
+	// error: RuntimeState.MoveSession, daemon_session_move.go), but nothing
+	// decided whether the session could move.
+	answerFailed
+	// answerNone: no answer, or one whose delivery the daemon itself could
+	// not confirm. A Move may then have started.
+	answerNone
+)
+
+func answerOf(err error) moveAnswer {
+	var response *client.HttpApiError
+	answered := errors.As(err, &response)
+	switch {
+	case answered && response.Code != nil && *response.Code == client.DeliveryUnconfirmedCode:
+		return answerNone
+	// A rejected credential is no decision about the session.
+	case answered && (response.Status == http.StatusUnauthorized || response.Status == http.StatusForbidden):
+		return answerFailed
+	}
+	if _, refused := client.RefusalText(err); refused {
+		return answerRefused
+	}
+	if answered {
+		return answerFailed
+	}
+	return answerNone
 }
 
 // profileMoveInterrupts delivers Ctrl-C to signals until the returned stop

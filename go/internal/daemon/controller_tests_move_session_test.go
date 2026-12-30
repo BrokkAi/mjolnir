@@ -12,10 +12,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -599,6 +601,52 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	}
 }
 
+func checkMoveFailureHTTP(t *testing.T, state *RuntimeState, selection core.MoveSelection) core.MoveOutcome {
+	t.Helper()
+	ctx := t.Context()
+	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
+	preparation, err := api.HTTP.PrepareMoveSession(ctx, selection)
+	moveSessionMust(t, err)
+	request := core.MoveSessionRequest{Preparation: preparation}
+
+	// Before acceptance, distinguish a stale confirmation from a
+	// daemon error. After acceptance the worker's rejection is
+	// a failed outcome in a successful HTTP response.
+	stale := request
+	stale.Preparation.Fingerprint = "stale"
+	_, err = api.HTTP.MoveSession(ctx, stale)
+	requireHTTPStatus(t, err, 409)
+	if _, ok := client.RefusalText(err); !ok {
+		t.Fatalf("stale preparation was not a refusal: %v", err)
+	}
+	missing := request
+	missing.Preparation.Selection.SessionID = "missing-session"
+	_, err = api.HTTP.MoveSession(ctx, missing)
+	requireHTTPStatus(t, err, 500)
+	if _, ok := client.RefusalText(err); ok {
+		t.Fatalf("missing session was a refusal: %v", err)
+	}
+
+	// The typed client accepts any 2xx. Check the exact status on the wire.
+	body, err := core.SerdeJSON(request)
+	moveSessionMust(t, err)
+	url := api.URL + "/api/v1/sessions/" + request.Preparation.Selection.SessionID + "/lifecycle/move"
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	moveSessionMust(t, err)
+	post.Header.Set("Authorization", "Bearer "+testHTTPAPIToken)
+	post.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(post)
+	moveSessionMust(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("accepted Move returned %s", resp.Status)
+	}
+	var moved core.MoveOutcome
+	moveSessionMust(t, json.NewDecoder(resp.Body).Decode(&moved))
+	return moved
+}
+
 // A session on a bare target can keep container settings saved for a later
 // container. Accepting an in-place Move removes them, and nothing else records
 // what they were, so the conversation says it once however the Move ends: on
@@ -671,7 +719,11 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 	}
 	channels := controller.StartSourceRelayManager(ctx, relayRoot)
 	runtime := func() *RuntimeState {
-		return moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, channels.Control)
+		loaded := controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}
+		if flow == "refused" {
+			return newMoveTestRuntime(loaded, channels.Control)
+		}
+		return moveTestRuntime(t, loaded, channels.Control)
 	}
 	profile := controller.InPlaceDestinationProfile
 	selection := core.MoveSelection{SessionID: record.ID, ProfileID: &profile, SkipKeepPaths: []string{}}
@@ -758,6 +810,8 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 		var err error
 		if flow == "quota" {
 			moved, err = quotaMove(state)
+		} else if flow == "refused" {
+			moved = checkMoveFailureHTTP(t, state, selection)
 		} else {
 			var preparation core.MovePreparation
 			preparation, err = state.PrepareMoveSession(ctx, selection)

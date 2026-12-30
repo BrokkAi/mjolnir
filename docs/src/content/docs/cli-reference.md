@@ -250,15 +250,18 @@ keeps its own CPU and memory, so the size flags are refused there, and
 `mj move --from-profile A --to-profile B` moves every session on profile A
 to profile B, one at a time, when the Move is in place and needs no choice:
 the session is running or parked, its turn is not running, nothing is queued,
-no sub-agent would stop, no setting would be dropped, and the harness and
-model stay the same. Every other session on A is listed with the reason it
+no sub-agent would stop, no setting would be dropped, and the harness stays
+the same. For a running session the daemon also checks that B offers the
+session's model and effort, and refuses the Move if it does not; a parked
+session is not checked. Every other session on A is listed with the reason it
 was skipped; move it on its own with `--session`. The command shows the list
 and asks once before it moves anything; `--yes` skips the question and
-`--dry-run` only shows the list. A session whose state changes after the list
-is shown is refused by the daemon and reported as skipped. B must be an
-enabled profile; A may be disabled or removed while sessions still use it. A
-session whose check fails for another reason, such as a lost connection, is
-reported as `failed`, and the command fails, `--dry-run` included. If the
+`--dry-run` only shows the list. Without a terminal, the command needs
+`--yes` only when there is something to move. A session whose state changes
+after the list is shown is refused by the daemon and reported as skipped. B
+must be an enabled profile; A may be disabled or removed while sessions still
+use it. A session that the daemon could not check or move for another reason
+is reported as `failed`, and the command fails, `--dry-run` included. If the
 connection to the daemon ends during a Move, that session is reported as
 `ambiguous` and is not tried again: check it before you run the command again.
 Ctrl-C stops the batch after the Move in progress; a second Ctrl-C stops

@@ -32,7 +32,7 @@ func TestMoveProfileBatch(t *testing.T) {
 	var mu sync.Mutex
 	var requests []string
 	var cancel context.CancelFunc
-	var cancelPrepare, failPrepare, stallMove string
+	var cancelPrepare, failPrepare, failWith, stallMove string
 	var interrupt chan<- os.Signal
 	defaultInterrupts := profileMoveInterrupts
 	profileMoveInterrupts = func(signals chan<- os.Signal) func() {
@@ -56,7 +56,7 @@ func TestMoveProfileBatch(t *testing.T) {
 		case "GET /api/v1/options":
 			// Profile a is no longer enabled; its sessions can still leave it.
 			requests = append(requests, "options")
-			reply(`{"revision":1,"profiles":[{"id":"b","harness":"codex"}],"targets":[],"bundles":[]}`)
+			reply(`{"revision":1,"profiles":[{"id":"b","harness":"codex"},{"id":"c","harness":"codex"}],"targets":[],"bundles":[]}`)
 		case "GET /api/v1/sessions?all=true":
 			requests = append(requests, "list")
 			reply(`{"sessions":[
@@ -90,8 +90,18 @@ func TestMoveProfileBatch(t *testing.T) {
 				return
 			}
 			if id == failPrepare {
-				w.WriteHeader(http.StatusInternalServerError)
-				reply(`{"error":"database is locked"}`)
+				if failWith == "401" {
+					w.WriteHeader(http.StatusUnauthorized)
+					reply(`{"error":"terminal authentication required"}`)
+					return
+				}
+				// The connection drops before any answer.
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				check(t, conn.Close())
 				return
 			}
 			if id == cancelPrepare {
@@ -132,6 +142,10 @@ func TestMoveProfileBatch(t *testing.T) {
 			case "g":
 				w.WriteHeader(409)
 				reply(`{"error":"now active"}`)
+			case "m":
+				// An answer before acceptance that is no refusal.
+				w.WriteHeader(http.StatusInternalServerError)
+				reply(`{"error":"store unavailable"}`)
 			case "h":
 				reply("{")
 			case "i":
@@ -183,7 +197,7 @@ func TestMoveProfileBatch(t *testing.T) {
 			t.Fatalf("%s: %d %s", flags, code, stderr)
 		}
 	}
-	for flags, want := range map[string]string{"--json " + pair: "require --yes", "--json --from-profile a --to-profile a --dry-run": "same profile", "--json --from-profile a --to-profile= --dry-run": "need a profile name"} {
+	for flags, want := range map[string]string{"--json --from-profile a --to-profile a --dry-run": "same profile", "--json --from-profile a --to-profile= --dry-run": "need a profile name"} {
 		if code, out, stderr := invoke(t.Context(), flags); code == 0 || !strings.Contains(out, want) {
 			t.Fatalf("%s: %d %s %s", flags, code, out, stderr)
 		}
@@ -251,9 +265,9 @@ func TestMoveProfileBatch(t *testing.T) {
 			if mode == "--yes" {
 				copy(want[7:], []string{"g/skipped/now active/", "h/ambiguous/unknown/", "i/failed/broken/op-i", "j/moved//op-j"})
 				want[12] = "l/ambiguous/Move will continue after the daemon upgrade/op-l"
-				want[13] = "m/moved//op-m"
+				want[13] = "m/failed/HTTP 500 Internal Server Error: store unavailable/"
 				calls = append(calls, "move g", "move h", "move i", "move j", "move l", "move m")
-				totals = "2 1 3 0 7 9"
+				totals = "2 2 2 0 7 9"
 			} else {
 				copy(want[7:], []string{"g/not-started//", "h/not-started//", "i/not-started//", "j/not-started//"})
 				want[12] = "l/not-started//"
@@ -318,11 +332,28 @@ func TestMoveProfileBatch(t *testing.T) {
 	assertRequests(append(slices.Clone(preview), "move a"))
 	// A preparation that failed without a refusal decided nothing: the row
 	// fails and so does the command, a dry run included.
+	// Without a terminal and --yes, a batch with something to move lists it
+	// and refuses; one with nothing to move succeeds.
 	mu.Lock()
-	stallMove, failPrepare = "", "g"
+	stallMove = ""
 	mu.Unlock()
-	for _, mode := range []string{"--dry-run", "--yes"} {
-		code, output, stderr = invoke(t.Context(), "--json "+pair+mode)
+	code, output, stderr = invoke(t.Context(), "--json "+pair)
+	report, got = statuses(output)
+	if code == 0 || !strings.Contains(report.Error, "require --yes") || !strings.Contains(got, "a/not-started") || report.Totals["planned"] != 7 {
+		t.Fatalf("non-interactive batch: exit %d %s %s", code, output, stderr)
+	}
+	assertRequests(preview)
+	code, output, stderr = invoke(t.Context(), "--json --from-profile b --to-profile c")
+	if report, got = statuses(output); code != 0 || got != "z/skipped" || report.Error != "" {
+		t.Fatalf("non-interactive empty batch: exit %d %s %s", code, output, stderr)
+	}
+	assertRequests([]string{"options", "list"})
+	for _, mode := range []string{"--dry-run drop", "--dry-run 401", "--yes drop"} {
+		flag, with, _ := strings.Cut(mode, " ")
+		mu.Lock()
+		failPrepare, failWith = "g", with
+		mu.Unlock()
+		code, output, stderr = invoke(t.Context(), "--json "+pair+flag)
 		report, got = statuses(output)
 		if code == 0 || !strings.Contains(got, "g/failed") || report.Totals["failed"] < 1 || report.Error == "" {
 			t.Fatalf("%s with a failed preparation: exit %d %s %s", mode, code, output, stderr)
