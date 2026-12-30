@@ -3165,23 +3165,24 @@ func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *stor
 }
 
 func (c *Controller) interruptedCleanupFailure(ctx context.Context, session *core.SessionRecord, settled error) error {
-	if session.Checkpoint != nil {
-		// Cleanup cannot silently discard work since an older copy.
-		// Offer the same explicit choice as Suspend only when Suspend's
-		// own selector chooses a verified archive with workspace data.
-		selection, err := selectRestoreSourceContext(ctx, session, &c.Config, restoreScopeFullRestore, nil)
-		if err != nil {
-			return err
-		}
-		if archive, ok := selection.Source.(restoreSourceLegacyArchive); ok {
-			if timestamp := workspaceRecoveryTimestamp(&selection); timestamp != nil {
-				return core.RefusalPreconditionf(
-					"The live checkpoint could not be verified. A verified archive from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.",
-					*timestamp, core.MjCommand("suspend --session "+session.ID+" --without-checkpoint"), core.MjCommand("resume --session "+session.ID),
-				).Final().Wrap(settled)
-			}
-			return fmt.Errorf("cleanup cannot verify the live checkpoint; the archive from %s lacks workspace data; %s will remove the session: %w", archive.value.CreatedAt, core.MjCommand("destroy"), settled)
-		}
+	// Cleanup cannot silently discard work since an older copy.
+	// Offer the same explicit choice as Suspend, using its workspace-recovery check.
+	selection, err := selectRestoreSourceContext(ctx, session, &c.Config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return err
+	}
+	if timestamp := workspaceRecoveryTimestamp(&selection); timestamp != nil {
+		return core.RefusalPreconditionf(
+			"The live checkpoint could not be verified. A verified recovery copy from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.",
+			*timestamp, core.MjCommand("suspend --session "+session.ID+" --without-checkpoint"), core.MjCommand("resume --session "+session.ID),
+		).Final().Wrap(settled)
+	}
+	switch source := selection.Source.(type) {
+	case restoreSourceLegacyArchive:
+		return fmt.Errorf("cleanup cannot verify the live checkpoint; the archive from %s lacks workspace data; %s will remove the session: %w", source.value.CreatedAt, core.MjCommand("destroy"), settled)
+	case restoreSourceMirror:
+		return fmt.Errorf("cleanup cannot verify the live checkpoint; the recovery copy from %s lacks workspace data; %s will remove the session: %w", source.value.PublishedAt, core.MjCommand("destroy"), settled)
+	case restoreSourceNone:
 	}
 	return fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use %s to remove the session: %w", core.MjCommand("destroy"), settled)
 }

@@ -539,9 +539,8 @@ func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, co
 	}
 	manifest := verified.Manifest()
 	var git []mirrorGitRepository
-	if scope != restoreScopePublication {
-		// Only the repositories Resume can use participate in preflight.
-		// Publication must inspect the original, unfiltered inventory.
+	if scope.validatesGit() {
+		// Only preflight the repositories the operation will consume.
 		retainRestoreRepositories(session, config, verified.VerifiedPublishedMirror, missing)
 		directory := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
 		git, err = readMirrorGitPreflight(directory, manifest, mirrorPrimary(session, manifest, session.ProjectBundle(config)))

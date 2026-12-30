@@ -1004,7 +1004,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 
 func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 	for _, name := range []string{
-		"live", "matching", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
+		"live", "matching", "history-pin-full-mirror", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
 		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
 		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
 		"raw-lost", "raw-pinned", "raw-copy-missing", "raw-copy-pinned-missing", "raw-copy-local", "raw-copy-network", "without", "cancelled", "local-delta",
@@ -1225,7 +1225,26 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					})
 				}
 			}
+			if name == "history-pin-full-mirror" {
+				requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
+				record := c.State.Sessions.GetMut(id)
+				record.State = core.SessionStateDestroying
+				requireNoError(t, store.SaveLifecycleSession(record))
+			}
 			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: rawHistory || name == "history" || name == "full-with-consent", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
+			if name == "history-pin-full-mirror" {
+				refusal, ok := core.RefusalOf(err)
+				if !ok || !refusal.IsFinal() {
+					t.Fatalf("no public recovery offer: %v", err)
+				}
+				for _, want := range []string{*pre.ExistingCheckpoint.CreatedAt, "mj suspend --session " + id + " --without-checkpoint", "mj resume --session " + id} {
+					if !strings.Contains(refusal.Message(), want) {
+						t.Fatalf("recovery instructions %q lack %q", refusal.Message(), want)
+					}
+				}
+				admission = store.SessionAdmission(id)
+				deferred, err = c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{WithoutCheckpoint: true}, nil, SuspendSettlementSuspend)
+			}
 			got := c.State.Sessions.Index(id)
 			if missingOrigin {
 				record, readErr := store.ReadDurableSessionRecord(id)

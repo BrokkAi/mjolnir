@@ -151,6 +151,7 @@ type restoreScope int
 
 const (
 	restoreScopeFullRestore restoreScope = iota
+	restoreScopeNativeHistory
 	restoreScopeGitOnly
 	restoreScopeExport
 	restoreScopePublication
@@ -158,6 +159,10 @@ const (
 
 func (scope restoreScope) gitOnly() bool {
 	return scope == restoreScopeGitOnly || scope == restoreScopeExport
+}
+
+func (scope restoreScope) validatesGit() bool {
+	return scope == restoreScopeFullRestore || scope.gitOnly()
 }
 
 func selectRestoreSource(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
@@ -393,6 +398,15 @@ func (o resumeObservation) repairsInPlace() bool {
 }
 
 func (o resumeObservation) restoreScope() restoreScope {
+	if o == observationRetained {
+		return restoreScopeNativeHistory
+	}
+	return o.repositoryScope()
+}
+
+// Repository preflight needs the Git metadata even when a retained
+// checkout only needs a conversion preview.
+func (o resumeObservation) repositoryScope() restoreScope {
 	if o == observationMissingCheckout {
 		return restoreScopeGitOnly
 	}
@@ -594,7 +608,7 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	if common != nil {
 		return c.preflightRepositorySourcesWithSource(sessionID, targetID, true, githubToken, executor, common)
 	}
-	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().restoreScope(), nil, executor)
+	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().repositoryScope(), nil, executor)
 }
 
 // An old worker may need a staged control to distinguish Git-only repair

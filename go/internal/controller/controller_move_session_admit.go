@@ -705,5 +705,5 @@ func (c *Controller) preflightMoveRepositorySources(session *core.SessionRecord,
 		}
 		return observationUnknown
 	}
-	return c.preflightRepositorySources(session.ID, targetID, githubToken, resumeObservationOf(environment).restoreScope(), observeCheckout, executor)
+	return c.preflightRepositorySources(session.ID, targetID, githubToken, resumeObservationOf(environment).repositoryScope(), observeCheckout, executor)
 }

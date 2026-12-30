@@ -421,7 +421,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
-	if selection.Mirror != nil && len(selection.Mirror.Manifest().RetainedCheckouts) > 0 {
+	if observation != observationRetained && selection.Mirror != nil && len(selection.Mirror.Manifest().RetainedCheckouts) > 0 {
 		recoveryOwner := &sourceRecord
 		if moveOperation != nil && moveOperation.RecoverySession != nil {
 			recoveryOwner = moveOperation.RecoverySession

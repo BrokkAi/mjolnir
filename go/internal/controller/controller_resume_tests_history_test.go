@@ -403,3 +403,49 @@ func TestAttachedGitGuidanceExportsFromNamedInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedNativeHistoryRepairIgnoresInvalidMirrorCheckout(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, "0123456789abcdef0123456789abcdef")
+	// Falling back to the archive would restore a different native thread.
+	archive := WriteCheckpointGateArchive(directory, session.ID, 0)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+	controller.Config.Bundles[session.BundleID] = store.LocalBundle("/project")
+
+	files := invalidCheckoutMirrorFiles(t, session.ID)
+	history := []byte("{}\n")
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "log"), history, 0o666))
+	manifest := checkpoint.Manifest{
+		Files:               append(files, repairManifestFile("native/sessions/rollout.jsonl", core.SyncTypeAppendLog, "log", uint64(len(history)), nil, []string{repairSha256Hex(history)})),
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   ctlStr("project"),
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitNotices:          []string{},
+	}
+	publishTestGeneration(t, session.ID, 1, "invalid-checkout", mustMarshalManifest(t, &manifest))
+	for _, scope := range []restoreScope{restoreScopeFullRestore, restoreScopeGitOnly} {
+		selected, err := selectRestoreSource(&session, &controller.Config, scope, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+	}
+	selected, err := selectRestoreSource(&session, &controller.Config, restoreScopeNativeHistory, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selected)
+
+	staging := errors.New("worker preparation requested")
+	_, err = controller.recoverMissingParentData(t.Context(), session.ID, resumeRepair{}, missingNativeHistoryExecutor(), LifecycleWorker{Request: staging})
+	if !errors.Is(err, staging) {
+		t.Fatalf("expected native repair to reach worker preparation, got %v", err)
+	}
+}

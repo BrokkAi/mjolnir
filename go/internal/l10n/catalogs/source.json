@@ -20938,7 +20938,7 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The live checkpoint could not be verified. A verified archive from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.": {
+    "The live checkpoint could not be verified. A verified recovery copy from %s is available. To recover with the best available copy, run `%s`. Work saved after that date may be lost. Once the session stops, run `%s`.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]

@@ -1143,7 +1143,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if !spec.RestoreNative {
 				recordCheckpoint = nil
 			} else {
-				selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+				selection, err := selectRestoreSource(session, &c.Config, restoreScopeNativeHistory, nil)
 				if err != nil {
 					return false, err
 				}

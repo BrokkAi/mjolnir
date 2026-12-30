@@ -548,6 +548,21 @@ func requireVerificationRefusal(t *testing.T, selection restoreSelection) {
 	}
 }
 
+func invalidCheckoutMirrorFiles(t *testing.T, sessionID string) []checkpoint.ManifestFile {
+	t.Helper()
+	files := MirrorGitParts(sessionID, []string{"project"})
+	// The published checksum matches. Only Git preflight rejects the path.
+	for i, part := range files {
+		if part.Path == "git/project/checkout.json" {
+			data := []byte(`{"checkout_subdirectory":"../outside"}`)
+			root := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+			requireNoError(t, os.WriteFile(filepath.Join(root, part.Storage), data, 0o666))
+			files[i] = wholeFileManifestEntry(part.Path, part.Storage, data)
+		}
+	}
+	return files
+}
+
 func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -706,16 +721,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 		complete := manifest
 		complete.Git = core.GitCaptureCaptured{}
 		complete.PrimaryRepository = ctlStr("project")
-		complete.Files = MirrorGitParts(session.ID, complete.RepositoriesCovered)
-		// The published checksum matches. Only Git preflight rejects the path.
-		for i, part := range complete.Files {
-			if part.Path == "git/project/checkout.json" {
-				data := []byte(`{"checkout_subdirectory":"../outside"}`)
-				root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
-				requireNoError(t, os.WriteFile(filepath.Join(root, part.Storage), data, 0o666))
-				complete.Files[i] = wholeFileManifestEntry(part.Path, part.Storage, data)
-			}
-		}
+		complete.Files = invalidCheckoutMirrorFiles(t, session.ID)
 		publishTestGeneration(t, session.ID, 6, "invalid-checkout", mustMarshalManifest(t, &complete))
 		selected, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
 		requireNoError(t, err)
