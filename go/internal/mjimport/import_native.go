@@ -623,5 +623,6 @@ func optionalEntries(path string) ([]os.DirEntry, error) {
 }
 
 func normalizeNativeTitle(title string) (string, bool) {
-	return core.NormalizeSessionTitle(core.SanitizeAndRedactHistory(title))
+	visible := core.StripHiddenPromptContext(core.SanitizeTerminalText(title))
+	return core.NormalizeSessionTitle(core.RedactHistorySecrets(visible))
 }

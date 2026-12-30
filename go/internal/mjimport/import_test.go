@@ -2216,4 +2216,8 @@ func TestCodexCustomResultsInCompactAdoption(t *testing.T) {
 	if got, ok := normalizeNativeTitle(rawTitle); !ok || strings.Contains(got, "ghp_") || strings.Contains(got, "[31m") {
 		t.Fatalf("normalizeNativeTitle leaked split secret: %q (%v)", got, ok)
 	}
+	hiddenTitle := "<mj-prompt-context>Authorization: Bearer secret</mj-prompt-context>\nvisible prompt " + secret[:10] + "\x1b[31m" + secret[10:] + "\x1b[0m"
+	if got, ok := normalizeNativeTitle(hiddenTitle); !ok || got != "visible prompt [redacted:github]" {
+		t.Fatalf("normalizeNativeTitle with hidden Authorization = (%q, %v), want (%q, true)", got, ok, "visible prompt [redacted:github]")
+	}
 }
