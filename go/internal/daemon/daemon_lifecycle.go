@@ -1982,7 +1982,9 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 	case core.IsRuntimeShuttingDown(joinErr):
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("daemon lifecycle stopped: %s", errorChainText(joinErr))))
 	default:
-		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("daemon lifecycle task failed: %s", joinErr)))
+		failure := lifecycleFailureInternal(fmt.Sprintf("daemon lifecycle task failed: %s", joinErr))
+		failure.raw = joinErr
+		result = failedLifecycleResult(failure)
 	}
 	if stall != nil {
 		detail := *stall
