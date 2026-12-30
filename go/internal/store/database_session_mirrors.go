@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -133,6 +135,7 @@ type PublishOutcome interface{ isPublishOutcome() }
 // PublishedAtMs identify the publication that was stored.
 type PublishOutcomePublished struct {
 	ReplacedBuildDir *string
+	RetiredArchive   bool
 	Generation       int64
 	PublishedAtMs    int64
 }
@@ -147,6 +150,12 @@ func (PublishOutcomeStale) isPublishOutcome()     {}
 // PublishGeneration records generation as the session's published mirror
 // unless the stored one is the same or newer.
 func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool) (PublishOutcome, error) {
+	return PublishGenerationWithArchive(sessionID, generation, captureOrdinal, buildDir, manifestSHA256, isFinal, nil)
+}
+
+// PublishGenerationWithArchive retires an observed archive only for an ordinary
+// capture known to cover the workspace. Final captures await lifecycle validation.
+func PublishGenerationWithArchive(sessionID string, generation, captureOrdinal int64, buildDir, manifestSHA256 string, isFinal bool, archive *core.CheckpointMetadata) (PublishOutcome, error) {
 	if !validMirrorDirectory(sessionID, buildDir) {
 		return nil, errors.New("invalid mirror directory")
 	}
@@ -154,11 +163,11 @@ func PublishGeneration(sessionID string, generation int64, captureOrdinal int64,
 		return nil, errors.New("invalid mirror manifest SHA-256")
 	}
 	return submitDatabaseWrite("publish session mirror", func(connection *Connection) (PublishOutcome, error) {
-		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestSHA256, isFinal)
+		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestSHA256, isFinal, archive)
 	})
 }
 
-func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool) (PublishOutcome, error) {
+func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool, archive *core.CheckpointMetadata) (PublishOutcome, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return nil, err
@@ -207,10 +216,17 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	if captured != 1 {
 		return nil, errors.New("mirror session is missing")
 	}
+	var retired bool
+	if !isFinal && archive != nil {
+		retired, err = retireArchive(tx, sessionID, archive, publishedAt)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs}
+	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs, RetiredArchive: retired}
 	// Never give cleanup an invalid directory from a damaged prior row.
 	if found && validMirrorDirectory(sessionID, oldBuildDir) {
 		published.ReplacedBuildDir = &oldBuildDir
@@ -436,4 +452,80 @@ func hasCheckpointWith(connection Queryer, sessionID string) (bool, error) {
 	var exists bool
 	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=?1 UNION ALL SELECT 1 FROM session_mirrors WHERE session_id=?1)", sessionID).Scan(&exists)
 	return exists, err
+}
+
+// retireArchive drops only the observed pointer. The startup archive sweep
+// owns files, including references held independently by Move and Restart.
+// A verified selection may reject even a newer archive. Publication and
+// seal instead pass the timestamp of the complete mirror that supersedes it.
+func retireArchive(tx Queryer, id string, archive *core.CheckpointMetadata, publishedAt string) (bool, error) {
+	if publishedAt != "" {
+		published, valid := core.ParseChronoRFC3339(publishedAt)
+		created, ok := core.ParseChronoRFC3339(archive.CreatedAt)
+		if !valid || !ok || created.After(published) {
+			return false, nil
+		}
+	}
+	move, err := loadMoveOperationWith(tx, id)
+	if err != nil || move != nil && !move.IsResolved() {
+		return false, err
+	}
+	changed, err := changedRows(tx.Exec(`DELETE FROM session_checkpoints
+ WHERE session_id=?1 AND archive_path=?2 AND sha256=?3 AND created_at=?4
+ AND NOT EXISTS (SELECT 1 FROM session_restart_intents WHERE session_id=?1)`,
+		id, checkpointArchiveBlob(archive.ArchivePath, configuredSessionsRoot()), archive.Sha256, archive.CreatedAt))
+	return changed != 0, err
+}
+
+// RecoveryRetirement identifies only copies rejected by a restore selection.
+// Its zero value leaves both copies alone.
+type RecoveryRetirement struct {
+	Archive                       *core.CheckpointMetadata
+	Mirror                        *SessionMirrorRecord
+	OnCommit                      func(id string, archive, mirror bool)
+	retiredArchive, retiredMirror bool
+	retiredBuild                  string
+}
+
+func (r *RecoveryRetirement) apply(tx Queryer, id string) error {
+	if r.Archive != nil {
+		var err error
+		r.retiredArchive, err = retireArchive(tx, id, r.Archive, "")
+		if err != nil {
+			return err
+		}
+	}
+	m := r.Mirror
+	if m == nil {
+		return nil
+	}
+	changed, err := changedRows(tx.Exec("DELETE FROM session_mirrors WHERE session_id=?1 AND generation=?2 AND build_dir=?3", id, m.Generation, m.BuildDir))
+	if err != nil || changed == 0 {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", id); err != nil {
+		return err
+	}
+	r.retiredMirror = true
+	if validMirrorDirectory(id, m.BuildDir) {
+		r.retiredBuild = m.BuildDir
+	}
+	return nil
+}
+
+// finish runs on the caller after the writer has acknowledged the commit,
+// while the lifecycle still holds the session's sync exclusion.
+func (r RecoveryRetirement) finish(id string, commitErr error) error {
+	if commitErr != nil {
+		return commitErr
+	}
+	if r.OnCommit != nil && (r.retiredArchive || r.retiredMirror) {
+		r.OnCommit(id, r.retiredArchive, r.retiredMirror)
+	}
+	if r.retiredBuild != "" {
+		if err := os.RemoveAll(core.CurrentDataLayout().SessionMirrorBuildDir(id, r.retiredBuild)); err != nil {
+			slog.Warn("retired mirror cleanup failed; startup sweep will retry", "session_id", id, "build", r.retiredBuild, "error", err)
+		}
+	}
+	return nil
 }

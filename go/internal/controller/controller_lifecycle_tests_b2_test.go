@@ -896,7 +896,7 @@ func TestSuspendWithoutCheckpointRefusesCorruptArchiveWithoutConfirmNoCheckpoint
 	PersistControllerFixture(&controller)
 
 	err := store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		_, err := controller.suspendWithoutCheckpointWith(ctx, sessionID, false, failingExecutor{}, true, func(*core.SessionRecord) error { return nil })
+		_, err := controller.suspendWithoutCheckpointWith(ctx, sessionID, false, failingExecutor{}, func(*core.SessionRecord, store.RecoveryRetirement) error { return nil })
 		return err
 	})
 	if err == nil {
@@ -999,11 +999,10 @@ func TestSuspendWithoutCheckpointFallsBackToVerifiedArchive(t *testing.T) {
 	requireNoError(t, err)
 	selected, _, err := controller.verifyExistingCheckpointForWithoutCheckpoint(id, false, core.ProcessExecutor{})
 	requireNoError(t, err)
-	if selected == nil {
-		t.Fatal("no archive was selected")
-	}
-	if selected.Sha256 != archive.Sha256 {
-		t.Fatalf("selected %q, want %q", selected.Sha256, archive.Sha256)
+	requireLegacyArchiveSource(t, *selected)
+	chosen := selected.Source.(restoreSourceLegacyArchive).value
+	if chosen.Sha256 != archive.Sha256 {
+		t.Fatalf("selected %q, want %q", chosen.Sha256, archive.Sha256)
 	}
 }
 
@@ -1040,7 +1039,7 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 		t.Fatal("the partial archive was verified without confirmation")
 	}
 	err := store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
-		_, err := controller.suspendWithoutCheckpointWith(ctx, id, true, failingExecutor{}, true, func(*core.SessionRecord) error { return nil })
+		_, err := controller.suspendWithoutCheckpointWith(ctx, id, true, failingExecutor{}, func(*core.SessionRecord, store.RecoveryRetirement) error { return nil })
 		return err
 	})
 	requireNoError(t, err)

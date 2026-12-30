@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -22,6 +23,8 @@ import (
 // SyncInputs is what a session's live sync captures: its repositories and the
 // report directories.
 type SyncInputs struct {
+	// Supersedes checks workspace coverage against the session at capture time.
+	Supersedes        func(*checkpoint.Manifest) *core.CheckpointMetadata
 	prior             *PriorGit
 	validation        *publishValidation
 	wait              *finalWait

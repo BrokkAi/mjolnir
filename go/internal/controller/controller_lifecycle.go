@@ -1199,7 +1199,7 @@ seal:
 			if !hasReceipt {
 				return nil, errors.New("final sync receipt is missing")
 			}
-			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
+			if _, err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
 				failure = err
 				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, false)
 			} else {
@@ -2200,7 +2200,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 			return false, err
 		}
 		defer syncExclusion.Release()
-		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.IsSuspendLike(), settlement.withoutCheckpoint)
+		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.withoutCheckpoint)
 		if err != nil {
 			return false, err
 		}
@@ -3132,7 +3132,9 @@ func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.Ses
 		}
 	}
 	deferred, err := store.RunBlocking(ctx, id, "close from existing recovery copy", executor, func(ctx context.Context) (bool, error) {
-		return c.teardownAndPersistStopped(ctx, *c.State.Sessions.Index(id), executor, prerequisite, settlement.withCheckpoint)
+		retire := selection.retirement(session.Checkpoint)
+		retire.OnCommit = c.recoveryRetired
+		return c.teardownAndPersistStopped(ctx, *c.State.Sessions.Index(id), executor, prerequisite, settlement.withCheckpoint(retire))
 	})
 	return c.suspendTeardownResult(id, deferred, err)
 }
@@ -3180,7 +3182,8 @@ func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *stor
 	if terminated {
 		use = portableSuspendMirror
 	}
-	return verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
+	_, err := verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
+	return err
 }
 
 func (c *Controller) interruptedCleanupFailure(sessionID string, settled error) error {
@@ -3784,7 +3787,7 @@ func (c *Controller) SuspendWithoutCheckpoint(ctx context.Context, sessionID str
 }
 
 func (c *Controller) StopWithoutCheckpoint(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (SuspendWithoutCheckpointOutcome, error) {
-	return c.suspendWithoutCheckpointWith(ctx, sessionID, confirmNoCheckpoint, executor, settlement.IsSuspendLike(), settlement.withoutCheckpoint)
+	return c.suspendWithoutCheckpointWith(ctx, sessionID, confirmNoCheckpoint, executor, settlement.withoutCheckpoint)
 }
 
 func (c *Controller) EnsureWithoutCheckpointAllowed(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
@@ -3792,7 +3795,37 @@ func (c *Controller) EnsureWithoutCheckpointAllowed(sessionID string, confirmNoC
 	return err
 }
 
-func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor) (*core.CheckpointMetadata, cloneRetirementPrerequisite, error) {
+// Update the controller snapshot only for rows deleted by the committed save.
+func (c *Controller) recoveryRetired(id string, archive, mirror bool) {
+	record := c.State.Sessions.GetMut(id)
+	if archive {
+		record.Checkpoint = nil
+	}
+	if mirror {
+		record.PublishedMirror = nil
+		record.PublishedMirrorAtMs = nil
+	}
+}
+
+// retirement follows the verified winner, including partial copies accepted
+// with consent. A history-only winner still needs the archive for export.
+// A caller must refuse None unless discard was explicitly confirmed.
+func (s *restoreSelection) retirement(archive *core.CheckpointMetadata) store.RecoveryRetirement {
+	switch s.Source.(type) {
+	case restoreSourceLegacyArchive:
+		return store.RecoveryRetirement{Mirror: s.observedMirror}
+	case restoreSourceMirror:
+		if s.Mirror.Manifest().HistoryOnly {
+			return store.RecoveryRetirement{}
+		}
+		return store.RecoveryRetirement{Archive: archive}
+	case restoreSourceNone:
+		return store.RecoveryRetirement{Archive: archive, Mirror: s.observedMirror}
+	}
+	panic("unknown restore source")
+}
+
+func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor) (*restoreSelection, cloneRetirementPrerequisite, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, cloneRetirementPrerequisiteNone, fmt.Errorf("unknown session %s", sessionID)
@@ -3807,32 +3840,20 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 		return nil, cloneRetirementPrerequisiteNone, err
 	}
 	hasVerifiedSource := workspaceRecoveryTimestamp(&selection) != nil
-	var verifiedCheckpoint *core.CheckpointMetadata
 	clonePrerequisite := cloneRetirementPrerequisiteNone
-	switch source := selection.Source.(type) {
-	case restoreSourceMirror:
-		if session.Checkpoint != nil {
-			checkpointCopy := *session.Checkpoint
-			verifiedCheckpoint = &checkpointCopy
-		}
-	case restoreSourceLegacyArchive:
-		checkpointCopy := source.value
-		if hasVerifiedSource {
-			clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy)
-		}
-		verifiedCheckpoint = &checkpointCopy
-	case restoreSourceNone:
+	if source, ok := selection.Source.(restoreSourceLegacyArchive); ok && hasVerifiedSource {
+		clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&source.value)
 	}
 	if !hasVerifiedSource && !confirmNoCheckpoint {
 		return nil, cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
 			"No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
 		).Final()
 	}
-	return verifiedCheckpoint, clonePrerequisite, nil
+	return &selection, clonePrerequisite, nil
 }
 
-func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, deleteKeep bool, persist func(*core.SessionRecord) error) (SuspendWithoutCheckpointOutcome, error) {
-	verifiedCheckpoint, clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
+func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, persist func(*core.SessionRecord, store.RecoveryRetirement) error) (SuspendWithoutCheckpointOutcome, error) {
+	selection, clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
 	if err != nil {
 		return SuspendWithoutCheckpointOutcome{}, err
 	}
@@ -3867,7 +3888,11 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		}
 		record := c.State.Sessions.GetMut(sessionID)
 		record.State = core.SessionStateStopped
-		record.Checkpoint = verifiedCheckpoint
+		var retire store.RecoveryRetirement
+		if !cleanupFailed {
+			retire = selection.retirement(session.Checkpoint)
+			retire.OnCommit = c.recoveryRetired
+		}
 		if !deferred && !cleanupFailed {
 			record.Target = nil
 			if record.TargetRuntime == nil {
@@ -3882,7 +3907,7 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 			sessionID,
 			&session,
 			"persist stopped state after suspend without checkpoint",
-			persist,
+			func(record *core.SessionRecord) error { return persist(record, retire) },
 		); err != nil {
 			return SuspendWithoutCheckpointOutcome{}, err
 		}
@@ -3929,32 +3954,33 @@ func (c *Controller) suspendTeardownResult(sessionID string, deferred bool, err 
 }
 
 func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint(store.RecoveryRetirement{}), settlement.IsSuspendLike())
 }
 
-func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
+func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) (*checkpoint.Manifest, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	intent, err := store.LoadSuspendGeneration(sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if intent == nil {
-		return fmt.Errorf("refusing to destroy session %s: suspend generation intent is missing", sessionID)
+		return nil, fmt.Errorf("refusing to destroy session %s: suspend generation intent is missing", sessionID)
 	}
 	mirror, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if mirror == nil || mirror.Generation != generation || intent.Generation != generation {
-		return errors.New("refusing to destroy session: suspend generation is stale or no longer published")
+		return nil, errors.New("refusing to destroy session: suspend generation is stale or no longer published")
 	}
-	if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor); err != nil {
-		return fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
+	manifest, err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor)
+	if err != nil {
+		return nil, fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
 	}
-	return nil
+	return manifest, nil
 }
 
 // Finish an interrupted Move capture without reopening its source harness.
@@ -4010,7 +4036,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err := capture.hold(ctx, executor, sessionID); err != nil {
 		return err
 	}
-	if err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
+	if _, err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
 		return err
 	}
 	parked := attempt.alreadyQuiescent()
@@ -4062,7 +4088,7 @@ func saveMoveSourceCut(operation *core.MoveOperation, source *core.SessionRecord
 }
 
 func (c *Controller) destroyAfterVerifiedGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation, settlement: settlement}, executor, nil, settlement.IsSuspendLike())
 }
 
 func (c *Controller) settleFinalGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
@@ -4090,13 +4116,18 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 				return false, fmt.Errorf("refusing to destroy session %s: verified checkpoint gate is stale", sessionID)
 			}
 		case verifiedSuspendSourceMirror:
-			cleanup := core.SourceCutMachineCleanupOf(
-				c.verifySuspendGeneration(sessionID, verified.value, executor),
+			manifest, err := c.verifySuspendGeneration(sessionID, verified.value, executor)
+			cleanup := core.SourceCutMachineCleanupOf(err,
 				func(err error) error { return err },
 			)
 			if cleanup.Refuse {
 				return false, cleanup.Error
 			}
+			archive, err := c.archiveForMirrorRetirement(current)
+			if err != nil {
+				return false, err
+			}
+			persist = verified.settlement.withCheckpoint(store.RecoveryRetirement{Archive: supersededArchive(current, &c.Config, manifest, archive), OnCommit: c.recoveryRetired})
 		}
 		if session.State == core.SessionStateClosing {
 			record := c.State.Sessions.GetMut(sessionID)
@@ -5558,23 +5589,26 @@ const (
 	portableSuspendMirror
 )
 
-func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) error {
+func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) (*checkpoint.Manifest, error) {
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	verified, err := verifyPublishedMirror(context.Background(), mirror, restoreScopeFullRestore)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	terminated, err := sessionRecordedEc2Terminated(record)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if terminated {
 		use = portableSuspendMirror
 	}
-	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use)
+	if err := validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use); err != nil {
+		return nil, err
+	}
+	return verified.Manifest(), nil
 }
 
 func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, git []mirrorGitRepository, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
@@ -5632,7 +5666,8 @@ type verifiedSuspendSourceArchive struct {
 }
 
 type verifiedSuspendSourceMirror struct {
-	value int64
+	settlement SuspendSettlement
+	value      int64
 }
 
 func (verifiedSuspendSourceArchive) isVerifiedSuspendSource() {}
@@ -5699,24 +5734,20 @@ func (s SuspendSettlement) CloseKind() core.CloseKind {
 	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
-func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
+func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord, retire store.RecoveryRetirement) error {
 	switch s {
 	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
-		return store.SaveSuspendedSessionWithCloseKind(record, s.CloseKind())
+		return retire.SaveSelectedSuspend(record, s.CloseKind())
 	case SuspendSettlementTemporaryStop:
-		return store.SaveLifecycleSession(record)
+		return retire.SaveLifecycleSession(record)
 	}
 	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
-func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
-	switch s {
-	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
-		return store.SaveClosedSessionWithCloseKind(record, s.CloseKind())
-	case SuspendSettlementTemporaryStop:
-		return store.SaveTemporaryClose(record)
+func (s SuspendSettlement) withCheckpoint(retire store.RecoveryRetirement) func(*core.SessionRecord) error {
+	return func(record *core.SessionRecord) error {
+		return retire.SaveSelectedClose(record, s.IsSuspendLike(), s.CloseKind())
 	}
-	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
 // Whether an owning session has no workspace to archive. A record still

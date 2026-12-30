@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	first, err := publishWith(connection, "mirror", 1, 2, "first", MirrorManifestSHA256([]byte("{}")), false)
+	first, err := publishWith(connection, "mirror", 1, 2, "first", MirrorManifestSHA256([]byte("{}")), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	if storedAt.UnixMilli() != published.PublishedAtMs {
 		t.Fatalf("stored %d ms, published %d ms", storedAt.UnixMilli(), published.PublishedAtMs)
 	}
-	stale, err := publishWith(connection, "mirror", 1, 3, "stale", MirrorManifestSHA256([]byte("{}")), false)
+	stale, err := publishWith(connection, "mirror", 1, 3, "stale", MirrorManifestSHA256([]byte("{}")), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	sealedRows(true)
-	second, err := publishWith(connection, "mirror", 2, 4, "second", MirrorManifestSHA256([]byte("{}")), false)
+	second, err := publishWith(connection, "mirror", 2, 4, "second", MirrorManifestSHA256([]byte("{}")), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,20 +123,20 @@ func TestLifecycleIntentFencesOrdinaryPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	if _, err := publishWith(connection, "mirror", 1, 1, "first", MirrorManifestSHA256([]byte("{}")), false); err != nil {
+	if _, err := publishWith(connection, "mirror", 1, 1, "first", MirrorManifestSHA256([]byte("{}")), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)"); err != nil {
 		t.Fatal(err)
 	}
-	ordinary, err := publishWith(connection, "mirror", 2, 2, "ordinary", MirrorManifestSHA256([]byte("{}")), false)
+	ordinary, err := publishWith(connection, "mirror", 2, 2, "ordinary", MirrorManifestSHA256([]byte("{}")), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(ordinary, PublishOutcomeStale{}) {
 		t.Fatalf("ordinary publication = %#v, want stale", ordinary)
 	}
-	final, err := publishWith(connection, "mirror", 2, 2, "final", MirrorManifestSHA256([]byte("{}")), true)
+	final, err := publishWith(connection, "mirror", 2, 2, "final", MirrorManifestSHA256([]byte("{}")), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,19 +412,62 @@ func BenchmarkMirrorPublication(b *testing.B) {
 						dtExec(b, db, "INSERT OR REPLACE INTO session_mirrors (session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES ('mirror',1,0,'old','first',?1)", body)
 					} else {
 						dtExec(b, db, "DELETE FROM session_mirrors")
-						dtMust(publishWith(db, "mirror", 1, 0, "first", EventDigest(1), false))
+						dtMust(publishWith(db, "mirror", 1, 0, "first", EventDigest(1), false, nil))
 					}
 					var busy, log, drained int
 					dtOK(b, db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &drained))
 					dtEqual(b, busy, 0)
 					b.StartTimer()
-					dtMust(publishWith(db, "mirror", 2, 1, "second", digest, false))
+					dtMust(publishWith(db, "mirror", 2, 1, "second", digest, false, nil))
 					b.StopTimer()
 					written += dtMust(os.Stat(path + "-wal")).Size()
 					b.StartTimer()
 				}
 				b.ReportMetric(float64(written)/float64(b.N), "wal-B/op")
 			})
+		}
+	}
+}
+
+func TestPublicationKeepsNewerAndMovingArchives(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_ARCHIVE_PRIORITY", "archive-priority", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, id := range []string{"moving", "resolved", "restart", "replaced", "newer", "older"} {
+		s := session(id, "project")
+		s.Checkpoint.CreatedAt = "2000-01-01T00:00:00Z"
+		if id == "newer" {
+			s.Checkpoint.CreatedAt = "2100-01-01T00:00:00Z"
+		}
+		dtOK(t, SaveSession(&s))
+		if id == "moving" || id == "resolved" {
+			op := moveTestOperation(&s)
+			if id == "resolved" {
+				op.OperationID = "completed"
+				op.Phase = core.MovePhaseCompleted
+			}
+			dtOK(t, SaveMoveOperation(&op))
+		}
+		if id == "restart" {
+			dtMust(BeginSessionRestart(id, "restart", new(atomic.Bool), true))
+			dtOK(t, RecordSessionRestartCheckpoint(id, "restart", s.Checkpoint.Sha256))
+		}
+		observed := *s.Checkpoint
+		if id == "replaced" {
+			observed.ArchivePath += ".previous"
+		}
+		result := dtMust(PublishGenerationWithArchive(id, 1, 0, "first", MirrorManifestSHA256([]byte("{}")), false, &observed))
+		dtEqual(t, result.(PublishOutcomePublished).RetiredArchive, id == "older" || id == "resolved")
+		durable := dtMust(ReadDurableSessionRecord(id))
+		cached := dtMust(LoadSessionRecord(id))
+		dtEqual(t, durable.Checkpoint, cached.Checkpoint)
+		if id == "moving" {
+			dtEqual(t, dtMust(LoadMoveOperation(id)).Checkpoint, s.Checkpoint)
+		}
+		if (durable.Checkpoint == nil) != (id == "older" || id == "resolved") {
+			t.Errorf("%s: wrong archive after publication: %+v", id, durable.Checkpoint)
 		}
 	}
 }

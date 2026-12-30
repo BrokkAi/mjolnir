@@ -215,7 +215,8 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	publishTestGeneration(t, id, 1, "first", mustMarshalManifest(t, &manifest))
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	executor := core.ProcessExecutor{}
-	requireNoError(t, ctl.verifySuspendGeneration(id, 1, executor))
+	_, err := ctl.verifySuspendGeneration(id, 1, executor)
+	requireNoError(t, err)
 	mirror, err := store.LoadPublishedGeneration(id)
 	requireNoError(t, err)
 	config := ResumeCompatibilityConfig()
@@ -224,7 +225,8 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	record.Target = core.TargetLocatorSshBare{Host: "builder"}
 	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
 	record.TargetRuntime = &settings
-	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, acceptedSuspendMirror, executor))
+	_, err = verifyPublishedSuspendMirror(id, &record, &config, mirror, false, acceptedSuspendMirror, executor)
+	requireNoError(t, err)
 	record.Target = nil
 	record.State = core.SessionStateStopped
 	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, t.TempDir())
@@ -248,7 +250,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 		t.Fatalf("Resume on a different host: %v", err)
 	}
 	container := store.CheckpointTestSession(id)
-	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, acceptedSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+	if _, err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, acceptedSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
 		t.Fatalf("Suspend before workspace teardown: %v", err)
 	}
 }

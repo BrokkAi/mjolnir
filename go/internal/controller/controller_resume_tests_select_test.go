@@ -450,6 +450,27 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	requireMirrorSource(t, selection)
 	recoveryController := &Controller{Config: config, State: core.NewStateState()}
 	recoveryController.State.Sessions.Insert(session.ID, session)
+	// Ordinary publication must consult the same bundle as Resume, even
+	// when a caller supplies only the primary repository to the worker.
+	repos := []core.SyncRepository{{ID: "project", Primary: true}}
+	inputs, err := recoveryController.LiveSyncInputs(session.ID, core.ProcessExecutor{}, &repos)
+	requireNoError(t, err)
+	if inputs.Supersedes == nil || inputs.Supersedes(&manifest) != nil {
+		t.Fatal("a borrowed capture must keep the archive")
+	}
+	fresh := manifest
+	fresh.Git = core.GitCaptureCaptured{}
+	if inputs.Supersedes(&fresh) == nil {
+		t.Fatal("complete capture did not supersede the archive")
+	}
+	fresh.RepositoriesCovered = []string{"project"}
+	if inputs.Supersedes(&fresh) != nil {
+		t.Fatal("incomplete capture superseded the archive")
+	}
+	fresh.RetainedCheckouts = map[string]string{"second": "/local"}
+	if inputs.Supersedes(&fresh) != nil {
+		t.Fatal("retained checkout superseded the archive")
+	}
 	mirrorPlan, err := ResumeMoveRecoverySource(recoveryController, session.ID)
 	requireNoError(t, err)
 	if !mirrorPlan.Notice.LiveCheckpoint {

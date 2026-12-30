@@ -53,7 +53,7 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 		guard, err := holdLiveSyncOnBlockingThread(ctx, owner)
 		requireNoError(t, err)
 		defer guard.Release()
-		err = controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{})
+		_, err = controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{})
 		if err == nil {
 			t.Fatal("a replaced generation was verified")
 		}
@@ -622,6 +622,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 		if pin != nil {
 			t.Fatalf("stopped session retained pin %+v", pin)
 		}
+		checkRecoveryRetirement(t, c, stopped)
 		return stopped
 	}
 	setArchive := func(c *Controller, id string, archive *core.CheckpointMetadata) {
@@ -651,7 +652,10 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	refuses(&c, id, unconsented, commands(id)...)
 	requireNoError(t, os.Rename(archive.ArchivePath, archive.ArchivePath+".away"))
 	refuses(&c, id, withoutCheckpoint, "--yes")
-	settles(&c, id, confirmed)
+	discarded := settles(&c, id, confirmed)
+	if discarded.HasRecoveryCopy() || discarded.LatestRecoveryCopyAtMs() != nil {
+		t.Error("confirmed discard retained unverifiable recovery copies")
+	}
 
 	// Suspend and Resume both choose the older complete archive over
 	// a newer unsealed history-only mirror.
@@ -682,6 +686,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	selected, err = selectRestoreSource(stopped, &c.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireLegacyArchiveSource(t, selected)
+	checkRetiredMirror(t, stopped, "g2")
 
 	// History alone requires explicit confirmation before retiring the workspace.
 	id = "recover-suspend-history-only"
@@ -873,6 +878,8 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		historyOnly bool
 		lateDelete  bool
 	}{
+		{"borrowed", false, false, true, false, false},
+		{"retained", false, false, true, false, false},
 		{"recover-suspend-final", false, false, false, false, false},
 		{"recover-suspend-newer", true, false, false, false, false},
 		{"recover-suspend-missing-file", false, true, false, false, false},
@@ -886,15 +893,23 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		session := store.CheckpointTestSession(id)
 		session.State = core.SessionStateClosing
 		session.Target = nil
+		archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+		archive.CreatedAt = "2000-01-01T00:00:00Z"
+		session.Checkpoint = &archive
 		if missingFile {
 			session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", id))}
 		}
 		rawCheckout := t.TempDir()
+		if id == "retained" {
+			rawCheckout = CommittedRepository(t)
+			session.TargetTemplateID = "local"
+		}
 		requireNoError(t, os.WriteFile(filepath.Join(rawCheckout, "user-file"), []byte("keep me"), 0o666))
 		session.ProjectDirectory = &rawCheckout
 		state := core.NewStateState()
 		state.Sessions.Insert(id, session)
 		controller := Controller{Config: core.DefaultConfig(), State: state}
+		controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 		PersistControllerFixture(&controller)
 		controller.State.EnvironmentOwners.Insert(id, id)
 		directory := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
@@ -912,6 +927,12 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 			scenarioManifest.HistoryOnly = true
 			scenarioManifest.RepositoriesCovered = []string{}
 		} else {
+			if id != "borrowed" {
+				scenarioManifest.Git = core.GitCaptureCaptured{}
+			}
+			if id == "retained" {
+				scenarioManifest.RetainedCheckouts = map[string]string{"project": rawCheckout}
+			}
 			for _, file := range MirrorGitParts(id, []string{"project"}) {
 				if file.Path != "fields.json" {
 					scenarioManifest.Files = append(scenarioManifest.Files, file)
@@ -940,9 +961,10 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 			if mirror == nil {
 				t.Fatalf("%s: no generation is published", id)
 			}
-			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, acceptedSuspendMirror, core.ProcessExecutor{}))
+			_, err = verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, acceptedSuspendMirror, core.ProcessExecutor{})
+			requireNoError(t, err)
 			if historyOnly {
-				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, acceptedSuspendMirror, core.ProcessExecutor{}) == nil {
+				if _, err := verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, acceptedSuspendMirror, core.ProcessExecutor{}); err == nil {
 					t.Fatalf("%s: a full suspend must reject a history-only generation", id)
 				}
 			}
@@ -956,7 +978,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 					return false, err
 				}
 				defer guard.Release()
-				if err := controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{}); err != nil {
+				if _, err := controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{}); err != nil {
 					return false, err
 				}
 				if lateDelete {
@@ -1035,6 +1057,12 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		if got := controller.State.Sessions.Index(id).State; got != core.SessionStateStopped {
 			t.Fatalf("%s: state = %v", id, got)
 		}
+		stopped, err := store.ReadDurableSessionRecord(id)
+		requireNoError(t, err)
+		checkRecoveryRetirement(t, &controller, stopped)
+		if (stopped.Checkpoint != nil) != (historyOnly || id == "borrowed" || id == "retained") {
+			t.Fatalf("%s: archive after local seal = %+v, history only = %v", id, stopped.Checkpoint, historyOnly)
+		}
 		generation, err := store.LoadSuspendGeneration(id)
 		requireNoError(t, err)
 		if generation != nil {
@@ -1088,7 +1116,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				archive.CreatedAt = "2099-01-01T00:00:00Z"
 				s.Checkpoint = &archive
 				requireNoError(t, store.SaveSession(&s))
-			} else if name == "archive" || raw || badPin || fallback || name == "broken-legacy" {
+			} else if name == "archive" || name == "before-failure" || name == "matching" || name == "history-pin-full-mirror" || raw || badPin || fallback || name == "broken-legacy" {
 				archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
 				archive.CreatedAt = "2020-01-01T00:00:00Z"
 				if name == "broken-legacy" {
@@ -1181,7 +1209,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				current, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
 				// A nil executor makes any attempt to probe the lost checkout fail the test.
-				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, acceptedSuspendMirror, nil)
+				_, err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, acceptedSuspendMirror, nil)
 				var refusal core.Refusal
 				if !errors.As(err, &refusal) {
 					t.Fatalf("expected portable checkout refusal, got %v", err)
@@ -1333,6 +1361,11 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					t.Fatal("generation recorded before successful child suspension")
 				}
 				if name == "before-failure" {
+					pendingRecord, loadErr := store.ReadDurableSessionRecord(id)
+					requireNoError(t, loadErr)
+					if pendingRecord.Checkpoint == nil || pendingRecord.PublishedMirror == nil {
+						t.Fatal("beforeClose failure lost a recovery copy")
+					}
 					if !called || !errors.Is(err, beforeFailure) || got.State != core.SessionStateClosing {
 						t.Fatalf("beforeClose called %v, state %v, error %v", called, got.State, err)
 					}
@@ -1365,10 +1398,14 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			if reloaded == nil || reloaded.State != core.SessionStateStopped || reloaded.Target != nil || reloaded.LastError != nil {
 				t.Fatalf("unexpected persisted session %+v", reloaded)
 			}
+			checkRecoveryRetirement(t, &c, reloaded)
 			selected, err := selectRestoreSource(reloaded, &c.Config, restoreScopeFullRestore, nil)
 			requireNoError(t, err)
 			if fallback || name == "archive" {
 				requireLegacyArchiveSource(t, selected)
+				if fallback {
+					checkRetiredMirror(t, reloaded, "first")
+				}
 				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
 					t.Fatal("lost archive")
 				}
@@ -1378,6 +1415,12 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					t.Fatalf("expected mirror, got %T: %v", selected.Source, selected.Failures)
 				}
 				pinned := name == "matching" || name == "newer"
+				if pinned && !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
+					t.Error("EC2 seal lost its portable archive fallback")
+				}
+				if !pinned && reloaded.Checkpoint != nil {
+					t.Error("verified selection left the superseded archive installed")
+				}
 				notice, show := mirrorRestoreNotice(&source.value)
 				if source.value.IsSealed != pinned || show == pinned || show && !strings.Contains(notice.English(), source.value.PublishedAt) {
 					t.Fatalf("pinned %v, sealed %v, notice %v %v", pinned, source.value.IsSealed, show, notice)
@@ -1500,5 +1543,53 @@ func TestSuspendParkedBorrowerAfterBothEnvironmentsReclaimed(t *testing.T) {
 	}
 	if calls := executor.recordedPurposes(); len(calls) != 0 {
 		t.Fatalf("unexpected commands: %v", calls)
+	}
+}
+
+func checkRecoveryRetirement(t *testing.T, c *Controller, durable *core.SessionRecord) {
+	t.Helper()
+	record := c.State.Sessions.GetShared(durable.ID)
+	if !reflect.DeepEqual(record.Checkpoint, durable.Checkpoint) || durable.PublishedMirror == nil && (record.PublishedMirror != nil || record.PublishedMirrorAtMs != nil) {
+		t.Errorf("%s: controller recovery copies differ from committed retirement", durable.ID)
+	}
+}
+
+func checkRetiredMirror(t *testing.T, record *core.SessionRecord, build string) {
+	t.Helper()
+	mirror, err := store.LoadPublishedGeneration(record.ID)
+	requireNoError(t, err)
+	created, ok := core.ParseChronoRFC3339(record.Checkpoint.CreatedAt)
+	latest := record.LatestRecoveryCopyAtMs()
+	if mirror != nil || !ok || latest == nil || *latest != created.UnixMilli() {
+		t.Errorf("losing mirror still affects recovery: mirror=%v latest=%v archive=%v", mirror, latest, created)
+	}
+	if _, err := os.Stat(core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, build)); !os.IsNotExist(err) {
+		t.Errorf("losing build %s still present: %v", build, err)
+	}
+}
+
+func TestHistoryOnlySealKeepsExportArchive(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	s := store.CheckpointTestSession("history-export")
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), s.ID, 7)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	s.Checkpoint = &archive
+	s.State = core.SessionStateClosing
+	requireNoError(t, store.SaveSession(&s))
+	publishHistoryMirror(t, s.ID, 1, true)
+	requireNoError(t, store.RecordSuspendGeneration(s.ID, 1, true))
+	s.State = core.SessionStateStopped
+	requireNoError(t, store.SaveClosedSessionWithCloseKind(&s, core.CloseKindSuspend))
+	stopped, err := store.ReadDurableSessionRecord(s.ID)
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	selected, err := selectRestoreSource(stopped, &config, restoreScopeExport, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, selected)
+	if !selected.HistoryOnlyFallback || stopped.PublishedMirror == nil || !stopped.PublishedMirror.IsSealed || !reflect.DeepEqual(stopped.LatestRecoveryCopyAtMs(), stopped.PublishedMirrorAtMs) {
+		t.Fatal("sealed history should provide the timestamp and keep the archive for export")
 	}
 }

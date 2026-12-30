@@ -48,13 +48,14 @@ func TestOwningSettlementRecordsKindAfterClosing(t *testing.T) {
 		if got := closeKind(); got != nil {
 			t.Fatalf("%s: close kind %v before the close committed, want none", entry.id, *got)
 		}
+		persist := entry.settlement.withCheckpoint(store.RecoveryRetirement{})
 		session.State = core.SessionStateDestroying
-		requireNoError(t, entry.settlement.withCheckpoint(&session))
+		requireNoError(t, persist(&session))
 		if got := closeKind(); got == nil || *got != entry.kind {
 			t.Fatalf("%s: close kind %v after destroying, want %v", entry.id, got, entry.kind)
 		}
 		session.State = core.SessionStateStopped
-		requireNoError(t, entry.settlement.withCheckpoint(&session))
+		requireNoError(t, persist(&session))
 		if got := closeKind(); got == nil || *got != entry.kind {
 			t.Fatalf("%s: close kind %v after stopped, want %v", entry.id, got, entry.kind)
 		}
@@ -708,7 +709,7 @@ func TestForceStopReusesVerifiedArchiveAndLeavesSessionResumable(t *testing.T) {
 
 	PersistControllerFixture(&controller)
 	_, err = lifecycleAScope(t, sessionID, func(ctx context.Context) (SuspendWithoutCheckpointOutcome, error) {
-		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, core.ProcessExecutor{}, true, func(*core.SessionRecord) error { return nil })
+		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, core.ProcessExecutor{}, func(*core.SessionRecord, store.RecoveryRetirement) error { return nil })
 	})
 	requireNoError(t, err)
 
@@ -760,7 +761,7 @@ func TestClosingAWedgedProvisioningSessionTearsDownItsTargetAndSettles(t *testin
 
 	PersistControllerFixture(&controller)
 	outcome, err := lifecycleAScope(t, sessionID, func(ctx context.Context) (SuspendWithoutCheckpointOutcome, error) {
-		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, core.ProcessExecutor{}, true, func(*core.SessionRecord) error { return nil })
+		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, core.ProcessExecutor{}, func(*core.SessionRecord, store.RecoveryRetirement) error { return nil })
 	})
 	requireNoError(t, err)
 
@@ -798,7 +799,7 @@ func TestClosingWithoutACheckpointRefusesASessionThatHasOneToTake(t *testing.T) 
 
 	PersistControllerFixture(&controller)
 	outcome, err := lifecycleAScope(t, sessionID, func(ctx context.Context) (SuspendWithoutCheckpointOutcome, error) {
-		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, failingExecutor{}, true, func(*core.SessionRecord) error { return nil })
+		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, failingExecutor{}, func(*core.SessionRecord, store.RecoveryRetirement) error { return nil })
 	})
 	requireNoError(t, err)
 
@@ -842,7 +843,7 @@ func TestClosingAFailedSubagentTearsDownItsTargetWithoutACheckpoint(t *testing.T
 	reports := seedChildReports(t, &controller, sessionID, directory)
 	PersistControllerFixture(&controller)
 	_, err := lifecycleAScope(t, sessionID, func(ctx context.Context) (SuspendWithoutCheckpointOutcome, error) {
-		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, core.ProcessExecutor{}, true, func(*core.SessionRecord) error { return nil })
+		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, core.ProcessExecutor{}, func(*core.SessionRecord, store.RecoveryRetirement) error { return nil })
 	})
 	requireNoError(t, err)
 

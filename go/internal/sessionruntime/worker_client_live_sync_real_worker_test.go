@@ -497,6 +497,42 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	if !largePack {
 		t.Fatal("the primary pack is not larger than 64 KiB")
 	}
+	// A final capture has a separate seal. A failed secondary can inherit
+	// both Git parts, but must not count as a fresh workspace.
+	archive := &core.CheckpointMetadata{ArchivePath: filepath.Join(temp, "old.hel.zip"), Sha256: strings.Repeat("a", 64), CreatedAt: "2000-01-01T00:00:00Z"}
+	session.Checkpoint = archive
+	if err := store.SaveCheckpointedSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"final", "inherited", "history", "complete"} {
+		inputs := SyncInputs{
+			Repositories: append([]core.SyncRepository{}, repositories...),
+			Supersedes:   func(*checkpoint.Manifest) *core.CheckpointMetadata { return archive },
+		}
+		if mode == "inherited" {
+			inputs.Repositories[1].Checkout = filepath.Join(temp, "absent")
+		}
+		if mode == "history" {
+			inputs.Repositories = nil
+		}
+		pub, err := runLiveSyncInner(ctx, &target, guard, mode, inputs, mode == "history", mode == "final" || mode == "history", nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "inherited" {
+			_, inherited := liveSyncRealWorkerPublished(t)
+			if !liveSyncRealWorkerHasFile(inherited, "git/second/checkout.json") {
+				t.Fatal("expected to inherit the secondary capture")
+			}
+		}
+		saved, err := store.ReadDurableSessionRecord(SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (saved.Checkpoint == nil) != (mode == "complete") || saved.LatestRecoveryCopyAtMs() == nil || *saved.LatestRecoveryCopyAtMs() != pub.PublishedAtMs {
+			t.Errorf("%s publication: unexpected recovery copy, archive=%v", mode, saved.Checkpoint)
+		}
+	}
 	// An unreadable inventory cannot serve as a delta base. A live worker
 	// can still send every byte for a new generation, including Git.
 	for _, final := range []bool{false, true} {
