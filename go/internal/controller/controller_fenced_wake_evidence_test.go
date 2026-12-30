@@ -236,7 +236,7 @@ func TestLegacyParkedMoveFencedExit(t *testing.T) {
 		{"started", failedBootMarkerStarted}, {"applied", failedBootMarkerPresent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if !subagentParkInChild(t, parkOnLocalBare) {
+			if !subagentParkInChild(t) {
 				return
 			}
 			installIsolatedWriter(t)
@@ -269,7 +269,7 @@ func TestLegacyParkedMoveFencedExit(t *testing.T) {
 			if tc.name != "missing" {
 				data, err := json.Marshal(map[string]any{"launch_id": launch, "reason": "startup failed", "harness_startup_failure": failure})
 				requireNoError(t, err)
-				requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), data, 0600))
+				requireNoError(t, os.WriteFile(filepath.Join(parkHostPath(t, root), core.FencedWorkerExitFile), data, 0600))
 			}
 			outcome, settled := m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), m.executor, &backend, root)
 			m.target.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
@@ -401,7 +401,7 @@ func TestParkedMoveUnreadableExit(t *testing.T) {
 
 func testParkedMoveUnreadableExit(t *testing.T, journal, data string) {
 	t.Helper()
-	if !subagentParkInChild(t, parkOnLocalBare) {
+	if !subagentParkInChild(t) {
 		return
 	}
 	installIsolatedWriter(t)
@@ -429,7 +429,7 @@ func testParkedMoveUnreadableExit(t *testing.T, journal, data string) {
 	settle := func() (failedWakeOutcome, error) {
 		return m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), m.executor, &backend, root)
 	}
-	path := filepath.Join(root, core.FencedWorkerExitFile)
+	path := filepath.Join(parkHostPath(t, root), core.FencedWorkerExitFile)
 	retry := data == ""
 	if retry {
 		// A directory at the exit path causes a read error even as root.

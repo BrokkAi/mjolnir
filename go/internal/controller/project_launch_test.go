@@ -302,6 +302,7 @@ func checkLaunchRecovery(t *testing.T, local bool) {
 		return
 	}
 	installIsolatedWriter(t)
+	providePortableLinuxWorker(t)
 	config := registrationConfig()
 	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	sources := []string{"https://github.com/org/discovered.git"}

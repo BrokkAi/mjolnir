@@ -1939,7 +1939,7 @@ func TestMoveRetryUsesSealedSSHConversionWithPinnedMirror(t *testing.T) {
 	workspace, err := core.NewContainerWorkspace(id)
 	requireNoError(t, err)
 	want := core.RawConversionPreview{
-		Checkout: checkout, Destination: core.Join(workspace, "destination"), Branch: fixtureStr("captured"),
+		Checkout: *pinned.ProjectDirectory, Destination: core.Join(workspace, "destination"), Branch: fixtureStr("captured"),
 		FetchURL: FixtureFetchURL, PushURLs: []string{}, DefaultBranch: "master", UnpushedCommits: 1,
 		HostCheckoutRetained: true, UnstagedFiles: 1,
 	}

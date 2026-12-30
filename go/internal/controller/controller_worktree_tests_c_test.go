@@ -6,6 +6,7 @@ package controller
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -1080,15 +1081,26 @@ func TestARemoteRawProjectIsInspectedInOneSSHCommand(t *testing.T) {
 	inspect := func(directory string) (rawProjectInspection, error) {
 		t.Helper()
 		var commands atomic.Int64
-		// Runs what ssh would hand the remote login shell, on this machine.
+		// Runs what ssh would hand the remote login shell, on this machine. On
+		// Windows that is Git's MSYS shell, which spells `C:\x` as `/c/x` as a
+		// POSIX host would, but Git itself prints `C:/x`.
+		drive := filepath.VolumeName(directory)
+		posixDrive := "/" + strings.ToLower(strings.TrimSuffix(drive, ":"))
 		executor := &ctlTestExecutor{}
 		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 			commands.Add(1)
 			if command.Program != "ssh" {
 				t.Errorf("program = %q, want ssh", command.Program)
 			}
-			shell := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
-			return core.ProcessExecutor{}.Execute(&shell)
+			shell := core.NewCommandSpec(hostCacheShell(), []string{"-c", command.Args[len(command.Args)-1]})
+			output, err := core.ProcessExecutor{}.Execute(&shell)
+			if drive != "" {
+				output.Stdout = bytes.ReplaceAll(output.Stdout, []byte(drive+"/"), []byte(posixDrive+"/"))
+			}
+			return output, err
+		}
+		if drive != "" {
+			directory = posixDrive + posixHostPath(directory)
 		}
 		inspection, err := inspectRawProject(executor, target, directory)
 		if got := commands.Load(); got != 1 {
@@ -1109,7 +1121,7 @@ func TestARemoteRawProjectIsInspectedInOneSSHCommand(t *testing.T) {
 	if inspection.upstream == nil || *inspection.upstream != "origin/"+branch {
 		t.Fatalf("upstream = %v, want origin/%s", inspection.upstream, branch)
 	}
-	wtcRequirePath(t, inspection.sourceProjectDirectory, filepath.Join(inspection.sourceRepository, "nested"), "source project directory")
+	wtcRequirePath(t, inspection.sourceProjectDirectory, core.Join(inspection.sourceRepository, "nested"), "source project directory")
 	if name, ok := core.HostPathFileName(inspection.sourceRepository); !ok || name != "user's clone" {
 		t.Fatalf("source repository = %q, want a directory named user's clone", inspection.sourceRepository)
 	}

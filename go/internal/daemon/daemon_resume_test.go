@@ -46,6 +46,13 @@ func TestMain(m *testing.M) {
 	if len(os.Args) >= 2 && os.Args[1] == "worker" {
 		os.Exit(workerbin.Main())
 	}
+	// On Linux the running test binary passes for the worker beside it. Other
+	// systems never take the controller's own file for a worker, so name one.
+	if _, named := os.LookupEnv("MJ_WORKER_BINARY"); !named && runtime.GOOS != "linux" {
+		if err := os.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable()); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(sessionruntime.RunWithAWSHelperFixture(m.Run))
 }
 

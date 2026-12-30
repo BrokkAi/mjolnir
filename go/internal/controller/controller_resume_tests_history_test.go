@@ -373,6 +373,13 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 	alive := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
 		return core.CommandOutput{Status: 0, Stdout: []byte("alive\n"), Stderr: []byte{}}, nil
 	}}
+	owner, err := store.WorkerTestPermit(t.Context(), sessionID, "test parent repair")
+	requireNoError(t, err)
+	if owner == nil {
+		t.Fatal("no worker permit")
+	}
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(t.Context())
 	for _, step := range []struct {
 		profile string
 		home    string
@@ -387,7 +394,7 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		controller := missingNativeHistoryController(directory, switched)
 		controller.Config.Profiles[step.profile] = core.NewHarnessProfile(core.HarnessKindCodex, step.home)
 		controller.Config.Bundles[switched.BundleID] = store.LocalBundle(*switched.ProjectDirectory)
-		_, err := controller.recoverMissingParentData(context.Background(), sessionID, resumeRepair{}, alive, LifecycleWorker{})
+		_, err := controller.recoverMissingParentData(ctx, sessionID, resumeRepair{}, alive, LifecycleWorker{})
 		if err == nil || !strings.Contains(err.Error(), step.refusal) {
 			t.Fatalf("repair under %s: %v, want %q", step.profile, err, step.refusal)
 		}

@@ -211,6 +211,12 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 				w.t.Errorf("stop without global guard: %v", labels)
 			}
 		}
+		// A stopped worker holds its journal no longer, and neither may the
+		// process that stands in for it: closing the journal removes its WAL
+		// under whoever reads it next.
+		if err := worker.StopStandInRelay(w.relayRoot); err != nil {
+			return core.CommandOutput{}, err
+		}
 		w.deadBeforeStart.Store(true)
 		return core.CommandOutput{}, nil
 	}
@@ -506,6 +512,11 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	requireNoError(t, store.SaveSession(child))
 	// The child's worker is the stand-in relay, journaling under root.
 	relay := parkedWorkerRelay(root, running)
+	t.Cleanup(func() {
+		if err := worker.StopStandInRelay(root); err != nil {
+			t.Errorf("stop the stand-in relay: %v", err)
+		}
+	})
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	switch currentParkPlacement(t) {
