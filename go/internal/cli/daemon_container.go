@@ -1280,7 +1280,7 @@ func createContainer(ctx context.Context, program string, spec *containerSpec) e
 //
 // Podman routes between the bridge networks that it creates, so a network of
 // its own keeps others out only where netavark isolates it strictly, as rootful
-// Podman's netavark 1.7 and newer do (#2715). Rootless Podman needs none: it
+// Podman's netavark 2.1 and newer do (#2715). Rootless Podman needs none: it
 // connects a container in a namespace of its own, "private", to the host alone.
 // That is its default, but containers.conf can put containers on a bridge.
 //
@@ -1356,10 +1356,13 @@ func ensureContainerNetwork(ctx context.Context, program string, spec *container
 }
 
 // podmanIsolatesStrictly is whether Podman gives the daemon container a network
-// that it keeps apart from all others: rootful Podman whose netavark knows
-// isolate=strict, which netavark 1.7 added. Older netavark accepts the option
-// at `network create` and fails every container that joins the network. From
-// Podman 4.6, `podman info` names the version as `netavark --version` prints it.
+// that it keeps apart from all others: rootful Podman with netavark 2.1 or
+// newer. netavark 1.7 added isolate=strict, but until 2.1 it also blocked the
+// container from the ports that containers on other networks publish on the
+// host (netavark #709), which sessions use to reach their services. Podman
+// accepts the option at `network create` whatever its netavark, and netavark
+// before 1.7 fails every container that joins the network. From Podman 4.6,
+// `podman info` names the version as `netavark --version` prints it.
 // When it is false, notice says why a rootful Podman puts the container where
 // others can connect to it.
 func podmanIsolatesStrictly(ctx context.Context, program string) (strict bool, notice string, err error) {
@@ -1399,14 +1402,14 @@ func podmanIsolatesStrictly(ctx context.Context, program string) (strict bool, n
 	}
 	backend := host.NetworkBackendInfo.Version
 	var major, minor int
-	if _, err := fmt.Sscanf(backend, "netavark %d.%d", &major, &minor); err == nil && (major > 1 || major == 1 && minor >= 7) {
+	if _, err := fmt.Sscanf(backend, "netavark %d.%d", &major, &minor); err == nil && (major > 2 || major == 2 && minor >= 1) {
 		return true, "", nil
 	}
 	if backend == "" {
 		backend = host.NetworkBackend
 	}
 	return false, l10n.F("The daemon container uses Podman's default network, where other containers can connect to it, "+
-		"because rootful Podman keeps networks apart only with netavark 1.7 or newer, and this one uses %s. "+
+		"because rootful Podman keeps networks apart only with netavark 2.1 or newer, and this one uses %s. "+
 		"Use rootless Podman, or upgrade netavark.", backend), nil
 }
 

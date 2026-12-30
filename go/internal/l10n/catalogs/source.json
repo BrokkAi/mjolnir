@@ -20858,7 +20858,7 @@
         "internal/cli/daemon_container.go"
       ]
     },
-    "The daemon container uses Podman's default network, where other containers can connect to it, because rootful Podman keeps networks apart only with netavark 1.7 or newer, and this one uses %s. Use rootless Podman, or upgrade netavark.": {
+    "The daemon container uses Podman's default network, where other containers can connect to it, because rootful Podman keeps networks apart only with netavark 2.1 or newer, and this one uses %s. Use rootless Podman, or upgrade netavark.": {
       "in": [
         "internal/cli/daemon_container.go"
       ]

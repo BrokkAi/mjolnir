@@ -20,8 +20,9 @@ like the volume. If Docker has no room for another network, Mjolnir says so and
 uses Docker's default network, where other containers can connect to the daemon.
 Rootless Podman keeps the container in a network namespace of its own, even
 when `containers.conf` puts containers on a bridge network. Rootful Podman gives
-it a network of its own, `mj-<id>-network`, which netavark 1.7 or newer keeps
-apart from all other networks. With an older netavark, or without netavark,
+it a network of its own, `mj-<id>-network`, which netavark 2.1 or newer keeps
+apart from all other networks. netavark's `firewalld` driver, which
+`containers.conf` can select, does not isolate networks. With an older netavark, or without netavark,
 Mjolnir says so and uses Podman's default network, where other containers can
 connect to the daemon; use rootless Podman or upgrade netavark. To reach a
 service in another container from a session, use a port that the container

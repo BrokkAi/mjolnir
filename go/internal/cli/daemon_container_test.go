@@ -325,36 +325,48 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 			calls: []string{podmanInfo, "run --network=private"},
 		},
 		"rootful Podman, first container": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.0.0"),
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.1.0"),
 			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=" + network},
 		},
 		"rootful Podman, later container": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.10.3"), label: "instance strict",
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 3.0.0"), label: "instance strict",
 			calls: []string{podmanInfo, podmanInspect, "run --network=" + network},
 		},
 		"rootful Podman, its network has another isolation": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.7.0"), label: "instance true",
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.10.1"), label: "instance true",
 			refuses: "network", notice: podmanShared + ", where other containers can connect to it, because Podman could not create",
 			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=private"},
 		},
 		"rootful Podman, another owner's network has the name": {
-			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.7.0"), label: "other strict",
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.1.0"), label: "other strict",
 			refuses: "network", notice: podmanShared + ", where other containers can connect to it, because Podman could not create",
 			calls: []string{podmanInfo, podmanInspect, podmanCreate, "run --network=private"},
 		},
 		"rootful Podman, netavark without strict isolation": {
 			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.4.0"),
-			notice: podmanShared + ", where other containers can connect to it, because rootful Podman keeps networks apart only with netavark 1.7 or newer, and this one uses netavark 1.4.0.",
+			notice: podmanShared + ", where other containers can connect to it, because rootful Podman keeps networks apart only with netavark 2.1 or newer, and this one uses netavark 1.4.0.",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		// Strict isolation there also blocks the host ports that other
+		// containers publish (netavark #709).
+		"rootful Podman, netavark 1.7": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 1.7.0"),
+			notice: "netavark 2.1 or newer, and this one uses netavark 1.7.0.",
+			calls:  []string{podmanInfo, "run --network=private"},
+		},
+		"rootful Podman, netavark 2.0": {
+			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", "netavark 2.0.3"),
+			notice: "netavark 2.1 or newer, and this one uses netavark 2.0.3.",
 			calls:  []string{podmanInfo, "run --network=private"},
 		},
 		"rootful Podman, netavark of unknown version": {
 			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "netavark", ""),
-			notice: "netavark 1.7 or newer, and this one uses netavark.",
+			notice: "netavark 2.1 or newer, and this one uses netavark.",
 			calls:  []string{podmanInfo, "run --network=private"},
 		},
 		"rootful Podman, CNI": {
 			runtime: core.DaemonRuntimePodman, info: podmanHost(false, "cni", "CNI 1.1.2"),
-			notice: "netavark 1.7 or newer, and this one uses CNI 1.1.2.",
+			notice: "netavark 2.1 or newer, and this one uses CNI 1.1.2.",
 			calls:  []string{podmanInfo, "run --network=private"},
 		},
 		"Podman reports nothing of its host": {
