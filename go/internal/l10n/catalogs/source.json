@@ -28359,7 +28359,7 @@
         "internal/cli/dashboard_io_spawn.go",
         "internal/cli/main.go",
         "internal/daemon/daemon_container_upgrade.go",
-        "internal/daemon/server_runtime_run.go"
+        "internal/server/server_api_failure.go"
       ]
     },
     "operation observation is unavailable; check session status": {

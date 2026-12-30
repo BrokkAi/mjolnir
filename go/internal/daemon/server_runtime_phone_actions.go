@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -49,23 +49,23 @@ func phoneActionFailureOf(errorArg error) phoneActionFailure {
 		words := worded.Words()
 		failure.unavailable = &words
 	}
-	if refusal, ok := core.RefusalOf(errorArg); ok {
-		failure.refusal = &refusal
-	}
 	if rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](errorArg); ok && rebuilt.loggedReference != "" {
 		failure.loggedByLifecycle = true
 		failure.loggedReference = rebuilt.loggedReference
 	} else if logged, ok := errors.AsType[*lifecycleLoggedError](errorArg); ok {
 		failure.loggedByLifecycle = true
 		failure.loggedReference = logged.reference
-	} else if errors.Is(errorArg, controller.ErrReplacementResumeHandedOff) {
-		failure.loggedByLifecycle = true
+	}
+	if failure.unavailable == nil {
+		if refusal, ok := server.ExpectedFailureRefusal(errorArg); ok {
+			failure.refusal = &refusal
+		}
 	}
 	return failure
 }
 
 func (p *phoneActionFailure) log(actionID uint64, sessionID *string) {
-	if p.unavailable != nil || p.loggedByLifecycle || !server.IsOperationalFailure(p.cause) {
+	if p.unavailable != nil || p.refusal != nil || p.loggedByLifecycle {
 		return
 	}
 	cause := p.cause
@@ -119,7 +119,7 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 		}
 		return l10n.Message{}
 	}
-	reference := actionReference(actionID)
+	reference := cmp.Or(p.loggedReference, actionReference(actionID))
 	switch action {
 	case phoneNoticeConfigurationChange:
 		return l10n.Msg("Configuration change failed: see daemon log reference %s", reference)
@@ -146,10 +146,7 @@ func (p *phoneActionFailure) outcome(reference string) server.ActionOutcome {
 	if p.refusal != nil {
 		return server.ActionOutcomeRefused{Refusal: *p.refusal}
 	}
-	if p.loggedReference != "" {
-		reference = p.loggedReference
-	}
-	return server.ActionOutcomeFailed{Reference: reference}
+	return server.ActionOutcomeFailed{Reference: cmp.Or(p.loggedReference, reference)}
 }
 
 func nextPhoneActionID() uint64 {

@@ -1554,6 +1554,7 @@ func (t *lifecycleTask) run() {
 	// The outcome and the result share the failure unless the result was
 	// replaced. Mark only the outcome we report, leaving archive batches
 	// and unsaved store-stopped wakes to their requesters.
+	// All requesters share the same cancellation log level (#1989, #2050).
 	if outcomeFailed && kind != lifecycleKindArchiveStopped && !(storeStoppedWake && !savedWake) {
 		outcomeFailure.loggedReference = t.operationReference
 	}
@@ -1589,6 +1590,7 @@ func (t *lifecycleTask) run() {
 		case cancelled && outcomeFailure.cancellationOnly:
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelled:
+			// A person's cancellation stays below ERROR even if cleanup failed (#2050).
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case stopped:
 			// Daemon exit stopped the work. Whatever the work returned is

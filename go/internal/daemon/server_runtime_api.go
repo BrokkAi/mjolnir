@@ -5404,13 +5404,11 @@ func storedViewerWork[T any](ctx context.Context, label string, work func() (T, 
 // refusal it can act on, or that the controller failed. The source
 // interpreter decides which; the detail of a controller failure stays here.
 func bundleFailure(err error) server.BundleFailure {
-	if refusal, ok := core.RefusalOf(err); ok {
+	if refusal, ok := server.ExpectedFailureRefusal(err); ok {
 		slog.Debug("phone bundle creation was refused", "error", err.Error())
 		return server.BundleFailureRefused{Refusal: refusal}
 	}
-	if server.IsOperationalFailure(err) {
-		slog.Error("phone bundle creation failed", "error", err)
-	}
+	slog.Error("phone bundle creation failed", "error", err)
 	return server.BundleFailureController{}
 }
 
@@ -5570,6 +5568,18 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 // longer only while a Windows SSH host gets its helper for the first time.
 const projectCreationTimeout = 60 * time.Second
 
+func answerCreateProject(created core.CreatedProject, err error) server.InnerResult[core.CreatedProject, core.Refusal] {
+	if err == nil {
+		return server.InnerOk[core.CreatedProject, core.Refusal](created)
+	}
+	if refusal, ok := server.ExpectedFailureRefusal(err); ok {
+		slog.Debug("project creation was refused", "error", errorChainText(err))
+		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
+	}
+	slog.Error("project creation failed", "error", err)
+	return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
+}
+
 func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (server.InnerResult[core.CreatedProject, core.Refusal], error) {
 	type result = server.InnerResult[core.CreatedProject, core.Refusal]
 	projection, err := a.viewerProjection()
@@ -5578,19 +5588,6 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		return result{}, err
 	}
 	configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
-	answer := func(created core.CreatedProject, err error) result {
-		if err == nil {
-			return server.InnerOk[core.CreatedProject, core.Refusal](created)
-		}
-		if refusal, ok := core.RefusalOf(err); ok {
-			slog.Debug("project creation was refused", "error", errorChainText(err))
-			return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
-		}
-		if server.IsOperationalFailure(err) {
-			slog.Error("project creation failed", "error", err)
-		}
-		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
-	}
 	if request.UseExisting && request.TargetID == "" && request.Directory == "" {
 		defer admission.Release()
 		// The lookup is restartable. Its drain watcher must end before a
@@ -5606,7 +5603,7 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		if err != nil && ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
 			return result{}, ctx.Err()
 		}
-		return answer(created, err), nil
+		return answerCreateProject(created, err), nil
 	}
 	// Neither creating a repository nor moving a checkout into place can
 	// be rolled back. Finish both even if the HTTP client disconnects.
@@ -5616,9 +5613,9 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout).WithCancellation(detached)
 		created, err := configured.CreateProjectRepository(request, &executor)
 		if err != nil || created.Directory != nil {
-			return answer(created, err)
+			return answerCreateProject(created, err)
 		}
-		return answer(a.saveProject(detached, created, request.UseExisting, admission))
+		return answerCreateProject(a.saveProject(detached, created, request.UseExisting, admission))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
@@ -6029,12 +6026,10 @@ func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string,
 		}
 		return server.InnerOk[*core.ContainerUpgradePreview, server.ActionOutcome](&preview), nil
 	}
-	if refusal, ok := core.RefusalOf(err); ok {
+	if refusal, ok := server.ExpectedFailureRefusal(err); ok {
 		return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeRefused{Refusal: refusal}), nil
 	}
-	if server.IsOperationalFailure(err) {
-		slog.Error("container settings request failed", "reference", reference, "error", err)
-	}
+	slog.Error("container settings request failed", "reference", reference, "error", err)
 	return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeFailed{Reference: reference}), nil
 }
 

@@ -274,15 +274,38 @@ func withRefusalShape(shape core.Refusal, words l10n.Message) core.Refusal {
 	return refusal
 }
 
+// ExpectedFailureRefusal gives the viewer a reason for every expected
+// failure, since these failures have no error log entry to point to.
+func ExpectedFailureRefusal(err error) (core.Refusal, bool) {
+	if err == nil {
+		return core.Refusal{}, false
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal, true
+	}
+	if failure, ok := requestFailure(err); ok {
+		if failure.Code != nil && *failure.Code == DaemonHandoffCode {
+			return core.RefusalPreconditionMsg(failure.words()).WithCode(DaemonHandoffCode), true
+		}
+		if failure.Status < http.StatusInternalServerError {
+			return core.RefusalOf(RefusalFromFailure(failure, l10n.Message{}))
+		}
+	}
+	if core.IsExpectedOperationError(err) {
+		return core.RefusalPreconditionf("operation cancelled"), true
+	}
+	return core.Refusal{}, false
+}
+
 // IsOperationalFailure reports a failed viewer operation whose cause belongs
 // in the error log. Keep the log call and typed error at the failure site so
 // telemetry can identify the operation and classify its cause.
 func IsOperationalFailure(err error) bool {
-	if err == nil || core.IsExpectedOperationError(err) || IsCallerFailure(err) {
+	if err == nil {
 		return false
 	}
-	failure, ok := requestFailure(err)
-	return !ok || failure.Code == nil || *failure.Code != DaemonHandoffCode
+	_, expected := ExpectedFailureRefusal(err)
+	return !expected
 }
 
 // IsCallerFailure reports whether the caller can correct a rejected request.

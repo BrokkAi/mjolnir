@@ -25,51 +25,124 @@ func (e controllerAnswerExports) PurgeUntracked(context.Context, server.PurgeUnt
 	return server.PurgeUntrackedResponse{}, e.err
 }
 
+func checkViewerActionFailure(t *testing.T, outcome server.ActionOutcome, want *core.Refusal) string {
+	t.Helper()
+	if want != nil {
+		if refused, ok := outcome.(server.ActionOutcomeRefused); !ok || !refused.Refusal.Equal(*want) {
+			t.Fatalf("outcome = %#v, want refusal %q", outcome, want.Message())
+		}
+		return ""
+	}
+	failed, ok := outcome.(server.ActionOutcomeFailed)
+	if !ok || failed.Reference == "" {
+		t.Fatalf("want failed action with reference, got %#v", outcome)
+	}
+	return failed.Reference
+}
+
 func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 	shutdown := core.NewShutdownState()
 	shutdown.ShutdownWith(core.NewRuntime(), core.BlockingWorkAbandon{}, 0)
 	_, stopped := core.BlockOnWith(shutdown, func(context.Context) int { return 0 })
+	cancelled := core.RefusalPrecondition("operation cancelled")
+	busy := core.RefusalPrecondition("busy")
+	handoff, _ := core.RefusalOf(core.UpgradeHandoffWaitingRefusal())
+	apiHandoff := server.ApiFailureHandoff()
+	expected := []struct {
+		err  error
+		want core.Refusal
+	}{
+		{context.Canceled, cancelled}, {core.ErrOperationCancelled, cancelled},
+		{stopped, cancelled}, {async.ErrAborted, cancelled},
+		{core.PreparationCancelled{}, cancelled}, {core.RetryScheduled(fs.ErrPermission), cancelled},
+		{busy.Wrap(fs.ErrPermission), busy}, {handoff, handoff},
+		{server.ApiFailureBadRequest("invalid"), core.RefusalUnusable("invalid")},
+		{apiHandoff, core.RefusalPrecondition(apiHandoff.Message).WithCode(server.DaemonHandoffCode)},
+	}
 	for _, site := range []struct {
 		name string
-		run  func(error)
+		run  func(*testing.T, error, *core.Refusal) string
 	}{
-		{"phoneActionFailure", func(err error) {
+		{"phoneActionFailure", func(t *testing.T, err error, want *core.Refusal) string {
 			failure := phoneActionFailureOf(err)
 			failure.log(71, nil)
+			ref := checkViewerActionFailure(t, failure.outcome(actionReference(71)), want)
+			detail := "see daemon log reference " + ref
+			if want != nil {
+				detail = want.Message()
+			}
+			if got := failure.conversationNotice(phoneNoticeAnswer, 71).English(); got != "Answer failed: "+detail {
+				t.Fatalf("notice = %q, want detail %q", got, detail)
+			}
+			return ref
 		}},
-		{"bundleFailure", func(err error) { bundleFailure(err) }},
-		{"newPreflightFailure", func(err error) { newPreflightFailure(err, false, false) }},
-		{"resumePreflightFailure", func(err error) { resumePreflightFailure("session", err) }},
-		{"joinViewerTask", func(err error) { _, _ = joinViewerTask(async.Result[int]{Err: err}) }},
-		{"controllerAnswer", func(err error) { _, _ = controllerAnswer(t.Context(), 0, err, false, "project catalog", "") }},
-		{"SetContainerSettings", func(err error) {
+		{"bundleFailure", func(t *testing.T, err error, want *core.Refusal) string {
+			got := bundleFailure(err)
+			if want != nil {
+				if refused, ok := got.(server.BundleFailureRefused); !ok || !refused.Refusal.Equal(*want) {
+					t.Fatalf("bundle failure = %#v, want refusal %q", got, want.Message())
+				}
+			} else if _, ok := got.(server.BundleFailureController); !ok {
+				t.Fatalf("want controller failure, got %#v", got)
+			}
+			return ""
+		}},
+		{"answerCreateProject", func(t *testing.T, err error, want *core.Refusal) string {
+			got := answerCreateProject(core.CreatedProject{}, err)
+			if !got.Failed || (want != nil && !got.Err.Equal(*want)) || (want == nil && !strings.Contains(got.Err.Message(), "daemon log")) {
+				t.Fatalf("project answer for %v = %#v", err, got)
+			}
+			return ""
+		}},
+		{"newPreflightFailure", func(_ *testing.T, err error, _ *core.Refusal) string {
+			newPreflightFailure(err, false, false)
+			return ""
+		}},
+		{"resumePreflightFailure", func(_ *testing.T, err error, _ *core.Refusal) string {
+			resumePreflightFailure("session", err)
+			return ""
+		}},
+		{"joinViewerTask", func(_ *testing.T, err error, _ *core.Refusal) string {
+			_, _ = joinViewerTask(async.Result[int]{Err: err})
+			return ""
+		}},
+		{"controllerAnswer", func(t *testing.T, err error, _ *core.Refusal) string {
+			_, _ = controllerAnswer(t.Context(), 0, err, false, "project catalog", "")
+			return ""
+		}},
+		{"SetContainerSettings", func(t *testing.T, err error, want *core.Refusal) string {
 			backend := ApiBackend{exports: controllerAnswerExports{err: err}}
-			_, _ = backend.SetContainerSettings(t.Context(), "session", nil, nil)
+			got, outer := backend.SetContainerSettings(t.Context(), "session", nil, nil)
+			if outer != nil || !got.Failed {
+				t.Fatalf("settings answer = %#v, %v", got, outer)
+			}
+			return checkViewerActionFailure(t, got.Err, want)
 		}},
-		{"PurgeUntracked", func(err error) {
+		{"PurgeUntracked", func(t *testing.T, err error, _ *core.Refusal) string {
 			backend := ApiBackend{exports: controllerAnswerExports{err: err}}
 			_, _ = backend.PurgeUntracked(t.Context(), server.PurgeUntrackedRequest{All: true})
+			return ""
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
 			logs, captured := captureFailureEvents(t)
 
-			for _, expected := range []error{
-				context.Canceled, core.ErrOperationCancelled, stopped, async.ErrAborted,
-				core.PreparationCancelled{}, core.RetryScheduled(fs.ErrPermission),
-				core.RefusalPrecondition("busy").Wrap(fs.ErrPermission), core.UpgradeHandoffWaitingRefusal(),
-				server.ApiFailureBadRequest("invalid"), server.ApiFailureHandoff(),
-			} {
-				site.run(fmt.Errorf("expected: %w", expected))
+			for _, tc := range expected {
+				site.run(t, fmt.Errorf("expected: %w", tc.err), &tc.want)
 				events := captured()
 				if logs.String() != "" || len(events) != 0 {
-					t.Fatalf("%v reached the error log or telemetry: %s %+v", expected, logs.String(), events)
+					t.Fatalf("%v reached the error log or telemetry: %s %+v", tc.err, logs.String(), events)
 				}
 			}
-			site.run(fmt.Errorf("open private checkout: %w", fs.ErrPermission))
+			cause := fmt.Errorf("open private checkout: %w", fs.ErrPermission)
+			ref := site.run(t, cause, nil)
 			events := captured()
-			if strings.Count(logs.String(), "open private checkout") != 1 || len(events) != 1 {
-				t.Fatalf("want one cause at ERROR and one telemetry event, got log %q and %d events", logs.String(), len(events))
+			log := logs.String()
+			if strings.Count(log, "level=ERROR") != 1 || strings.Count(log, cause.Error()) != 1 || len(events) != 1 {
+				t.Fatalf("want one cause at ERROR and one telemetry event, got log %q and %d events", log, len(events))
+			}
+			if ref != "" && !strings.Contains(log, "reference="+ref) {
+				t.Errorf("missing returned reference %q in %q", ref, log)
 			}
 			event := events[0]
 			if !strings.Contains(event.Message, site.name) || !slices.Contains(event.Contexts.Mj.ErrorClasses, "permission") {

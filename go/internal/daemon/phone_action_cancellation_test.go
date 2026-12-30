@@ -183,6 +183,7 @@ func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
 				return struct{}{}
 			})
 
+			logs, captured := captureFailureEvents(t)
 			spawn := phoneActionSpawn{action: action, control: phoneActionControlForAction(action), daemonRuntime: state}
 			done := make(chan error, 1)
 			go func() {
@@ -202,6 +203,16 @@ func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
 			case err := <-done:
 				if !errors.Is(err, core.ErrOperationCancelled) {
 					t.Fatalf("Resume returned %v, want cancellation", err)
+				}
+				failure := phoneActionFailureOf(err)
+				failure.log(71, &action.SessionID)
+				cancelled := core.RefusalPrecondition("operation cancelled")
+				checkViewerActionFailure(t, failure.outcome(actionReference(71)), &cancelled)
+				if notice := failure.conversationNotice(phoneNoticeCancellation, 71).English(); notice != "Cancellation failed: operation cancelled" {
+					t.Fatalf("cancelled Resume notice = %q", notice)
+				}
+				if events := captured(); logs.String() != "" || len(events) != 0 {
+					t.Fatalf("cancelled Resume logged: %s %+v", logs, events)
 				}
 			case <-time.After(5 * time.Second):
 				finish.SendReplace(&lifecycleResult{Value: daemonLifecycleResultDone{}})
@@ -272,5 +283,22 @@ func TestPhoneActionLogsPermissionFailureDespiteCancellationOrRebuild(t *testing
 				t.Fatalf("want one phone ERROR and permission event: %s %+v", logs, events)
 			}
 		})
+	}
+}
+
+func TestPhoneActionReusesLifecycleLogReference(t *testing.T) {
+	logs, captured := captureFailureEvents(t)
+	failed := lifecycleFailureOf(fs.ErrPermission)
+	failed.loggedReference = "lifecycle-reference"
+	phone := phoneActionFailureOf(failed.intoError())
+	phone.log(71, nil)
+	if ref := checkViewerActionFailure(t, phone.outcome(actionReference(71)), nil); ref != failed.loggedReference {
+		t.Fatalf("phone reference = %q, want %q", ref, failed.loggedReference)
+	}
+	if notice := phone.conversationNotice(phoneNoticeAnswer, 71).English(); notice != "Answer failed: see daemon log reference "+failed.loggedReference {
+		t.Fatalf("phone notice = %q", notice)
+	}
+	if events := captured(); logs.String() != "" || len(events) != 0 {
+		t.Fatalf("duplicate lifecycle failure: %s %+v", logs, events)
 	}
 }

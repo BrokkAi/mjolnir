@@ -990,9 +990,6 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
 	if control.cancelled.Load() {
-		if admissionReply != nil && *admissionReply != nil {
-			return core.RefusalPreconditionf("operation cancelled")
-		}
 		return core.OperationCancelled("phone action cancelled")
 	}
 	// Move admission can probe an uncached host and load the
