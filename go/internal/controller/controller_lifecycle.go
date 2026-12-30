@@ -3808,11 +3808,16 @@ func (c *Controller) recoveryRetired(id string, archive, mirror bool) {
 }
 
 // retirement follows the verified winner, including partial copies accepted
-// with consent. A history-only winner still needs the archive for export.
-// A caller must refuse None unless discard was explicitly confirmed.
+// with consent. A history-only winner still needs the archive for export,
+// and a winning archive keeps a newer verified mirror, which still holds
+// later history or repositories. A caller must refuse None unless discard
+// was explicitly confirmed.
 func (s *restoreSelection) retirement(archive *core.CheckpointMetadata) store.RecoveryRetirement {
 	switch s.Source.(type) {
 	case restoreSourceLegacyArchive:
+		if s.newerVerifiedMirror {
+			return store.RecoveryRetirement{}
+		}
 		return store.RecoveryRetirement{Mirror: s.observedMirror}
 	case restoreSourceMirror:
 		if s.Mirror.Manifest().HistoryOnly {

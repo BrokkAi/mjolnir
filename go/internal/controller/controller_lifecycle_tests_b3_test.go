@@ -661,6 +661,8 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	// a newer unsealed history-only mirror.
 	id = "recover-suspend-history-and-archive"
 	c = fixture(id, true)
+	c.State, err = store.LoadState()
+	requireNoError(t, err)
 	alone := *c.State.Sessions.Index(id)
 	selected, err := selectRestoreSource(&alone, &c.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
@@ -686,7 +688,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	selected, err = selectRestoreSource(stopped, &c.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireLegacyArchiveSource(t, selected)
-	checkRetiredMirror(t, stopped, "g2")
+	checkKeptMirror(t, &c, stopped, "g2")
 
 	// History alone requires explicit confirmation before retiring the workspace.
 	id = "recover-suspend-history-only"
@@ -1076,7 +1078,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 	for _, name := range []string{
 		"live", "matching", "history-pin-full-mirror", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
 		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
-		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
+		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "partial-over-legacy", "older-than-legacy", "broken-legacy",
 		"raw-lost", "raw-pinned", "raw-copy-missing", "raw-copy-pinned-missing", "raw-copy-local", "raw-copy-network", "without", "cancelled", "local-delta",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1107,7 +1109,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				}
 			}
 			badPin := name == "unpublished-intent" || name == "corrupt"
-			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy" || name == "retained-over-legacy"
+			keepMirror := name == "conversation-only-over-legacy" || name == "retained-over-legacy" || name == "partial-over-legacy"
+			fallback := keepMirror || name == "damaged-over-legacy" || name == "older-than-legacy"
+			config := core.DefaultConfig()
 			if name == "local-delta" {
 				repo := purgeOriginDeltaRepository()
 				repo.Metadata.Origin = "/local/origin"
@@ -1117,8 +1121,22 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				s.Checkpoint = &archive
 				requireNoError(t, store.SaveSession(&s))
 			} else if name == "archive" || name == "before-failure" || name == "matching" || name == "history-pin-full-mirror" || raw || badPin || fallback || name == "broken-legacy" {
-				archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+				repos := []checkpoint.RepositorySnapshot{NetworkCheckpointRepository(id)}
+				if name == "partial-over-legacy" {
+					bundle := store.LocalBundle("/project")
+					second := bundle.Repositories[0]
+					second.ID, second.Destination = "second", "second"
+					bundle.Repositories = append(bundle.Repositories, second)
+					config.Bundles[s.BundleID] = bundle
+					extra := NetworkCheckpointRepository(id)
+					extra.Metadata.ID, extra.Metadata.RelativeDestination = second.ID, second.Destination
+					repos = append(repos, extra)
+				}
+				archive := writeCheckpointArchive(t.TempDir(), id, 7, repos, nil)
 				archive.CreatedAt = "2020-01-01T00:00:00Z"
+				if name == "older-than-legacy" {
+					archive.CreatedAt = "2099-01-01T00:00:00Z"
+				}
 				if name == "broken-legacy" {
 					requireNoError(t, os.Remove(archive.ArchivePath))
 				}
@@ -1203,7 +1221,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			}
 			state, err := store.LoadState()
 			requireNoError(t, err)
-			c := Controller{Config: core.DefaultConfig(), State: state}
+			c := Controller{Config: config, State: state}
 			executor := failingExecutor{}
 			if name == "raw-pinned" {
 				current, err := store.LoadPublishedGeneration(id)
@@ -1403,7 +1421,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			requireNoError(t, err)
 			if fallback || name == "archive" {
 				requireLegacyArchiveSource(t, selected)
-				if fallback {
+				if keepMirror {
+					checkKeptMirror(t, &c, reloaded, "first")
+				} else if fallback {
 					checkRetiredMirror(t, reloaded, "first")
 				}
 				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
@@ -1552,6 +1572,18 @@ func checkRecoveryRetirement(t *testing.T, c *Controller, durable *core.SessionR
 	if !reflect.DeepEqual(record.Checkpoint, durable.Checkpoint) || durable.PublishedMirror == nil && (record.PublishedMirror != nil || record.PublishedMirrorAtMs != nil) {
 		t.Errorf("%s: controller recovery copies differ from committed retirement", durable.ID)
 	}
+}
+
+func checkKeptMirror(t *testing.T, c *Controller, record *core.SessionRecord, build string) {
+	t.Helper()
+	current := c.State.Sessions.GetShared(record.ID)
+	if record.PublishedMirror == nil || record.PublishedMirror.BuildDir != build ||
+		!reflect.DeepEqual(current.PublishedMirror, record.PublishedMirror) ||
+		!reflect.DeepEqual(current.PublishedMirrorAtMs, record.PublishedMirrorAtMs) {
+		t.Fatalf("expected mirror %s, durable=%+v controller=%+v", build, record.PublishedMirror, current.PublishedMirror)
+	}
+	_, err := os.Stat(filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, build), "manifest.json"))
+	requireNoError(t, err)
 }
 
 func checkRetiredMirror(t *testing.T, record *core.SessionRecord, build string) {

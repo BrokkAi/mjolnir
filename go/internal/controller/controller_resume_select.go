@@ -417,6 +417,16 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 		}
 		return restoreSelection{}, failures.refusal()
 	}
+	// A verified mirror keeps work the archive lacks even when full restore
+	// passes over it (history only, partial, or not portable).
+	// Copy the time: portableRecoveryCopies filters candidates in place.
+	var verifiedMirrorTime *time.Time
+	for _, candidate := range candidates {
+		if _, ok := candidate.source.(restoreSourceMirror); ok {
+			verified := candidate.time
+			verifiedMirrorTime = &verified
+		}
+	}
 	if exactGeneration == nil && scope == restoreScopeFullRestore {
 		terminated, err := sessionRecordedEc2Terminated(session)
 		if err != nil {
@@ -453,6 +463,7 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 		}
 		return restoreSelection{
 			observedMirror:      mirror,
+			newerVerifiedMirror: best.archive != nil && verifiedMirrorTime != nil && verifiedMirrorTime.After(best.time),
 			HistoryOnlyFallback: historyOnlyFallback,
 			Source:              best.source,
 			MissingRepositories: best.missing,
