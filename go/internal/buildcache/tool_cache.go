@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -160,4 +161,41 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		}
 	}
 	return placement, nil
+}
+
+// GoEnvFile is the file `go env -w` writes, as Go itself resolves it from
+// environment (cmd/go/internal/cfg.EnvFile over os.UserConfigDir), without
+// running go. It is "" when Go has no such file: GOENV=off, or no usable
+// configuration directory. A relative result is returned as is; Go resolves
+// it against each command's working directory.
+func GoEnvFile(environment map[string]string) string {
+	if path, _ := core.LookupEnvironment(environment, "GOENV"); path != "" {
+		if path == "off" {
+			return ""
+		}
+		return path
+	}
+	var dir string
+	switch runtime.GOOS {
+	case "windows":
+		dir, _ = core.LookupEnvironment(environment, "APPDATA")
+	case "darwin":
+		if home := environment["HOME"]; home != "" {
+			dir = filepath.Join(home, "Library", "Application Support")
+		}
+	default:
+		if xdg := environment["XDG_CONFIG_HOME"]; xdg != "" {
+			// os.UserConfigDir refuses a relative XDG_CONFIG_HOME.
+			if !filepath.IsAbs(xdg) {
+				return ""
+			}
+			dir = xdg
+		} else if home := environment["HOME"]; home != "" {
+			dir = filepath.Join(home, ".config")
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "go", "env")
 }

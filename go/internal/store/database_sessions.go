@@ -3209,21 +3209,27 @@ func settleCloseKindWith(tx Queryer, sessionID string, kind *core.CloseKind) err
 // its cancelled Move. Check the old placement before publishing the terminal
 // lifecycle state.
 func SaveClosedSession(session *core.SessionRecord) error {
-	return saveClosedSessionWith(session, true, nil)
+	return RecoveryRetirement{}.saveClosedSessionWith(session, true, nil)
 }
 
 // SaveClosedSessionWithCloseKind is SaveClosedSession that also records the
 // close intent.
 func SaveClosedSessionWithCloseKind(session *core.SessionRecord, kind core.CloseKind) error {
-	return saveClosedSessionWith(session, true, &kind)
+	return RecoveryRetirement{}.saveClosedSessionWith(session, true, &kind)
 }
 
 func SaveTemporaryClose(session *core.SessionRecord) error {
 	suspend := core.CloseKindSuspend
-	return saveClosedSessionWith(session, false, &suspend)
+	return RecoveryRetirement{}.saveClosedSessionWith(session, false, &suspend)
 }
 
-func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKind *core.CloseKind) error {
+// SaveSelectedClose commits a verified close. A positive pin may retire
+// only the explicitly supplied archive, never the mirror being sealed.
+func (r RecoveryRetirement) SaveSelectedClose(session *core.SessionRecord, suspended bool, kind core.CloseKind) error {
+	return r.saveClosedSessionWith(session, suspended, &kind)
+}
+
+func (r RecoveryRetirement) saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKind *core.CloseKind) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("save closed session", func(connection *Connection) (unitResult, error) {
 		if err := validateSessionRecord(&sessionCopy); err != nil {
@@ -3258,8 +3264,10 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 					break
 				}
 			}
-			if !matched {
-				readyMove = nil
+			if matched {
+				if err := resolveCancelledMoveForCloseWith(tx, sessionCopy.ID, readyMove.OperationID, sessionCopy.UpdatedAt); err != nil {
+					return unitResult{}, err
+				}
 			}
 		}
 		if sessionCopy.State == core.SessionStateStopped {
@@ -3278,6 +3286,16 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 				if !sealed {
 					return unitResult{}, errors.New("suspend generation is no longer published")
 				}
+				if r.Archive != nil {
+					var published string
+					if err := tx.QueryRow("SELECT published_at FROM session_mirrors WHERE session_id=?1", sessionCopy.ID).Scan(&published); err != nil {
+						return unitResult{}, err
+					}
+					r.retiredArchive, err = retireArchive(tx, sessionCopy.ID, r.Archive, published)
+					if err != nil {
+						return unitResult{}, err
+					}
+				}
 			}
 			if suspended {
 				if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
@@ -3295,11 +3313,6 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {
 			return unitResult{}, err
-		}
-		if readyMove != nil {
-			if err := resolveCancelledMoveForCloseWith(tx, sessionCopy.ID, readyMove.OperationID, sessionCopy.UpdatedAt); err != nil {
-				return unitResult{}, err
-			}
 		}
 		if sessionCopy.State == core.SessionStateStopped {
 			if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", sessionCopy.ID); err != nil {
@@ -3329,7 +3342,7 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 		unlinkDeletedSessions(DatabasePath(), purged)
 		return unitResult{}, nil
 	})
-	return err
+	return r.finish(sessionCopy.ID, err)
 }
 
 // SaveSuspendedSession settles an explicit suspend without a fresh
