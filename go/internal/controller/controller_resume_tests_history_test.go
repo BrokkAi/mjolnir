@@ -450,7 +450,7 @@ func TestRetainedNativeHistoryRepairIgnoresInvalidMirrorCheckout(t *testing.T) {
 	}
 }
 
-func TestRetainedNativeHistoryRepairPrefersMatchingArchive(t *testing.T) {
+func TestRetainedNativeHistoryRepairRefusesRollbackAfterClear(t *testing.T) {
 	if !inMissingNativeHistoryChild(t) {
 		return
 	}
@@ -464,12 +464,23 @@ func TestRetainedNativeHistoryRepairPrefersMatchingArchive(t *testing.T) {
 	requireNoError(t, store.SaveSession(&session))
 	controller := missingNativeHistoryController(directory, session)
 	controller.Config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	// The worker changed conversations after the last handoff. The archive
+	// and the session row still agree on the conversation that was cleared.
 	publishDamagedConversationMirror(t, session.ID, 1, "other-thread")
-	requireLegacyArchiveSource(t, verifiedNativeHistory(t, &session, &controller.Config))
+	requireMirrorSource(t, verifiedNativeHistory(t, &session, &controller.Config))
 
-	staging := errors.New("worker preparation requested")
-	_, err := controller.recoverMissingParentData(t.Context(), session.ID, resumeRepair{}, missingNativeHistoryExecutor(), LifecycleWorker{Request: staging})
-	if !errors.Is(err, staging) {
-		t.Fatalf("expected native repair to reach worker preparation, got %v", err)
+	_, err := controller.recoverMissingParentData(t.Context(), session.ID, resumeRepair{},
+		&RefusingExecutor{Value: "a mismatched mirror must not touch the target"}, LifecycleWorker{})
+	if err == nil || !isMissingNativeHistoryError(err) {
+		t.Fatalf("expected a visible native history refusal, got %v", err)
+	}
+	message := alternateErrorText(err)
+	if !strings.Contains(message, "native session other-thread") || !strings.Contains(message, "expects native session native-session") {
+		t.Fatalf("expected both native session IDs in %q", message)
+	}
+	stored, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if stored == nil || stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != message {
+		t.Fatalf("expected persisted mismatch refusal, got %+v", stored)
 	}
 }

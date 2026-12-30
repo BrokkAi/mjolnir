@@ -1353,16 +1353,16 @@ func TestNativeHistoryPrefersFreshMirrorWithoutUsableGit(t *testing.T) {
 	})
 
 	publishDamagedConversationMirror(t, session.ID, 4, "other-thread")
-	t.Run("recorded conversation outranks recency", func(t *testing.T) {
+	t.Run("newest conversation wins even when the handoff ID differs", func(t *testing.T) {
 		record := session
 		record.NativeSessionID = ctlStr("native-session")
-		requireLegacyArchiveSource(t, verifiedNativeHistory(t, &record, &config))
+		requireMirrorSource(t, verifiedNativeHistory(t, &record, &config))
 
 		record.NativeSessionID = ctlStr("other-thread")
 		future := archive
 		future.CreatedAt = "9999-01-01T00:00:00Z"
 		record.Checkpoint = &future
-		requireMirrorSource(t, verifiedNativeHistory(t, &record, &config))
+		requireLegacyArchiveSource(t, verifiedNativeHistory(t, &record, &config))
 	})
 
 	// Legacy Restart rebuilds a full archive after recreating the container.

@@ -359,14 +359,14 @@ func verifiedRecoveryCopies(ctx context.Context, session *core.SessionRecord, co
 	return candidates, failures
 }
 
-func (c restoreCandidate) holdsRecordedConversation(session *core.SessionRecord) bool {
+func (c restoreCandidate) holdsNativeConversation(session *core.SessionRecord) bool {
 	if c.archive != nil {
-		id, ok := c.archive.nativeSessionToLoad(true)
-		return ok && id == *session.NativeSessionID
+		_, ok := c.archive.nativeSessionToLoad(true)
+		return ok
 	}
 	source := c.source.(restoreSourceMirror)
 	captured, err := mirrorArchiveSession(session, &source.value, c.fields, true)
-	if err != nil || captured.NativeSessionID != *session.NativeSessionID {
+	if err != nil {
 		return false
 	}
 	var paths []string
@@ -450,13 +450,13 @@ func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord
 			}
 		}
 	}
-	// Prefer a copy that holds the recorded conversation for native repair,
-	// and complete repositories for checkout recovery. The best sorts last,
-	// so the mirror wins a tie.
+	// A /clear can leave the session row naming the previous conversation.
+	// Prefer the newest copy with history and let repair report an ID mismatch
+	// instead of silently restoring cleared context. The mirror wins a tie.
 	sort.SliceStable(candidates, func(a, b int) bool {
 		if scope == restoreScopeNativeHistory && session.NativeSessionID != nil {
-			hasNativeA := candidates[a].holdsRecordedConversation(session)
-			hasNativeB := candidates[b].holdsRecordedConversation(session)
+			hasNativeA := candidates[a].holdsNativeConversation(session)
+			hasNativeB := candidates[b].holdsNativeConversation(session)
 			if hasNativeA != hasNativeB {
 				return !hasNativeA
 			}
