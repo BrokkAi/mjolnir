@@ -765,9 +765,9 @@ func repairInterrupted(executor core.CommandExecutor, err error) bool {
 // Record why Resume repair failed on the session and return the error its
 // caller should see, or a failure to record it.
 func (c *Controller) settleRepairFailure(sessionID string, executor core.CommandExecutor, errorArg error) error {
-	// A handoff or shutdown is not a repair failure: write nothing, so the
-	// session keeps its own reason for the next Resume.
-	if repairInterrupted(executor, errorArg) {
+	// An interrupted or cancelled repair keeps the session's own reason
+	// for the next Resume.
+	if repairInterrupted(executor, errorArg) || core.CancellationOnlyError(errorArg) || core.IsPreparationCancelled(errorArg) {
 		return errorArg
 	}
 
@@ -880,14 +880,14 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if _, noSource := source.(restoreSourceNone); noSource {
 		// A surviving profile directory is not evidence of a conversation.
 		// Only probe the home if the worker has a native ID to load.
-		if resume.directoryChange != nil {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartHandoff, "")
-		}
 		if record.NativeSessionID == nil {
 			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartHandoff, selection.Failures.text())
 		}
 		if len(selection.Failures) != 0 {
 			return core.MaterializedSession{}, selection.Failures.refusal()
+		}
+		if resume.directoryChange != nil {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, resume, executor, prep, parentRecoveryCopy{}, parentRestartHandoff, "")
 		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {

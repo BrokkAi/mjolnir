@@ -72,7 +72,7 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // person to change anything.
 //
 // An attached session whose working directory is confirmed gone is
-// `PreflightResumeMissingDirectory`, which asks for another directory.
+// `Unavailable` with the command that resumes it in another directory.
 //
 // Wakes, launch retries and already-running sessions need no repository check.
 func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
@@ -100,14 +100,14 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 	// executor, so these checks have no context of their own.
 	ctx := context.Background()
 	if plan != client.ResumePlanNeedsDaemonDecision && plan != client.ResumePlanRawToWorkspace {
-		// An attached session whose directory is confirmed gone cannot resume
-		// in place; the controller alone decides that, and empty means this
-		// resume is not one.
-		if original := controllerArg.MissingResumeDirectory(sessionID, targetID, executor); original != "" {
-			return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeMissingDirectory{OriginalDirectory: original, TargetID: targetID})
-		}
 		if err := controllerArg.PreflightResumeRepair(ctx, sessionID, profileID, targetID, executor); err != nil {
 			return resumePreflightFailure(sessionID, err)
+		}
+		// An attached session whose directory is confirmed gone cannot resume
+		// in place; the controller alone decides that, and empty means this
+		// resume is not one. A repair failure above takes precedence.
+		if original := controllerArg.MissingResumeDirectory(sessionID, targetID, executor); original != "" {
+			return resumeUnavailable(controller.MissingResumeDirectoryWords(sessionID, original))
 		}
 		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}

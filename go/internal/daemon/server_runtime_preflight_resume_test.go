@@ -204,20 +204,32 @@ func (e *directoryProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOut
 	return e.output, e.err
 }
 
-func missingDirectoryAnswer(result resumePreflightResult) (server.PreflightResumeMissingDirectory, bool) {
-	if result.Failed {
-		return server.PreflightResumeMissingDirectory{}, false
+func requireResumeUnavailable(t *testing.T, result resumePreflightResult, want string) {
+	t.Helper()
+	answer, ok := result.Value.(server.PreflightResumeUnavailable)
+	if result.Failed || !ok || answer.Detail != want || answer.Words.English() != want {
+		t.Fatalf("got %#v, want unavailable %q", result, want)
 	}
-	answer, ok := result.Value.(server.PreflightResumeMissingDirectory)
-	return answer, ok
 }
 
-// The preflight asks for another directory only when an attached session's
-// directory is confirmed gone from its own bare target. A file at the path, a
-// directory that is there, a probe the target could not answer (a refused
-// read, an unreachable host) and sessions that are not attached are not
-// confirmed absence, so each leaves Resume to say what it says today.
-func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing.T) {
+func requireMissingDirectoryGuidance(t *testing.T, result resumePreflightResult, sessionID, directory string) {
+	t.Helper()
+	want := "The working directory " + directory + " no longer exists. Choose another directory with `" +
+		core.MjCommand("resume --session "+sessionID+" --project-directory <path>") +
+		"`, or recreate the original directory (for a Git worktree, run `git worktree add`)."
+	requireResumeUnavailable(t, result, want)
+}
+
+func requireReady(t *testing.T, what string, result resumePreflightResult) {
+	t.Helper()
+	if _, ok := result.Value.(server.PreflightResumeReady); result.Failed || !ok {
+		t.Fatalf("%s answered %#v, want ready", what, result)
+	}
+}
+
+// Only a confirmed absence on the same bare target warrants the replacement
+// command. A failed probe or a file at the path cannot establish absence.
+func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -230,34 +242,15 @@ func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing
 		if err := os.Mkdir(directory, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if answer, asked := missingDirectoryAnswer(ask()); asked {
-			t.Fatalf("a directory that exists answered %#v", answer)
-		}
+		requireReady(t, "a directory that exists", ask())
 		if err := os.Remove(directory); err != nil {
 			t.Fatal(err)
 		}
-		answer, asked := missingDirectoryAnswer(ask())
-		if want := (server.PreflightResumeMissingDirectory{OriginalDirectory: directory, TargetID: "local-bare"}); !asked || answer != want {
-			t.Fatalf("a confirmed absence answered %#v, want %#v", answer, want)
-		}
-		// The wire form carries the two facts a client needs.
-		encoded, err := json.Marshal(answer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wire := map[string]string{}
-		if err := json.Unmarshal(encoded, &wire); err != nil {
-			t.Fatal(err)
-		}
-		if wire["kind"] != "missing-directory" || wire["original_directory"] != directory || wire["target_id"] != "local-bare" {
-			t.Fatalf("wire form %s", encoded)
-		}
+		requireMissingDirectoryGuidance(t, ask(), id, directory)
 		if err := os.WriteFile(directory, []byte("a file"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if answer, asked := missingDirectoryAnswer(ask()); asked {
-			t.Fatalf("a file at the path answered %#v", answer)
-		}
+		requireReady(t, "a file at the path", ask())
 	})
 
 	t.Run("ssh directory", func(t *testing.T) {
@@ -276,12 +269,11 @@ func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing
 			t.Run(tc.name, func(t *testing.T) {
 				config, state, id := attachedPreflightFixture("ssh-bare", directory)
 				probe := tc.probe
-				answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe))
-				if asked != tc.missing {
-					t.Fatalf("answered %#v (asked for another directory: %t), want %t", answer, asked, tc.missing)
-				}
-				if asked && (answer.OriginalDirectory != directory || answer.TargetID != "ssh-bare") {
-					t.Fatalf("answered %#v", answer)
+				result := runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe)
+				if tc.missing {
+					requireMissingDirectoryGuidance(t, result, id, directory)
+				} else {
+					requireReady(t, tc.name, result)
 				}
 			})
 		}
@@ -310,15 +302,10 @@ func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing
 		}
 		config, state, id := retained("builder")
 		probe := absent
-		answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe))
-		if want := (server.PreflightResumeMissingDirectory{OriginalDirectory: directory, TargetID: "ssh-bare"}); !asked || answer != want {
-			t.Fatalf("the retained host answered %#v, want %#v", answer, want)
-		}
+		requireMissingDirectoryGuidance(t, runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe), id, directory)
 		config, state, id = retained("other-builder")
 		probe = absent
-		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe)); asked {
-			t.Fatalf("a target repointed at another host answered %#v", answer)
-		}
+		requireReady(t, "a target repointed at another host", runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe))
 	})
 
 	t.Run("borrowed checkout", func(t *testing.T) {
@@ -329,13 +316,10 @@ func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing
 		child.ID = "0123456789abcdef0123456789abcde1"
 		state.EnvironmentOwners.Insert(child.ID, parentID)
 		state.Sessions.Insert(child.ID, child)
-		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, child.ID, nil, "local-bare", false, core.ProcessExecutor{})); asked {
-			t.Fatalf("a borrowed checkout answered %#v", answer)
-		}
+		requireReady(t, "a borrowed checkout", runResumePreflightWithExecutor(config, state, child.ID, nil, "local-bare", false, core.ProcessExecutor{}))
 		// The control: the owner's own directory is gone and is asked for.
-		if _, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, parentID, nil, "local-bare", false, core.ProcessExecutor{})); !asked {
-			t.Fatal("the owner of the missing directory was not asked for another one")
-		}
+		owner := state.Sessions.GetShared(parentID)
+		requireMissingDirectoryGuidance(t, runResumePreflightWithExecutor(config, state, parentID, nil, "local-bare", false, core.ProcessExecutor{}), parentID, *owner.ProjectDirectory)
 	})
 
 	t.Run("sessions that are not attached", func(t *testing.T) {
@@ -345,18 +329,15 @@ func TestResumePreflightAsksForAnotherDirectoryOnlyOnConfirmedAbsence(t *testing
 		managed := controller.ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 		state.EnvironmentOwners.Insert(managed.ID, managed.ID)
 		state.Sessions.Insert(managed.ID, managed)
-		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{})); asked {
-			t.Fatalf("a managed worktree answered %#v", answer)
-		}
+		requireReady(t, "a managed worktree", runResumePreflightWithExecutor(config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{}))
 	})
 
 	t.Run("another target", func(t *testing.T) {
 		// The directory belongs to the session's own target; asked about
 		// another one, the session is not resumed in place.
 		config, state, id := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
-		if answer, asked := missingDirectoryAnswer(runResumePreflightWithExecutor(config, state, id, nil, "podman", false, core.ProcessExecutor{})); asked {
-			t.Fatalf("another target answered %#v", answer)
-		}
+		result := runResumePreflightWithExecutor(config, state, id, nil, "podman", false, core.ProcessExecutor{})
+		requireResumeUnavailable(t, result, "This session has no checkpoint to restore on the selected target.")
 	})
 }
 

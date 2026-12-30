@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,6 +48,14 @@ type liveRepairExecutor struct {
 	// The directory tests model a retained boot until stopped and fail the
 	// replacement start after its launch settings have been published.
 	beforeRestore func()
+	// workerDead makes every liveness probe report no live boot, as after a
+	// stop that kept the target.
+	workerDead bool
+	// failures maps a command purpose to the error returned instead of
+	// running the command.
+	failures map[string]error
+	// interrupted is what ShutdownInterrupted reports.
+	interrupted atomic.Bool
 }
 
 func (e *liveRepairExecutor) beginPass() {
@@ -73,13 +82,21 @@ func (e *liveRepairExecutor) record(purpose string) {
 	}
 }
 
+func (e *liveRepairExecutor) ShutdownInterrupted() bool { return e.interrupted.Load() }
+
 func (e *liveRepairExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	e.record(command.Purpose)
+	if err := e.failures[command.Purpose]; err != nil {
+		return core.CommandOutput{}, err
+	}
+	if e.workerDead && command.Purpose == "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	}
 	if e.beforeRestore != nil {
 		switch command.Purpose {
 		case "start detached Mjolnir worker":
 			return core.CommandOutput{}, errors.New("injected replacement start failure")
-		case "rebuild missing parent relay from durable state":
+		case relayRestorePurpose:
 			e.beforeRestore()
 		case "probe Mjolnir worker daemon liveness":
 			e.mutex.Lock()
@@ -443,8 +460,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	f := newLiveRepairFixture(t, kind)
 	const id = core.LatchRelaySession
 	session := f.c.State.Sessions.GetMut(id)
-	native := "native-session"
-	session.NativeSessionID = &native
+	const native = rebindNativeID
 	session.Checkpoint = nil
 	relay, err := worker.DurableRelayOpen(f.relayRoot, id, "1.0.0")
 	requireNoError(t, err)
@@ -472,32 +488,10 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if !strings.Contains(string(body), "prior transcript marker") {
 		t.Fatalf("missing prior marker in history %s", body)
 	}
-	requireNoError(t, store.SaveSession(session))
-	if session.ProjectDirectory == nil {
-		t.Fatal("the fixture's session is not attached to a directory")
-	}
-	original, replacement := *session.ProjectDirectory, t.TempDir()
-	requireNoError(t, os.RemoveAll(original))
-	environment, err := store.SessionEnvironment(id)
-	requireNoError(t, err)
-	f.options.ProjectDirectory = &replacement
-	f.options.Durable.RequestJSON, err = json.Marshal(map[string]string{"project_directory": replacement})
-	requireNoError(t, err)
-
-	checkBinding := func(path string) {
-		t.Helper()
-		current, err := store.SessionEnvironment(id)
-		requireNoError(t, err)
-		if current == nil || current.ID != environment.ID || current.Placement.ProjectDirectory == nil || *current.Placement.ProjectDirectory != path {
-			t.Errorf("expected the same environment with directory %q, got %+v", path, current)
-		}
-		if after := tbLoadSession(t); after.ProjectDirectory == nil || *after.ProjectDirectory != path {
-			t.Errorf("expected session directory %q, got %q", path, optionalString(after.ProjectDirectory))
-		}
-	}
+	original, replacement, environment := f.replaceDirectory(t, session)
 	restored := false
 	f.executor.beforeRestore = func() {
-		checkBinding(original)
+		requireRebindDirectory(t, original, environment)
 		requireStoppedWithThePin(t, f)
 		var spec checkpoint.CheckpointRestoreSpec
 		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
@@ -513,7 +507,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	f.beforeReplay = func() {
-		checkBinding(original)
+		requireRebindDirectory(t, original, environment)
 		if end == "cancel" {
 			f.passContext = ctx
 			gate := core.UpgradeGate()
@@ -548,7 +542,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 		} else if !errors.Is(err, context.Canceled) || len(f.executor.stops) != 0 {
 			t.Fatalf("cancel: %v stops=%v", err, f.executor.stops)
 		}
-		checkBinding(original)
+		requireRebindDirectory(t, original, environment)
 		requireNoError(t, store.DeleteSessionResumeIntent(id, f.options.Durable.OperationID))
 		f.options.ProjectDirectory = nil
 		f.options.Durable.OperationID = "retry"
@@ -558,7 +552,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 		if err == nil || !strings.Contains(err.Error(), "--project-directory") {
 			t.Fatalf("fresh Resume: %v", err)
 		}
-		checkBinding(original)
+		requireRebindDirectory(t, original, environment)
 		return
 	}
 	if !restored {
@@ -587,7 +581,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 		string(row.RequestJSON) != string(f.options.Durable.RequestJSON) {
 		t.Errorf("the replay changed the stored row: %+v", row)
 	}
-	checkBinding(replacement)
+	requireRebindDirectory(t, replacement, environment)
 	if entries, err := os.ReadDir(replacement); err != nil || len(entries) != 0 {
 		t.Errorf("the replacement directory was changed: %v, %v", entries, err)
 	}
@@ -801,5 +795,178 @@ func TestReplayedDirectoryRebindRejectsStalePublication(t *testing.T) {
 	requireNoError(t, err)
 	if after.ID != env.ID || optionalString(after.Placement.ProjectDirectory) != original || optionalString(tbLoadSession(t).ProjectDirectory) != original {
 		t.Fatal("stale operation changed the binding")
+	}
+}
+
+const (
+	rebindNativeID      = "native-session"
+	relayRestorePurpose = "rebuild missing parent relay from durable state"
+)
+
+// replaceDirectory deletes the attached directory of a session that names a
+// native conversation, and makes the next Resume ask for another one.
+func (f *liveRepairFixture) replaceDirectory(t *testing.T, session *core.SessionRecord) (original, replacement string, environment *store.EnvironmentRecord) {
+	t.Helper()
+	native := rebindNativeID
+	session.NativeSessionID = &native
+	requireNoError(t, store.SaveSession(session))
+	if session.ProjectDirectory == nil {
+		t.Fatal("the fixture's session is not attached to a directory")
+	}
+	original, replacement = *session.ProjectDirectory, t.TempDir()
+	requireNoError(t, os.RemoveAll(original))
+	environment, err := store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	f.options.ProjectDirectory = &replacement
+	f.options.Durable.RequestJSON, err = json.Marshal(map[string]string{"project_directory": replacement})
+	requireNoError(t, err)
+	f.before = tbLoadSession(t)
+	return original, replacement, environment
+}
+
+func requireRebindDirectory(t *testing.T, path string, environment *store.EnvironmentRecord) {
+	t.Helper()
+	current, err := store.SessionEnvironment(core.LatchRelaySession)
+	requireNoError(t, err)
+	if current == nil || current.ID != environment.ID || optionalString(current.Placement.ProjectDirectory) != path {
+		t.Errorf("expected the same environment with directory %q, got %+v", path, current)
+	}
+	if after := tbLoadSession(t); optionalString(after.ProjectDirectory) != path {
+		t.Errorf("expected session directory %q, got %q", path, optionalString(after.ProjectDirectory))
+	}
+}
+
+// A directory change cannot bypass a failed verification when a retained
+// session still names a native conversation.
+func TestReplayedDirectoryRebindWithAnUnverifiableCopyRefuses(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		t.Run(fmt.Sprintf("live=%v", live), func(t *testing.T) {
+			if !stagedIsolated(t) {
+				return
+			}
+			f := newLiveRepairFixture(t, liveHealthy)
+			breakRecoveryCopy(t, &f.fixture)
+			original, _, environment := f.replaceDirectory(t, f.c.State.Sessions.GetMut(core.LatchRelaySession))
+			f.executor.beforeRestore = func() { t.Error("restored the relay") }
+			var err error
+			if live {
+				_, err = f.run(t)
+			} else {
+				f.executor.workerDead = true
+				err = f.pass(t, LifecycleWorker{})
+			}
+			want := restoreFailures{{copy: "archive", err: errors.New("does not verify")}}.refusal()
+			if refusal, ok := core.RefusalOf(err); !ok || !refusal.Equal(want) {
+				t.Errorf("Resume ended with %v, want the refusal %q", err, want.Message())
+			}
+			requireRebindDirectory(t, original, environment)
+			if len(f.inner.modes) != 0 {
+				t.Errorf("the refused Resume launched a worker: %v", f.inner.modes)
+			}
+		})
+	}
+}
+
+// keepStopped makes the session a stopped one whose target kept a checkout no
+// verified copy covers: Resume reopens it, clearing its last error.
+func (f *liveRepairFixture) keepStopped(t *testing.T, environment *store.EnvironmentRecord) {
+	t.Helper()
+	session := f.c.State.Sessions.GetMut(core.LatchRelaySession)
+	session.State = core.SessionStateStopped
+	session.Checkpoint = nil
+	session.SetLastFailure(core.SessionFailureDeferredCleanupKeptCheckout, "deferred target cleanup failed: kept")
+	requireNoError(t, store.SaveSession(session))
+	consent, err := json.Marshal(map[string]any{"consent": core.SuspendConsent{Interrupt: true}})
+	requireNoError(t, err)
+	execDatabase(t, fmt.Sprintf("UPDATE sessions SET close_kind='suspend', closing_consent='%s' WHERE session_id='%s'", consent, session.ID))
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	f.before = tbLoadSession(t)
+}
+
+// A failure of the staging or of the relay rebuild after Resume reopened a
+// kept target is a failed session that keeps its environment: Error, with
+// the failure as its reason, and the directory it had.
+func TestReplayedDirectoryRebindOfAKeptTargetRecordsItsFailure(t *testing.T) {
+	for _, purpose := range []string{"install local worker launch configuration", relayRestorePurpose} {
+		t.Run(purpose, func(t *testing.T) {
+			if !stagedIsolated(t) {
+				return
+			}
+			f := newLiveRepairFixture(t, liveHealthy)
+			original, _, environment := f.replaceDirectory(t, f.c.State.Sessions.GetMut(core.LatchRelaySession))
+			f.keepStopped(t, environment)
+			f.executor.workerDead = true
+			f.executor.failures = map[string]error{purpose: errors.New("injected failure")}
+			err := f.pass(t, LifecycleWorker{})
+			if err == nil || !strings.Contains(err.Error(), "injected failure") {
+				t.Fatalf("Resume ended with %v", err)
+			}
+			after := tbLoadSession(t)
+			if after.State != core.SessionStateError || after.LastError == nil || !strings.Contains(*after.LastError, "injected failure") {
+				t.Errorf("the session is %v with last error %q", after.State, optionalString(after.LastError))
+			}
+			requireRebindDirectory(t, original, environment)
+		})
+	}
+}
+
+// An interruption leaves the accepted repair retryable without changing
+// the session's failure. Replaying it can still rebuild the relay.
+func TestReplayedDirectoryRebindInterruptedIsRetryableWithoutAFailure(t *testing.T) {
+	prepare := errors.New("prepare the resume worker")
+	handoff := core.UpgradeHandoffWaitingRefusal()
+	for _, tc := range []struct {
+		name     string
+		kept     bool
+		prep     LifecycleWorker
+		failure  error
+		shutdown bool
+	}{
+		{name: "preparation request", prep: LifecycleWorker{Request: prepare}, failure: prepare},
+		{name: "handoff", failure: handoff},
+		{name: "shutdown", failure: errors.New("cancelled"), shutdown: true},
+		{name: "cancellation", failure: core.OperationCancelled("operation cancelled")},
+		{name: "handoff of a kept target", kept: true, failure: handoff},
+		{name: "shutdown of a kept target", kept: true, failure: errors.New("cancelled"), shutdown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !stagedIsolated(t) {
+				return
+			}
+			f := newLiveRepairFixture(t, liveHealthy)
+			original, _, environment := f.replaceDirectory(t, f.c.State.Sessions.GetMut(core.LatchRelaySession))
+			if tc.kept {
+				f.keepStopped(t, environment)
+			}
+			f.executor.workerDead = true
+			if tc.prep.Request == nil {
+				f.executor.failures = map[string]error{relayRestorePurpose: tc.failure}
+				f.executor.interrupted.Store(tc.shutdown)
+			}
+			recorded := tbLoadSession(t)
+			if tc.kept {
+				recorded.State, recorded.LastError = core.SessionStateError, nil
+			}
+			err := f.pass(t, tc.prep)
+			if want, ok := core.RefusalOf(tc.failure); ok {
+				if got, ok := core.RefusalOf(err); !ok || !got.Equal(want) {
+					t.Fatalf("Resume ended with %v, want %v", err, want)
+				}
+			} else if !errors.Is(err, tc.failure) {
+				t.Fatalf("Resume ended with %v, want %v", err, tc.failure)
+			}
+			if after := tbLoadSession(t); after.State != recorded.State || !optionalStringsEqual(after.LastError, recorded.LastError) || after.LastFailure != nil {
+				t.Errorf("the interruption recorded %v %q %+v, was %v %q", after.State, optionalString(after.LastError), after.LastFailure, recorded.State, optionalString(recorded.LastError))
+			}
+			requireRebindDirectory(t, original, environment)
+			// The retry restores the relay and ends at the injected start failure.
+			f.executor.failures = nil
+			f.executor.interrupted.Store(false)
+			f.executor.beforeRestore = func() {}
+			if err := f.pass(t, LifecycleWorker{}); err == nil || !strings.Contains(err.Error(), "injected replacement start failure") {
+				t.Errorf("the retry ended with %v", err)
+			}
+		})
 	}
 }

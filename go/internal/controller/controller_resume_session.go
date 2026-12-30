@@ -2399,9 +2399,14 @@ func directoryReplacementRefusal() error {
 	return core.RefusalPreconditionf("Use --project-directory only when the original attached directory is missing and you are resuming on the same bare target.")
 }
 
-func missingResumeDirectoryRefusal(sessionID, path string, mirror *checkpoint.VerifiedPublishedMirror) error {
-	words := l10n.Msg("The working directory %s no longer exists. Choose another directory with `%s`, or recreate the original directory (for a Git worktree, run `git worktree add`).",
+// MissingResumeDirectoryWords gives preflight and admission the same recovery command.
+func MissingResumeDirectoryWords(sessionID, path string) l10n.Message {
+	return l10n.Msg("The working directory %s no longer exists. Choose another directory with `%s`, or recreate the original directory (for a Git worktree, run `git worktree add`).",
 		path, core.MjCommand("resume --session "+sessionID+" --project-directory <path>"))
+}
+
+func missingResumeDirectoryRefusal(sessionID, path string, mirror *checkpoint.VerifiedPublishedMirror) error {
+	words := MissingResumeDirectoryWords(sessionID, path)
 	if mirror != nil && holdsCopiedGit(mirror.Manifest()) {
 		words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
 	}

@@ -220,6 +220,10 @@ func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLo
 // publication only the recorded old boot can still need a swap.
 func (c *Controller) continueCheckoutRepair(ctx context.Context, sessionID string, resume resumeRepair, before *string, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
 	fail := func(err error) (core.MaterializedSession, error) {
+		// Both kinds of preparation yield to the lifecycle for another pass.
+		if errors.Is(err, prep.Request) || errors.Is(err, prep.CheckoutRequest) {
+			return core.MaterializedSession{}, err
+		}
 		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
 	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)
@@ -241,17 +245,17 @@ func (c *Controller) continueCheckoutRepair(ctx context.Context, sessionID strin
 		return fail(err)
 	}
 	if boot == "" {
-		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
-	}
-	prep = prep.forLiveCheckout()
-	if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, prep); err != nil {
-		// A preparation request ends this pass without failing the repair.
-		if prep.CheckoutRequest != nil && errors.Is(err, prep.CheckoutRequest) {
-			return core.MaterializedSession{}, err
+		result, err := c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
+		if err != nil {
+			return fail(err)
 		}
+		return result, nil
+	}
+	live := prep.forLiveCheckout()
+	if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, live); err != nil {
 		return fail(err)
 	}
-	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, prep.Prepared, executor)
+	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, live.Prepared, executor)
 	if err != nil {
 		return fail(err)
 	}

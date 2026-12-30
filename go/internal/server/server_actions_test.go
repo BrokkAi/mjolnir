@@ -204,28 +204,39 @@ func TestLifecycleFailureWordsRefusal(t *testing.T) {
 	}
 }
 
-// The missing-directory preflight answers with the tag first and the two facts
-// a client needs to ask for another directory, and the Resume request that
-// carries the answer back omits the field when no directory is named.
-func TestResumePreflightMissingDirectoryWireForm(t *testing.T) {
-	want := PreflightResumeMissingDirectory{OriginalDirectory: "/work/gone dir", TargetID: "local-bare"}
-	encoded, err := json.Marshal(want)
+// The unavailable preflight answer carries the guidance for a missing
+// directory as its detail and reads back as written.
+func TestResumePreflightUnavailableGuidanceWireForm(t *testing.T) {
+	detail := "The working directory /work/gone dir no longer exists. Choose another directory with `" +
+		core.MjCommand("resume --session abc --project-directory <path>") +
+		"`, or recreate the original directory (for a Git worktree, run `git worktree add`)."
+	encoded, err := json.Marshal(PreflightResumeUnavailable{Detail: detail})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := `{"kind":"missing-directory","original_directory":"/work/gone dir","target_id":"local-bare"}`; string(encoded) != got {
-		t.Fatalf("wrote %s, want %s", encoded, got)
+	var members map[string]string
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"kind": "unavailable", "detail": detail}
+	if !reflect.DeepEqual(members, want) {
+		t.Fatalf("wrote %s, want %v", encoded, want)
 	}
 	decoded, err := DecodePreflightResume(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(decoded, want) {
-		t.Fatalf("read back %#v, want %#v", decoded, want)
+	if got, ok := decoded.(PreflightResumeUnavailable); !ok || got.Detail != detail {
+		t.Fatalf("read back %#v", decoded)
 	}
-	if _, err := DecodePreflightResume([]byte(`{"kind":"missing-directory","original_directory":"/x"}`)); err == nil {
-		t.Fatal("an answer without its target was accepted")
+	if _, err := DecodePreflightResume([]byte(`{"kind":"missing-directory","original_directory":"/x","target_id":"t"}`)); err == nil {
+		t.Fatal("a kind this wire does not have was accepted")
 	}
+}
+
+// The Resume request omits the replacement directory when none is named, and
+// reads it back when one is.
+func TestResumeRequestReplacementDirectoryWireForm(t *testing.T) {
 	none, err := json.Marshal(ResumeSessionRequest{})
 	if err != nil {
 		t.Fatal(err)
