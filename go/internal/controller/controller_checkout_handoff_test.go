@@ -179,7 +179,7 @@ func TestSuspendWorkerControlInstallYieldsToHandoff(t *testing.T) {
 	const id = core.LatchRelaySession
 	o := originDeltaSuspend{sessionID: id, backend: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: fixture.WorkerRoot}, root: fixture.WorkerRoot}
 	executor := &suspendHandoffExecutor{CommandExecutor: stagedMoveExecutor(), label: startWorkerLabel}
-	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
+	executor.testHandoff(t, t.Context(), func(ctx context.Context, admission *core.SessionAdmission) error {
 		_, err := o.startWorker(ctx, &fixture.Controller, admission, id, executor, nil, core.WorkerRunModeCheckpointOnly, false, true)(ctx)
 		return err
 	})
@@ -192,7 +192,8 @@ func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
 	controller, channels := suspendUpgradeFixture(t)
 	const id = core.LatchRelaySession
 	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
-	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
+	ctx := WithCheckpointWorker(t.Context(), id, preparedRestart(t, t.Context(), controller, executor).Prepared)
+	executor.testHandoff(t, ctx, func(ctx context.Context, admission *core.SessionAdmission) error {
 		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, nil, false, func() {})(ctx)
 	})
 }
@@ -244,7 +245,7 @@ func (e *readinessHandoffExecutor) CancellationRequested() bool {
 }
 
 func TestSuspendUpgradeDoesNotPublishAfterHandoffCloses(t *testing.T) {
-	testReadinessHandoff(t, true, func(f readinessFixture) error {
+	testReadinessHandoff(t, true, true, func(f readinessFixture) error {
 		f.executor.swapLabel = workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()
 		return f.controller.upgradeSessionWorkerForSuspend(f.ctx, f.admission, f.id, f.executor, &f.channels.Control, nil, false, func() {
 			f.executor.operationID = f.owner.BootID()
@@ -265,7 +266,7 @@ func TestSuspendWorkerStartRetiresRestartWhenAdmitted(t *testing.T) {
 }
 
 func testSuspendWorkerStartReadiness(t *testing.T, closeGate bool) {
-	testReadinessHandoff(t, closeGate, func(f readinessFixture) error {
+	testReadinessHandoff(t, closeGate, false, func(f readinessFixture) error {
 		backend, root, err := f.controller.workerPlacement(f.ctx, f.id)
 		requireNoError(t, err)
 		o := originDeltaSuspend{sessionID: f.id, backend: backend, root: root}
@@ -282,7 +283,7 @@ func testSuspendWorkerStartReadiness(t *testing.T, closeGate bool) {
 }
 
 func TestSuspendReattachDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
-	testReadinessHandoff(t, true, func(f readinessFixture) error {
+	testReadinessHandoff(t, true, false, func(f readinessFixture) error {
 		backend, root, err := f.controller.workerPlacement(f.ctx, f.id)
 		requireNoError(t, err)
 		f.retainWorker(t, root)
@@ -298,7 +299,7 @@ func TestSuspendReattachDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
 // Resume repair yields admission before observing a live retained worker and
 // readmits only to publish it.
 func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
-	testReadinessHandoff(t, true, func(f readinessFixture) error {
+	testReadinessHandoff(t, true, false, func(f readinessFixture) error {
 		_, root, err := f.controller.workerPlacement(f.ctx, f.id)
 		requireNoError(t, err)
 		f.retainWorker(t, root)
@@ -344,7 +345,7 @@ func (f readinessFixture) retainWorker(t *testing.T, root string) {
 // and the start must end interrupted for shutdown with its restart intent
 // pending and its native session unchanged. Without it, the start must
 // succeed and retire the intent.
-func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixture) error) {
+func testReadinessHandoff(t *testing.T, closeGate, prepareUpgrade bool, run func(readinessFixture) error) {
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -356,13 +357,16 @@ func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixtur
 	const id = core.LatchRelaySession
 	script := installLatchRestartWorker(t)
 	ctx := t.Context()
+	fence := newFenceFixtureExecutor(t, newRestartCheckpointExecutor())
+	fence.publishFiles = true
+	executor := &readinessHandoffExecutor{suspendHandoffExecutor: &suspendHandoffExecutor{CommandExecutor: fence}}
+	if prepareUpgrade {
+		ctx = WithCheckpointWorker(ctx, id, preparedRestart(t, ctx, controller, executor).Prepared)
+	}
 	admission := store.SessionAdmission(id)
 	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	fence := newFenceFixtureExecutor(t, newRestartCheckpointExecutor())
-	fence.publishFiles = true
-	executor := &readinessHandoffExecutor{suspendHandoffExecutor: &suspendHandoffExecutor{CommandExecutor: fence}}
 	requireNoError(t, executor.EndResumableWork("suspend"))
 	requireNoError(t, store.AdoptNativeSessionID(id, "previous"))
 	before, err := store.LoadSessionRecord(id)
@@ -397,10 +401,10 @@ func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixtur
 	}
 }
 
-func (e *suspendHandoffExecutor) testHandoff(t *testing.T, run func(context.Context, *core.SessionAdmission) error) {
+func (e *suspendHandoffExecutor) testHandoff(t *testing.T, ctx context.Context, run func(context.Context, *core.SessionAdmission) error) {
 	t.Helper()
 	const id = core.LatchRelaySession
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	admission := store.SessionAdmission(id)
 	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)

@@ -64,11 +64,15 @@ func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOpera
 
 // PrepareMoveWorker prepares, outside the session's admission, what an
 // accepted Move asked its worker for through LifecycleWorker.Request: the wake
-// of a parked session, or for a live in-place reload the Windows helper
+// of a parked session, a source checkpoint upgrade, or the Windows helper
 // for staging memory or reading a committed launch after a daemon upgrade.
-func (c *Controller) PrepareMoveWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+func (c *Controller) PrepareMoveWorker(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) *PreparedWorker {
+	sessionID := operation.Selection.SessionID
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked {
 		return c.PrepareWake(ctx, sessionID, executor)
+	}
+	if !operation.InPlace {
+		return c.PrepareSuspendUpgradeWorker(ctx, sessionID, executor)
 	}
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {

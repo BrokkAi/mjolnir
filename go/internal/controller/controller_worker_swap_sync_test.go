@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,7 +119,8 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 				return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, grantTestRestart, func() {}, worker, nil)
 			}
 		}},
-		{"suspend upgrade", true, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
+		{"suspend upgrade", true, func(t *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
+			ctx := WithCheckpointWorker(ctx, id, preparedRestart(t, ctx, controller, executor).Prepared)
 			return func() error {
 				_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
 					return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, nil, false, func() {})(ctx)
@@ -242,6 +244,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 	for _, interrupt := range []bool{false, true} {
 		t.Run(fmt.Sprintf("suspend upgrade cancelled after the interrupt, interrupt=%v", interrupt), func(t *testing.T) {
 			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor()}, syncs: slot, cancelAtSwap: true}
+			ctx := WithCheckpointWorker(ctx, id, preparedRestart(t, ctx, controller, executor).Prepared)
 			requireNoError(t, executor.EndResumableWork("lifecycle"))
 			defer func() { requireNoError(t, executor.BeginResumableWork()) }()
 			admission := store.SessionAdmission(id)
@@ -709,4 +712,45 @@ func checkLegacyCheckpointCancellation(t *testing.T, failStop, handoff bool) {
 		}
 	}
 	checkCancelledCheckpointResult(t, controller, failure, failStop)
+}
+
+func TestSuspendUpgradeReusesCheckpointWorkerUnderPermit(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	commands := newRestartCheckpointExecutor()
+	executor := &syncSwapExecutor{
+		suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: commands},
+		syncs:                  channels.Control.SessionGate.ProjectMemorySyncSlot(id),
+		cancelAtSwap:           true,
+	}
+	prepared := preparedRestart(t, t.Context(), controller, executor)
+	ctx := WithCheckpointWorker(t.Context(), id, prepared.Prepared)
+	stages := []string{"prepare exact managed harness", "link shared Mjolnir worker into session"}
+	before := commands.purposes()
+	for _, stage := range stages {
+		if !slices.Contains(before, stage) {
+			t.Fatalf("checkpoint preparation did not run %q: %v", stage, before)
+		}
+	}
+	requireNoError(t, executor.EndResumableWork("lifecycle"))
+	defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, nil, false, func() {
+			t.Error("accepted a cancelled worker upgrade")
+		})(ctx)
+	})
+	if !executor.cancelled.Load() || !errors.Is(err, core.ErrOperationCancelled) || executor.stops != 0 {
+		t.Fatalf("expected cancellation at swap before stop, got cancelled=%v, err=%v, stops=%d", executor.cancelled.Load(), err, executor.stops)
+	}
+	underPermit := commands.purposes()[len(before):]
+	for _, stage := range stages {
+		if slices.Contains(underPermit, stage) {
+			t.Errorf("suspend upgrade repeated %q under the worker permit: %v", stage, underPermit)
+		}
+	}
 }

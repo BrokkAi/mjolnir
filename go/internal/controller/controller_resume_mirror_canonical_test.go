@@ -26,7 +26,7 @@ import (
 
 // The caller holds the session sync slot and lifecycle admission throughout restore.
 func prepareMirrorCanonical(sessionID string, sessionDir string, manifest *checkpoint.Manifest) (MirrorCanonical, error) {
-	fields, err := readMirrorWorkerFields(sessionDir, manifest)
+	fields, err := readMirrorWorkerFields(context.Background(), sessionDir, manifest)
 	if err != nil {
 		return MirrorCanonical{}, err
 	}

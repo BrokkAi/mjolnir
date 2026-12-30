@@ -331,7 +331,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 		if quotaTurn == "quota-turn-a" {
 			windowsQuotaStop(t, root, quotaTurn, core.StatusSuperseded)
 		}
-		prepared := c.PrepareMoveWorker(ctx, core.LatchRelaySession, executor)
+		prepared := c.PrepareMoveWorker(ctx, &saved, executor)
 		if tc.fail || tc.cancel {
 			if prepared.Err == nil {
 				t.Fatal("publication unexpectedly succeeded")

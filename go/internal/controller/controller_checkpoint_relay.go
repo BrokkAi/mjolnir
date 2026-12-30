@@ -147,10 +147,16 @@ func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, executor
 type checkpointWorkerKey string
 
 func WithCheckpointWorker(ctx context.Context, id string, prepared *PreparedWorker) context.Context {
-	return context.WithValue(ctx, checkpointWorkerKey(id), &LifecycleWorker{Prepared: prepared})
+	return WithCheckpointLifecycleWorker(ctx, id, LifecycleWorker{Prepared: prepared})
 }
 
-func checkpointWorker(ctx context.Context, id string) *LifecycleWorker {
+// A lifecycle can yield admission to prepare a live replacement if the
+// admitted checkpoint finds an older worker.
+func WithCheckpointLifecycleWorker(ctx context.Context, id string, worker LifecycleWorker) context.Context {
+	return context.WithValue(ctx, checkpointWorkerKey(id), &worker)
+}
+
+func CheckpointWorker(ctx context.Context, id string) *LifecycleWorker {
 	worker, _ := ctx.Value(checkpointWorkerKey(id)).(*LifecycleWorker)
 	return worker
 }

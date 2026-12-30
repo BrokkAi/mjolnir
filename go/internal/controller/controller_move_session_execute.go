@@ -38,6 +38,20 @@ func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdm
 	return err
 }
 
+// The first pass can already have a checkpoint worker. A later preparation
+// replaces it while retaining the Move's ability to request another pass.
+func withMoveCheckpointWorker(ctx context.Context, id string, worker LifecycleWorker) context.Context {
+	if worker.Prepared == nil {
+		if worker.Request == nil {
+			return ctx
+		}
+		if existing := CheckpointWorker(ctx, id); existing != nil {
+			worker.Prepared = existing.Prepared
+		}
+	}
+	return WithCheckpointLifecycleWorker(ctx, id, worker)
+}
+
 // The parked in-place Move: the destination is applied to the record, and
 // the session's wake launches it.
 func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, worker LifecycleWorker) error {
@@ -204,6 +218,9 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 // (Rust returns `Ok(())` from `execute_move` there).
 func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker) (bool, error) {
 	id := operation.Selection.SessionID
+	if !operation.InPlace {
+		ctx = withMoveCheckpointWorker(ctx, id, worker)
+	}
 	sourceSnapshotMissing, err := retainedMoveSnapshotIsMissing(operation, &c.Config, executor)
 	if err != nil {
 		return false, err

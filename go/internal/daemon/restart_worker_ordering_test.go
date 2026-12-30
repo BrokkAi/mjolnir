@@ -21,7 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-func checkRestartUpload(t *testing.T, mode string, data []byte, dir, root string) {
+func checkLiveWorkerUpload(t *testing.T, mode string, data []byte, dir, root string) {
 	const id = core.LatchRelaySession
 	recovered := strings.HasPrefix(mode, "restart-recovered")
 	lost := strings.HasSuffix(mode, "-lost")
@@ -36,6 +36,12 @@ func checkRestartUpload(t *testing.T, mode string, data []byte, dir, root string
 	path := func(name string) string { return filepath.Join(dir, name) }
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
 	write := func(name, value string) { t.Helper(); must(os.WriteFile(path(name), []byte(value), 0700)) }
+	count := func(name string, want int) {
+		t.Helper()
+		if got := bytes.Count(read(name), []byte("x\n")); got != want {
+			t.Errorf("%s count %d want %d", name, got, want)
+		}
+	}
 	write("restart", "")
 	write("stand-in", fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -44,6 +50,7 @@ cd "$MJ_TEST_REMOTE"
 case "$2" in
  stop) echo x >>stopped ;;
  liveness) echo alive ;;
+ suspend-preflight) cat >/dev/null; echo '{"accepted_origins":{"project":null},"raw":true}' ;;
  build-id) echo '%s' ;;
  read-launch) if [ -f launch ]; then cat launch;else echo '{}'; fi ;;
  publish-launch)
@@ -65,7 +72,14 @@ esac
 `, core.WorkerBuildID(), core.WorkerBuildID(), controller.LatchRelayProxyCommand(filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")), core.WorkerBuildID()))
 	must(os.Remove(path(root + "/hel")))
 	must(copyExecutable(path("stand-in"), path(root+"/hel")))
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	const parentID = "0123456789abcdef0123456789abcdef"
+	child := strings.HasPrefix(mode, "old-worker-child")
+	moving := mode == "old-worker-move"
+	protocol := core.RelayProtocolVersion
+	if strings.HasPrefix(mode, "old-worker") {
+		protocol = core.RelaySkipCheckoutHoldersProtocol - 1
+	}
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(protocol))
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateRunning, false, func(s *core.SessionRecord, config *core.Config) {
 		remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 		config.Targets["remote"] = remote
@@ -75,6 +89,26 @@ esac
 		s.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: ".local/share/hel/workspaces/" + id}
 		runtime := core.TargetRuntimeSettingsFromTemplate(remote)
 		s.TargetRuntime = &runtime
+		if child {
+			parent := runtimeTestSession(parentID, s.WorkspaceID, core.SessionStateRunning)
+			must(store.SaveSession(&parent))
+			relation := runtimeTestSubagent(id, parentID)
+			must(store.RegisterSubagentWithStartup(s, &relation, nil, nil, nil, true))
+		}
+		if moving {
+			must(os.WriteFile(filepath.Join(os.Getenv("MJ_DATA_DIR"), "profile", "auth.json"), []byte("{}"), 0600))
+			// A managed workspace on the fake host, not a raw checkout, can move to a container.
+			s.ProjectDirectory = nil
+			must(os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
+			// The destination's runtime answers the worker's architecture probe.
+			core.InstallScriptOnlyFake(dir, "podman", "#!/bin/sh\necho amd64\n")
+			// A container destination whose RAM limit is hard, so a reservation
+			// charges the host and a competing launch can be refused.
+			config.Targets["destination"] = core.TargetTemplateSshPodman{
+				SSH:               core.SshConnection{Host: "destination.test"},
+				ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: ptrTo(true)},
+			}
+		}
 	})
 	controller.WaitUntilTheActorServesAgain(ctx, handle)
 	must(ctl.Config.Save())
@@ -98,6 +132,171 @@ esac
 		defer api.Stop(t)
 	} else {
 		state = moveTestRuntime(t, ctl, channels.Control)
+	}
+	if strings.HasPrefix(mode, "old-worker") {
+		t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+		// The connected worker has settings but no suspend capability file.
+		write("old-worker", "")
+		write(root+"/launch.json", `{"session_id":"`+id+`","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
+		original := read(root + "/hel")
+		var capacity *moveCapacityWatch
+		if moving {
+			capacity = newMoveCapacityWatch(t, ctx, state, id, "destination", "destination.test", read)
+		}
+		var commits atomic.Int32
+		if child {
+			if owner, ok := ctl.State.EnvironmentOwners.Get(id); !ok || owner != id {
+				t.Fatalf("child environment owned by %q", owner)
+			}
+			hook := func(context.Context) { commits.Add(1) }
+			defer childCloseAfterCommitTestHook.Store(childCloseAfterCommitTestHook.Swap(&hook))
+			defer func() {
+				if kind, held := state.sessionGate().CloseKind(id); held {
+					t.Errorf("child close left %v registered", kind)
+				}
+				if n := commits.Load(); n != 1 {
+					t.Errorf("child intent committed %d times", n)
+				}
+			}()
+		}
+		run := func() error {
+			if child {
+				return state.CloseSubagentRequest(ctx, id, parentID, "close")
+			}
+			if moving {
+				dest := "destination"
+				prep, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, TargetTemplateID: &dest, ResourceAllocation: moveCapacitySize})
+				if err != nil {
+					return err
+				}
+				outcome, err := state.MoveSession(ctx, core.MoveSessionRequest{Preparation: prep, AcknowledgeInterruption: true})
+				if err == nil && outcome.Error != nil {
+					return fmt.Errorf("Move %s: %s", outcome.Outcome, *outcome.Error)
+				}
+				return err
+			}
+			return state.SuspendSession(ctx, id)
+		}
+		done := make(chan struct{})
+		var outcomeErr error
+		go func() { outcomeErr = run(); close(done) }()
+		finish := func() error {
+			select {
+			case <-done:
+				return outcomeErr
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		defer func() {
+			write("teardown", "")
+			for _, step := range []string{"upload", "harness", "retry", "stage", "promote"} {
+				write(step+".release", "")
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Error(ctx.Err())
+			}
+		}()
+		wait := func(step string) {
+			t.Helper()
+			pollDaemonTest(t, daemonTestWait, step, func() bool {
+				select {
+				case <-done:
+					t.Fatalf("ended before %s: %v, %s", step, outcomeErr, read("log"))
+				default:
+				}
+				return len(read(step)) != 0
+			})
+		}
+		gate := state.sessionGate()
+		checkReleased := func() {
+			t.Helper()
+			if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
+				t.Fatalf("preparation held foreground %v", labels)
+			}
+			waitForCommandWithoutHandoffAdmission(t)
+			attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
+			if refusal != nil {
+				t.Fatalf("worker observation refused: %+v", refusal)
+			}
+			permit, err := store.WorkerPermitAcquire(ctx, id, attempt)
+			attempt.Release()
+			must(err)
+			permit.Release()
+			if !bytes.Equal(read(root+"/hel"), original) || len(read("stopped")) != 0 {
+				t.Fatal("changed live worker during preparation")
+			}
+		}
+		wait("upload")
+		checkReleased()
+		write("upload.release", "")
+		wait("harness")
+		if child {
+			if kind, held := gate.CloseKind(id); !held || kind != core.CloseKindClose {
+				t.Fatalf("child close during preparation = %v, held %t", kind, held)
+			}
+		}
+		checkReleased()
+		capacity.holds()
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != core.SessionStateClosing {
+			t.Fatalf("state during harness preparation: %v", record.State)
+		}
+		if strings.HasSuffix(mode, "-failure") {
+			write("break", "")
+			write("harness.release", "")
+			err = finish()
+			if err == nil || !strings.Contains(err.Error(), "harness broke") {
+				t.Fatalf("%s: %v", mode, err)
+			}
+			snapshot, err := store.ActorSubmissionCheck(id, nil)
+			must(err)
+			if snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil {
+				t.Fatalf("failed preparation left %+v", snapshot)
+			}
+			checkReleased()
+			count("retry", 0)
+			count("promote", 0)
+			return
+		}
+		record.NoGithubCredentials = true
+		must(store.SaveSession(record))
+		write("harness.release", "")
+		wait("retry")
+		checkReleased()
+		capacity.holds()
+		write("retry.release", "")
+		wait("stage")
+		checkReleased()
+		capacity.holds()
+		write("stage.release", "")
+		wait("promote")
+		phase, err := store.WorkerRestartPhaseOf(id)
+		must(err)
+		if len(gate.ForegroundReservationLabels(id)) == 0 || len(core.UpgradeGate().ActiveLabels()) == 0 || phase == nil || *phase != store.WorkerRestartPhasePrepared {
+			t.Fatalf("unexpected promotion after harness %q", read("harness"))
+		}
+		capacity.holds()
+		write("promote.release", "")
+		err = finish()
+		for _, step := range []string{"harness", "retry", "stage", "promote", "stopped", "started"} {
+			count(step, 1)
+		}
+		pending, pErr := store.LoadWorkerRestart(id)
+		must(pErr)
+		// The stand-in reconnects but never writes the suspend capability file.
+		if err == nil || !strings.Contains(err.Error(), "upgraded worker did not advertise origin-delta suspend capability") || pending != nil || len(read("reconnect")) == 0 {
+			t.Fatalf("%s: %v, restart %+v, starts %q, reconnects %q", mode, err, pending, read("started"), read("reconnect"))
+		}
+		capacity.released()
+		launch, readErr := core.WorkerLaunchConfigRead(path("settings"))
+		if readErr != nil || !launch.NoGithubCredentials {
+			t.Fatalf("swap failed: %v, settings: %v, %s", err, readErr, read("log"))
+		}
+		return
 	}
 	if mode == "restart-held" || mode == "restart-recovered" {
 		holdForVerification(state, "codex")
@@ -327,12 +526,6 @@ esac
 			t.Fatal("workspace hold retained")
 		}
 		gate.Unlock()
-	}
-	count := func(name string, want int) {
-		t.Helper()
-		if got := bytes.Count(read(name), []byte("x\n")); got != want {
-			t.Errorf("%s count %d want %d", name, got, want)
-		}
 	}
 	if unprepared {
 		count("upload", 0)
