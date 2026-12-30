@@ -267,8 +267,9 @@ use it. A session that the daemon could not check or move for another reason
 is reported as `failed`, and the command fails, `--dry-run` included. If the
 connection to the daemon ends during a Move, that session is reported as
 `ambiguous` and is not tried again: check it before you run the command again.
-Ctrl-C stops the batch after the Move in progress; a second Ctrl-C stops
-waiting for that Move and reports it as `ambiguous`. With `--json`
+Ctrl-C stops the batch: no further session is checked or moved. A Move in
+progress is not cancelled; it is reported as `ambiguous` and may still
+finish. To cancel it, run `mj move --cancel --session <id>`. With `--json`
 the command prints one object with `from_profile`, `to_profile`, `dry_run`,
 `sessions` (each with `session_id`, `title`, `status`, `reason` and
 `operation_id`) and `totals`. It exits with an error when any Move failed or

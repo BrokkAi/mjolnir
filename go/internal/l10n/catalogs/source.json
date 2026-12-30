@@ -19737,11 +19737,6 @@
         "internal/controller/controller_checkpoint_latched.go"
       ]
     },
-    "Stopping: no further Move starts. Press Ctrl-C again to stop waiting for a Move in progress.": {
-      "in": [
-        "internal/cli/move_profile.go"
-      ]
-    },
     "Storage directory": {
       "in": [
         "internal/client/settings_schema.go"

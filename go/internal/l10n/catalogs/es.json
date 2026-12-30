@@ -4280,7 +4280,6 @@
     "Stopping source daemon briefly to export workspace; running workers in other workspaces continue.": "El daemon de origen se detendrá brevemente para exportar el espacio de trabajo. Los workers activos de otros espacios de trabajo seguirán funcionando.",
     "Stopping sub-agents before suspend without checkpoint failed for session %s: %s. Continuing best-effort teardown.": "No se pudieron detener los subagentes antes de suspender sin punto de control la sesión %s: %s. Se continuará con la limpieza en la medida de lo posible.",
     "Stopping the unresponsive worker and saving the session without starting its harness": "Deteniendo el worker que no responde y guardando la sesión sin iniciar su harness",
-    "Stopping: no further Move starts. Press Ctrl-C again to stop waiting for a Move in progress.": "Deteniendo: no se inicia ningún traslado más. Pulsa Ctrl-C de nuevo para dejar de esperar un traslado en curso.",
     "Storage directory": "Directorio de almacenamiento",
     "Storage helper command": "Comando auxiliar de almacenamiento",
     "Straightforward": "Sencillo",

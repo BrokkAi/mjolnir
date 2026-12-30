@@ -462,23 +462,11 @@ func (c *HttpDaemonClient) ResumeSession(ctx context.Context, request ResumeSess
 }
 
 func (c *HttpDaemonClient) MoveSession(ctx context.Context, request core.MoveSessionRequest) (core.MoveOutcome, error) {
-	return c.MoveSessionUntil(ctx, nil, request)
-}
-
-// MoveSessionUntil is MoveSession that stops sending the request again after
-// an explicit handoff refusal once stop is done, and returns that refusal.
-// ctx still bounds the wait for a Move the daemon accepted.
-func (c *HttpDaemonClient) MoveSessionUntil(ctx, stop context.Context, request core.MoveSessionRequest) (core.MoveOutcome, error) {
 	path, err := sessionPath(request.Preparation.Selection.SessionID, "/lifecycle/move")
 	if err != nil {
 		return core.MoveOutcome{}, err
 	}
-	spec, err := jsonBody(http.MethodPost, path, request)
-	if err != nil {
-		return core.MoveOutcome{}, err
-	}
-	spec.replayCtx = stop
-	return httpJSON[core.MoveOutcome](ctx, c, spec, true)
+	return HttpPostJSON[core.MoveOutcome](ctx, c, path, request)
 }
 
 func (c *HttpDaemonClient) MoveSources(ctx context.Context, sessionID string, request MoveSourcesRequest) ([]core.RetainedMoveSource, error) {

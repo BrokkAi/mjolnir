@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-
 	"slices"
 	"strings"
 	"sync"
@@ -33,15 +31,6 @@ func TestMoveProfileBatch(t *testing.T) {
 	var requests []string
 	var cancel context.CancelFunc
 	var cancelPrepare, failPrepare, failWith, stallMove, handoffMove string
-	var interrupt chan<- os.Signal
-	defaultInterrupts := profileMoveInterrupts
-	profileMoveInterrupts = func(signals chan<- os.Signal) func() {
-		mu.Lock()
-		defer mu.Unlock()
-		interrupt = signals
-		return func() {}
-	}
-	t.Cleanup(func() { profileMoveInterrupts = defaultInterrupts })
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -138,16 +127,17 @@ func TestMoveProfileBatch(t *testing.T) {
 				t.Errorf("unexpected %s: %+v", path, req)
 			}
 			if id == handoffMove {
-				// Ctrl-C, then a draining daemon refuses the Move.
-				cancel()
+				// A draining daemon refuses the Move; Ctrl-C follows while the
+				// command looks for the next daemon.
 				w.WriteHeader(http.StatusServiceUnavailable)
 				reply(`{"error":"restarting","code":"daemon_handoff"}`)
+				w.(http.Flusher).Flush()
+				cancel()
 				return
 			}
 			if id == stallMove {
-				// A Move that never answers, and Ctrl-C twice.
-				interrupt <- os.Interrupt
-				interrupt <- os.Interrupt
+				// A Move that never answers, and Ctrl-C.
+				cancel()
 				<-r.Context().Done()
 				return
 			}
@@ -166,9 +156,6 @@ func TestMoveProfileBatch(t *testing.T) {
 			case "l":
 				reply(`{"operation_id":"op-l","outcome":"interrupted","recovery":"Move will continue after the daemon upgrade"}`)
 			default:
-				if cancel != nil {
-					cancel()
-				}
 				reply(fmt.Sprintf(`{"operation_id":"op-%s","outcome":"completed"}`, id))
 			}
 		}
@@ -236,19 +223,8 @@ func TestMoveProfileBatch(t *testing.T) {
 		"prepare h",
 		"prepare i",
 		"prepare j", "prepare k", "prepare l", "prepare m", "prepare n"}
-	for _, mode := range []string{"--dry-run", "--yes", "cancel"} {
-		ctx := t.Context()
-		flags := mode
-		if mode == "cancel" {
-			var stop context.CancelFunc
-			ctx, stop = context.WithCancel(ctx)
-			defer stop()
-			mu.Lock()
-			cancel = stop
-			mu.Unlock()
-			flags = "--yes"
-		}
-		code, output, stderr := invoke(ctx, "--json "+pair+flags)
+	for _, mode := range []string{"--dry-run", "--yes"} {
+		code, output, stderr := invoke(t.Context(), "--json "+pair+mode)
 		if (code == 0) != (mode == "--dry-run") {
 			t.Fatalf("%s: exit %d %s %s", mode, code, output, stderr)
 		}
@@ -274,19 +250,11 @@ func TestMoveProfileBatch(t *testing.T) {
 		totals := "0 0 0 0 7 8"
 		if mode != "--dry-run" {
 			want[1] = "a/moved//op-a"
-			calls = append(slices.Clone(preview), "move a")
-			if mode == "--yes" {
-				copy(want[7:], []string{"g/skipped/now active/", "h/ambiguous/unknown/", "i/failed/broken/op-i", "j/moved//op-j"})
-				want[12] = "l/ambiguous/Move will continue after the daemon upgrade/op-l"
-				want[13] = "m/failed/HTTP 500 Internal Server Error: store unavailable/"
-				calls = append(calls, "move g", "move h", "move i", "move j", "move l", "move m")
-				totals = "2 2 2 0 7 9"
-			} else {
-				copy(want[7:], []string{"g/not-started//", "h/not-started//", "i/not-started//", "j/not-started//"})
-				want[12] = "l/not-started//"
-				want[13] = "m/not-started//"
-				totals = "0 0 1 6 7 8"
-			}
+			copy(want[7:], []string{"g/skipped/now active/", "h/ambiguous/unknown/", "i/failed/broken/op-i", "j/moved//op-j"})
+			want[12] = "l/ambiguous/Move will continue after the daemon upgrade/op-l"
+			want[13] = "m/failed/HTTP 500 Internal Server Error: store unavailable/"
+			calls = append(slices.Clone(preview), "move a", "move g", "move h", "move i", "move j", "move l", "move m")
+			totals = "2 2 2 0 7 9"
 		}
 		n := report.Totals
 		if !slices.Equal(rows, want) || len(n) != 6 || fmt.Sprintln(n["ambiguous"], n["failed"], n["moved"], n["not_started"], n["planned"], n["skipped"]) != totals+"\n" {
@@ -332,39 +300,36 @@ func TestMoveProfileBatch(t *testing.T) {
 		}
 		return report, strings.Join(rows, " ")
 	}
-	// The second Ctrl-C stops waiting for a Move that never answers: it is
-	// ambiguous, not sent again, and nothing after it starts.
-	mu.Lock()
-	stallMove = "a"
-	mu.Unlock()
-	code, output, stderr = invoke(t.Context(), "--json "+pair+"--yes")
-	report, got := statuses(output)
-	if want := "0/skipped a/ambiguous b/skipped c/skipped d/skipped e/skipped f/skipped g/not-started h/not-started i/not-started j/not-started k/skipped l/not-started m/not-started n/skipped"; code == 0 || got != want || report.Error != "Move cancelled" {
-		t.Fatalf("second interrupt: exit %d %s %s", code, output, stderr)
+	// Ctrl-C stops waiting for a Move that never answers, and for one a
+	// draining daemon refused: it is ambiguous, not sent again, and nothing
+	// after it starts.
+	for _, stalls := range []bool{true, false} {
+		ctx, stop := context.WithCancel(t.Context())
+		mu.Lock()
+		cancel, stallMove, handoffMove = stop, "", ""
+		if stalls {
+			stallMove = "a"
+		} else {
+			handoffMove = "a"
+		}
+		mu.Unlock()
+		code, output, stderr = invoke(ctx, "--json "+pair+"--yes")
+		stop()
+		report, got := statuses(output)
+		if want := "0/skipped a/ambiguous b/skipped c/skipped d/skipped e/skipped f/skipped g/not-started h/not-started i/not-started j/not-started k/skipped l/not-started m/not-started n/skipped"; code == 0 || got != want || report.Error != "Move cancelled" {
+			t.Fatalf("interrupt (stalls %v): exit %d %s %s", stalls, code, output, stderr)
+		}
+		assertRequests(append(slices.Clone(preview), "move a"))
 	}
-	assertRequests(append(slices.Clone(preview), "move a"))
-	// After Ctrl-C, a Move a draining daemon refused is not sent to the next
-	// daemon: it was not started.
-	ctx, stop = context.WithCancel(t.Context())
-	defer stop()
 	mu.Lock()
-	cancel, stallMove, handoffMove = stop, "", "a"
-	mu.Unlock()
-	code, output, stderr = invoke(ctx, "--json "+pair+"--yes")
-	report, got = statuses(output)
-	if want := "0/skipped a/not-started b/skipped c/skipped d/skipped e/skipped f/skipped g/not-started h/not-started i/not-started j/not-started k/skipped l/not-started m/not-started n/skipped"; code == 0 || got != want || report.Error != "Move cancelled" || report.Sessions[1].Reason != "" {
-		t.Fatalf("handoff after interrupt: exit %d %s %s", code, output, stderr)
-	}
-	assertRequests(append(slices.Clone(preview), "move a"))
-	mu.Lock()
-	cancel, handoffMove = nil, ""
+	cancel, stallMove, handoffMove = nil, "", ""
 	mu.Unlock()
 	// A preparation that failed without a refusal decided nothing: the row
 	// fails and so does the command, a dry run included.
 	// Without a terminal and --yes, a batch with something to move lists it
 	// and refuses; one with nothing to move succeeds.
 	code, output, stderr = invoke(t.Context(), "--json "+pair)
-	report, got = statuses(output)
+	report, got := statuses(output)
 	if code == 0 || !strings.Contains(report.Error, "require --yes") || !strings.Contains(got, "a/not-started") || report.Totals["planned"] != 7 {
 		t.Fatalf("non-interactive batch: exit %d %s %s", code, output, stderr)
 	}

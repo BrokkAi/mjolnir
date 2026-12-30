@@ -122,33 +122,13 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 	if r.From == r.To {
 		return l10n.Errorf("--from-profile and --to-profile name the same profile")
 	}
-	// The first Ctrl-C stops the batch: no further preparation or Move
-	// starts, and a Move in flight is waited for so its real outcome is
-	// reported. The second stops waiting for it.
-	batch, stopBatch := context.WithCancel(ctx)
-	defer stopBatch()
-	waiting, stopWaiting := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopWaiting()
-	signals := make(chan os.Signal, 2)
-	defer profileMoveInterrupts(signals)()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for stage := 0; stage < 2; stage++ {
-			select {
-			case <-signals:
-			case <-done:
-				return
-			}
-			if stage == 0 {
-				stopBatch()
-				fmt.Fprintln(os.Stderr, l10n.T("Stopping: no further Move starts. Press Ctrl-C again to stop waiting for a Move in progress."))
-			} else {
-				stopWaiting()
-			}
-		}
-	}()
-	ctx = batch
+	// Ctrl-C stops the batch: no further preparation or Move starts, and
+	// the command stops waiting for a Move in flight. The daemon is not
+	// asked to cancel that Move and may still finish it, so it is reported
+	// as ambiguous and never sent again. Every request and handoff replay
+	// runs under this one context, so none can start once it is cancelled.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return l10n.Errorf("connect to move daemon: %w", err)
@@ -242,16 +222,8 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 		if ctx.Err() != nil {
 			break
 		}
-		// A second Ctrl-C ends the wait; the Move is then ambiguous and is
-		// never sent again. After the first, a Move a daemon handoff refused
-		// is not sent to the next daemon.
-		outcome, err := api.MoveSessionUntil(waiting, ctx, core.MoveSessionRequest{Preparation: *row.preparation})
+		outcome, err := api.MoveSession(ctx, core.MoveSessionRequest{Preparation: *row.preparation})
 		if err != nil {
-			var refusal *client.HttpApiError
-			if errors.As(err, &refusal) && refusal.IsHandoff() && ctx.Err() != nil {
-				row.Status, row.Reason = "not-started", ""
-				break
-			}
 			switch answerOf(err) {
 			case answerRefused:
 				row.Status, row.Reason = "skipped", client.FailureText(err)
@@ -322,13 +294,6 @@ func answerOf(err error) moveAnswer {
 		return answerFailed
 	}
 	return answerNone
-}
-
-// profileMoveInterrupts delivers Ctrl-C to signals until the returned stop
-// is called. Tests replace it to interrupt deterministically.
-var profileMoveInterrupts = func(signals chan<- os.Signal) (stop func()) {
-	signal.Notify(signals, os.Interrupt)
-	return func() { signal.Stop(signals) }
 }
 
 func cancelled(ctx context.Context) error {
