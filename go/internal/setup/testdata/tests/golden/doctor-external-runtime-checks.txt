@@ -65,4 +65,4 @@ This works only if sshd_config includes sshd_config.d/*.conf (most Linux distrib
 ready SSH server limits for target remote: MaxSessions 200, MaxStartups 100:30:300. Mj multiplexes worker relay sessions over shared SSH connections.
 Host-based Match rules were evaluated against the client address and may differ because UseDNS is enabled.
 warning Native tool caches on this machine: Go and other native tool caches default to /home/dev/.cache/mjolnir/build (3.0G free), on a different filesystem from the mbx cache in /mnt/fast/mbx-cache (900.0G free). mbx's budget does not cover them.
-  remediation: Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of /mnt/fast/mbx-cache. To free the space the Go cache uses now, run `GOCACHE='/home/dev/.cache/mjolnir/build/go' go clean -cache`.
+  remediation: Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of /mnt/fast/mbx-cache. To free the space the Go cache uses now, run `GOCACHE='/home/dev/.cache/mjolnir/build/go' go clean -cache` (or `go clean -cache` inside a session with Go).

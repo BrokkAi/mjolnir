@@ -18646,7 +18646,7 @@
         "internal/client/settings_view.go"
       ]
     },
-    "Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s`.": {
+    "Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s` (or `go clean -cache` inside a session with Go).": {
       "in": [
         "internal/setup/doctor.go"
       ]

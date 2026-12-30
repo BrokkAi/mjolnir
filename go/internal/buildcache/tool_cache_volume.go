@@ -39,8 +39,9 @@ type volume struct {
 // session on a local target would keep its native tool caches in the default
 // directory and that directory is on a different filesystem from native
 // mbx's cache. It is nil when no local target uses the default directory,
-// mbx is missing or unusable here, both are on one filesystem, or this
-// platform's filesystems are not compared.
+// mbx is missing or unusable here, both are on one filesystem, mbx's is a
+// network or FUSE filesystem, or this platform's filesystems are not
+// compared.
 func LocalToolCacheVolumes(config *core.Config, executor core.CommandExecutor) (*ToolCacheVolumes, error) {
 	// Only Linux compares the filesystems, so other platforms ask nothing.
 	if runtime.GOOS != "linux" || !localTargetUsesDefaultToolsDirectory(config) {
@@ -81,6 +82,11 @@ func LocalToolCacheVolumes(config *core.Config, executor core.CommandExecutor) (
 	}
 	same, err := sameFilesystem(toolsVolume, mbxVolume)
 	if err != nil || same {
+		return nil, err
+	}
+	// Sessions keep neither mbx's cache nor native tool caches on a network
+	// or FUSE filesystem, so mbx's volume is no place to move them to.
+	if _, unusable, err := unusableFilesystem(host, mbxVolume.directory, executor); err != nil || unusable {
 		return nil, err
 	}
 	return &ToolCacheVolumes{ToolsDirectory: tools, ToolsFree: toolsVolume.free, MbxDirectory: mbx, MbxFree: mbxVolume.free}, nil

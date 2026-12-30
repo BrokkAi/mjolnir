@@ -49,6 +49,7 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 		return []probeAnswer{
 			{`$resolved" --version`, 0, currentNativeMbx()},
 			{"mbx cache dir --json", 0, `{"version":1,"store":"` + directory + `/actions"}`},
+			{"stat -f -c %T", 0, "tmpfs\n"},
 		}
 	}
 	for _, tc := range []struct {
@@ -66,6 +67,14 @@ func TestLocalToolCacheVolumesCompareTheFilesystemsSessionsWouldUse(t *testing.T
 			name: "a missing default directory on the home volume beside mbx elsewhere", targets: localBare,
 			answers: func(string) []probeAnswer { return mbxStore("/dev/mbx-cache") },
 			warn:    true, probed: true,
+		},
+		{
+			// Sessions keep no cache there, so it is no place to move to.
+			name: "mbx elsewhere on a network filesystem", targets: localBare,
+			answers: func(string) []probeAnswer {
+				return withAnswer(mbxStore("/dev/mbx-cache"), "stat -f -c %T", 0, "nfs\n")
+			},
+			probed: true,
 		},
 		{
 			name: "a default directory symlinked onto the mbx volume", targets: localBare, mjolnir: linkTo("/dev"),

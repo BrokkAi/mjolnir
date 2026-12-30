@@ -432,7 +432,7 @@ func toolCacheVolumeCheck(volumes buildcache.ToolCacheVolumes) DoctorCheck {
 		l10n.T("Native tool caches on this machine"),
 		l10n.F("Go and other native tool caches default to %s (%s free), on a different filesystem from the mbx cache in %s (%s free). mbx's budget does not cover them.",
 			volumes.ToolsDirectory, core.FormatResourceBytes(volumes.ToolsFree), volumes.MbxDirectory, core.FormatResourceBytes(volumes.MbxFree)),
-		l10n.F("Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s`.",
+		l10n.F("Set `[machines.local.build_cache].tools_directory` to a directory on the filesystem of %s. To free the space the Go cache uses now, run `%s` (or `go clean -cache` inside a session with Go).",
 			volumes.MbxDirectory, clean),
 	)
 }
