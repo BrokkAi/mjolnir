@@ -35,7 +35,10 @@ configuration, data, profile home, cache and session index; the host's default
 instance is never touched. One table of lab settings (HOME, XDG_*, TMPDIR,
 locale, proxies) goes to the script's own processes and, through the profile's
 `environment`, to the worker, Claude Code and its Bash tool, because the
-worker rebuilds its environment from the account's login shell. A case checks
+worker rebuilds its environment from the account's login shell. As in the
+other bare-target e2e scripts, that login shell (the account's real home and
+startup files) still runs before the lab's profile settings apply; the
+settings also blank Claude Code's token and provider variables. A case checks
 from inside the harness that these settings arrived and that the lab's cache
 supplied the bundle. Opt-in, like the other tests/e2e scripts:
 
@@ -509,7 +512,8 @@ class Lab:
         # The worker rebuilds its environment from the account's login shell and layers only this on top, so
         # the lab's settings must be here too, or the harness runs with the account's HOME and cache.
         environment = {**self.settings, "ANTHROPIC_BASE_URL": self.fake.url, "DISABLE_AUTOUPDATER": "1",
-                       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_TMPDIR": self.settings["TMPDIR"]}
+                       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_TMPDIR": self.settings["TMPDIR"],
+                       **dict.fromkeys(CLAUDE_AUTH_VARIABLES, "")}
         environment_text = ", ".join(f"{k} = {json.dumps(v)}" for k, v in environment.items())
         # Profiles are pinned here so the instance never discovers a real login's home.
         (self.root / "config/config.toml").write_text(
@@ -864,13 +868,31 @@ def concurrent(lab, fake):
     after_prompt(lab, fake, tag, session)
 
 
-# What the harness sees from inside: its own HOME, cache and proxy, and the process chain that runs the
-# Bash tool (bash, Claude Code, claude-agent-acp, ...) with each one's executable and command line.
-OBSERVE = ("printf 'home=%s\\n' \"$HOME\"; printf 'xdg=%s\\n' \"$XDG_CACHE_HOME\"; "
-           "printf 'proxy=[%s]\\n' \"${HTTPS_PROXY:-}\"; p=$$; "
-           "while [ -n \"$p\" ] && [ \"$p\" -gt 1 ]; do "
-           "printf 'proc=%s exe=%s cmd=%s\\n' \"$p\" \"$(readlink /proc/$p/exe)\" \"$(tr '\\0' ' ' < /proc/$p/cmdline)\"; "
-           "p=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status); done")
+# Claude Code's variables for a token or a cloud provider in place of its own login (ClaudeTokenVariables,
+# the file-descriptor variables, claudeCloudProviders and ClaudeGatewayEnv in go/internal/core/credentials.go).
+# The account's login shell may export them; blank values, which mj and Claude Code treat as unset, override that.
+CLAUDE_AUTH_VARIABLES = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_GATEWAY",
+)
+
+
+def observe_command(lab):
+    """What the harness sees from inside: its own HOME, cache and proxy, and the processes between the Bash
+    tool and the lab's worker (bash, Claude Code, claude-agent-acp), each with its executable and first two
+    arguments only. The walk stops at a lab worker, so nothing above the lab is read."""
+    workers = shlex.quote(str(lab.root / "data/workers"))
+    return ("printf 'home=%s\\n' \"$HOME\"; printf 'xdg=%s\\n' \"$XDG_CACHE_HOME\"; "
+            "printf 'proxy=[%s]\\n' \"${HTTPS_PROXY:-}\"; "
+            f"workers=\" $(cat {workers}/*/worker.pid 2>/dev/null | tr '\\n' ' ') \"; p=$PPID; "
+            "while [ -n \"$p\" ] && [ \"$p\" -gt 1 ]; do "
+            "case \"$workers\" in *\" $p \"*) echo reached=worker; break;; esac; "
+            "printf 'proc=%s exe=%s args=%s\\n' \"$p\" \"$(readlink /proc/$p/exe)\" "
+            "\"$(tr '\\0' '\\n' < /proc/$p/cmdline | head -n 2 | paste -sd ' ')\"; "
+            "p=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status); done")
 
 
 def check_harness_environment(lab, report):
@@ -880,6 +902,7 @@ def check_harness_environment(lab, report):
         return found.group(1) if found else None
 
     chain = re.findall(r"^proc=.*$", report, re.M)
+    check(re.search(r"^reached=worker$", report, re.M), f"the walk up from the Bash tool never met a lab worker: {chain}")
     check(fact("home") == lab.settings["HOME"], f"the harness ran with HOME {fact('home')!r}, not the lab's")
     check(fact("xdg") == lab.settings["XDG_CACHE_HOME"], f"the harness ran with XDG_CACHE_HOME {fact('xdg')!r}, not the lab's")
     check(fact("proxy") == "[]", f"the harness ran with a proxy: {fact('proxy')!r}")
@@ -888,7 +911,7 @@ def check_harness_environment(lab, report):
     check(any(f"exe={bundle}/" in line for line in chain),
           f"no process of the harness runs an executable of the bundle {bundle}: {chain}")
     # mj resolves the cache's symlinks for the bundle, but starts the bridge with the Node of the lab's cache.
-    check(any(f"cmd={lab_node} {bundle}/node_modules/@agentclientprotocol/claude-agent-acp/" in line for line in chain),
+    check(any(f"args={lab_node} {bundle}/node_modules/@agentclientprotocol/claude-agent-acp/" in line for line in chain),
           f"no process of the harness is the bridge of the bundle run by the lab's Node {lab_node}: {chain}")
     log(f"the harness ran with the lab's HOME, cache and no proxy; of {len(chain)} processes up from the tool, "
         "Claude Code is the bundle's and the bridge runs on the lab cache's Node")
@@ -899,7 +922,7 @@ def before_output(lab, fake):
     plan = Plan("notified", [
         ("thinking", "The background command finished; I will check its result once more."),
         ("text", "The command finished. Checking its output first."),
-        ("tool", "Bash", {"command": OBSERVE, "description": f"lc-{tag}-check"}, tool_id(tag, 2))])
+        ("tool", "Bash", {"command": observe_command(lab), "description": f"lc-{tag}-check"}, tool_id(tag, 2))])
     session, gate, script, hold = launch_background(lab, fake, tag, plan, held=True)
     observed = []
 
