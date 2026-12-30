@@ -368,6 +368,11 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 				}
 				mode = "export-events"
 			}
+			// Wait for any retiring stand-in relay daemon to finish closing
+			// SQLite so its WAL removal cannot race with InspectRoot.
+			if err := worker.WaitStandInRelayDaemonStopped(w.relayRoot); err != nil {
+				return core.CommandOutput{}, err
+			}
 			data, err := worker.InspectRoot(w.relayRoot, mode, nil)
 			return core.CommandOutput{Stdout: data}, err
 		}

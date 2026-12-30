@@ -511,7 +511,8 @@ func TestExportWorkspaceCleanupSyncReplay(t *testing.T) {
 
 func TestExportWorkspaceAncestorSyncFailure(t *testing.T) {
 	src, o := exportTestSetup(t)
-	root := t.TempDir()
+	root, err := core.ResolveStoreRoot(t.TempDir())
+	exportTestCheck(t, err)
 	parent := filepath.Join(root, "new")
 	dest := filepath.Join(parent, "also-new", "dst") + string(filepath.Separator)
 	dst := core.DataLayoutAt(filepath.Clean(dest))
