@@ -463,6 +463,14 @@ type httpRequest struct {
 	// private requests carry no facts about this machine beyond what they
 	// name, so not the agent socket path.
 	private bool
+	// replayCtx, when set, ends replay after an explicit handoff refusal:
+	// once it is done the refusal is returned and the request is not sent
+	// again, even while ctx still allows waiting.
+	replayCtx context.Context
+}
+
+func (r *httpRequest) replayStopped() bool {
+	return r.replayCtx != nil && r.replayCtx.Err() != nil
 }
 
 func (r *httpRequest) build(ctx context.Context, endpoint *endpointState) (*http.Request, error) {
@@ -580,11 +588,28 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			return response, endpoint.sshLease, err
 		}
-		// Only explicit non-admission permits replay. Keep the serialized
-		// body and query from the original attempt.
-		if endpoint, err = c.refreshEndpoint(ctx, &endpoint); err != nil {
+		// Only explicit non-admission permits replay. Once replay is
+		// stopped, before or while waiting for the next daemon, the refusal
+		// is the answer: the request was not admitted and is not sent again.
+		if spec.replayStopped() {
+			return nil, endpoint.sshLease, failure
+		}
+		refreshCtx, cancelRefresh := context.WithCancel(ctx)
+		stopWatch := func() bool { return false }
+		if spec.replayCtx != nil {
+			stopWatch = context.AfterFunc(spec.replayCtx, cancelRefresh)
+		}
+		refreshed, err := c.refreshEndpoint(refreshCtx, &endpoint)
+		stopWatch()
+		cancelRefresh()
+		if spec.replayStopped() {
+			return nil, endpoint.sshLease, failure
+		}
+		if err != nil {
 			return nil, nil, err
 		}
+		// Keep the serialized body and query from the original attempt.
+		endpoint = refreshed
 		if request, err = spec.build(ctx, &endpoint); err != nil {
 			return nil, nil, err
 		}

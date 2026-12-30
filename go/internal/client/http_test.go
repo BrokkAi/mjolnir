@@ -929,6 +929,64 @@ func TestAbandonedHandoffResumesAgainstTheSameDaemon(t *testing.T) {
 	}
 }
 
+// A bulk Move stops on the first Ctrl-C but keeps waiting for a Move in
+// flight. A Move a draining daemon refused is then not sent to the next
+// daemon, whether Ctrl-C came before the refusal or while waiting for the
+// successor, and the caller gets the refusal, not a cancellation.
+func TestMoveSessionUntilStopsReplayingAHandoffRefusal(t *testing.T) {
+	for _, when := range []string{"before the refusal", "while waiting for the next daemon"} {
+		t.Run(when, func(t *testing.T) {
+			daemon := httpTestListen(t)
+			client, err := NewHttpDaemonClient("http://"+daemon.Addr().String(), "endpoint-secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.allowReconnect = true
+			stop, stopReplay := context.WithCancel(context.Background())
+			defer stopReplay()
+			var probes atomic.Int64
+			client.localEndpoint = func(context.Context) (*endpointState, error) {
+				probes.Add(1)
+				// No daemon has published an endpoint yet; Ctrl-C arrives.
+				stopReplay()
+				return nil, nil
+			}
+			serverDone := httpTestServe(func() error {
+				request, err := httpTestReadRequest(daemon)
+				if err != nil {
+					return err
+				}
+				if request.line != "POST /api/v1/sessions/moved/lifecycle/move HTTP/1.1" {
+					request.conn.Close()
+					return fmt.Errorf("request line %q", request.line)
+				}
+				if when == "before the refusal" {
+					stopReplay()
+				}
+				return httpTestRespond(request, httpTestUnavailable, httpTestHandoff)
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err = client.MoveSessionUntil(ctx, stop, core.MoveSessionRequest{
+				Preparation: core.MovePreparation{Selection: core.MoveSelection{SessionID: "moved"}},
+			})
+			httpTestWaitServer(t, ctx, serverDone)
+			// A replay would reach no answering server and run out of time.
+			var failure *HttpApiError
+			if !errors.As(err, &failure) || !failure.IsHandoff() || ctx.Err() != nil {
+				t.Fatalf("error %v, want the handoff refusal", err)
+			}
+			want := int64(1)
+			if when == "before the refusal" {
+				want = 0
+			}
+			if count := probes.Load(); count != want {
+				t.Fatalf("%d reconnect probes, want %d", count, want)
+			}
+		})
+	}
+}
+
 // httpTestCountReplays answers every later request listener accepts with 204
 // No Content, so a replay returns at once instead of hanging, and counts
 // them. It ends when the test closes the listener.

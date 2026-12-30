@@ -32,7 +32,7 @@ func TestMoveProfileBatch(t *testing.T) {
 	var mu sync.Mutex
 	var requests []string
 	var cancel context.CancelFunc
-	var cancelPrepare, failPrepare, failWith, stallMove string
+	var cancelPrepare, failPrepare, failWith, stallMove, handoffMove string
 	var interrupt chan<- os.Signal
 	defaultInterrupts := profileMoveInterrupts
 	profileMoveInterrupts = func(signals chan<- os.Signal) func() {
@@ -136,6 +136,13 @@ func TestMoveProfileBatch(t *testing.T) {
 			requests = append(requests, "move "+id)
 			if path != "POST /api/v1/sessions/"+id+"/lifecycle/move" || req.Queue != nil || req.AcknowledgeInterruption || req.Preparation.OperationID != "op-"+id {
 				t.Errorf("unexpected %s: %+v", path, req)
+			}
+			if id == handoffMove {
+				// Ctrl-C, then a draining daemon refuses the Move.
+				cancel()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				reply(`{"error":"restarting","code":"daemon_handoff"}`)
+				return
 			}
 			if id == stallMove {
 				// A Move that never answers, and Ctrl-C twice.
@@ -336,13 +343,26 @@ func TestMoveProfileBatch(t *testing.T) {
 		t.Fatalf("second interrupt: exit %d %s %s", code, output, stderr)
 	}
 	assertRequests(append(slices.Clone(preview), "move a"))
+	// After Ctrl-C, a Move a draining daemon refused is not sent to the next
+	// daemon: it was not started.
+	ctx, stop = context.WithCancel(t.Context())
+	defer stop()
+	mu.Lock()
+	cancel, stallMove, handoffMove = stop, "", "a"
+	mu.Unlock()
+	code, output, stderr = invoke(ctx, "--json "+pair+"--yes")
+	report, got = statuses(output)
+	if want := "0/skipped a/not-started b/skipped c/skipped d/skipped e/skipped f/skipped g/not-started h/not-started i/not-started j/not-started k/skipped l/not-started m/not-started n/skipped"; code == 0 || got != want || report.Error != "Move cancelled" || report.Sessions[1].Reason != "" {
+		t.Fatalf("handoff after interrupt: exit %d %s %s", code, output, stderr)
+	}
+	assertRequests(append(slices.Clone(preview), "move a"))
+	mu.Lock()
+	cancel, handoffMove = nil, ""
+	mu.Unlock()
 	// A preparation that failed without a refusal decided nothing: the row
 	// fails and so does the command, a dry run included.
 	// Without a terminal and --yes, a batch with something to move lists it
 	// and refuses; one with nothing to move succeeds.
-	mu.Lock()
-	stallMove = ""
-	mu.Unlock()
 	code, output, stderr = invoke(t.Context(), "--json "+pair)
 	report, got = statuses(output)
 	if code == 0 || !strings.Contains(report.Error, "require --yes") || !strings.Contains(got, "a/not-started") || report.Totals["planned"] != 7 {

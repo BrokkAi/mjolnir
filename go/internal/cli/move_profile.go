@@ -243,9 +243,15 @@ func (r *profileMoveReport) run(ctx context.Context, args moveArgs) error {
 			break
 		}
 		// A second Ctrl-C ends the wait; the Move is then ambiguous and is
-		// never sent again.
-		outcome, err := daemon.MoveSession(waiting, core.MoveSessionRequest{Preparation: *row.preparation})
+		// never sent again. After the first, a Move a daemon handoff refused
+		// is not sent to the next daemon.
+		outcome, err := api.MoveSessionUntil(waiting, ctx, core.MoveSessionRequest{Preparation: *row.preparation})
 		if err != nil {
+			var refusal *client.HttpApiError
+			if errors.As(err, &refusal) && refusal.IsHandoff() && ctx.Err() != nil {
+				row.Status, row.Reason = "not-started", ""
+				break
+			}
 			switch answerOf(err) {
 			case answerRefused:
 				row.Status, row.Reason = "skipped", client.FailureText(err)
