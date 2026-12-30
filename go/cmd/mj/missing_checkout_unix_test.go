@@ -103,18 +103,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 				}
 				git("worktree", "add", l.project, "attached")
 				mustWrite(t, filepath.Join(l.project, "tracked"), []byte("edited\n"), 0644)
-				l.succeed("suspend", "--session", l.session)
-				// The retry starts asynchronously while the previous refusal is still visible.
-				waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
-					var view struct{ State, Error string }
-					if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
-						t.Fatal(err)
-					}
-					if view.State == "error" && !strings.Contains(view.Error, "no recorded network origin") {
-						t.Fatalf("ordinary retry: %s", view.Error)
-					}
-					return view.State == "suspended"
-				}, "ordinary Suspend did not complete after recreating checkout")
+				retrySuspendAndWaitSuspended(t, l, "ordinary retry")
 			} else {
 				l.succeed("suspend", "--session", l.session)
 				l.wait("suspended", "after suspend")
@@ -307,8 +296,37 @@ func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
 		t.Fatal(err)
 	}
 	checkFailedSuspend(t, l, false)
+	retrySuspendAndWaitSuspended(t, l, "after retry")
+}
+
+// retrySuspendAndWaitSuspended starts Suspend from an Error state whose public
+// LastError stays visible while the retry starts and runs in state suspending,
+// failing immediately if a different error replaces it.
+func retrySuspendAndWaitSuspended(t *testing.T, l localSession, what string) {
+	t.Helper()
+	var before struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &before); err != nil {
+		t.Fatal(err)
+	}
 	l.succeed("suspend", "--session", l.session)
-	l.wait("suspended", "after retry")
+	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+		var view struct {
+			State string  `json:"state"`
+			Error *string `json:"error"`
+		}
+		if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
+			t.Fatal(err)
+		}
+		if view.State == "suspended" {
+			return true
+		}
+		if view.Error != nil && *view.Error != before.Error {
+			t.Fatalf("%s: the session failed in state %s: %s", what, view.State, *view.Error)
+		}
+		return false
+	}, "%s: session did not become suspended", what)
 }
 
 func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
