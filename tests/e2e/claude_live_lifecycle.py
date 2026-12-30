@@ -1093,9 +1093,10 @@ def restart(lab, fake):
     (clone / ".claude/scheduled_tasks.json").write_text(json.dumps(job))
     old_worker = worker_pid(lab, session)
     check(old_worker, f"no worker pid file under {lab.root}/data/workers/{session}")
+    # The old worker must not have run the job; on the new worker it may fire before `mj restart` returns.
+    check(not hold.arrived.is_set(), "the job fired before the restart started; run again")
     answer = lab.json("restart", "--session", session)
     check(answer.get("restarted") is True, f"restart: {answer}")
-    check(not hold.arrived.is_set(), "the job fired before the restart finished; run again")
     new_worker = wait_for("the new worker's pid file", lambda: (worker_pid(lab, session) or old_worker) != old_worker
                           and worker_pid(lab, session), timeout=lab.args.timeout)
     log(f"restart: worker restarted (pid {old_worker} -> {new_worker}); job due at "
