@@ -618,9 +618,42 @@ class Lab:
             if result.returncode != 0:
                 failures.append(f"{what}: {result.stderr.strip()}")
 
+        def listed():
+            # Every session the daemon lists, sub-agents included; None if it cannot answer.
+            try:
+                result = self.run("sessions", "--all", "--json", check_status=False, timeout=60)
+                if result.returncode == 0:
+                    return {s["id"] for s in json.loads(result.stdout)["sessions"]}
+            except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+                pass
+            return None
+
+        def notices(session):
+            try:
+                result = self.run("notices", "--session", session, "--json", check_status=False, timeout=60)
+                return json.loads(result.stdout) if result.returncode == 0 else []
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                return []
+
         if self.daemon_started:
-            for session in self.sessions:
+            # Destruction finishes in the background (`mj destroy` answers once it is accepted), so wait until
+            # the daemon lists no session and report what it noticed while destroying one, before it stops.
+            known = listed()
+            if known is None:
+                failures.append("mj sessions failed before teardown")
+            sessions = list(dict.fromkeys([*self.sessions, *sorted(known or ())]))
+            before = {session: {n["id"] for n in notices(session)} for session in sessions}
+            for session in sessions:
                 attempt(f"destroy {session}", "destroy", "--session", session, "--json")
+            try:
+                wait_for("the daemon to finish destroying every session", lambda: listed() == set(),
+                         timeout=self.args.timeout)
+            except Failure as error:
+                failures.append(f"{error}; still listed: {sorted(listed() or ())}")
+            for session in sessions:
+                new = [n["text"] for n in notices(session) if n["id"] not in before[session]]
+                if new:
+                    failures.append(f"notices while destroying {session}: {new}")
             attempt("daemon stop", "daemon", "stop")
         # Stopping processes belongs to mj destroy and daemon stop; one that survives them is a failure to
         # report, and the script never signals it.
