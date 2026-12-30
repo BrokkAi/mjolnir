@@ -799,7 +799,11 @@ func (c *Controller) prepareWorkerReplacement(sessionID string, backend *core.Ta
 	p.Candidate, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, worker)
 	if err != nil {
 		p.Err = fmt.Errorf("stage the current worker while the old worker remains available: %w", err)
+		return p
 	}
+	// The profile staging that follows the stop seeds project memory through
+	// this helper on a Windows host reached over SSH.
+	p.Seed, p.Err = c.prepareWindowsMemorySeed(sessionID, backend, executor)
 	return p
 }
 

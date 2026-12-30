@@ -376,3 +376,62 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 		t.Fatalf("settled: %+v %v queued=%v active=%v", outcome, err, snap.QueuedPrompts, snap.ActivePrompt)
 	}
 }
+
+func TestPrepareRestartWorkerWindowsMemorySeed(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_RESTART_SEED"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
+		return
+	}
+	c, _, _, _ := windowsInPlaceMoveFixture(t)
+	const id = core.LatchRelaySession
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	for _, tc := range []struct {
+		name           string
+		disabled, fail bool
+	}{
+		{name: "enabled"}, {name: "disabled", disabled: true}, {name: "helper failure", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.State.Sessions.IndexMut(id).NoProjectMemory = tc.disabled
+			seedErr := errors.New("helper unavailable")
+			var ensured bool
+			var discarded string
+			e := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				line := strings.Join(cmd.Args, " ")
+				switch cmd.Purpose {
+				case "detect target platform":
+					return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+				case "verify shared Mjolnir worker":
+					if strings.Contains(line, "ensure") {
+						ensured = true
+						if tc.fail {
+							return core.CommandOutput{}, seedErr
+						}
+					}
+				case "discard private worker staging":
+					discarded = line
+				}
+				return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+			}, executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+				_, err := io.Copy(io.Discard, input)
+				return core.CommandOutput{}, err
+			}}
+			p := c.PrepareRestartWorker(t.Context(), id, e)
+			p.Close()
+			if (p.Err != nil) != tc.fail || tc.fail && !errors.Is(p.Err, seedErr) {
+				t.Fatalf("restart preparation error = %v", p.Err)
+			}
+			if ensured == tc.disabled || (p.Seed != nil) != (!tc.disabled && !tc.fail) {
+				t.Fatalf("ensured=%v seed=%v", ensured, p.Seed)
+			}
+			if p.Candidate == nil || !strings.Contains(discarded, p.Candidate.Name()) {
+				t.Fatalf("missing candidate cleanup, last discard = %q", discarded)
+			}
+		})
+	}
+}

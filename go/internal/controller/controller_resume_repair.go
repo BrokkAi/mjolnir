@@ -596,10 +596,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				// The live worker still runs: change none of its files before
 				// the restart stops it. Its private pin and mbx are installed
 				// after the stop, and only then is the profile restaged.
-				if c.windowsMemorySeedNeeded(sessionID, &backend) && liveReplacement.Seed == nil {
-					// Refresh staging would fail with this after the stop.
-					return core.MaterializedSession{}, workerstaging.ErrWindowsWorkerNeedsPreparation
-				}
 				replacement = liveReplacement
 				refresh = func(restart *installedWorkerRestart) error {
 					staged, err := c.prepareWorkerFilesFor(ctx, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparation{
