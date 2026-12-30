@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -135,16 +136,19 @@ func (o *terminalMetadataOutput) UnmarshalJSON(data []byte) error {
 // terminalMetadataExit is the terminal_exit metadata (Rust's local Exit).
 // TerminalID is required; the others default to nil.
 type terminalMetadataExit struct {
-	TerminalID string  `json:"terminal_id"`
-	ExitCode   *uint32 `json:"exit_code"`
-	Signal     *string `json:"signal"`
+	TerminalID string
+	ExitCode   *uint32
+	Signal     *string
 }
 
+// UnmarshalJSON reads exit_code as any integer. An integer that ACP's
+// TerminalExitStatus cannot hold, such as the -1 Codex reports for a command
+// it killed, leaves the code unavailable; the exit itself still applies.
 func (e *terminalMetadataExit) UnmarshalJSON(data []byte) error {
-	type plain terminalMetadataExit
 	var v struct {
-		plain
 		TerminalID *string `json:"terminal_id"`
+		ExitCode   *int64  `json:"exit_code"`
+		Signal     *string `json:"signal"`
 	}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
@@ -152,7 +156,11 @@ func (e *terminalMetadataExit) UnmarshalJSON(data []byte) error {
 	if v.TerminalID == nil {
 		return errors.New("missing field `terminal_id`")
 	}
-	*e = terminalMetadataExit{TerminalID: *v.TerminalID, ExitCode: v.ExitCode, Signal: v.Signal}
+	*e = terminalMetadataExit{TerminalID: *v.TerminalID, Signal: v.Signal}
+	if v.ExitCode != nil && *v.ExitCode >= 0 && *v.ExitCode <= math.MaxUint32 {
+		code := uint32(*v.ExitCode)
+		e.ExitCode = &code
+	}
 	return nil
 }
 

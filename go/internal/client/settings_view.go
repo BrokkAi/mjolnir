@@ -654,7 +654,7 @@ func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error)
 	var groups []SettingsGroup
 	if !isKey && ((settingsIsObject(current) && !IsMarker(current)) || settingsIsArray(current)) {
 		paths := VisiblePaths(path, current)
-		for _, entry := range s.PagePlan(path, paths) {
+		for _, entry := range s.PagePlan(path, current, paths) {
 			switch typed := entry.(type) {
 			case PageRowHeading:
 				heading := typed.Value
