@@ -981,7 +981,7 @@ func TestFailedSourceStopRecoverySettlesMoveAndKeepsCancellation(t *testing.T) {
 			outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
 				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 					recovered.Add(1)
-					return loaded.RecoverMoveManagedControlled(ctx, &admission, operation, executor, manager, state.moveWorker(&loaded, sessionID, operation.OperationID, control, nil, func() {}))
+					return loaded.RecoverMoveManagedControlled(ctx, &admission, operation, executor, manager, state.moveWorker(&loaded, sessionID, operation.OperationID, control, nil))
 				})
 			if err != nil {
 				return nil, err

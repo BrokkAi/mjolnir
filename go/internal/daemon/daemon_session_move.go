@@ -529,14 +529,10 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 	return r.admitMoveSession(ctx, request, &control, nil)
 }
 
-// moveWorker asks for the worker a Move needs before it owns the session (a
-// parked wake, a checkpoint upgrade or a Windows project memory helper) and
-// says how the same Move goes on once it is prepared. The next pass keeps what
-// the Move was accepted with: loaded's configuration, source (nil when a
-// recovery started it, which arms its own retry) and the EC2 guard that
-// release gives back. The saved records are read again, because the session
-// was free in between.
-func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord, release func()) controller.LifecycleWorker {
+// moveWorker stages a parked wake, checkpoint upgrade or Windows memory
+// helper between passes. Keep the accepted configuration and original
+// source (nil for recovery), but reload the records after each yield.
+func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord) controller.LifecycleWorker {
 	accepted := func() (controller.Controller, error) {
 		return reloadAcceptedController(loaded)
 	}
@@ -566,15 +562,6 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 			})
 		},
 		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
-			ended := true
-			defer func() {
-				if ended {
-					defer release()
-					if source != nil {
-						state.armMoveRetry(id, operationID, true)
-					}
-				}
-			}()
 			outcome, err := state.moveControllerWork(ctx, id, control, accepted, func(ctx context.Context, current controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 				// The saved operation carries a cancel recorded during staging.
 				operation, err := loadOperation()
@@ -585,7 +572,7 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 				// A staging failure can also be stale. The controller checks
 				// the launch before deciding whether the error still applies.
 				if !operation.InPlace && !operation.CancellationRequested {
-					next = state.moveWorker(loaded, id, operationID, control, source, release)
+					next = state.moveWorker(loaded, id, operationID, control, source)
 				}
 				next.Prepared = prepared
 				outcome, err := current.RecoverMoveManagedControlled(ctx, &admission, *operation, executor, manager, next)
@@ -596,9 +583,7 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 			})
 			if err != nil {
 				var request *lifecyclePreparation
-				if errors.As(err, &request) {
-					ended = false
-				} else if source != nil {
+				if source != nil && !errors.As(err, &request) {
 					state.tellLiveParentAboutStoppedSubagents(ctx, id)
 				}
 				return nil, err
@@ -681,7 +666,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	if quotaMove != nil {
 		origin = core.LifecycleOriginAutomatic
 	}
+	var cleanup lifecycleCleanup
 	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		onExit:                 cleanup.release,
 		origin:                 origin,
 		automaticQuotaRecovery: quotaMove != nil,
 		checkpointWorker:       !request.Preparation.InPlace,
@@ -696,15 +683,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		// The acceptance sender ends with this pass: a parked Move asks for
 		// its worker only once it is accepted.
 		defer accepted.Close()
-		// However the work ends, the retry reads from the store whether the
-		// Move still has something to settle, and ends if it has not. A pass
-		// that asks for a worker has not ended it: the settle step arms this.
-		ended := true
-		defer func() {
-			if ended {
-				state.armMoveRetry(sessionID, operationID, true)
-			}
-		}()
+		// The accepted Move keeps its destination across every preparation.
+		// Arm the retry only after the target and capacity are free.
+		cleanup.add(func() { state.armMoveRetry(sessionID, operationID, true) })
 		outcome, err := func() (core.MoveOutcome, error) {
 			source, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
@@ -739,7 +720,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 				return core.MoveOutcome{}, err
 			}
 			if admitted {
-				defer capacity.Drop()
+				cleanup.add(capacity.Drop)
 			}
 			catalog, installed := state.profileCatalog.Get()
 			if !installed {
@@ -763,13 +744,8 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 					if err != nil {
 						return core.MoveOutcome{}, err
 					}
-					keepGuard := false
-					defer func() {
-						if !keepGuard {
-							release()
-						}
-					}()
-					worker := state.moveWorker(&loaded, sessionID, operationID, control, source, release)
+					cleanup.add(release)
+					worker := state.moveWorker(&loaded, sessionID, operationID, control, source)
 					outcome, err := loaded.MoveSessionManagedControlledWithAdmission(
 						ctx,
 						&sessionAdmission,
@@ -782,8 +758,6 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						worker,
 						state.accountHolds(),
 					)
-					// The pass that settles this Move gives the guard back.
-					keepGuard = errors.Is(err, worker.Request)
 					if err == nil && outcome.Outcome == "completed" {
 						state.noticeMoveDelegationDowngrade(&loaded, source)
 					}
@@ -792,9 +766,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		}()
 		if err != nil {
 			var request *lifecyclePreparation
-			if errors.As(err, &request) {
-				ended = false
-			} else {
+			if !errors.As(err, &request) {
 				state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
 			}
 			return nil, err
@@ -1051,7 +1023,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
 				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
-					return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, operation, executor, manager, state.moveWorker(&loaded, sessionID, operation.OperationID, control, nil, func() {}))
+					return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, operation, executor, manager, state.moveWorker(&loaded, sessionID, operation.OperationID, control, nil))
 				})
 			if err != nil {
 				return nil, err
@@ -1283,7 +1255,7 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 				if !found {
 					return runtimeStateUnchangedMoveOutcome(id, expected), nil
 				}
-				return loaded.RecoverMoveManagedControlled(ctx, &admission, current, executor, manager, state.moveWorker(&loaded, sessionID, current.OperationID, control, nil, func() {}))
+				return loaded.RecoverMoveManagedControlled(ctx, &admission, current, executor, manager, state.moveWorker(&loaded, sessionID, current.OperationID, control, nil))
 			})
 		if err != nil {
 			return nil, err
@@ -1613,7 +1585,7 @@ func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessio
 				if current.OperationID != reloadOperationID || !runtimeStateFencedInPlaceMoveNeedsRecovery(current) {
 					return runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID), nil
 				}
-				return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, *current, executor, manager, state.moveWorker(&loaded, sessionID, current.OperationID, control, nil, func() {}))
+				return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, *current, executor, manager, state.moveWorker(&loaded, sessionID, current.OperationID, control, nil))
 			})
 		if err != nil {
 			return nil, err

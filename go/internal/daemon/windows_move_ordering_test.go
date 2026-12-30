@@ -86,7 +86,7 @@ printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2
 	state := moveTestRuntime(t, ctl, channels.Control)
 	watch, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindMove, func(_ context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 		// Edit the target after acceptance, before the lifecycle prepares the helper.
-		request := state.moveWorker(&ctl, id, op.OperationID, control, nil, func() {}).Request
+		request := state.moveWorker(&ctl, id, op.OperationID, control, nil).Request
 		edited := core.DeepClone(ctl.Config)
 		win.SSH.ExtraArgs = []string{"-oBatchMode=yes"}
 		edited.Targets["remote"] = win

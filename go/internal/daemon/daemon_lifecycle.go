@@ -42,6 +42,8 @@ func (p *parkDeferred) Error() string {
 var errAutomaticQuotaRecoveryDisabled = errors.New("automatic quota recovery is disabled")
 
 type lifecycleStart struct {
+	// Idempotent cleanup for resources shared by every pass of this task.
+	onExit func()
 	// Suspend and Move can need a checkpoint worker after
 	// stopping the source, when it is too late to replay their work.
 	checkpointWorker       bool
@@ -1047,6 +1049,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// The task owns what was taken above from here on, and releases it.
 	held.disarm()
 	task := &lifecycleTask{
+		onExit:                  start.onExit,
 		checkpointWorker:        start.checkpointWorker,
 		withoutCheckpoint:       start.withoutCheckpoint,
 		state:                   r,
@@ -1180,6 +1183,38 @@ func (l *lifecycleReleases) disarm() {
 	l.releases = nil
 }
 
+// lifecycleCleanup owns resources across preparation and settlement. During
+// shutdown Join can return while work is still acquiring a resource.
+type lifecycleCleanup struct {
+	mu      sync.Mutex
+	closed  bool
+	actions lifecycleReleases
+}
+
+func (c *lifecycleCleanup) add(fn func()) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		fn()
+		return
+	}
+	c.actions.add(fn)
+	c.mu.Unlock()
+}
+
+func (c *lifecycleCleanup) release() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	actions := c.actions
+	c.actions.disarm()
+	c.mu.Unlock()
+	actions.releaseAll()
+}
+
 // optionalStringsEqual is `Option<String> == Option<String>`.
 func optionalStringsEqual(a, b *string) bool {
 	if a == nil || b == nil {
@@ -1199,6 +1234,7 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	onExit                  func()
 	checkpointWorker        bool
 	withoutCheckpoint       bool
 	parkedResume            *client.ResumeSessionRequest
@@ -1248,6 +1284,9 @@ func (t *lifecycleTask) run() {
 	// A task that ends without a result drops these: the admission is
 	// released and the waiters see the sender gone.
 	defer t.resultTx.Close()
+	if t.onExit != nil {
+		defer t.onExit()
+	}
 	admissionGuard := lifecycleAdmission{value: t.upgradeWork}
 	defer admissionGuard.Drop()
 	defer t.parkMemory.Release()
@@ -1341,6 +1380,11 @@ func (t *lifecycleTask) run() {
 			result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
 		}
 		break
+	}
+	// Release resources before publishing a result, even if admission
+	// failed before a requested settlement could run.
+	if t.onExit != nil {
+		t.onExit()
 	}
 	if kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer {
 		// End cancellation and decide durable release under the same owner

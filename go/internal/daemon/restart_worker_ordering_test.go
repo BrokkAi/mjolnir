@@ -97,13 +97,17 @@ esac
 		}
 		if moving {
 			must(os.WriteFile(filepath.Join(os.Getenv("MJ_DATA_DIR"), "profile", "auth.json"), []byte("{}"), 0600))
-			project := t.TempDir()
-			store.TestGit(project, []string{"init", "-q"})
-			store.TestGit(project, []string{"-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "initial"})
-			store.TestGit(project, []string{"remote", "add", "origin", "https://github.com/example/project.git"})
-			s.ProjectDirectory = &project
-			remote.SSH.Host = "destination.test"
-			config.Targets["destination"] = remote
+			// A managed workspace on the fake host, not a raw checkout, can move to a container.
+			s.ProjectDirectory = nil
+			must(os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
+			// The destination's runtime answers the worker's architecture probe.
+			core.InstallScriptOnlyFake(dir, "podman", "#!/bin/sh\necho amd64\n")
+			// A container destination whose RAM limit is hard, so a reservation
+			// charges the host and a competing launch can be refused.
+			config.Targets["destination"] = core.TargetTemplateSshPodman{
+				SSH:               core.SshConnection{Host: "destination.test"},
+				ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: ptrTo(true)},
+			}
 		}
 	})
 	controller.WaitUntilTheActorServesAgain(ctx, handle)
@@ -135,6 +139,10 @@ esac
 		write("old-worker", "")
 		write(root+"/launch.json", `{"session_id":"`+id+`","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
 		original := read(root + "/hel")
+		var capacity *moveCapacityWatch
+		if moving {
+			capacity = newMoveCapacityWatch(t, ctx, state, id, "destination", "destination.test", read)
+		}
 		var commits atomic.Int32
 		if child {
 			if owner, ok := ctl.State.EnvironmentOwners.Get(id); !ok || owner != id {
@@ -157,7 +165,7 @@ esac
 			}
 			if moving {
 				dest := "destination"
-				prep, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, TargetTemplateID: &dest})
+				prep, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, TargetTemplateID: &dest, ResourceAllocation: moveCapacitySize})
 				if err != nil {
 					return err
 				}
@@ -231,6 +239,7 @@ esac
 			}
 		}
 		checkReleased()
+		capacity.holds()
 		record, err := store.ReadDurableSessionRecord(id)
 		must(err)
 		if record.State != core.SessionStateClosing {
@@ -258,9 +267,11 @@ esac
 		write("harness.release", "")
 		wait("retry")
 		checkReleased()
+		capacity.holds()
 		write("retry.release", "")
 		wait("stage")
 		checkReleased()
+		capacity.holds()
 		write("stage.release", "")
 		wait("promote")
 		phase, err := store.WorkerRestartPhaseOf(id)
@@ -268,6 +279,7 @@ esac
 		if len(gate.ForegroundReservationLabels(id)) == 0 || len(core.UpgradeGate().ActiveLabels()) == 0 || phase == nil || *phase != store.WorkerRestartPhasePrepared {
 			t.Fatalf("unexpected promotion after harness %q", read("harness"))
 		}
+		capacity.holds()
 		write("promote.release", "")
 		err = finish()
 		for _, step := range []string{"harness", "retry", "stage", "promote", "stopped", "started"} {
@@ -279,6 +291,7 @@ esac
 		if err == nil || !strings.Contains(err.Error(), "upgraded worker did not advertise origin-delta suspend capability") || pending != nil || len(read("reconnect")) == 0 {
 			t.Fatalf("%s: %v, restart %+v, starts %q, reconnects %q", mode, err, pending, read("started"), read("reconnect"))
 		}
+		capacity.released()
 		launch, readErr := core.WorkerLaunchConfigRead(path("settings"))
 		if readErr != nil || !launch.NoGithubCredentials {
 			t.Fatalf("swap failed: %v, settings: %v, %s", err, readErr, read("log"))
