@@ -1333,7 +1333,7 @@ type moveDirectTransfer struct {
 // The head of a resume differs a great deal between a fresh environment and an
 // in-place harness swap; from here on the two are the same work.
 type restoreIntoTarget struct {
-	DirectoryChange *core.ParkedMoveLaunch
+	DirectoryChange *core.ResumeDirectoryLaunch
 	// The destination profile, which decides the harness home inside the target.
 	Profile *core.HarnessProfile
 	Archive *verifiedResumeArchive

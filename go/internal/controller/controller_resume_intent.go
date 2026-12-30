@@ -34,7 +34,7 @@ type resumeRepair struct {
 	// replacement is prospective until the old worker stops and the parent
 	// recovery receipt is durable. Retries then read just the launch prefix.
 	replacement     *PreparedDirectoryProject
-	directoryChange *core.ParkedMoveLaunch
+	directoryChange *core.ResumeDirectoryLaunch
 }
 
 // repairSelection is the recovery copy a repair of record restores from: the

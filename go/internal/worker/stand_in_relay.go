@@ -970,14 +970,12 @@ func recordLatchRelayStart() {
 	}
 }
 
-// standInParkedMove is the Move that the launch settings ask this relay to
-// apply. The settings are the ones of the worker root the test staged (see
-// SeedSourceRelay), which is not the relay journal's root. Nil when the test
-// staged none, or the settings are not published yet.
-func standInParkedMove(root string) *core.ParkedMoveLaunch {
+// The latch relay's journal and staged launch settings live in different
+// roots. A test may open the relay before publishing any settings.
+func standInLaunchPrefixes(root string) launchPrefixes {
 	staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return launchPrefixes{}
 	}
 	standInMust(err, "read the stand-in worker root")
 	workerRoot := string(staged)
@@ -985,14 +983,12 @@ func standInParkedMove(root string) *core.ParkedMoveLaunch {
 	standInMust(err, "select the stand-in launch layout")
 	settings, err := os.ReadFile(filepath.Join(workerRoot, layout.Settings))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return launchPrefixes{}
 	}
 	standInMust(err, "read the stand-in launch settings")
-	var launch struct {
-		Move *core.ParkedMoveLaunch `json:"parked_move"`
-	}
-	standInMust(json.Unmarshal(settings, &launch), "decode the stand-in launch settings")
-	return launch.Move
+	var prefixes launchPrefixes
+	standInMust(json.Unmarshal(settings, &prefixes), "decode the stand-in launch settings")
+	return prefixes
 }
 
 // openLatchRelay opens the latch test's relay journal the first time a
@@ -1003,7 +999,7 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 	if checkpointOnly {
 		relay, err = DurableRelayOpenForCheckpoint(root, core.LatchRelaySession, "1.0.0")
 	} else {
-		relay, err = durableRelayOpenWithHarness(root, core.LatchRelaySession, "1.0.0", false, nil, nil, standInParkedMove(root))
+		relay, err = durableRelayOpenWithHarness(root, core.LatchRelaySession, "1.0.0", false, nil, nil, standInLaunchPrefixes(root))
 	}
 	standInMust(err, "open the test relay journal")
 	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
@@ -1047,7 +1043,7 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 	}
 	// The session is open: the Move commits before the harness is configured
 	// and before any work.
-	standInMust(relay.CompletePendingParkedMove(), "apply the parked Move")
+	standInMust(relay.completeStartupPrefixes(), "apply launch prefixes")
 	if state := relay.OperationalState(); !state.Goal.Synchronized() && !checkpointOnly {
 		_, err := relay.RecordSessionUpdate(standInSessionUpdate(
 			`{"sessionUpdate":"session_info_update","_meta":{"goal":null,"execution":{"version":1,"status":"idle"}}}`))

@@ -685,10 +685,10 @@ func TestCompletedParentRecoveryUsesArchiveReceipt(t *testing.T) {
 		write("resume-parent-recovery.json", checkpoint.CheckpointRestoreSpec{
 			QueuePolicy:      checkpoint.QueueRestorePolicyRestore,
 			WorkspaceRoot:    restoreTargetPath(&backend, proposed),
-			DirectoryHandoff: &core.ParkedMoveLaunch{OperationID: "proposed"},
+			DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "proposed"},
 			Previous: &checkpoint.ParentDirectoryReceipt{
 				WorkspaceRoot:    restoreTargetPath(&backend, bound),
-				DirectoryHandoff: &core.ParkedMoveLaunch{OperationID: "bound"},
+				DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "bound"},
 			},
 		})
 		recorded, err := c.finishParentRecoveryNotice(ctx, id, &backend, root, false, stagedMoveExecutor(), nil)

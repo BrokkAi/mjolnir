@@ -169,11 +169,11 @@ func (r *DurableRelay) BeginPendingParkedMove() error {
 	if next.HandledCommands == nil {
 		next.HandledCommands = map[string]core.HandledRelayCommand{}
 	}
-	next.HandledCommands[marker] = r.parkedMoveReceipt()
+	next.HandledCommands[marker] = r.launchReceipt()
 	return r.commitSnapshot(next)
 }
 
-func (r *DurableRelay) parkedMoveReceipt() core.HandledRelayCommand {
+func (r *DurableRelay) launchReceipt() core.HandledRelayCommand {
 	return core.HandledRelayCommand{
 		AcceptedOrdinal:  r.snapshot.LatestOrdinal,
 		TerminalIdentity: nil,
@@ -209,36 +209,56 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 			return fmt.Errorf("apply parked Move continuation: %s", refusal.Message)
 		}
 	}
-	if handoff := parked.PromptContext; handoff != nil && strings.TrimSpace(*handoff) == "" {
+	return r.commitLaunchPrefix(marker, parked.PromptContext, parked.DiscardNativeSessionID != nil)
+}
+
+func (r *DurableRelay) resumeDirectoryPending(directory *core.ResumeDirectoryLaunch) bool {
+	return directory != nil && !r.hasHandledCommand(core.ResumeDirectoryAppliedMarker(directory.OperationID))
+}
+
+// ApplyResumeDirectoryLaunch records a directory handoff in a single
+// commit. Until then a later replacement can supply its own handoff.
+func (r *DurableRelay) ApplyResumeDirectoryLaunch(directory *core.ResumeDirectoryLaunch) error {
+	if !r.resumeDirectoryPending(directory) {
+		return nil
+	}
+	return r.commitLaunchPrefix(core.ResumeDirectoryAppliedMarker(directory.OperationID), &directory.PromptContext, directory.DiscardNative)
+}
+
+func (r *DurableRelay) commitLaunchPrefix(marker string, text *string, discardNative bool) error {
+	if text != nil && strings.TrimSpace(*text) == "" {
 		return errors.New("pending prompt context is empty")
 	}
 	var selectors []string
-	if parkedMoveDiscardsNative(parked) {
+	if discardNative {
 		selectors = []string{"model", "effort"}
 	}
 	return r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
-		if handoff := parked.PromptContext; handoff != nil {
-			if next.ActivePrompt != nil ||
-				(next.PendingPromptContext != nil && next.PendingPromptContext.AttachedCommandID != nil) {
-				return errors.New("cannot replace prompt context while its prompt is active")
-			}
-			switch context := next.PendingPromptContext; {
-			case context != nil && context.Text != *handoff:
-				context.Text += "\n\n" + *handoff
-			case context != nil:
-			default:
-				next.PendingPromptContext = &core.PendingPromptContext{Text: *handoff, AttachedCommandID: nil}
+		if text != nil {
+			if err := installLaunchPromptContext(next, *text); err != nil {
+				return err
 			}
 		}
 		if next.HandledCommands == nil {
 			next.HandledCommands = map[string]core.HandledRelayCommand{}
 		}
-		// Context and marker share this atomic snapshot: replay cannot append
-		// twice. This receipt is a durable boot marker, not a dispatchable
-		// command.
-		next.HandledCommands[marker] = r.parkedMoveReceipt()
+		// Commit context and marker together so a retry cannot append twice.
+		next.HandledCommands[marker] = r.launchReceipt()
 		return nil
 	})
+}
+
+func installLaunchPromptContext(next *core.RelaySnapshot, text string) error {
+	pending := next.PendingPromptContext
+	if next.ActivePrompt != nil || (pending != nil && pending.AttachedCommandID != nil) {
+		return errors.New("cannot replace prompt context while its prompt is active")
+	}
+	if pending == nil {
+		next.PendingPromptContext = &core.PendingPromptContext{Text: text}
+	} else if pending.Text != text {
+		pending.Text += "\n\n" + text
+	}
+	return nil
 }
 
 // AdoptLaunch makes launch the launch the accepted model and effort belong
@@ -295,7 +315,7 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	if err := r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
 		// The old snapshot now includes any held catalogue updates. Carry
 		// Plan intent in the same commit that retires the source selector.
-		if changedHarness && parkedMoveDiscardsNative(launch.ParkedMove) && r.savedPlan(previous.Harness) == core.RestorePlan {
+		if changedHarness && parkedMoveDiscardNativeSessionID(launch) != nil && r.savedPlan(previous.Harness) == core.RestorePlan {
 			next.Config[core.PlanRecoveryID] = string(core.RestorePlan)
 		}
 		next.AcceptedLaunch = &adopted
@@ -344,6 +364,31 @@ func (r *DurableRelay) commitWithRetirement(selectors []string, apply func(*core
 		return err
 	}
 	return r.commitSnapshot(next)
+}
+
+func (r *DurableRelay) hasPendingStartupPrefix() bool {
+	return r.pendingParkedMove != nil || r.pendingResumeDirectory != nil
+}
+
+func (r *DurableRelay) completeStartupPrefixes() error {
+	if err := r.CompletePendingParkedMove(); err != nil {
+		return err
+	}
+	return r.CompletePendingResumeDirectory()
+}
+
+// CompletePendingResumeDirectory releases queued work only after the
+// directory notice is durable.
+func (r *DurableRelay) CompletePendingResumeDirectory() error {
+	if r.pendingResumeDirectory == nil {
+		return nil
+	}
+	if err := r.ApplyResumeDirectoryLaunch(r.pendingResumeDirectory); err != nil {
+		return err
+	}
+	r.pendingResumeDirectory = nil
+	_, _, err := r.promoteNextQueuedCommand()
+	return err
 }
 
 // CompletePendingParkedMove: the destination has opened; commit the Move
@@ -1361,7 +1406,7 @@ func (r *DurableRelay) commitClaims(claimed []core.ClaimedRelayCommand) ([]core.
 // without being asked. It goes through admission like an Escape steer, so
 // the journal and every client see the same steering operation.
 func (r *DurableRelay) submitAutomaticSteer() error {
-	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.hasPendingStartupPrefix() || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return nil
 	}
 	activePromptID, queuedPromptID, ok := r.automaticSteerTarget()
@@ -2045,10 +2090,10 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 // previously queued input. It returns the ordinal of the promotion it
 // journaled, if any.
 func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
-	parked := r.pendingParkedMove != nil
+	pending := r.hasPendingStartupPrefix()
 	event := core.DispatchEventPromoteQueued{
-		ParkedMove:     parked,
-		LiveBaseline:   !parked && r.liveBaselinePending(),
+		StartupPrefix:  pending,
+		LiveBaseline:   !pending && r.liveBaselinePending(),
 		CheckpointOnly: r.checkpointOnly,
 		AcpReady:       r.isAcpReady(),
 	}

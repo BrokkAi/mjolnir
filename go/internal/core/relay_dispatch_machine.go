@@ -102,7 +102,7 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 }
 
 func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []DispatchEffect {
-	if event.ParkedMove || event.LiveBaseline || snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending() {
+	if event.StartupPrefix || event.LiveBaseline || snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending() {
 		return nil
 	}
 	// Restart recovery precedes previously queued input. Only recovery may
@@ -418,7 +418,7 @@ type DispatchEventRetryDue struct {
 }
 
 type DispatchEventPromoteQueued struct {
-	ParkedMove, LiveBaseline, CheckpointOnly, AcpReady bool
+	StartupPrefix, LiveBaseline, CheckpointOnly, AcpReady bool
 }
 
 type DispatchEventResumePromotion struct {

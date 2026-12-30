@@ -1281,3 +1281,107 @@ func TestPublicationWithTruncatedPriorSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationOverlaysInterruptedDirectoryLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		retained, opened bool
+	}{
+		{"stopped before open", false, false},
+		{"stopped after open", false, true},
+		{"retained before open", true, false},
+		{"retained after open", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := runtimeRelayOpen(t, root, "1.0.0")
+			if tc.retained {
+				runtimeRelaySessionOpened(t, source, "native-A", false)
+			}
+			runtimeRelayQueue(t, source, "queued", "queued work")
+			source.Shutdown()
+
+			publish := func(previous LaunchRecord, dir string, discard bool) *core.WorkerLaunchConfig {
+				t.Helper()
+				var config core.WorkerLaunchConfig
+				runtimeRelayMust(t, json.Unmarshal(launchTestSettings(runtimeRelayTestsSessionID), &config))
+				config.Cwd = "/workspace/" + dir
+				config.ResumeDirectory = &core.ResumeDirectoryLaunch{
+					OperationID:   "directory-" + dir,
+					PromptContext: "directory " + dir,
+					DiscardNative: discard,
+				}
+				input, err := json.Marshal(config)
+				runtimeRelayMust(t, err)
+				if result, err := publishFixture(root, previous.Revision, previous.State, "worker-owner-"+dir, "build", input); err != nil || result != LaunchPublished {
+					t.Fatalf("publish %s: %s %v", dir, result, err)
+				}
+				record, err := ReadLaunchRecord(root)
+				runtimeRelayMust(t, err)
+				owner, err := WorkerRootOwnerAcquire(root)
+				runtimeRelayMust(t, err)
+				defer owner.Release()
+				result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+				if err != nil || result != LaunchDidAccept {
+					t.Fatalf("accept %s: %s %v", dir, result, err)
+				}
+				var boot core.WorkerLaunchConfig
+				runtimeRelayMust(t, json.Unmarshal(runtimeRelayReadFile(t, record.BootInputs), &boot))
+				if boot.ParkedMove != nil || !reflect.DeepEqual(boot.ResumeDirectory, config.ResumeDirectory) {
+					t.Fatalf("boot %s: directory %#v, Move %#v", dir, boot.ResumeDirectory, boot.ParkedMove)
+				}
+				return &boot
+			}
+			b := publish(LaunchRecord{}, "B", tc.retained)
+			relay := runtimeRelayOpenForLaunch(t, root, b)
+			if tc.opened {
+				runtimeRelaySessionOpened(t, relay, "native-B", false)
+			}
+			relay.Shutdown()
+			stored := runtimeRelayStoredSnapshot(t, root)
+			for _, marker := range []string{
+				core.ParkedMoveStartedMarker("directory-B"),
+				core.ParkedMoveAppliedMarker("directory-B"),
+				core.ResumeDirectoryAppliedMarker("directory-B"),
+			} {
+				if _, ok := stored.HandledCommands[marker]; ok {
+					t.Fatalf("interrupted launch recorded %s", marker)
+				}
+			}
+
+			// C replaces B in the retained journal, which may now name native-B.
+			record, err := ReadLaunchRecord(root)
+			runtimeRelayMust(t, err)
+			c := publish(record, "C", true)
+			relay = runtimeRelayOpenForLaunch(t, root, c)
+			if resume := selectResumeSession(c, relay); resume != nil {
+				t.Fatalf("C resumes %q, want a fresh session", *resume)
+			}
+			relay.setAcpReady(true)
+			runtimeRelaySessionOpened(t, relay, "native-C", false)
+			runtimeRelayMust(t, relay.completeStartupPrefixes())
+			claimed, err := relay.ClaimPendingCommands(true)
+			runtimeRelayMust(t, err)
+			if len(claimed) != 1 || claimed[0].CommandID != "queued" || !runtimeRelayIs(claimed[0].HiddenPromptContext, "directory C") {
+				t.Fatalf("want queued work with only C's note, got %#v", claimed)
+			}
+			_, err = relay.RecordCommandCompleted("queued", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			runtimeRelayMust(t, err)
+			relay.Shutdown()
+
+			relay = runtimeRelayOpenForLaunch(t, root, c)
+			if !relay.hasHandledCommand(core.ResumeDirectoryAppliedMarker("directory-C")) ||
+				relay.hasHandledCommand(core.ParkedMoveStartedMarker("directory-C")) ||
+				relay.hasHandledCommand(core.ParkedMoveAppliedMarker("directory-C")) {
+				t.Fatal("expected only the directory receipt for C")
+			}
+			if resume := selectResumeSession(c, relay); !runtimeRelayIs(resume, "native-C") {
+				t.Fatalf("restart resumes %v, want native-C", resume)
+			}
+			runtimeRelayMust(t, relay.ApplyResumeDirectoryLaunch(c.ResumeDirectory))
+			if relay.hasPendingStartupPrefix() || relay.snapshot.PendingPromptContext != nil {
+				t.Fatal("replaying C reinstalled the handoff")
+			}
+		})
+	}
+}

@@ -605,35 +605,49 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 		retryAndWait(t, l, "running", "resume", "after retry", "--project-directory", replacement, "--json")
 		d.requireFirstPrompt(t, "retained", canonical)
 	})
-	t.Run("after the replacement is published", func(t *testing.T) {
-		t.Parallel()
-		d := newDeletedAttached(t, "retained")
-		l := d.l
-		replacement, canonical := newReplacementDirectory(t, l)
-		// The harness fails to start, after the recovery files are staged.
-		cache, err := core.ManagedHarnessCacheRoot(map[string]string{
-			"LocalAppData": filepath.Join(l.root, "local-app-data"), "XDG_CACHE_HOME": filepath.Join(l.root, "cache"),
+	for _, mode := range []string{"retained", "suspended"} {
+		t.Run("after the replacement is published/"+mode, func(t *testing.T) {
+			t.Parallel()
+			d := newDeletedAttached(t, mode)
+			l := d.l
+			replacement, canonical := newReplacementDirectory(t, l)
+			// The harness fails to start, after the recovery files are staged.
+			cache, err := core.ManagedHarnessCacheRoot(map[string]string{
+				"LocalAppData": filepath.Join(l.root, "local-app-data"), "XDG_CACHE_HOME": filepath.Join(l.root, "cache"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			harness := filepath.Join(core.ManagedHarnessInstallDir(cache, core.HarnessKindKimi), "bin", standInHarnessProgram)
+			if err := os.Remove(harness); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, harness, []byte("#!/bin/sh\nexit 1\n"), 0o755)
+			l.succeed("resume", "--session", l.session, "--project-directory", replacement, "--json")
+			t.Logf("failure: %s", waitForResumeFailure(t, l))
+			if got := d.load(); *got.ProjectDirectory != canonical {
+				t.Fatalf("the replacement was not kept: %q", *got.ProjectDirectory)
+			}
+			if err := os.Remove(harness); err != nil {
+				t.Fatal(err)
+			}
+			installStandInHarness(t, filepath.Dir(harness))
+			retryAndWait(t, l, "running", "resume", "after retry")
+			if mode == "retained" {
+				d.requireFirstPrompt(t, mode, canonical)
+				return
+			}
+			// A stopped session's plain retry can lose the one-shot notice
+			// after boot failure. The history and working directory must survive.
+			if history := string(l.succeed("transcript", "--session", l.session, "--json")); !strings.Contains(history, "before deletion") {
+				t.Fatalf("the retry lost the conversation: %s", history)
+			}
+			l.answer("write-file resumed")
+			if _, err := os.Stat(filepath.Join(canonical, "resumed")); err != nil {
+				t.Fatal(err)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		harness := filepath.Join(core.ManagedHarnessInstallDir(cache, core.HarnessKindKimi), "bin", standInHarnessProgram)
-		if err := os.Remove(harness); err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, harness, []byte("#!/bin/sh\nexit 1\n"), 0o755)
-		l.succeed("resume", "--session", l.session, "--project-directory", replacement, "--json")
-		t.Logf("failure: %s", waitForResumeFailure(t, l))
-		if got := d.load(); *got.ProjectDirectory != canonical {
-			t.Fatalf("the replacement was not kept: %q", *got.ProjectDirectory)
-		}
-		if err := os.Remove(harness); err != nil {
-			t.Fatal(err)
-		}
-		installStandInHarness(t, filepath.Dir(harness))
-		retryAndWait(t, l, "running", "resume", "after retry")
-		d.requireFirstPrompt(t, "retained", canonical)
-	})
+	}
 }
 
 // A stopped session can use an unsealed mirror's native conversation

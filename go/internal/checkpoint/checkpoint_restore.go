@@ -178,14 +178,14 @@ func deserializeQueuePolicy(data []byte) (QueueRestorePolicy, error) {
 // ParentDirectoryReceipt keeps one binding's launch prefix without nesting
 // the restore spec from an earlier attempt.
 type ParentDirectoryReceipt struct {
-	WorkspaceRoot    string                 `json:"workspace_root"`
-	DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff,omitempty"`
+	WorkspaceRoot    string                      `json:"workspace_root"`
+	DirectoryHandoff *core.ResumeDirectoryLaunch `json:"directory_handoff,omitempty"`
 }
 
 type CheckpointRestoreSpec struct {
 	// A retained parent recovery receipt outlives the Resume intent. Keep
 	// the same launch prefix until the replacement consumes the handoff.
-	DirectoryHandoff *core.ParkedMoveLaunch `json:"directory_handoff,omitempty"`
+	DirectoryHandoff *core.ResumeDirectoryLaunch `json:"directory_handoff,omitempty"`
 	// Previous belongs to the committed binding while the new one is staged.
 	Previous      *ParentDirectoryReceipt `json:"previous,omitempty"`
 	ArchivePath   string                  `json:"archive_path"`
@@ -243,7 +243,7 @@ func (s *CheckpointRestoreSpec) UnmarshalJSON(data []byte) error {
 }
 
 // DirectoryHandoffFor selects the launch prefix for the recorded workspace.
-func (s *CheckpointRestoreSpec) DirectoryHandoffFor(workspaceRoot string) *core.ParkedMoveLaunch {
+func (s *CheckpointRestoreSpec) DirectoryHandoffFor(workspaceRoot string) *core.ResumeDirectoryLaunch {
 	if s.WorkspaceRoot == workspaceRoot {
 		return s.DirectoryHandoff
 	}

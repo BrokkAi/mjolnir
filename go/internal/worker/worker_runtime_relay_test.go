@@ -6761,37 +6761,45 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	}
 }
 
-func TestDiscardAnyNativeSessionResumesOnlyAfterItsMarker(t *testing.T) {
+func runtimeRelayOpenForLaunch(t *testing.T, root string, config *core.WorkerLaunchConfig) *DurableRelay {
+	t.Helper()
+	relay, err := DurableRelayOpenForLaunch(root, "1.0.0", config)
+	relay, err = closedWithTest(t, relay, err)
+	runtimeRelayMust(t, err)
+	return relay
+}
+
+func TestResumeDirectoryDiscardsNativeSessionUntilApplied(t *testing.T) {
 	root := t.TempDir()
 	relay := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelaySessionOpened(t, relay, "detached-native", false)
 	runtimeRelayMust(t, relay.MarkNativeSessionUsed())
 	relay.Shutdown()
 
-	move := func(id string) *core.ParkedMoveLaunch {
-		return &core.ParkedMoveLaunch{OperationID: id, DiscardAnyNativeSession: true}
+	directory := func(id string) *core.ResumeDirectoryLaunch {
+		return &core.ResumeDirectoryLaunch{OperationID: id, DiscardNative: true, PromptContext: "directory " + id}
 	}
 	config := launchConfig("/var/lib/hel/profiles/session")
 	config.NativeSessionID = runtimeRelayString("launch-native")
 
-	config.ParkedMove = move("op-b")
-	relay = runtimeRelayOpenParkedMove(t, root, config.ParkedMove)
+	config.ResumeDirectory = directory("op-b")
+	relay = runtimeRelayOpenForLaunch(t, root, &config)
 	if resume := selectResumeSession(&config, relay); resume != nil {
 		t.Fatalf("op-b resumes %q, want a fresh session", *resume)
 	}
 	runtimeRelaySessionOpened(t, relay, "fresh-b", false)
-	runtimeRelayMust(t, relay.CompletePendingParkedMove())
+	runtimeRelayMust(t, relay.CompletePendingResumeDirectory())
 	relay.Shutdown()
 
 	// Replaying the same launch must keep the new conversation.
-	relay = runtimeRelayOpenParkedMove(t, root, config.ParkedMove)
+	relay = runtimeRelayOpenForLaunch(t, root, &config)
 	if resume := selectResumeSession(&config, relay); !runtimeRelayIs(resume, "fresh-b") {
 		t.Fatalf("restart after op-b resumes %v, want fresh-b", resume)
 	}
 	relay.Shutdown()
 
-	config.ParkedMove = move("op-c")
-	relay = runtimeRelayOpenParkedMove(t, root, config.ParkedMove)
+	config.ResumeDirectory = directory("op-c")
+	relay = runtimeRelayOpenForLaunch(t, root, &config)
 	if resume := selectResumeSession(&config, relay); resume != nil {
 		t.Fatalf("op-c resumes %q, want a fresh session", *resume)
 	}
@@ -10585,8 +10593,20 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 // restored seed.
 func TestParkedMoveNoteIsHeldAndAppliedBeforeTheFirstEligiblePrompt(t *testing.T) {
 	const note = "resume note"
+	config := launchConfig("/var/lib/hel/profiles/session")
+	config.ParkedMove = &core.ParkedMoveLaunch{OperationID: "resume-move", PromptContext: runtimeRelayString(note)}
+	testLaunchNote(t, &config, note, core.ParkedMoveAppliedMarker(config.ParkedMove.OperationID), (*DurableRelay).CompletePendingParkedMove)
+}
+
+func TestResumeDirectoryNoteIsHeldAndAppliedBeforeTheFirstEligiblePrompt(t *testing.T) {
+	config := launchConfig("/var/lib/hel/profiles/session")
+	rd := &core.ResumeDirectoryLaunch{OperationID: "resume-directory", PromptContext: "directory note"}
+	config.ResumeDirectory = rd
+	testLaunchNote(t, &config, rd.PromptContext, core.ResumeDirectoryAppliedMarker(rd.OperationID), (*DurableRelay).CompletePendingResumeDirectory)
+}
+
+func testLaunchNote(t *testing.T, config *core.WorkerLaunchConfig, note, marker string, complete func(*DurableRelay) error) {
 	const attachedContext = "earlier context"
-	parked := &core.ParkedMoveLaunch{OperationID: "resume-move", PromptContext: runtimeRelayString(note)}
 	for _, tc := range []struct {
 		name           string
 		kind           string
@@ -10642,7 +10662,7 @@ func TestParkedMoveNoteIsHeldAndAppliedBeforeTheFirstEligiblePrompt(t *testing.T
 				source.Shutdown()
 			}
 
-			relay := runtimeRelayOpenParkedMove(t, root, parked)
+			relay := runtimeRelayOpenForLaunch(t, root, config)
 			if tc.kind == "crashed" {
 				if relay.snapshot.ActivePrompt != nil {
 					t.Fatalf("recovery kept the active prompt %#v", relay.snapshot.ActivePrompt)
@@ -10651,22 +10671,22 @@ func TestParkedMoveNoteIsHeldAndAppliedBeforeTheFirstEligiblePrompt(t *testing.T
 					t.Fatalf("recovery left context %#v, want %q detached", context, attachedContext)
 				}
 			}
-			// The harness is ready, so only the pending Move can hold the queue.
+			// The harness is ready, so only the pending note can hold the queue.
 			relay.setAcpReady(true)
 			claimed, err := relay.ClaimPendingCommands(true)
 			runtimeRelayMust(t, err)
 			if len(claimed) != 0 {
 				t.Fatalf("a prompt started before the note was applied: %#v", claimed)
 			}
-			if _, ok := runtimeRelayStoredSnapshot(t, root).HandledCommands[core.ParkedMoveAppliedMarker(parked.OperationID)]; ok {
+			if _, ok := runtimeRelayStoredSnapshot(t, root).HandledCommands[marker]; ok {
 				t.Fatal("the note was marked applied before the destination opened")
 			}
 			if queued := relay.OperationalState().QueuedPrompts; len(queued) != tc.wantQueued || queued[0].CommandID != tc.wantFirstClaim {
 				t.Fatalf("queued prompts %#v", queued)
 			}
 			runtimeRelayDestinationOpened(t, relay)
-			runtimeRelayMust(t, relay.CompletePendingParkedMove())
-			if _, ok := runtimeRelayStoredSnapshot(t, root).HandledCommands[core.ParkedMoveAppliedMarker(parked.OperationID)]; !ok {
+			runtimeRelayMust(t, complete(relay))
+			if _, ok := runtimeRelayStoredSnapshot(t, root).HandledCommands[marker]; !ok {
 				t.Fatal("the note was not marked applied once the destination opened")
 			}
 			claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
@@ -10680,12 +10700,12 @@ func TestParkedMoveNoteIsHeldAndAppliedBeforeTheFirstEligiblePrompt(t *testing.T
 			_, err = relay.RecordCommandCompleted(tc.wantFirstClaim, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 			runtimeRelayMust(t, err)
 
-			// Replaying the same Move after its prompt consumed the note must
+			// Replaying the same launch after its prompt consumed the note must
 			// not install the note again.
 			relay.Shutdown()
-			relay = runtimeRelayOpenParkedMove(t, root, parked)
+			relay = runtimeRelayOpenForLaunch(t, root, config)
 			relay.setAcpReady(true)
-			runtimeRelayMust(t, relay.CompletePendingParkedMove())
+			runtimeRelayMust(t, complete(relay))
 			if context := relay.snapshot.PendingPromptContext; context != nil {
 				t.Fatalf("replay installed context %#v", context)
 			}

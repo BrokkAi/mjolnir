@@ -310,7 +310,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	// Validate before even a kept-target reopen can acknowledge the request.
 	var replacement *PreparedDirectoryProject
-	var directoryChange *core.ParkedMoveLaunch
+	var directoryChange *core.ResumeDirectoryLaunch
 	published := durable.replaying() && durable.intent.Phase == store.SessionResumePhaseCheckoutPublished
 	if options.ProjectDirectory != nil && !published {
 		if transferringWorkspace || options.FromHostReplacement || options.RequireVerifiedMirror || loss != nil {
@@ -2377,9 +2377,9 @@ func (c *Controller) MissingResumeDirectory(sessionID, targetID string, executor
 
 // The relay applies the launch prefix once, before it promotes queued work.
 // Installing context on the controller connection would be too late.
-func resumeDirectoryNotice(operationID, original, destination string) *core.ParkedMoveLaunch {
+func resumeDirectoryNotice(operationID, original, destination string) *core.ResumeDirectoryLaunch {
 	note := fmt.Sprintf("Your original working directory %q was deleted. This session resumed in %q. Uncommitted edits from the old directory were not restored.", original, destination)
-	return &core.ParkedMoveLaunch{OperationID: operationID, PromptContext: &note}
+	return &core.ResumeDirectoryLaunch{OperationID: operationID, PromptContext: note}
 }
 
 func directoryReplacementRefusal() error {

@@ -271,7 +271,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		return fail(err)
 	}
 
-	launch.ParkedMove = preparation.DirectoryChange
+	launch.ResumeDirectory = preparation.DirectoryChange
 	if err := RequestGoalResume(session, &launch); err != nil {
 		return fail(err)
 	}

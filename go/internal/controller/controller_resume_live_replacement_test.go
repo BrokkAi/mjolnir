@@ -488,9 +488,7 @@ func TestReplayedDirectoryRebindOfADeadWorkerWithARotatedNativeSession(t *testin
 	requireNoError(t, f.pass(t, LifecycleWorker{}))
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
-	if launch.Cwd != replacement || launch.ParkedMove == nil || launch.ParkedMove.OperationID != f.options.Durable.OperationID || !discardsAnyNative(launch.ParkedMove) {
-		t.Fatalf("cwd=%q move=%+v", launch.Cwd, launch.ParkedMove)
-	}
+	requireDirectoryLaunch(t, &launch, replacement, f.options.Durable.OperationID)
 	requireRebindDirectory(t, replacement, environment)
 	if after := tbLoadSession(t); after.State != core.SessionStateRunning {
 		t.Errorf("the session is %v after the rebind", after.State)
@@ -504,8 +502,13 @@ func TestReplayedDirectoryRebindIdleWaitCancelled(t *testing.T) {
 	checkReplayedDirectoryRebind(t, liveHealthy, "cancel")
 }
 
-func discardsAnyNative(move *core.ParkedMoveLaunch) bool {
-	return move != nil && move.DiscardAnyNativeSession && move.DiscardNativeSessionID == nil
+func requireDirectoryLaunch(t *testing.T, launch *core.WorkerLaunchConfig, directory, operation string) *core.ResumeDirectoryLaunch {
+	t.Helper()
+	handoff := launch.ResumeDirectory
+	if launch.Cwd != directory || launch.ParkedMove != nil || handoff == nil || handoff.OperationID != operation || !handoff.DiscardNative {
+		t.Fatalf("cwd=%q parked Move=%+v directory=%+v", launch.Cwd, launch.ParkedMove, handoff)
+	}
+	return handoff
 }
 
 // Seed a conversation opened while detached. The session record still
@@ -561,7 +564,7 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
 		var seed core.RestoredRelaySeed
 		requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(f.fixture.WorkerRoot, "resume-parent-current-seed.json")), &seed))
-		if spec.WorkspaceRoot != replacement || spec.RestoreNative || !discardsAnyNative(spec.DirectoryHandoff) {
+		if spec.WorkspaceRoot != replacement || spec.RestoreNative || spec.DirectoryHandoff == nil || !spec.DirectoryHandoff.DiscardNative {
 			t.Errorf("unexpected recovery handoff %+v", spec.DirectoryHandoff)
 		}
 		restored = true
@@ -627,16 +630,13 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	}
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
-	move := launch.ParkedMove
 	if launch.NativeSessionID != nil {
 		t.Fatalf("reused native id %q", *launch.NativeSessionID)
 	}
-	if launch.Cwd != replacement || move == nil || move.OperationID != f.options.Durable.OperationID || !discardsAnyNative(move) {
-		t.Fatalf("cwd=%q move=%+v", launch.Cwd, move)
-	}
+	directory := requireDirectoryLaunch(t, &launch, replacement, f.options.Durable.OperationID)
 	for _, want := range []string{original, replacement, "prior transcript marker"} {
-		if !strings.Contains(optionalString(move.PromptContext), want) {
-			t.Errorf("missing %q from launch handoff %q", want, optionalString(move.PromptContext))
+		if !strings.Contains(directory.PromptContext, want) {
+			t.Errorf("missing %q from launch handoff %q", want, directory.PromptContext)
 		}
 	}
 	row, err := store.LoadSessionResumeIntent(id)
@@ -652,12 +652,12 @@ func checkReplayedDirectoryRebind(t *testing.T, kind liveWorkerKind, end string)
 	if end == "success" {
 		return
 	}
-	checkRepeatedDirectoryRebind(t, f, end, replacement, environment, move)
+	checkRepeatedDirectoryRebind(t, f, end, replacement, environment, directory)
 }
 
 // The first replacement was published but failed to start. Its receipt keeps
 // the operation and the transcript handoff for a plain retry.
-func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, replacement string, environment *store.EnvironmentRecord, firstLaunch *core.ParkedMoveLaunch) {
+func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, replacement string, environment *store.EnvironmentRecord, firstLaunch *core.ResumeDirectoryLaunch) {
 	t.Helper()
 	const id = core.LatchRelaySession
 	readReceipt := func() checkpoint.CheckpointRestoreSpec {
@@ -689,9 +689,7 @@ func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, repla
 		}
 		var retry core.WorkerLaunchConfig
 		requireNoError(t, json.Unmarshal(f.inner.settings, &retry))
-		if move := retry.ParkedMove; retry.Cwd != third || move == nil || move.OperationID != "resume-again" || !discardsAnyNative(move) {
-			t.Fatalf("cwd=%q move=%+v", retry.Cwd, move)
-		}
+		requireDirectoryLaunch(t, &retry, third, "resume-again")
 		requireRebindDirectory(t, third, environment)
 		return
 	}
@@ -710,7 +708,7 @@ func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, repla
 		}
 		receipt := readReceipt()
 		if receipt.WorkspaceRoot != attempt.directory || receipt.DirectoryHandoff == nil || receipt.DirectoryHandoff.OperationID != attempt.operation ||
-			!discardsAnyNative(receipt.DirectoryHandoff) {
+			!receipt.DirectoryHandoff.DiscardNative {
 			t.Fatalf("%s uploaded %q with %+v", attempt.operation, receipt.WorkspaceRoot, receipt.DirectoryHandoff)
 		}
 		if receipt.Previous == nil || receipt.Previous.WorkspaceRoot != replacement || !reflect.DeepEqual(receipt.Previous.DirectoryHandoff, firstLaunch) {
@@ -734,15 +732,15 @@ func checkRepeatedDirectoryRebind(t *testing.T, f *liveRepairFixture, end, repla
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
 	requireRebindDirectory(t, wantDirectory, environment)
-	if after := tbLoadSession(t); after.State != core.SessionStateRunning || launch.Cwd != wantDirectory || launch.ParkedMove == nil {
-		t.Fatalf("started in %q with %+v, session %v", launch.Cwd, launch.ParkedMove, after.State)
+	if after := tbLoadSession(t); after.State != core.SessionStateRunning || launch.Cwd != wantDirectory || launch.ParkedMove != nil || launch.ResumeDirectory == nil {
+		t.Fatalf("started in %q with parked Move %+v and directory %+v, session %v", launch.Cwd, launch.ParkedMove, launch.ResumeDirectory, after.State)
 	}
 	if end == "againPlain" {
-		if !reflect.DeepEqual(launch.ParkedMove, firstLaunch) {
-			t.Errorf("the plain Resume launched %+v, want %+v", launch.ParkedMove, firstLaunch)
+		if !reflect.DeepEqual(launch.ResumeDirectory, firstLaunch) {
+			t.Errorf("the plain Resume launched %+v, want %+v", launch.ResumeDirectory, firstLaunch)
 		}
-	} else if launch.ParkedMove.OperationID != "resume-c3" || !discardsAnyNative(launch.ParkedMove) {
-		t.Errorf("the retry launched %+v, want any native conversation discarded", launch.ParkedMove)
+	} else if launch.ResumeDirectory.OperationID != "resume-c3" || !launch.ResumeDirectory.DiscardNative {
+		t.Errorf("the retry launched %+v, want any native conversation discarded", launch.ResumeDirectory)
 	}
 }
 

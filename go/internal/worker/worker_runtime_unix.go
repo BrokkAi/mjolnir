@@ -2082,7 +2082,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	if checkpointOnly {
 		durableRelay, err = DurableRelayOpenForCheckpointWithInitialCommands(root, config.SessionID, core.PackageVersion, config.InitialCommands)
 	} else {
-		durableRelay, err = DurableRelayOpenForHarnessWithParkedMove(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands, config.ParkedMove)
+		durableRelay, err = DurableRelayOpenForLaunch(root, core.PackageVersion, &config)
 	}
 	if err != nil {
 		return err

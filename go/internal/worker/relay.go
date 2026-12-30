@@ -474,9 +474,10 @@ type DurableRelay struct {
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
 	// from the journal: every bridge start records its own AgentInitialized.
-	sessionSetup      bool
-	checkpointOnly    bool
-	pendingParkedMove *core.ParkedMoveLaunch
+	sessionSetup           bool
+	checkpointOnly         bool
+	pendingParkedMove      *core.ParkedMoveLaunch
+	pendingResumeDirectory *core.ResumeDirectoryLaunch
 	// inPlaceHarnessRestartInFlight is the active in-place harness restart
 	// operation ID, serialized with the hold.
 	inPlaceHarnessRestartInFlight *string
@@ -1044,19 +1045,25 @@ func relaySortedSetInsert(values []string, value string) []string {
 // DurableRelayOpen is DurableRelay::open. The Unix worker is the only
 // production caller.
 func DurableRelayOpen(root, sessionID, relayVersion string) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, nil, nil, nil)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, nil, nil, launchPrefixes{})
 }
 
 // DurableRelayOpenForHarness opens a live relay with its harness delivery
 // mode established before restart recovery can settle interrupted turns.
 func DurableRelayOpenForHarness(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, nil)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, launchPrefixes{})
 }
 
-// DurableRelayOpenForHarnessWithParkedMove defers queue promotion until the
-// destination session commits its Move prefix.
-func DurableRelayOpenForHarnessWithParkedMove(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, parkedMove)
+// Both prefixes hold the queue until the harness opens. Only a Move
+// claims exclusive ownership of a launch.
+type launchPrefixes struct {
+	ParkedMove      *core.ParkedMoveLaunch      `json:"parked_move"`
+	ResumeDirectory *core.ResumeDirectoryLaunch `json:"resume_directory"`
+}
+
+func DurableRelayOpenForLaunch(root, relayVersion string, config *core.WorkerLaunchConfig) (*DurableRelay, error) {
+	prefixes := launchPrefixes{ParkedMove: config.ParkedMove, ResumeDirectory: config.ResumeDirectory}
+	return durableRelayOpenWithHarness(root, config.SessionID, relayVersion, false, &config.Harness, config.InitialCommands, prefixes)
 }
 
 // DurableRelayOpenForCheckpoint opens existing durable state without
@@ -1075,11 +1082,11 @@ func DurableRelayOpenForCheckpointWithInitialCommands(root, sessionID, relayVers
 	if !isFile(core.RelayStateFile) && !isFile(core.RelayDBFile) {
 		return nil, errors.New("checkpoint recovery requires existing relay state")
 	}
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands, nil)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands, launchPrefixes{})
 }
 
 func durableRelayDiscardQueuedPromptsBeforeStart(root, sessionID, commandID string) error {
-	relay, err := durableRelayOpenWithHarness(root, sessionID, core.PackageVersion, true, nil, nil, nil)
+	relay, err := durableRelayOpenWithHarness(root, sessionID, core.PackageVersion, true, nil, nil, launchPrefixes{})
 	if err != nil {
 		return err
 	}
@@ -1317,7 +1324,7 @@ func relayPromptText(command core.RelayCommand) (string, bool) {
 	return strings.Join(texts, "\n"), true
 }
 
-func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpointOnly bool, harness *core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
+func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpointOnly bool, harness *core.HarnessKind, initialCommands []core.InitialWorkerCommand, prefixes launchPrefixes) (*DurableRelay, error) {
 	if err := validateIdentifier(sessionID, "session ID"); err != nil {
 		return nil, err
 	}
@@ -1373,13 +1380,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if !checkpointOnly {
 		startupCommands = slices.Clone(initialCommands)
 	}
-	var pendingParkedMove *core.ParkedMoveLaunch
-	if parkedMove != nil {
-		if _, done := snapshot.HandledCommands[core.ParkedMoveAppliedMarker(parkedMove.OperationID)]; !done {
-			pending := *parkedMove
-			pendingParkedMove = &pending
-		}
-	}
 	workerBuild := core.WorkerBuildID()
 	relay = &DurableRelay{
 		operatorAway:                  &OperatorAway{},
@@ -1390,7 +1390,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		ownChildren:                   &ObserverChildren{},
 		checkpointOnly:                checkpointOnly,
 		idleFloorMs:                   core.EpochMillis(),
-		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
 		activeMonitors:                map[string]ActiveMonitor{},
 		initialCommands:               startupCommands,
@@ -1417,6 +1416,12 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		closedAgentTerminals:          map[string]struct{}{},
 		agentTerminalToolCalls:        map[string]string{},
 		knownBackgroundWork:           map[string]struct{}{},
+	}
+	if move := prefixes.ParkedMove; move != nil && !relay.hasHandledCommand(core.ParkedMoveAppliedMarker(move.OperationID)) {
+		relay.pendingParkedMove = new(*move)
+	}
+	if directory := prefixes.ResumeDirectory; relay.resumeDirectoryPending(directory) {
+		relay.pendingResumeDirectory = new(*directory)
 	}
 	// Startup already reads the active journal into the bounded hot window.
 	// Reuse it: old sealed history must not make worker startup slow or fail.

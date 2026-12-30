@@ -2209,7 +2209,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}); err != nil {
 			return err
 		}
-		return relay.CompletePendingParkedMove()
+		return relay.completeStartupPrefixes()
 	case core.RuntimeEventSessionConfigured:
 		return observe(core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions})
 	case core.RuntimeEventNativeSessionUsed:
@@ -2869,8 +2869,19 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	panic(fmt.Sprintf("unclassified relay command %T", claimed.Command))
 }
 
-func parkedMoveDiscardsNative(parked *core.ParkedMoveLaunch) bool {
-	return parked != nil && (parked.DiscardNativeSessionID != nil || parked.DiscardAnyNativeSession)
+// parkedMoveDiscardNativeSessionID is the native identity a parked Move
+// launch discards, if any.
+func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
+	if config.ParkedMove == nil {
+		return nil
+	}
+	return config.ParkedMove.DiscardNativeSessionID
+}
+
+// The worker can have opened a conversation while the daemon was
+// detached. Discard the journal's identity only until this handoff applies.
+func (r *DurableRelay) discardNativeForResume(directory *core.ResumeDirectoryLaunch) bool {
+	return r.resumeDirectoryPending(directory) && directory.DiscardNative
 }
 
 type bootSessionConfig struct {
@@ -2880,7 +2891,7 @@ type bootSessionConfig struct {
 
 func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) bootSessionConfig {
 	boot := bootSessionConfig{restorePlan: relay.savedPlan(config.Harness)}
-	if parkedMoveDiscardsNative(config.ParkedMove) && resumeSession == nil {
+	if resumeSession == nil && (parkedMoveDiscardNativeSessionID(config) != nil || relay.discardNativeForResume(config.ResumeDirectory)) {
 		return boot
 	}
 	state := relay.OperationalState()
@@ -2900,18 +2911,14 @@ func (r *DurableRelay) savedPlan(harness core.HarnessKind) core.PlanRequirement 
 	return ""
 }
 
-// Prefer the journal's latest identity over the launch configuration.
-// Directory replacement starts fresh until the worker commits its handoff.
-// A replay after that point must keep the newly opened session.
+// Prefer the latest identity in the journal over a stale launch identity.
 func selectResumeSession(config *core.WorkerLaunchConfig, relay *DurableRelay) *string {
+	if relay.discardNativeForResume(config.ResumeDirectory) {
+		return nil
+	}
 	recorded := relay.OperationalState().NativeSessionID
-	if parked := config.ParkedMove; parked != nil {
-		if parked.DiscardAnyNativeSession && !relay.hasHandledCommand(core.ParkedMoveAppliedMarker(parked.OperationID)) {
-			return nil
-		}
-		if discarded := parked.DiscardNativeSessionID; recorded != nil && discarded != nil && *recorded == *discarded {
-			return nil
-		}
+	if discarded := parkedMoveDiscardNativeSessionID(config); recorded != nil && discarded != nil && *recorded == *discarded {
+		return nil
 	}
 	if recorded != nil {
 		return recorded

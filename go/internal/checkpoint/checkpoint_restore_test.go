@@ -879,10 +879,10 @@ func TestCheckpointRestoreSpecPreviousDirectoryHandoff(t *testing.T) {
 	staged := CheckpointRestoreSpec{
 		QueuePolicy:      QueueRestorePolicyRestore,
 		WorkspaceRoot:    "/primary",
-		DirectoryHandoff: &core.ParkedMoveLaunch{OperationID: "primary-op"},
+		DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "primary-op"},
 		Previous: &ParentDirectoryReceipt{
 			WorkspaceRoot:    "/previous",
-			DirectoryHandoff: &core.ParkedMoveLaunch{OperationID: "previous-op"},
+			DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "previous-op"},
 		},
 	}
 	var spec CheckpointRestoreSpec

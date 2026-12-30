@@ -36,7 +36,7 @@ type WorkerFilePreparationKind int
 // WorkerProtocol are set only for WorkerFilePreparationStageCandidate.
 type WorkerFilePreparation struct {
 	// DirectoryChange uses the relay's one-shot launch prefix before queued prompts run.
-	DirectoryChange *core.ParkedMoveLaunch
+	DirectoryChange *core.ResumeDirectoryLaunch
 	// BinaryInstalled means this operation already installed its current
 	// worker. Otherwise staging installs it before changing any live file.
 	BinaryInstalled bool

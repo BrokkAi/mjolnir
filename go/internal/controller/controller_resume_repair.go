@@ -578,7 +578,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
 				var err error
 				launch, err = workerlaunch.CurrentWorkerLaunchConfig(&c.Config, &state, sessionID, &backend)
-				launch.ParkedMove = resume.directoryChange
+				launch.ResumeDirectory = resume.directoryChange
 				return err
 			}
 			switch {
@@ -1262,7 +1262,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			if err := json.Unmarshal(stored.Stdout, &spec); err != nil {
 				return false, err
 			}
-			var handoff *core.ParkedMoveLaunch
+			var handoff *core.ResumeDirectoryLaunch
 			if session.ProjectDirectory != nil {
 				handoff = spec.DirectoryHandoffFor(restoreTargetPath(backend, *session.ProjectDirectory))
 			}
@@ -2741,7 +2741,7 @@ func prepareParentRestart(q *core.CanonicalQueuedPrompt, canonical *core.Canonic
 
 // Only recent history is shared. Keep the task and its attachments on
 // the restart itself so removing it cannot pass them to another prompt.
-func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalSessionSnapshot, budget int, handoff *core.ParkedMoveLaunch) ([]string, error) {
+func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalSessionSnapshot, budget int, handoff *core.ResumeDirectoryLaunch) ([]string, error) {
 	var missing []string
 	var longest int
 	for i := range seed.QueuedPrompts {
@@ -2783,7 +2783,9 @@ func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalS
 			// A retained journal takes precedence over the seed. The launch
 			// prefix reaches both and applies exactly once before promotion.
 			if handoff != nil {
-				prependRestoreContext(&handoff.PromptContext, recent)
+				note := &handoff.PromptContext
+				prependRestoreContext(&note, recent)
+				handoff.PromptContext = *note
 			} else {
 				prependRestoreContext(&seed.PendingPromptContext, recent)
 			}
@@ -2794,7 +2796,7 @@ func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalS
 
 // An interrupted repair can leave just a marker, or a receipt staged for
 // a directory that was never published. Only the current binding owns it.
-func parentDirectoryHandoff(session *core.SessionRecord, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (*core.ParkedMoveLaunch, error) {
+func parentDirectoryHandoff(session *core.SessionRecord, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (*core.ResumeDirectoryLaunch, error) {
 	if session.ProjectDirectory == nil {
 		return nil, nil
 	}
@@ -2863,7 +2865,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		}
 		// The journal may have changed native conversations while detached.
 		// Only the worker knows which identity precedes this handoff.
-		resume.directoryChange.DiscardAnyNativeSession = true
+		resume.directoryChange.DiscardNative = true
 		next := staging.State.Sessions.GetMut(sessionID)
 		applyResumeDirectory(next, resume.replacement)
 		next.NativeSessionID = nil
@@ -2941,7 +2943,7 @@ type LifecycleWorker struct {
 	CheckoutRequest error
 }
 
-func (r *LifecycleWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory, directoryChange *core.ParkedMoveLaunch) (*workerlaunch.StagedWorkerProfile, error) {
+func (r *LifecycleWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory, directoryChange *core.ResumeDirectoryLaunch) (*workerlaunch.StagedWorkerProfile, error) {
 	files := workerstaging.WorkerFilePreparation{Kind: kind, DirectoryChange: directoryChange}
 	if p := r.Prepared; p != nil {
 		if err := p.checkPlacement(*backend, "session"); err != nil {
