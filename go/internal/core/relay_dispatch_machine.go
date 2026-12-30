@@ -1314,20 +1314,23 @@ func (s *RelaySnapshot) submit(event DispatchEventSubmit) (SubmitResult, error) 
 	return s.newSubmission(event, submitted, invalidContext), nil
 }
 
-func (s *RelaySnapshot) KnowsMailboxEvent(key string) bool {
-	_, delivered := s.DeliveredMailboxEventKeys[key]
-	matches := func(event MailboxEvent) bool { return event.Key == key }
-	return delivered || slices.ContainsFunc(s.PendingMailboxEvents, matches) ||
-		(s.MailboxHookLease != nil && slices.ContainsFunc(s.MailboxHookLease.Events, matches))
-}
-
 func (s *RelaySnapshot) newSubmission(event DispatchEventSubmit, submitted RelayCommand, invalidContext bool) SubmitResult {
 	commandID, command := event.CommandID, event.Command
 	if _, retired := command.(RelayCommandCancel); retired {
 		return invalidRequest("cancel is retired. Use the worker's published turn controls")
 	}
 	if delivery, ok := command.(RelayCommandDeliverMailboxEvent); ok {
-		if s.KnowsMailboxEvent(delivery.Event.Key) {
+		key := delivery.Event.Key
+		_, delivered := s.DeliveredMailboxEventKeys[key]
+		known := delivered || slices.ContainsFunc(s.PendingMailboxEvents, func(pending MailboxEvent) bool {
+			return pending.Key == key
+		})
+		if lease := s.MailboxHookLease; lease != nil {
+			known = known || slices.ContainsFunc(lease.Events, func(leased MailboxEvent) bool {
+				return leased.Key == key
+			})
+		}
+		if known {
 			// A producer may retry after losing the ACK, or independently
 			// submit the same event under a fresh command ID. Pending events
 			// are always deduplicated; delivered keys cover the retry window.

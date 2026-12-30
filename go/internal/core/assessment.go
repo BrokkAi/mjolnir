@@ -406,22 +406,14 @@ func TurnAssessmentFinalFailure(reason string) bool {
 	return reason == "classifier_rejected"
 }
 
+// InferredQuestion is the open request this verdict raises: none when the
+// turn's own open Decision Card carries the question.
 func (a *TurnAssessment) InferredQuestion() *InferredQuestion {
-	if !a.Current() || a.Action == nil || *a.Action != AssessmentActionAwaitInput {
+	if !a.Current() || a.Action == nil || *a.Action != AssessmentActionAwaitInput ||
+		(a.Attention != nil && *a.Attention == AssessmentAttentionDecisionCard) {
 		return nil
 	}
 	return &InferredQuestion{TurnID: a.TurnID, CompletedOrdinal: a.CompletedOrdinal}
-}
-
-// ReasonDecisionCardOpen supersedes a turn's prose question when the same
-// turn opened an ordinary Decision Card that is still open: the card
-// carries the question, so the prose gets no request or alert of its own.
-const ReasonDecisionCardOpen = "decision_card_open"
-
-// DecisionCardOpen reports a question superseded by its turn's open card.
-// The turn still ended waiting for the person.
-func (a *TurnAssessment) DecisionCardOpen() bool {
-	return a.Status == StatusSuperseded && a.Reason == ReasonDecisionCardOpen
 }
 
 // AsksForInput reports whether the verdict reads the reply as a request for

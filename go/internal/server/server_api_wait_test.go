@@ -1396,6 +1396,13 @@ func TestAWaitReadsJevSVerdictFromTheTurnSOwnAssessment(t *testing.T) {
 		{},
 		{TurnID: ptr(uint64(7))},
 	} {
+		// An open Decision Card the turn left carries the question (#1915);
+		// the turn still waits for the person.
+		carried := assessmentOf(&turn, core.StatusAssessed, ptr(core.AssessmentActionAwaitInput))
+		carried.Attention = ptr(core.AssessmentAttentionDecisionCard)
+		if got := resolveWaitOf(observe(carried), request); got == nil || got.Outcome != sessionruntime.WaitOutcomeInputRequired {
+			t.Fatalf("a question the turn's card carries: %+v, want input_required", got)
+		}
 		decision := resolveWaitOf(
 			observe(assessmentOf(&turn, core.StatusAssessed, ptr(core.AssessmentActionAwaitInput))),
 			request,
@@ -1425,22 +1432,6 @@ func TestAWaitReadsJevSVerdictFromTheTurnSOwnAssessment(t *testing.T) {
 		if failed.Outcome != sessionruntime.WaitOutcomeFinished {
 			t.Fatalf("outcome = %q, want finished", failed.Outcome)
 		}
-
-		// A question the turn's open Decision Card carries is superseded, but
-		// the turn still waits for the user (#1915). Other superseded
-		// questions do not.
-		for reason, want := range map[string]sessionruntime.WaitOutcome{
-			core.ReasonDecisionCardOpen:   sessionruntime.WaitOutcomeInputRequired,
-			"question_dismissed":          sessionruntime.WaitOutcomeFinished,
-			"automatic_action_suppressed": sessionruntime.WaitOutcomeFinished,
-		} {
-			superseded := assessmentOf(&turn, core.StatusSuperseded, ptr(core.AssessmentActionAwaitInput))
-			superseded.Reason = reason
-			decision := resolveWaitOf(observe(superseded), request)
-			if decision == nil || decision.Outcome != want {
-				t.Fatalf("superseded by %s: %+v, want %q", reason, decision, want)
-			}
-		}
 	}
 
 	otherTurn := turn
@@ -1454,11 +1445,6 @@ func TestAWaitReadsJevSVerdictFromTheTurnSOwnAssessment(t *testing.T) {
 		if decision == nil || decision.Outcome != sessionruntime.WaitOutcomeFinished {
 			t.Fatalf("a verdict about another turn says nothing about turn 7: %+v", decision)
 		}
-	}
-	carried := assessmentOf(&otherTurn, core.StatusSuperseded, ptr(core.AssessmentActionAwaitInput))
-	carried.Reason = core.ReasonDecisionCardOpen
-	if decision := resolveWaitOf(observe(carried), sessionruntime.WaitRequest{TurnID: ptr(uint64(7))}); decision == nil || decision.Outcome != sessionruntime.WaitOutcomeFinished {
-		t.Fatalf("another turn's open card says nothing about turn 7: %+v", decision)
 	}
 }
 

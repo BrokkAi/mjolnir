@@ -3055,93 +3055,248 @@ func TestGlideResumedReplyAfterForm(t *testing.T) {
 	}
 }
 
+// decisionCardFixture drives one turn that opens, withdraws and has answered
+// Decision Cards through the real relay paths, then ends with a prose reply.
+type decisionCardFixture struct {
+	t        *testing.T
+	dir      string
+	relay    *DurableRelay
+	endpoint *SubagentEndpoint
+	turn     string
+}
+
+func newDecisionCardFixture(t *testing.T) *decisionCardFixture {
+	t.Helper()
+	f := &decisionCardFixture{t: t, dir: t.TempDir(), turn: "question-turn"}
+	f.relay = settledClaudeRelay(t, f.dir)
+	t.Cleanup(func() { f.relay.Shutdown() })
+	f.relay.setAcpReady(true)
+	submitRelay(f.relay, f.turn, prompt("Check results"))
+	journalTestClaim(t, f.relay)
+	endpoint, err := SubagentEndpointOpen(f.dir)
+	subagentsMust(t, err)
+	f.endpoint = endpoint
+	return f
+}
+
+func (f *decisionCardFixture) enqueue(key string, action core.SubagentToolAction) {
+	f.t.Helper()
+	_, err := f.endpoint.enqueue(core.SubagentToolRequest{RequestID: key, OriginatingCommandID: &f.turn, Action: action})
+	subagentsMust(f.t, err)
+}
+
+func (f *decisionCardFixture) result(key, message string) {
+	f.t.Helper()
+	_, err := f.relay.completeSubagentRequest(f.endpoint, core.SubagentToolResult{RequestID: key, Message: message})
+	subagentsMust(f.t, err)
+}
+
+func (f *decisionCardFixture) complete(key string, action core.SubagentToolAction, message string) {
+	f.t.Helper()
+	f.enqueue(key, action)
+	f.result(key, message)
+}
+
+func (f *decisionCardFixture) propose(key, card string, review bool) {
+	f.t.Helper()
+	f.complete(key, core.SubagentToolActionProposeDecision{Proposal: core.DecisionProposalInput{ReviewCheckin: review}},
+		fmt.Sprintf(`{"decision_id":%q,"status":"open"}`, card))
+}
+
+// answer submits the person's answer to a card. Draining delivers it to the
+// agent. Without a drain the answer only has to be accepted, and it does not
+// wake the agent, as when the operator interrupted the session: a waking
+// answer to an idle session starts a turn that consumes the verdict.
+func (f *decisionCardFixture) answer(card string, drain bool) {
+	f.t.Helper()
+	event := core.DecisionResponseMailboxEvent(core.DecisionCard{DecisionID: card}, core.DecisionResponseKindDismiss, "", "", 1)
+	event.Wake = drain
+	submitRelay(f.relay, "answer-"+card, core.RelayCommandDeliverMailboxEvent{Event: event})
+	if drain {
+		_, count := drainMailboxForTest(f.t, f.relay, "answer-drain-"+card)
+		rtEqual(f.t, count, 1)
+	}
+}
+
+// churn leaves the relay's delivered-key window as it is once more than
+// RelayRetryIDRetention newer mailbox events were delivered: the oldest keys,
+// including the card's answer, are gone. It seeds that state because
+// delivering the events one by one takes a journal commit each.
+func (f *decisionCardFixture) churn(answerKey string) {
+	f.t.Helper()
+	delivered := f.relay.snapshot.DeliveredMailboxEventKeys
+	oldest, ok := delivered[answerKey]
+	if !ok {
+		f.t.Fatalf("%s was never delivered", answerKey)
+	}
+	for i := range core.RelayRetryIDRetention {
+		delivered[fmt.Sprintf("churn-event-%d", i)] = oldest + 1 + uint64(i)
+	}
+	for key, ordinal := range delivered {
+		if ordinal <= oldest {
+			delete(delivered, key)
+		}
+	}
+	if _, known := delivered[answerKey]; known || len(delivered) != core.RelayRetryIDRetention {
+		f.t.Fatalf("the window holds %d keys and %s: %v", len(delivered), answerKey, known)
+	}
+}
+
+// ask ends the turn with a prose question and applies Jev's verdict.
+// afterFinish runs once the turn has physically ended, before the verdict.
+func (f *decisionCardFixture) ask(turn string, failure bool, afterFinish func()) {
+	f.t.Helper()
+	settledReply(f.t, f.relay, "Which target?")
+	finishPrompt(f.relay, turn)
+	if afterFinish != nil {
+		afterFinish()
+	}
+	verdictPrepare(f.t, f.relay)
+	glide := verdictParse(f.t, verdictSample(f.t, "finished"))
+	if failure {
+		glide.Failure.Probabilities.None, glide.Failure.Probabilities.Other = 0, 1
+	} else {
+		glide.Input.Probabilities.None, glide.Input.Probabilities.Required = 0, 1
+	}
+	verdictApplyGlide(f.t, f.relay, verdictPending(f.t, f.relay).Generation, glide)
+}
+
+// check expects the turn to wait for the person, with its question either
+// carried by the card or published as a request and an alert.
+func (f *decisionCardFixture) check(turn string, carried bool) {
+	f.t.Helper()
+	a := verdictAssessment(f.t, f.relay)
+	if a.TurnID != turn || a.Status != core.StatusAssessed || a.Action == nil || *a.Action != core.AssessmentActionAwaitInput {
+		f.t.Fatalf("expected assessed input for %s: %+v", turn, a)
+	}
+	outcome := core.MaterializedTurnOutcome{CommandID: turn, CompletedOrdinal: a.CompletedOrdinal}
+	if !outcome.RequiresInput(&a) {
+		f.t.Fatalf("the turn does not require input: %+v", a)
+	}
+	stack := f.relay.snapshot.NotificationStack.Entries
+	request := f.relay.snapshot.Request
+	if carried {
+		if a.Attention == nil || *a.Attention != core.AssessmentAttentionDecisionCard || request != nil || len(stack) != 0 ||
+			f.relay.questionLocatorRequest(a.Revision) != nil {
+			f.t.Fatalf("expected card only, got attention %v request %+v stack %+v", a.Attention, request, stack)
+		}
+	} else if a.Attention != nil || request == nil || request.Question.TurnID != turn || len(stack) != 1 ||
+		stack[0].Kind != core.NotificationKindNeedsInput || stack[0].CompletedOrdinal != a.CompletedOrdinal {
+		f.t.Fatalf("expected prose question for %s, got attention %v request %+v stack %+v", turn, a.Attention, request, stack)
+	}
+}
+
 // A turn's open ordinary Decision Card carries its prose question (#1915);
-// review check-ins, withdrawn or answered cards, failures and later turns
-// still publish it.
+// review check-ins, withdrawn or answered cards, failures, results that
+// belong to another turn and later turns still publish it.
 func TestGlideDecisionCardQuestion(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                  string
-		review, withdraw, second, answer, failure, suppressed bool
+		name                                        string
+		review, withdraw, second, answer, failure   bool
+		churn, answerFirst, lateAnswer, earlierTurn bool
+		laterCard, lateTurnAnswer, carried          bool
 	}{
-		{name: "open", suppressed: true},
+		{name: "open", carried: true},
 		{name: "review", review: true},
 		{name: "withdrawn", withdraw: true},
-		{name: "one remains", withdraw: true, second: true, suppressed: true},
+		{name: "one remains", withdraw: true, second: true, carried: true},
 		{name: "answered", answer: true},
+		{name: "answered before more than the retained mailbox keys", answer: true, churn: true},
+		{name: "answer before its proposal result", answer: true, answerFirst: true},
+		{name: "answer after the turn ended", lateAnswer: true, carried: true},
+		{name: "result from an earlier turn", earlierTurn: true},
+		{name: "result from an earlier turn beside the later turn's own card", earlierTurn: true, laterCard: true, carried: true},
 		{name: "failure", failure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			relay := settledClaudeRelay(t, dir)
-			defer func() { relay.Shutdown() }()
-			relay.setAcpReady(true)
-			id := "question-turn"
-			submitRelay(relay, id, prompt("Check results"))
-			journalTestClaim(t, relay)
-			endpoint, err := SubagentEndpointOpen(dir)
-			subagentsMust(t, err)
-			complete := func(key string, action core.SubagentToolAction, message string) {
-				t.Helper()
-				_, err := endpoint.enqueue(core.SubagentToolRequest{RequestID: key, OriginatingCommandID: &id, Action: action})
-				subagentsMust(t, err)
-				result := core.SubagentToolResult{RequestID: key, Message: message}
-				_, err = relay.completeSubagentRequest(endpoint, result)
-				subagentsMust(t, err)
+			f := newDecisionCardFixture(t)
+			if tc.earlierTurn {
+				// The daemon's result for a card the first turn proposed arrives
+				// while a later turn runs, and says nothing about that turn.
+				f.enqueue("proposal", core.SubagentToolActionProposeDecision{})
+				finishPrompt(f.relay, f.turn)
+				submitRelay(f.relay, "later-turn", prompt("Next task"))
+				journalTestClaim(t, f.relay)
+				if tc.laterCard {
+					f.turn = "later-turn"
+					f.propose("later-proposal", "two", false)
+				}
+				f.result("proposal", `{"decision_id":"one","status":"open"}`)
+				f.ask("later-turn", false, nil)
+				f.check("later-turn", tc.carried)
+				return
 			}
-			complete("proposal", core.SubagentToolActionProposeDecision{Proposal: core.DecisionProposalInput{ReviewCheckin: tc.review}}, `{"decision_id":"one","status":"open"}`)
+			if tc.answerFirst {
+				f.answer("one", true)
+			}
+			f.propose("proposal", "one", tc.review)
 			if tc.second {
-				complete("proposal-two", core.SubagentToolActionProposeDecision{}, `{"decision_id":"two","status":"open"}`)
+				f.propose("proposal-two", "two", false)
 			}
 			if tc.withdraw {
-				complete("withdraw", core.SubagentToolActionWithdrawDecision{DecisionID: "one"}, `{"status":"withdrawn"}`)
+				f.complete("withdraw", core.SubagentToolActionWithdrawDecision{DecisionID: "one"}, `{"status":"withdrawn"}`)
 			}
-			if tc.answer {
-				event := core.DecisionResponseMailboxEvent(core.DecisionCard{DecisionID: "one"}, core.DecisionResponseKindDismiss, "", "", 1)
-				submitRelay(relay, "answer-command", core.RelayCommandDeliverMailboxEvent{Event: event})
-				_, count := drainMailboxForTest(t, relay, "answer-drain")
-				rtEqual(t, count, 1)
+			if tc.answer && !tc.answerFirst {
+				f.answer("one", true)
 			}
-			ask := func(turn string, failure bool) {
-				t.Helper()
-				settledReply(t, relay, "Which target?")
-				finishPrompt(relay, turn)
-				verdictPrepare(t, relay)
-				glide := verdictParse(t, verdictSample(t, "finished"))
-				if failure {
-					glide.Failure.Probabilities.None, glide.Failure.Probabilities.Other = 0, 1
-				} else {
-					glide.Input.Probabilities.None, glide.Input.Probabilities.Required = 0, 1
-				}
-				verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+			if tc.churn {
+				f.churn(core.DecisionResponseMailboxKey("one"))
 			}
-			check := func(turn string, suppressed bool) {
-				t.Helper()
-				a := verdictAssessment(t, relay)
-				if a.Action == nil || *a.Action != core.AssessmentActionAwaitInput {
-					t.Fatalf("expected input for %s: %+v", turn, a)
-				}
-				stack := relay.snapshot.NotificationStack.Entries
-				request := relay.snapshot.Request
-				if suppressed {
-					if a.Status != core.StatusSuperseded || a.Reason != "decision_card_open" || request != nil || len(stack) != 0 {
-						t.Fatalf("expected card only, got %v %s request %+v stack %+v", a.Status, a.Reason, request, stack)
-					}
-				} else if request == nil || request.Question.TurnID != turn || len(stack) != 1 || stack[0].Kind != core.NotificationKindNeedsInput || stack[0].CompletedOrdinal != a.CompletedOrdinal {
-					t.Fatalf("expected prose question for %s, got request %+v stack %+v", turn, request, stack)
-				}
+			var afterFinish func()
+			if tc.lateAnswer {
+				// The answer lands after the turn ended, before Jev's verdict:
+				// the card carried the question, so there is nothing to publish.
+				afterFinish = func() { f.answer("one", false) }
 			}
-			ask(id, tc.failure)
-			check(id, tc.suppressed)
+			f.ask(f.turn, tc.failure, afterFinish)
+			f.check(f.turn, tc.carried)
 			if tc.name == "open" {
-				submitRelay(relay, "later-turn", prompt("Next task"))
-				journalTestClaim(t, relay)
-				ask("later-turn", false)
-				check("later-turn", false)
-			} else if tc.suppressed {
-				relay.Shutdown()
-				relay = settledReopen(t, dir)
-				check(id, true)
+				submitRelay(f.relay, "later-turn", prompt("Next task"))
+				journalTestClaim(t, f.relay)
+				f.ask("later-turn", false, nil)
+				f.check("later-turn", false)
+			} else if tc.carried {
+				f.relay.Shutdown()
+				f.relay = settledReopen(t, f.dir)
+				f.check(f.turn, true)
 			}
+		})
+	}
+}
+
+// The card-carried question keeps its place when the leftover-process
+// judgment is restored after a restart, or refreshed for changed processes.
+func TestGlideDecisionCardQuestionSurvivesBackgroundJudgment(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed processes %v", changed), func(t *testing.T) {
+			f := newDecisionCardFixture(t)
+			verdictSetAirTasks(t, f.relay, []AirTaskFixture{settledTask("srv")})
+			f.propose("proposal", "one", false)
+			answer := verdictParse(t, verdictWithBackground(t, verdictSample(t, "finished"), 0, 1, 0))
+			answer.Input.Probabilities.None, answer.Input.Probabilities.Required = 0, 1
+			settledReply(t, f.relay, "Which target?")
+			finishPrompt(f.relay, f.turn)
+			verdictPrepare(t, f.relay)
+			verdictApplyGlide(t, f.relay, verdictPending(t, f.relay).Generation, answer)
+			f.check(f.turn, true)
+
+			f.relay.Shutdown()
+			f.relay = settledReopen(t, f.dir)
+			tasks := []AirTaskFixture{settledTask("srv")}
+			if changed {
+				tasks = append(tasks, settledTask("other"))
+			}
+			verdictSetAirTasks(t, f.relay, tasks)
+			verdictPrepare(t, f.relay)
+			if changed {
+				verdictApplyGlide(t, f.relay, verdictPending(t, f.relay).Generation, answer)
+			} else {
+				verdictNonePending(t, f.relay)
+			}
+			if needed := f.relay.ActivityFacts().BackgroundNeeded; needed == nil || *needed {
+				t.Fatalf("background needed = %v, want a stored judgment that the process is not needed", needed)
+			}
+			f.check(f.turn, true)
 		})
 	}
 }
