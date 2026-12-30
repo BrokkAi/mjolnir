@@ -18,7 +18,7 @@ func FakeWindowsCommandLine(line string, variables map[string]string) ([][]strin
 		program, direct, found := strings.Cut(guarded, windowsMissingBranch)
 		if path, digest, ok := strings.Cut(guarded, windowsDigestBranch); !found && ok {
 			_, direct, found = strings.Cut(digest, ") else ")
-			if !found || !strings.HasPrefix(digest, path+") do if ") || !strings.HasSuffix(direct, " -hashfile "+path+" SHA256") {
+			if !found || !strings.HasPrefix(digest, path+") do @if ") || !strings.HasSuffix(direct, " -hashfile "+path+" SHA256") {
 				return nil, fmt.Errorf("invalid Windows digest guard: %s", line)
 			}
 		} else if !found || (direct != program && !strings.HasPrefix(direct, program+" ")) {

@@ -338,6 +338,12 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 	directory := t.TempDir()
 	sessionID := "0123456789abcdef0123456789abcdef"
 	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	// A root without a worker executable is dead on a Windows client, which
+	// then asks nothing.
+	workerRoot := filepath.Join(directory, "workers", sessionID)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	requireNoError(t, os.WriteFile(targets.WindowsTarget{}.WorkerBinary(workerRoot), nil, 0o700))
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
 	session.NativeSessionID = nil
 	requireNoError(t, store.SaveSession(&session))
 	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
@@ -368,17 +374,27 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		"base_url = \"https://api.deepseek.com/v1\"\n"+
 		"env_key = \"DEEPSEEK_API_KEY\"\n"+
 		"wire_api = \"responses\"\n"), 0o666))
+	sameService := filepath.Join(directory, "profile-config")
+	requireNoError(t, os.MkdirAll(sameService, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(sameService, "auth.json"), []byte("{}"), 0o600))
 	// The worker answers that it is alive, which ends each path at its
 	// first probe with the path's own refusal.
 	alive := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
 		return core.CommandOutput{Status: 0, Stdout: []byte("alive\n"), Stderr: []byte{}}, nil
 	}}
+	owner, err := store.WorkerTestPermit(t.Context(), sessionID, "test parent repair")
+	requireNoError(t, err)
+	if owner == nil {
+		t.Fatal("no worker permit")
+	}
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(t.Context())
 	for _, step := range []struct {
 		profile string
 		home    string
 		refusal string
 	}{
-		{"codex-same-service", filepath.Join(directory, "profile-config"), "Cannot recover parent files while its worker may be live"},
+		{"codex-same-service", sameService, "Cannot recover parent files while its worker may be live"},
 		{"deepseek", deepseek, "Parent runtime cannot be reconstructed while its worker may be live"},
 	} {
 		switched := session
@@ -387,7 +403,7 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		controller := missingNativeHistoryController(directory, switched)
 		controller.Config.Profiles[step.profile] = core.NewHarnessProfile(core.HarnessKindCodex, step.home)
 		controller.Config.Bundles[switched.BundleID] = store.LocalBundle(*switched.ProjectDirectory)
-		_, err := controller.recoverMissingParentData(context.Background(), sessionID, resumeRepair{}, alive, LifecycleWorker{})
+		_, err := controller.recoverMissingParentData(ctx, sessionID, resumeRepair{}, alive, LifecycleWorker{})
 		if err == nil || !strings.Contains(err.Error(), step.refusal) {
 			t.Fatalf("repair under %s: %v, want %q", step.profile, err, step.refusal)
 		}

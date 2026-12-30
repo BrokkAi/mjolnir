@@ -511,7 +511,9 @@ func TestExportWorkspaceCleanupSyncReplay(t *testing.T) {
 
 func TestExportWorkspaceAncestorSyncFailure(t *testing.T) {
 	src, o := exportTestSetup(t)
-	root := t.TempDir()
+	// The export syncs the resolved path, which a short 8.3 name is not.
+	root, err := core.Canonicalize(t.TempDir())
+	exportTestCheck(t, err)
 	parent := filepath.Join(root, "new")
 	dest := filepath.Join(parent, "also-new", "dst") + string(filepath.Separator)
 	dst := core.DataLayoutAt(filepath.Clean(dest))

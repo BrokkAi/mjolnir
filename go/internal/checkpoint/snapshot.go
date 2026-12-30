@@ -2578,7 +2578,9 @@ func relocateOrigin(checkout string, value string) (string, error) {
 				if tail != "" && checkpointIsSeparator(canonical[len(canonical)-1]) {
 					tail = tail[1:]
 				}
-				canonical += tail
+				// Git writes the rest with slashes. Windows rewrite rules
+				// match text, so give the path one spelling throughout.
+				canonical += filepath.FromSlash(tail)
 				if !snapshotValidUTF8(canonical) {
 					return "", errors.New("Git origin is not UTF-8")
 				}

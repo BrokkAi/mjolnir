@@ -341,8 +341,10 @@ func TestCapturePreservesWindowsLaunchOptions(t *testing.T) {
 		if startup.Flags&windows.STARTF_USESHOWWINDOW == 0 || startup.ShowWindow != windows.SW_HIDE {
 			t.Fatal("HideWindow was lost")
 		}
-		if cp, _ := windows.GetConsoleCP(); cp != 0 {
-			t.Fatal("child has a console despite CREATE_NO_WINDOW")
+		// CREATE_NO_WINDOW gives a console program a console without a
+		// window, so a code page is set and only the window is missing.
+		if window, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleWindow").Call(); window != 0 {
+			t.Fatal("child has a console window despite CREATE_NO_WINDOW")
 		}
 		return
 	}

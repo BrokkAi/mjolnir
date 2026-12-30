@@ -114,8 +114,17 @@ func renameWhenReleased(ctx context.Context, source, destination string) (holder
 		if err != nil {
 			return fmt.Sprintf("could not ask which processes hold its files: %v", err), renameErr
 		}
-		if len(current) == 0 || holdersInclude(current, fileHolder.ours) {
-			// Nothing to wait for: an unseen handle, or this process's own.
+		if len(current) == 0 {
+			// The holder can have closed its files after the refusal and before
+			// the question, or be one that is not reported, such as a scanner
+			// on a folder. Neither can be waited for by name.
+			renameErr = core.RetryWhileBusy(func() error { return os.Rename(source, destination) })
+			if renameErr == nil {
+				return "", nil
+			}
+			return holderSentence(current), renameErr
+		}
+		if holdersInclude(current, fileHolder.ours) {
 			return holderSentence(current), renameErr
 		}
 		if !waited {

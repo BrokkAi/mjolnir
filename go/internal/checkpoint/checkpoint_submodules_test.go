@@ -784,7 +784,10 @@ func TestLiveCaptureKeepsGitmodulesStagesWhenTheFileMatchesHEAD(t *testing.T) {
 	restored := r.provision("restored")
 	checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))(t)
 	requireRestoredConflict(t, r.checkout, restored)
-	requireSameFile(t, r.checkout, restored, ".gitmodules")
+	want := checkedOut(t, restored, ".gitmodules", []byte("# no submodules\n"))
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, ".gitmodules")))); got != want {
+		t.Fatalf(".gitmodules = %q, want %q", got, want)
+	}
 }
 
 // Git reports what a submodule's configuration tells it to, so a setting that

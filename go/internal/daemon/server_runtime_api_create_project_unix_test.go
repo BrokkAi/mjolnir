@@ -288,7 +288,9 @@ func withBlockedProjectGH(t *testing.T, verb string, run func() error, blocked f
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release.Close()
+	// The release waits in the FIFO only while the FIFO is open, and gh may
+	// open it later than the release is written.
+	t.Cleanup(func() { release.Close() }) //nolint:errcheck // the FIFO holds nothing by then
 	const gh = `#!/bin/sh
 set -eu
 if [ "$1 $2" = "repo $BLOCK_VERB" ]; then

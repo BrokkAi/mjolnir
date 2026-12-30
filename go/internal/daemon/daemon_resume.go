@@ -1999,9 +1999,10 @@ func lifecyclePreemptionBegin(active *activeLifecycle, sessionID string) lifecyc
 	}
 }
 
-// wait takes Rust's `self`: the preemption's receiver is dropped when it ends.
-// A context that ends first ends the wait with its error, as the select that
-// drops Rust's future does.
+// wait waits for the operation the destroy preempted. One that outlives the
+// wait is interrupted when it only cleans up from a durable record, or
+// cancelled when it is a teardown that can still be cancelled, and then gets
+// one more wait. A context that ends first ends the wait with its error.
 func (l *lifecyclePreemption) wait(ctx context.Context, state *RuntimeState, sessionID string) error {
 	result := l.result
 	defer result.Close()
@@ -2009,21 +2010,23 @@ func (l *lifecyclePreemption) wait(ctx context.Context, state *RuntimeState, ses
 	if err != nil {
 		return err
 	}
-	if finished == lifecycleResultWaitTimedOut && l.tearingDown {
-		// The control refuses this for a committed operation, which is
-		// then reported as still running rather than waited for again.
-		operationID := l.operationID
-		cancelled := withOwner(state, func(owner *runtimeStateOwner) bool {
+	if finished == lifecycleResultWaitTimedOut {
+		acted := withOwner(state, func(owner *runtimeStateOwner) bool {
 			active, ok := owner.lifecycle[sessionID]
-			return ok && active.operationID == operationID &&
-				active.requestCancel(sessionID, "destroy timed out waiting for teardown")
+			if !ok || active.operationID != l.operationID {
+				return false
+			}
+			return active.interruptForDestroy(sessionID) ||
+				(l.tearingDown && active.requestCancel(sessionID, "destroy timed out waiting for teardown"))
 		})
-		if !cancelled && result.Borrow() == nil {
+		switch {
+		case acted || result.Borrow() != nil:
+			finished, err = waitForLifecycleResult(ctx, result, state.forceDestroyPreemptTimeout)
+			if err != nil {
+				return err
+			}
+		case l.tearingDown:
 			return fmt.Errorf("session %s is still finishing its %s, which can no longer be cancelled; try again when it ends", sessionID, l.label)
-		}
-		finished, err = waitForLifecycleResult(ctx, result, state.forceDestroyPreemptTimeout)
-		if err != nil {
-			return err
 		}
 	}
 	// The wait only returns once the watch holds a result or its
