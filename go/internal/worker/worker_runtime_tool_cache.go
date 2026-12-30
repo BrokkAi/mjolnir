@@ -163,7 +163,7 @@ func (launch *PreparedHarnessLaunch) toolCachePrepare(cwd string, environment la
 	// added only to checkouts that are Go projects.
 	goProject := toolCacheHasAny(roots, []string{"go.mod", "go.work"})
 	if !preserveGoSettings(environment, goProject) {
-		toolCacheSetDefault(environment, "GOCACHE", core.Join(shared, "go"))
+		toolCacheSetGoDefault(environment, "GOCACHE", core.Join(shared, "go"))
 		if goProject {
 			// Go otherwise hashes the absolute package directory, preventing
 			// reuse between worktrees. An explicit -trimpath=false remains
@@ -563,10 +563,10 @@ func preserveGoSettings(environment launcherEnvironment, goProject bool) (relati
 		}
 	}
 	if savedCache != "" {
-		toolCacheSetDefault(environment, "GOCACHE", savedCache)
+		toolCacheSetGoDefault(environment, "GOCACHE", savedCache)
 	}
 	if goProject && savedFlags != "" {
-		toolCacheSetDefault(environment, "GOFLAGS", savedFlags)
+		toolCacheSetGoDefault(environment, "GOFLAGS", savedFlags)
 	}
 	return false
 }
@@ -600,9 +600,16 @@ func supportsMbxExec(mbx string, environment map[string]string) (bool, error) {
 	return output.Status.Success(), nil
 }
 
-// toolCacheSetDefault sets name unless the launch gave it a value. An empty
-// value counts as unset, as it does for Go.
+// toolCacheSetDefault sets name unless the launch set it, even to "".
 func toolCacheSetDefault(environment launcherEnvironment, name string, path string) {
+	if _, ok := environment.get(name); !ok {
+		environment.set(name, path)
+	}
+}
+
+// toolCacheSetGoDefault sets a Go variable unless the launch gave it a
+// value. Go treats an empty value as unset, so it is replaced.
+func toolCacheSetGoDefault(environment launcherEnvironment, name string, path string) {
 	if value, _ := environment.get(name); value == "" {
 		environment.set(name, path)
 	}

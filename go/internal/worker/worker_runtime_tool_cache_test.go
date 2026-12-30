@@ -521,6 +521,19 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		})
 	}
 
+	t.Run("preserves_explicitly_empty_turbo_cache", func(t *testing.T) {
+		root := core.ShortTempDir(t)
+		checkout := filepath.Join(root, "checkout")
+		toolCacheMust(t, os.MkdirAll(checkout, 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "turbo.json"), nil, 0o666))
+		env := newEnv(root, checkout)
+		env["TURBO_CACHE_DIR"] = ""
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if got, set := env["TURBO_CACHE_DIR"]; !set || got != "" {
+			t.Fatalf("TURBO_CACHE_DIR = %q (set %v), want the launch's empty value", got, set)
+		}
+	})
+
 	t.Run("preserves_explicit_go_settings", func(t *testing.T) {
 		root := core.ShortTempDir(t)
 		checkout := filepath.Join(root, "checkout")
