@@ -229,14 +229,24 @@ func newLoginFixtureWhereDiscoveryFails(t *testing.T, failing []string, destinat
 		t.Fatal(err)
 	}
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: loaded})
+	// Closing the gate ends the worker-upgrade supervisor, so a test in a
+	// synctest bubble can finish.
+	t.Cleanup(state.sessionGateField.Close)
 	model := loginFixtureModel
-	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
+	probe := func(id string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
 			if slices.Contains(failing, id) {
 				return core.ProfileConfig{}, errors.New("the harness could not be started")
 			}
 			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: 1}, nil
 		}
+	}
+	// The catalog's background loops end with the test, so a test in a
+	// synctest bubble can finish.
+	catalogContext, stopCatalog := context.WithCancel(t.Context())
+	t.Cleanup(stopCatalog)
+	catalog := profilecatalog.BuildProfileCatalog(catalogContext, probe, func(profile string, _ string) profilecatalog.ProbeRun {
+		return probe(profile)
 	})
 	catalog.SyncNow(t.Context(), &config)
 	if !state.profileCatalog.Set(catalog) {
@@ -1072,30 +1082,35 @@ func TestABusyMoveWaitsForANewerViewThatCanRun(t *testing.T) {
 }
 
 // Candidate discovery that fails is not an absence of destinations: the
-// session is not blocked, and it moves when the catalog publishes again.
+// session is not blocked. It backs off, and the catalog publishing again is
+// read when the backoff ends, not before: a change of the destinations is not
+// a change of the session.
 func TestASessionIsNotBlockedWhileTheCandidateProfilesCannotBeRead(t *testing.T) {
-	if !isolatedTestStore(t, quotaTestsModule) {
-		return
-	}
-	f := newLoginFixture(t, "bravo")
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	f.discoveryFails.Store(true)
-	f.run(f.view(f.alpha))
-	f.requireNoMove("the candidate profiles cannot be read")
-	if got := f.blockedReports(); len(got) != 0 {
-		t.Fatalf("a failed discovery blocked the session: %v", got)
-	}
-	f.discoveryFails.Store(false)
-	before := f.catalog.Revision()
-	// Any configuration the catalog adopts anew is a publication.
-	changed := f.config
-	changed.Jev.Enabled = true
-	f.catalog.Sync(&changed)
-	if f.catalog.Revision() == before {
-		t.Fatal("the catalog did not publish")
-	}
-	f.requireOneMove("bravo", f.alpha)
+	isolatedStoreInBubble(t, quotaTestsModule, func(t *testing.T) {
+		f := newLoginFixture(t, "bravo")
+		f.refuse(f.alpha)
+		f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+		f.discoveryFails.Store(true)
+		start := time.Now()
+		f.run(f.view(f.alpha))
+		f.requireNoMove("the candidate profiles cannot be read")
+		if got := f.blockedReports(); len(got) != 0 {
+			t.Fatalf("a failed discovery blocked the session: %v", got)
+		}
+		f.discoveryFails.Store(false)
+		before := f.catalog.Revision()
+		// Any configuration the catalog adopts anew is a publication.
+		changed := f.config
+		changed.Jev.Enabled = true
+		f.catalog.Sync(&changed)
+		if f.catalog.Revision() == before {
+			t.Fatal("the catalog did not publish")
+		}
+		sleepUntil(start, 20*time.Second)
+		f.requireNoMove("the backoff has not ended")
+		sleepUntil(start, 31*time.Second)
+		f.requireOneMove("bravo", f.alpha)
+	})
 }
 
 // fakeLogin is the failover's seams with no daemon behind them, for the tests
@@ -1198,6 +1213,57 @@ func TestAFailureNothingEndsIsDecidedAgainAfterTheBackoff(t *testing.T) {
 	})
 }
 
+// Every accepted quota report from any profile changes the evidence, so a
+// backoff wait must not read it: reports that arrive during the wait neither
+// start an attempt nor reset the growth of the delay. A change of the session's
+// own facts ends the wait at once and starts the delay again.
+func TestABackoffIgnoresEvidenceChangesAndEndsOnASessionChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &fakeLogin{move: func(loginDecisionInput) (loginMoveResult, error) {
+			return loginMoveResult{}, errors.New("the candidates could not be read")
+		}}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		view := loginViewFor(turn)
+		start := time.Now()
+		publish, finish := runFakeLogin(t, l, view)
+		defer finish()
+		// The delays are 30, 60 and 120 seconds; a report arrives every 5.
+		decisions := func(at time.Duration, want int) {
+			t.Helper()
+			for next := time.Since(start) + 5*time.Second; next <= at; next += 5 * time.Second {
+				l.stamp.Add(1)
+				sleepUntil(start, next)
+			}
+			sleepUntil(start, at)
+			if got := l.decisions(); got != want {
+				t.Fatalf("decisions at %v = %d, want %d", at, got, want)
+			}
+		}
+		decisions(29*time.Second, 1)
+		decisions(35*time.Second, 2)
+		decisions(85*time.Second, 2)
+		decisions(95*time.Second, 3)
+		decisions(205*time.Second, 3)
+		decisions(215*time.Second, 4)
+		// A new relay connection is a change of the session: decided at once,
+		// and the delay starts again at 30 seconds.
+		changed := time.Since(start)
+		view.ConnectionGeneration++
+		publish(view)
+		if got := l.decisions(); got != 5 {
+			t.Fatalf("decisions after the session changed = %d, want 5", got)
+		}
+		sleepUntil(start, changed+29*time.Second)
+		if got := l.decisions(); got != 5 {
+			t.Fatalf("decisions before the restarted backoff = %d, want 5", got)
+		}
+		sleepUntil(start, changed+35*time.Second)
+		if got := l.decisions(); got != 6 {
+			t.Fatalf("decisions after the restarted backoff = %d, want 6", got)
+		}
+	})
+}
+
 // A session blocked because every destination was refused for a lasting reason
 // is counted once and not decided again on a timer, however long it waits: only
 // a change of the input ends the wait.
@@ -1237,7 +1303,7 @@ func TestABlockedFailoverIsDecidedAgainOnlyWhenTheEvidenceChanges(t *testing.T) 
 func TestABusyRefusalOnAViewThatLooksRunnableBacksOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &fakeLogin{move: func(input loginDecisionInput) (loginMoveResult, error) {
-			if !input.safeToMove {
+			if !input.session.safeToMove {
 				t.Error("the fixture's view is not safe to move")
 			}
 			return loginMoveResult{}, controller.ErrLoginRecoveryMoveBusy
@@ -1270,7 +1336,7 @@ func TestABusyRefusalOnAViewThatLooksRunnableBacksOff(t *testing.T) {
 func TestABusyRefusalOnAViewThatShowsTheBlockerWaitsForAViewThatCanRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &fakeLogin{move: func(input loginDecisionInput) (loginMoveResult, error) {
-			if !input.safeToMove {
+			if !input.session.safeToMove {
 				return loginMoveResult{}, controller.ErrLoginRecoveryMoveBusy
 			}
 			return loginMoveResult{kind: loginMoved, destination: "bravo"}, nil
@@ -1326,37 +1392,42 @@ func TestAnUnknownModelWaitsInSilenceAndTheViewThatSuppliesItMovesTheSession(t *
 	f.requireOneMove("bravo", f.alpha)
 }
 
-// Evidence that changes while the Move starts is not lost: the start fails,
-// and the change is decided on at once, once, rather than after the backoff or
-// never.
-func TestEvidenceThatChangesWhileTheMoveStartsIsTakenInOnceTheStartFails(t *testing.T) {
-	if !isolatedTestStore(t, quotaTestsModule) {
-		return
-	}
-	f := newLoginFixture(t, "bravo")
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	release := make(chan struct{})
-	f.moves.mu.Lock()
-	f.moves.hold, f.moves.holdErr = release, errors.New("the Move could not start")
-	f.moves.mu.Unlock()
-	f.run(f.view(f.alpha))
-	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
-		t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
-	}
-	// Bravo's quota runs out while the Move is starting.
-	f.quota("bravo", 0)
-	close(release)
-	if got := f.awaitBlocked(); got != "alpha:one" {
-		t.Fatalf("blocked report = %q, want alpha:one: the quota change was not decided on", got)
-	}
-	f.requireNoMove("bravo has no quota")
-	if got := f.preparations(); got != 1 {
-		t.Fatalf("preparations = %d, want 1: the change was decided on without a Move to prepare", got)
-	}
-	if extra := f.blockedReports(); len(extra) != 0 {
-		t.Fatalf("a settled session reported again: %v", extra)
-	}
+// Evidence that changes while the Move starts is not lost: the start fails and
+// backs off, the change is not acted on before the backoff ends, and the
+// decision that runs then reads it.
+func TestEvidenceThatChangesWhileTheMoveStartsIsTakenInWhenTheBackoffEnds(t *testing.T) {
+	isolatedStoreInBubble(t, quotaTestsModule, func(t *testing.T) {
+		f := newLoginFixture(t, "bravo")
+		f.refuse(f.alpha)
+		f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+		release := make(chan struct{})
+		f.moves.mu.Lock()
+		f.moves.hold, f.moves.holdErr = release, errors.New("the Move could not start")
+		f.moves.mu.Unlock()
+		start := time.Now()
+		f.run(f.view(f.alpha))
+		if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+			t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+		}
+		// Bravo's quota runs out while the Move is starting.
+		f.quota("bravo", 0)
+		close(release)
+		sleepUntil(start, 20*time.Second)
+		if got := f.blockedReports(); len(got) != 0 {
+			t.Fatalf("the quota change was acted on before the backoff ended: %v", got)
+		}
+		sleepUntil(start, 31*time.Second)
+		if got := f.awaitBlocked(); got != "alpha:one" {
+			t.Fatalf("blocked report = %q, want alpha:one: the quota change was not read when the backoff ended", got)
+		}
+		f.requireNoMove("bravo has no quota")
+		if got := f.preparations(); got != 1 {
+			t.Fatalf("preparations = %d, want 1: the change was decided on without a Move to prepare", got)
+		}
+		if extra := f.blockedReports(); len(extra) != 0 {
+			t.Fatalf("a settled session reported again: %v", extra)
+		}
+	})
 }
 
 // A view that ends the failed turn the Move is starting for cannot replace the
@@ -1527,7 +1598,7 @@ func TestARefusedPreparationBlocksOnlyWhenNoDestinationCanTakeTheSession(t *test
 	if got := decide(); got.kind != loginMoveNoDestination || len(got.refusals) != 0 {
 		t.Fatalf("a pool with no healthy destination = %+v, want blocked", got)
 	}
-	input.hasModel = false
+	input.session.hasModel = false
 	if got := decide(); got.kind != loginMoveWaits {
 		t.Fatalf("an unknown model = %+v, want a wait for a change", got)
 	}
@@ -1536,11 +1607,11 @@ func TestARefusedPreparationBlocksOnlyWhenNoDestinationCanTakeTheSession(t *test
 // decider is one decision of the failover for the fixture's failed turn, run
 // directly: it fails the test on an error.
 func (f *loginFixture) decider() (*loginDecisionInput, func() loginMoveResult) {
-	input := &loginDecisionInput{
+	input := &loginDecisionInput{session: loginSessionInput{
 		binding:       loginBinding{profile: "alpha", ordinal: f.alpha.ordinal, fingerprint: f.alpha.fingerprint},
 		turnCommandID: fmt.Sprintf("turn-%d", f.alpha.ordinal),
 		connected:     true, model: loginFixtureModel, hasModel: true, safeToMove: true,
-	}
+	}}
 	admit := func() (*core.UpgradeWork, error) { return core.UpgradeGate().EnterUnlessDraining("test") }
 	begin := func() bool { return true }
 	return input, func() loginMoveResult {

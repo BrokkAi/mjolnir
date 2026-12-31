@@ -36,8 +36,9 @@
 //	         publications count as blocked
 //	backoff  a failure that no event will end (a store or login read error, a
 //	         candidate whose discovery failed, a Move that failed, a busy
-//	         refusal on a view that looks runnable); a change of the input or
-//	         the backoff ends it
+//	         refusal on a view that looks runnable); a change of the session's
+//	         own facts or the backoff ends it, and a change of the evidence
+//	         alone does not
 //
 // A change wait has no timer of its own, and does not need one: the evidence
 // stamp is part of the input, and every accepted quota report notes evidence
@@ -86,8 +87,15 @@ type loginBinding struct {
 // projects the latest view into it (loginInput); a decision is handed it and
 // nothing else of the view, so a field outside it can neither be read nor
 // fail to wake the decision. An attempt stores the input it started with, and
-// the decision is owed again when the input now differs.
+// the decision is owed again when the input now differs (a backoff wait looks
+// at the session's own facts only; see loginEntry.owed).
 type loginDecisionInput struct {
+	session  loginSessionInput
+	evidence loginEvidenceStamp
+}
+
+// loginSessionInput is what one decision reads of the session itself.
+type loginSessionInput struct {
 	binding loginBinding
 	// turnCommandID is the failed turn's command, which names its profile in
 	// the store.
@@ -105,7 +113,6 @@ type loginDecisionInput struct {
 	// safeToMove is the worker's own answer for this Move purpose, the one
 	// the Move's preparation and execution apply.
 	safeToMove bool
-	evidence   loginEvidenceStamp
 }
 
 type loginConfirmationKind int
@@ -306,8 +313,8 @@ type loginEntry struct {
 	attempted   bool
 	// wait is what the last non-final result waits for.
 	wait loginWait
-	// failures counts the backoff results since the input last changed;
-	// retryAfter is when the backoff ends.
+	// failures counts the backoff results since the session's own facts last
+	// changed; retryAfter is when the backoff ends.
 	failures   uint32
 	retryAfter time.Time
 	// blocked says the last decision found the facts holding, the candidate
@@ -330,15 +337,21 @@ type loginEntry struct {
 }
 
 // owed says a decision is owed: none ran for the input now, or the wait that
-// the last one named is a backoff that is due. Only a waiting entry is asked.
+// the last one named has ended. Only a waiting entry is asked.
+//
+// A backoff wait ignores evidence bumps. Every accepted quota report from any
+// profile makes one, so unrelated reports would otherwise cut the wait short
+// and reset its growth. A fix on the destination side then waits at most
+// quotaRetryBackoffCeiling (10 minutes), the same bound as the report cadence.
 func (e *loginEntry) owed(current loginDecisionInput, now time.Time) bool {
-	if !e.attempted || current != e.lastAttempt {
+	if !e.attempted {
 		return true
 	}
 	switch e.wait.(type) {
 	case loginWaitBackoff:
-		return !now.Before(e.retryAfter)
+		return current.session != e.lastAttempt.session || !now.Before(e.retryAfter)
 	case loginWaitChange, loginWaitBlocked, nil:
+		return current != e.lastAttempt
 	}
 	return false
 }
@@ -411,26 +424,28 @@ func loginIntent(id string, view *client.ManagedSessionView) (ordinal uint64, fi
 // input a decision for entry reads. Only the loop calls it.
 func (s *continuationService) loginInput(entry *loginEntry, view *client.ManagedSessionView) loginDecisionInput {
 	input := loginDecisionInput{
-		binding:              entry.binding,
-		connected:            view.Connected,
-		connectionGeneration: view.ConnectionGeneration,
-		evidence:             s.environment.login.evidence(),
+		session: loginSessionInput{
+			binding:              entry.binding,
+			connected:            view.Connected,
+			connectionGeneration: view.ConnectionGeneration,
+		},
+		evidence: s.environment.login.evidence(),
 	}
 	if view.Snapshot == nil {
 		return input
 	}
 	if turn := view.Snapshot.Materialized.LastTurnOutcome; turn != nil {
-		input.turnCommandID = turn.CommandID
+		input.session.turnCommandID = turn.CommandID
 	}
 	operational := view.Snapshot.Operational.Get()
 	effective := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions)
 	if effective.Model != nil {
-		input.model, input.hasModel = *effective.Model, true
+		input.session.model, input.session.hasModel = *effective.Model, true
 	}
 	if effective.Effort != nil {
-		input.effort, input.hasEffort = *effective.Effort, true
+		input.session.effort, input.session.hasEffort = *effective.Effort, true
 	}
-	input.safeToMove = operational.SafeToMove(entry.harness, core.MovePurposeLoginRecovery)
+	input.session.safeToMove = operational.SafeToMove(entry.harness, core.MovePurposeLoginRecovery)
 	return input
 }
 
@@ -511,7 +526,7 @@ func (s *continuationService) startLogin(id string) {
 	if owner := login.claim(id); owner != claimAllowed {
 		return
 	}
-	if entry.attempted && input != entry.lastAttempt {
+	if entry.attempted && input.session != entry.lastAttempt.session {
 		entry.failures = 0
 	}
 	entry.lastAttempt, entry.attempted = input, true
@@ -576,7 +591,7 @@ func (r *loginResult) fail(err error) {
 	switch {
 	case errors.Is(err, controller.ErrLoginRecoveryMoveSuperseded):
 		r.kind, r.reason = loginOutcomeObsolete, "the worker no longer owes the retry"
-	case errors.Is(err, controller.ErrLoginRecoveryMoveBusy) && !r.input.safeToMove:
+	case errors.Is(err, controller.ErrLoginRecoveryMoveBusy) && !r.input.session.safeToMove:
 		r.kind, r.wait, r.reason = loginOutcomeWait, loginWaitChange{}, "the session is working"
 	default:
 		r.kind, r.wait = loginOutcomeWait, loginWaitBackoff{}
@@ -748,7 +763,7 @@ func (s *continuationService) reportBlocked() {
 // quota. It reads the failed turn from input, not from a view: the loop has
 // shown that the view's failed turn is the binding's.
 func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, input loginDecisionInput) (loginConfirmation, error) {
-	binding := input.binding
+	binding := input.session.binding
 	notConfirmed := func(reason string) (loginConfirmation, error) {
 		return loginConfirmation{kind: loginNotConfirmed, reason: reason}, nil
 	}
@@ -788,7 +803,7 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, inpu
 		cancelled bool
 	}
 	stored, err := spawnBlockingJoin(ctx, "load the failed turn's profile", func() (storedFacts, error) {
-		profile, current, found, err := store.LoadSessionTurnProfileCurrent(id, input.turnCommandID)
+		profile, current, found, err := store.LoadSessionTurnProfileCurrent(id, input.session.turnCommandID)
 		if err != nil {
 			return storedFacts{}, err
 		}
@@ -821,7 +836,7 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, inpu
 		return loginConfirmation{}, err
 	}
 	rejected := backend.rejectedLogins.Lock()
-	verdict := rejected.FailureVerdict(binding.profile, cause, current, input.connected)
+	verdict := rejected.FailureVerdict(binding.profile, cause, current, input.session.connected)
 	backend.rejectedLogins.Unlock()
 	if _, refused := verdict.(core.LoginFailureVerdictRefused); !refused {
 		return notConfirmed(fmt.Sprintf("the credential reconciliation has not refused the login: %T", verdict))
@@ -841,13 +856,13 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, inpu
 // preparing run without the upgrade admission; it is taken right before the
 // Move starts, and handed to it.
 func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input loginDecisionInput, admit func() (*core.UpgradeWork, error), begin func() bool) (loginMoveResult, error) {
-	binding := input.binding
-	if !input.hasModel {
+	binding := input.session.binding
+	if !input.session.hasModel {
 		return loginMoveResult{kind: loginMoveWaits, reason: "the session's model is unknown"}, nil
 	}
 	var effort *string
-	if input.hasEffort {
-		effort = &input.effort
+	if input.session.hasEffort {
+		effort = &input.session.effort
 	}
 	profile, found := withOwner2(r, func(owner *runtimeStateOwner) (core.HarnessProfile, bool) {
 		profile, found := owner.controller().Config.Profiles[binding.profile]
@@ -860,7 +875,7 @@ func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input
 	recovery := core.MoveLoginRecovery{CompletedOrdinal: binding.ordinal, RejectedLogin: binding.fingerprint}
 	var refusals []loginRefusal
 	drawn, err := planAutomaticMove(ctx, r, automaticMoveSource{
-		id: id, profile: binding.profile, harness: profile.Kind, model: input.model, effort: effort,
+		id: id, profile: binding.profile, harness: profile.Kind, model: input.session.model, effort: effort,
 		nowMs: core.EpochMillis(),
 	}, automaticMovePreparation{
 		prepare: func(ctx context.Context, destination string) (core.MoveSessionRequest, error) {
