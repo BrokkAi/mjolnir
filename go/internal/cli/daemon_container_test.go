@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -258,6 +259,10 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 	const podmanInfo = "info --format={{json .Host}}"
 	const dockerShared = "uses Docker's default network"
 	const unknown = "Other containers may be able to connect to the daemon container, because Mjolnir could not tell from `podman info` whether Podman runs rootless: "
+	silentExit := "exit status: 125"
+	if runtime.GOOS == "windows" {
+		silentExit = "exit code: 125"
+	}
 	for name, engine := range map[string]struct {
 		runtime  core.DaemonRuntime
 		info     string // what `podman info` reports of the host
@@ -321,7 +326,7 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwn(t *testing.T) {
 			calls: []string{podmanInfo, "run --network=private"},
 		},
 		"Podman info fails silently": {
-			runtime: core.DaemonRuntimePodman, refuses: "silent", notice: unknown + "exit status: 125",
+			runtime: core.DaemonRuntimePodman, refuses: "silent", notice: unknown + silentExit,
 			calls: []string{podmanInfo, "run --network=private"},
 		},
 		"Podman cannot report its host": {
