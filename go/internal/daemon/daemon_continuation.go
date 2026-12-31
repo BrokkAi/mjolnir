@@ -792,11 +792,13 @@ type continuationService struct {
 	seedAfter         map[string]time.Time
 	// The expired-login failover of each session whose worker owes an
 	// authentication retry (daemon_continuation_login.go). loginEvidence is
-	// the version of the evidence the sessions were last woken for;
-	// loginReported the blocked sessions last reported, by profile.
+	// the stamp of the evidence the sessions were last woken for; loginViewSeq
+	// counts the worker views the failover took in; loginReported the blocked
+	// sessions last reported, by profile.
 	login         map[string]*loginEntry
 	loginJobs     *async.JoinSet[loginResult]
-	loginEvidence uint64
+	loginEvidence loginEvidenceStamp
+	loginViewSeq  uint64
 	loginReported map[string][]string
 	// seedInFlight holds the task of each session's running seed. Every
 	// task reports to handleSeedResult, which removes it.

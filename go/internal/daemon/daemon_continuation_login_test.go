@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,13 +43,27 @@ type loginMoveLog struct {
 	// closed; the Move then fails with holdErr.
 	hold    chan struct{}
 	holdErr error
+	// prepares counts every preparation, refused or not.
+	prepares int
+	// onPrepare runs inside each preparation, before it answers.
+	onPrepare func()
+	// deferStart makes the next started Move find work that began after its
+	// preparation: the controller's deferred outcome.
+	deferStart bool
 }
 
 func (l *loginMoveLog) moves() loginRecoveryMoves {
 	return loginRecoveryMoves{
 		prepare: func(_ context.Context, sessionID, profileID string, recovery core.MoveLoginRecovery) (core.MoveSessionRequest, error) {
 			l.mu.Lock()
+			onPrepare := l.onPrepare
+			l.mu.Unlock()
+			if onPrepare != nil {
+				onPrepare()
+			}
+			l.mu.Lock()
 			defer l.mu.Unlock()
+			l.prepares++
 			if l.busy {
 				return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveBusy
 			}
@@ -62,10 +77,13 @@ func (l *loginMoveLog) moves() loginRecoveryMoves {
 			admission.Release()
 			l.mu.Lock()
 			l.begun = append(l.begun, request.Preparation.OperationID)
-			hold, holdErr := l.hold, l.holdErr
-			l.hold, l.holdErr = nil, nil
+			hold, holdErr, deferred := l.hold, l.holdErr, l.deferStart
+			l.hold, l.holdErr, l.deferStart = nil, nil, false
 			l.mu.Unlock()
 			l.started <- request.Preparation.OperationID
+			if deferred {
+				return core.MoveOutcome{Outcome: controller.QuotaMoveDeferred}, nil
+			}
 			if hold != nil {
 				<-hold
 				return core.MoveOutcome{}, holdErr
@@ -94,6 +112,25 @@ type loginFixture struct {
 	alpha failedLogin
 	// claim replaces the daemon's claim on the session when set.
 	claim func(string) claim
+	// gate replaces the process's upgrade gate when set.
+	gate    *core.Gate
+	catalog *profilecatalog.ProfileCatalog
+	// discoveryFails makes reading the candidate profiles fail.
+	discoveryFails *atomic.Bool
+}
+
+// failingCandidatePlacement is the daemon's candidate placement, failing
+// while failing is set: what a read of the candidate profiles fails on.
+type failingCandidatePlacement struct {
+	delegationExports
+	failing *atomic.Bool
+}
+
+func (p failingCandidatePlacement) CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error) {
+	if p.failing.Load() {
+		return CandidatePlacing{}, errors.New("the candidate placement is unavailable")
+	}
+	return p.delegationExports.CandidatePlacement(host)
 }
 
 // failedLogin is a turn that failed authentication on a profile's login.
@@ -185,7 +222,8 @@ func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
 		reports[id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), Report: &report}
 	}
 	guarded := async.NewMutex(reports)
-	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	discoveryFails := new(atomic.Bool)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, failingCandidatePlacement{delegationExports: delegationExports{state}, failing: discoveryFails})
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaReports(guarded)
 	backend = backend.WithRejectedLogins(state.rejectedLogins)
@@ -195,7 +233,7 @@ func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
 	if config.QuotaRecoveryEnabled() {
 		t.Fatal("the failover must not need quota recovery (Jev) to be on")
 	}
-	return &loginFixture{t: t, state: state, reports: guarded, config: config, moves: log, remote: continuationRemote(t), alpha: alphaLogin}
+	return &loginFixture{t: t, state: state, reports: guarded, config: config, moves: log, remote: continuationRemote(t), alpha: alphaLogin, catalog: catalog, discoveryFails: discoveryFails}
 }
 
 // fail writes profile's login with token and returns the failed turn.
@@ -313,7 +351,11 @@ func (f *loginFixture) run(view client.ManagedSessionView) (publish func(client.
 		environment.login.claim = f.claim
 	}
 	cancellation, cancel := context.WithCancel(f.t.Context())
-	updates, task := spawnIn(environment, *f.remote.Updates, cancellation)
+	gate := f.gate
+	if gate == nil {
+		gate = core.UpgradeGate()
+	}
+	updates, task := spawnWithGate(environment, *f.remote.Updates, cancellation, gate)
 	f.t.Cleanup(func() {
 		cancel()
 		if result, err := task.Join(context.Background()); err != nil || result.Err != nil {
@@ -370,6 +412,17 @@ func (f *loginFixture) requireNoMove(why string) {
 	defer f.moves.mu.Unlock()
 	if len(f.moves.prepared) != before {
 		f.t.Fatalf("%s: a Move was prepared: %v", why, f.moves.prepared[before:])
+	}
+}
+
+// requireNoMoveStarted fails when a Move starts within loginSettle. Unlike
+// requireNoMove it allows preparations.
+func (f *loginFixture) requireNoMoveStarted(why string) {
+	f.t.Helper()
+	select {
+	case operation := <-f.moves.started:
+		f.t.Fatalf("%s: the session was moved (%s)", why, operation)
+	case <-time.After(loginSettle):
 	}
 }
 
@@ -793,4 +846,196 @@ func TestARefusedProfileIsNotACandidateUntilItsLoginChanges(t *testing.T) {
 	if got := offered(); !slices.Equal(got, []string{"alpha", "bravo"}) {
 		t.Fatalf("offered after the new login = %v, want [alpha bravo]", got)
 	}
+}
+
+// reservations is how many destination reservations the daemon's quota
+// scheduler holds or has committed.
+func (f *loginFixture) reservations() int {
+	total := 0
+	for _, placements := range f.state.quotaTelemetry.Snapshot().RecentPlacements {
+		total += len(placements)
+	}
+	return total
+}
+
+// The user signs in again while the Move is prepared. The worker still
+// publishes the old retry intent until the new login reaches it, so the
+// controller's own checks pass: only the daemon's facts can stop the Move.
+func TestALoginReplacedWhileTheMoveIsPreparedDoesNotStartTheMove(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	var replaced atomic.Bool
+	f.moves.mu.Lock()
+	f.moves.onPrepare = func() {
+		if replaced.CompareAndSwap(false, true) {
+			f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
+		}
+	}
+	f.moves.mu.Unlock()
+	f.run(f.view(f.alpha))
+	f.requireNoMoveStarted("the login was replaced while the Move was prepared")
+	if !replaced.Load() {
+		t.Fatal("the Move was never prepared")
+	}
+	if got := f.reservations(); got != 0 {
+		t.Fatalf("reservations held after the Move was dropped = %d", got)
+	}
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a session on a usable login was reported blocked: %v", got)
+	}
+}
+
+// Work that starts after the Move was prepared makes the controller defer the
+// Move, which is not a failure: the failover waits for a later view that shows
+// the work ended, and moves on it.
+func TestAMoveDeferredByWorkThatStartedAfterPreparationWaitsForTheNextView(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.mu.Lock()
+	f.moves.deferStart = true
+	f.moves.mu.Unlock()
+	publish := f.run(f.view(f.alpha))
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+	}
+	// The view the decision read shows no work: nothing is decided again on it.
+	f.requireNoMove("the same view that the deferred Move was decided on")
+	if got := f.reservations(); got != 0 {
+		t.Fatalf("reservations held after the deferred Move = %d", got)
+	}
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a deferred Move was reported blocked: %v", got)
+	}
+	publish(f.view(f.alpha))
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo on the next view", operation, ok)
+	}
+}
+
+// Discovering the destinations and preparing the Move can take long and a
+// handoff cancels them, so they hold no upgrade admission. A handoff that
+// begins before the Move starts leaves the session owed, not failed or
+// blocked, and it moves once the gate admits work again.
+func TestTheFailoverPreparesOutsideTheUpgradeAdmissionAndYieldsToAHandoff(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.gate = core.NewGate()
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	var held atomic.Value
+	f.moves.mu.Lock()
+	f.moves.onPrepare = func() {
+		held.Store(f.gate.ActiveLabels())
+		f.gate.BeginDraining()
+	}
+	f.moves.mu.Unlock()
+	f.run(f.view(f.alpha))
+	f.requireNoMoveStarted("a handoff is waiting")
+	if labels, _ := held.Load().([]string); len(labels) != 0 {
+		t.Fatalf("the admission was held while the Move was prepared: %v", labels)
+	}
+	if got := f.reservations(); got != 0 {
+		t.Fatalf("reservations held while the handoff waits = %d", got)
+	}
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a handoff blocked the session: %v", got)
+	}
+	f.moves.mu.Lock()
+	f.moves.onPrepare = nil
+	prepares := f.moves.prepares
+	f.moves.mu.Unlock()
+	if prepares != 1 {
+		t.Fatalf("preparations while the handoff waits = %d, want 1", prepares)
+	}
+	f.gate.ExpireDrainForTest()
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo once the gate admits work", operation, ok)
+	}
+}
+
+// A blocker the Move's execution refuses on, such as a foreign checkpoint
+// barrier, is not work that ends on its own: the failover decides again only
+// on a view that came after the one it read and that the execution would
+// accept. The same view, or another that still holds the barrier, retries
+// nothing.
+func TestABusyMoveWaitsForANewerViewThatCanRun(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.mu.Lock()
+	f.moves.busy = true
+	f.moves.mu.Unlock()
+	barrier := "another checkpoint"
+	held := f.view(f.alpha)
+	held.Snapshot.Operational.Mut().CheckpointBarrier = &barrier
+	if held.Snapshot.Operational.Get().MoveWorkInFlight(core.MovePurposeLoginRecovery) {
+		t.Fatal("a foreign barrier is not work in flight")
+	}
+	if held.Snapshot.Operational.Get().SafeToMove(core.HarnessKindClaude, core.MovePurposeLoginRecovery) {
+		t.Fatal("a foreign barrier does not stop the Move")
+	}
+	publish := f.run(held)
+	prepares := func() int {
+		f.moves.mu.Lock()
+		defer f.moves.mu.Unlock()
+		return f.moves.prepares
+	}
+	f.requireNoMoveStarted("the barrier is held")
+	if got := prepares(); got != 1 {
+		t.Fatalf("preparations on the view that holds the barrier = %d, want 1", got)
+	}
+	stillHeld := f.view(f.alpha)
+	stillHeld.Snapshot.Operational.Mut().CheckpointBarrier = &barrier
+	publish(stillHeld)
+	f.requireNoMoveStarted("a newer view still holds the barrier")
+	if got := prepares(); got != 1 {
+		t.Fatalf("preparations after a newer view that holds the barrier = %d, want 1", got)
+	}
+	f.moves.mu.Lock()
+	f.moves.busy = false
+	f.moves.mu.Unlock()
+	publish(f.view(f.alpha))
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo once the barrier cleared", operation, ok)
+	}
+}
+
+// Candidate discovery that fails is not an absence of destinations: the
+// session is not blocked, and it moves when the catalog publishes again.
+func TestASessionIsNotBlockedWhileTheCandidateProfilesCannotBeRead(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.discoveryFails.Store(true)
+	f.run(f.view(f.alpha))
+	f.requireNoMove("the candidate profiles cannot be read")
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a failed discovery blocked the session: %v", got)
+	}
+	f.discoveryFails.Store(false)
+	before := f.catalog.Revision()
+	// Any configuration the catalog adopts anew is a publication.
+	changed := f.config
+	changed.Jev.Enabled = true
+	f.catalog.Sync(&changed)
+	if f.catalog.Revision() == before {
+		t.Fatal("the catalog did not publish")
+	}
+	f.requireOneMove("bravo", f.alpha)
 }

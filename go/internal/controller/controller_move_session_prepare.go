@@ -747,7 +747,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			}
 			return checked, nil
 		}()
-		if errors.Is(err, ErrQuotaMoveBusy) {
+		if errors.Is(err, ErrQuotaMoveBusy) || errors.Is(err, ErrLoginRecoveryMoveBusy) {
 			return outcome(prepared.OperationID, &prepared.Selection, QuotaMoveDeferred, nil, nil), nil
 		}
 		if err != nil {

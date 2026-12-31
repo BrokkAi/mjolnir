@@ -1214,12 +1214,15 @@ type automaticMove struct {
 }
 
 // automaticMoveDraw is what planAutomaticMove found. available is false when
-// the candidates could not be read at all; refused says some destination was
-// drawn and its preparation refused.
+// the candidates could not be read at all; noneOffered says they were read
+// and every profile is unavailable (an answer about the pool, so also
+// available is false); refused says some destination was drawn and its
+// preparation refused.
 type automaticMoveDraw struct {
-	available bool
-	refused   bool
-	move      *automaticMove
+	available   bool
+	noneOffered bool
+	refused     bool
+	move        *automaticMove
 }
 
 // planAutomaticMove is the one planner of the automatic Moves (quota stop and
@@ -1233,10 +1236,15 @@ func planAutomaticMove(ctx context.Context, state *RuntimeState, source automati
 	var haveCandidates bool
 	if backend := state.quotaReportBackend(); backend != nil {
 		offered, err := backend.SessionProfileCandidates(ctx, server.CandidateHost{SessionID: id}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{harness}})
-		if err != nil {
-			slog.Warn("automatic Move candidates unavailable", "session_id", id, "error", err.Error())
-		} else {
+		var none *server.NoAvailableProfilesError
+		switch {
+		case err == nil:
 			candidates, haveCandidates = offered.Offered, true
+		case errors.As(err, &none):
+			slog.Warn("automatic Move candidates unavailable", "session_id", id, "error", err.Error())
+			return automaticMoveDraw{noneOffered: true}, nil
+		default:
+			slog.Warn("automatic Move candidates unavailable", "session_id", id, "error", err.Error())
 		}
 	}
 	if !haveCandidates {

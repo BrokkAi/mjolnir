@@ -729,6 +729,11 @@ func (c *ProfileCatalog) currentNotice() NoticeCallback {
 	return c.notice
 }
 
+// Revision counts the publications so far. It changes whenever what the
+// catalog offers may have: a reader that decided on a failed read compares it
+// to know when to read again.
+func (c *ProfileCatalog) Revision() uint64 { return c.revisions.Borrow() }
+
 func (c *ProfileCatalog) publish() {
 	// Only the wake-up matters to readers; concurrent publishes may store
 	// the same revision, and each still wakes every waiter.

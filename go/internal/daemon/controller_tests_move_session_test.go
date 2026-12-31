@@ -2106,9 +2106,16 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_LOGIN_MOVE_CHILD"
 	if os.Getenv(marker) == "" {
-		for _, protocol := range []uint32{core.RelayLoginRecoveryMoveProtocol - 1, core.RelayProtocolVersion} {
+		// The last run has work start after preparation: the worker refuses the
+		// restart as busy.
+		for _, run := range []struct {
+			protocol uint32
+			busy     string
+		}{{core.RelayLoginRecoveryMoveProtocol - 1, ""}, {core.RelayProtocolVersion, ""}, {core.RelayProtocolVersion, "1"}} {
+			protocol := run.protocol
 			runIsolatedChild(t, moveSessionChild(t).
 				Env(marker, "1").
+				Env("MJ_LOGIN_MOVE_BUSY", run.busy).
 				Env(core.LatchRelayMaxProtocol, strconv.Itoa(int(protocol))).
 				Env("MJ_TEST_CLAUDE_RELAY", "1").
 				Env("MJ_TEST_FENCED_RELAY", "1").
@@ -2157,9 +2164,21 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 		return
 	}
 	moveSessionMust(t, err)
+	if os.Getenv("MJ_LOGIN_MOVE_BUSY") != "" {
+		moveSessionMust(t, os.WriteFile(filepath.Join(root, "reject-in-place-restart"), []byte("busy"), 0o666))
+	}
 	outcome, err := state.startLoginRecoveryMove(ctx, request, "expired login", nil)
 	moveSessionMust(t, err)
 	moved := moveSessionLoadMove(t)
+	if os.Getenv("MJ_LOGIN_MOVE_BUSY") != "" {
+		// Work began after preparation: the Move is deferred, not failed, and
+		// the session stays where it is with the worker released.
+		if outcome.Outcome != controller.QuotaMoveDeferred || moved.Phase != core.MovePhaseCancelled || moved.InPlaceState.IsFenced() ||
+			moveSessionLoadSession(t).LastProfile != controller.InPlaceSourceProfile || moveSessionSnapshot(t, root).InPlaceMoveHold != nil {
+			t.Fatalf("late work did not defer the login recovery Move: %+v, move %+v", outcome, moved)
+		}
+		return
+	}
 	if outcome.Outcome != "completed" || !moved.InPlace || !reflect.DeepEqual(moved.LoginRecovery, &binding) || moveSessionLoadSession(t).LastProfile != controller.InPlaceDestinationProfile {
 		t.Fatalf("outcome %+v, move %+v", outcome, moved)
 	}
