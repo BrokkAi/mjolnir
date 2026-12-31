@@ -910,6 +910,7 @@ type ReviewWizardView struct {
 	subagents        *SubagentDraft
 	queue            *reviewWizardQueue
 	queuedEntries    []core.QueuedPrompt
+	carriedEntries   []core.MaterializedQueuedPrompt
 	preparedEntries  []core.MaterializedQueuedPrompt
 	// checkedPlan is the resolved network plan; nil until resolved.
 	checkedPlan             *checkedRemotePlan
@@ -1120,6 +1121,33 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if view.reviewNotice != nil {
 		lines = append(lines, blank, chat.StyledLine(*view.reviewNotice, warning))
 	}
+	preparedLine := func(row int, entry core.MaterializedQueuedPrompt, maxWidth int) chat.Line {
+		config, text := false, ""
+		if k := core.CanonicalQueueKind(entry.Kind); !k.IsPrompt() {
+			config, text = true, k.ConfigText()
+		} else {
+			text = core.SanitizeTerminalText(core.MaterializedContentText(wizardsContentRaw(entry.Content)))
+		}
+		flattened := strings.ReplaceAll(text, "\n", " ")
+		switch {
+		case strings.TrimSpace(text) == "" && config:
+			text = l10n.T("[config]")
+		case strings.TrimSpace(text) == "":
+			text = l10n.T("[prompt]")
+		case config:
+			text = l10n.F("config: %s", flattened)
+		default:
+			text = l10n.F("prompt: %s", flattened)
+		}
+		text = truncateToCells(text, maxWidth, TruncateSummary)
+		return chat.StyledLine(fmt.Sprintf("  %d. %s", row+1, text), mutedForeground)
+	}
+	if n := len(view.carriedEntries); n > 0 {
+		lines = append(lines, blank, chat.RawLine(l10n.Count(n, "Always sent after the move (%d command):", "Always sent after the move (%d commands):", n)))
+		for index, entry := range view.carriedEntries {
+			lines = append(lines, preparedLine(index, entry, max(width-4, 0)))
+		}
+	}
 	if view.queue != nil {
 		lines = append(lines, blank, chat.RawLine(l10n.F("Queued prompts: %d", view.queue.count)))
 	}
@@ -1270,27 +1298,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			)
 		}
 		for index, entry := range view.preparedEntries {
-			config, text := false, ""
-			if k := core.CanonicalQueueKind(entry.Kind); !k.IsPrompt() {
-				config, text = true, k.ConfigText()
-			} else {
-				text = core.SanitizeTerminalText(core.MaterializedContentText(wizardsContentRaw(entry.Content)))
-			}
-			flattened := strings.ReplaceAll(text, "\n", " ")
-			switch {
-			case strings.TrimSpace(text) == "" && config:
-				text = l10n.T("[config]")
-			case strings.TrimSpace(text) == "":
-				text = l10n.T("[prompt]")
-			case config:
-				text = l10n.F("config: %s", flattened)
-			default:
-				text = l10n.F("prompt: %s", flattened)
-			}
-			text = truncateToCells(text, entryWidth, TruncateSummary)
 			row := len(view.queuedEntries) + index
-			frame.RenderWidget(
-				dialogsParagraph([]chat.Line{chat.StyledLine(fmt.Sprintf("  %d. %s", row+1, text), mutedForeground)}),
+			frame.RenderWidget(dialogsParagraph([]chat.Line{preparedLine(row, entry, entryWidth)}),
 				viewport.Row(summaryHeight+listHeight+1+row, 1),
 			)
 		}
@@ -1728,11 +1737,12 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	}
 	queue := wizard.reviewQueue(dashboard)
 	var queuedEntries []core.QueuedPrompt
-	var preparedEntries []core.MaterializedQueuedPrompt
+	var carriedEntries, preparedEntries []core.MaterializedQueuedPrompt
 	var conversion *core.RawConversionPreview
 	var inventoryWarning *core.SuspendPreflightFailure
 	if preparation != nil {
 		inventoryWarning = preparation.SuspendPreflightFailure
+		carriedEntries = preparation.CarriedCommands
 		preparedEntries = preparation.QueuedCommands
 		conversion = preparation.Conversion
 	} else if detail := (*dashboard.sessionDetails.Get())[wizard.sessionID]; detail != nil {
@@ -1780,6 +1790,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			queue:           queue,
 			queuedEntries:   queuedEntries,
 			preparedEntries: preparedEntries,
+			carriedEntries:  carriedEntries,
 			conversion:      conversion,
 
 			remotePreflightError: refusal,

@@ -245,11 +245,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 	// The destination's restore left the archived source's pending mail
 	// for this point, after the ownership commit: until then a failed Move
 	// hands the session back to a source that still holds it.
-	type capturedQueue struct {
-		queuedPrompts []core.CanonicalQueuedPrompt
-		mailbox       *core.CanonicalMailbox
-	}
-	var captured *capturedQueue
+	var captured *capturedMoveQueue
 	switch {
 	case operation.QueueAdmissionFinished:
 	case operation.SourceSnapshot != nil:
@@ -259,7 +255,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 			cloned := *snapshot.Mailbox
 			mailbox = &cloned
 		}
-		captured = &capturedQueue{queuedPrompts: slices.Clone(snapshot.QueuedPrompts), mailbox: mailbox}
+		captured = splitCapturedMoveQueue(slices.Clone(snapshot.QueuedPrompts), mailbox, operation.AcceptedPreparation)
 	case operation.RestoreArtifact() != nil:
 		checkpointMetadata := operation.RestoreArtifact()
 		verified, err := checkpoint.VerifyArchiveStreaming(checkpointMetadata.ArchivePath)
@@ -269,10 +265,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		if !(verified.ArchiveSha256 == checkpointMetadata.Sha256 && verified.Manifest.Session.ID == id) {
 			return errors.New("move queue checkpoint verification failed")
 		}
-		captured = &capturedQueue{
-			queuedPrompts: verified.CanonicalSession.QueuedPrompts,
-			mailbox:       verified.CanonicalSession.Mailbox,
-		}
+		captured = splitCapturedMoveQueue(verified.CanonicalSession.QueuedPrompts, verified.CanonicalSession.Mailbox, operation.AcceptedPreparation)
 	default:
 		generation, err := store.LoadSuspendGeneration(id)
 		if err != nil {
@@ -280,23 +273,27 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		}
 		switch {
 		case generation != nil:
-			queuedPrompts, mailbox, err := c.moveMirrorQueue(operation)
+			queue, err := c.moveMirrorQueue(operation)
 			if err != nil {
 				return err
 			}
-			captured = &capturedQueue{queuedPrompts: queuedPrompts, mailbox: mailbox}
+			captured = &queue
 		case operation.Queue == core.ResumeQueueDispositionDiscard:
-			captured = &capturedQueue{queuedPrompts: []core.CanonicalQueuedPrompt{}}
+			if preparation := operation.AcceptedPreparation; preparation != nil && len(preparation.CarriedCommands) != 0 {
+				return errors.New("Move has started work to carry but no capture to take it from")
+			}
+			captured = &capturedMoveQueue{queuedPrompts: []core.CanonicalQueuedPrompt{}}
 		default:
 			return errors.New("move queue snapshot is missing")
 		}
 	}
-	if captured != nil && operation.Queue == core.ResumeQueueDispositionStart {
+	if captured != nil && (operation.Queue == core.ResumeQueueDispositionStart || len(captured.carried) != 0) {
 		if err := func() error {
 			startingQueue := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageStarting})
 			defer startingQueue.End()
 			executor.NotifyNotice(l10n.Msg("Starting queued work"))
-			retained := operation.QueueCommandIDsFromPrompts(captured.queuedPrompts)
+			submitted := captured.submitted(operation.Queue)
+			retained := operation.QueueCommandIDsFromPrompts(submitted)
 			if operation.InPlaceContinuationCommandID != nil {
 				retained[*operation.InPlaceContinuationCommandID] = struct{}{}
 			}
@@ -304,7 +301,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 			if err := relay.UpdateCommandRetention(ctx, &operationID, retained, false); err != nil {
 				return err
 			}
-			if operation.QuotaStopReason != nil && !operation.QueueAdmissionFinished {
+			if operation.Queue == core.ResumeQueueDispositionStart && operation.QuotaStopReason != nil && !operation.QueueAdmissionFinished {
 				if executor.CancellationRequested() {
 					return core.OperationCancelled("move cancelled during queue admission; destination retained")
 				}
@@ -327,8 +324,8 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 			if steering := relay.OperationalState().Steering; steering != nil {
 				heldPrompt, hasHeldPrompt = steering.UncertainHeldPrompt()
 			}
-			for i := range captured.queuedPrompts {
-				queued := &captured.queuedPrompts[i]
+			for i := range submitted {
+				queued := &submitted[i]
 				if hasHeldPrompt && heldPrompt == queued.CommandID {
 					continue
 				}
@@ -367,12 +364,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 	RestoreMoveQueueHold(operation)
 	// The store queued an in-place Move's line as it finished the queue.
 	if !operation.InPlace {
-		words := l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.",
-			operation.SourceProfileID, operation.SourceTargetTemplateID, *operation.Selection.ProfileID, *operation.Selection.TargetTemplateID)
-		if operation.Queue == core.ResumeQueueDispositionDiscard {
-			words = l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
-				operation.SourceProfileID, operation.SourceTargetTemplateID, *operation.Selection.ProfileID, *operation.Selection.TargetTemplateID)
-		}
+		words := moveCompletionWords(operation)
 		if _, err := relay.Submit(ctx, operation.NoticeCommandID(), core.RecordNoticeOf(words)); err != nil {
 			return err
 		}
@@ -387,6 +379,30 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 			"error", err.Error())
 	}
 	return nil
+}
+
+// moveCompletionWords is the conversation's line for a finished Move to a new
+// environment. The accepted preparation decides whether work was carried, so a
+// retry words the line the same way.
+func moveCompletionWords(operation *core.MoveOperation) l10n.Message {
+	carried := operation.AcceptedPreparation != nil && len(operation.AcceptedPreparation.CarriedCommands) != 0
+	source, destination := operation.SourceProfileID, *operation.Selection.ProfileID
+	sourceTarget, destinationTarget := operation.SourceTargetTemplateID, *operation.Selection.TargetTemplateID
+	discard := operation.Queue == core.ResumeQueueDispositionDiscard
+	switch {
+	case carried && discard:
+		return l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Work the agent had not received was carried over; queued work was discarded.",
+			source, sourceTarget, destination, destinationTarget)
+	case carried:
+		return l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Work the agent had not received was carried over, and queued work was accepted.",
+			source, sourceTarget, destination, destinationTarget)
+	case discard:
+		return l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+			source, sourceTarget, destination, destinationTarget)
+	default:
+		return l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.",
+			source, sourceTarget, destination, destinationTarget)
+	}
 }
 
 // recordMoveSettingsNotice records the line about the settings the Move removed
@@ -413,64 +429,102 @@ func recordMoveSettingsNotice(ctx context.Context, relay *sessionruntime.Standal
 	return nil
 }
 
-func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.CanonicalQueuedPrompt, *core.CanonicalMailbox, error) {
+// capturedMoveQueue is what a Move's capture leaves for the destination.
+type capturedMoveQueue struct {
+	// carried is work the source started but never finished. The destination
+	// takes it whatever the queue choice, which governs queuedPrompts only.
+	carried       []core.CanonicalQueuedPrompt
+	queuedPrompts []core.CanonicalQueuedPrompt
+	mailbox       *core.CanonicalMailbox
+}
+
+// submitted is the commands admission sends the destination, in order. The
+// queue choice governs the queued commands only: the work the source started
+// and never finished goes to the destination either way.
+func (q *capturedMoveQueue) submitted(queue core.ResumeQueueDisposition) []core.CanonicalQueuedPrompt {
+	if queue == core.ResumeQueueDispositionStart {
+		return slices.Concat(q.carried, q.queuedPrompts)
+	}
+	return q.carried
+}
+
+// splitCapturedMoveQueue splits a capture without a mirror cut (a legacy
+// snapshot or a retained archive) by the rule moveConfirmation shows: only
+// the work the confirmation names as carried is carried.
+func splitCapturedMoveQueue(queued []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox, confirmed *core.MovePreparation) *capturedMoveQueue {
+	carried, rest := splitMoveHead(nil, queued, confirmed)
+	return &capturedMoveQueue{carried: carried, queuedPrompts: rest, mailbox: mailbox}
+}
+
+func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) (capturedMoveQueue, error) {
 	id := operation.Selection.SessionID
 	published, err := store.LoadSuspendGeneration(id)
 	if err != nil {
-		return nil, nil, err
+		return capturedMoveQueue{}, err
 	}
 	if published == nil {
-		return nil, nil, errors.New("Move generation intent is missing")
+		return capturedMoveQueue{}, errors.New("Move generation intent is missing")
 	}
 	generation := published.Generation
 	source := operation.RecoverySession
 	if source == nil {
-		return nil, nil, errors.New("Move source session is missing")
+		return capturedMoveQueue{}, errors.New("Move source session is missing")
 	}
 	selection, err := selectRestoreSource(source, &c.Config, restoreScopeFullRestore, &generation)
 	if err != nil {
-		return nil, nil, err
+		return capturedMoveQueue{}, err
 	}
 	if selection.MirrorFields == nil {
-		return nil, nil, errors.New("Move generation has no worker fields")
+		return capturedMoveQueue{}, errors.New("Move generation has no worker fields")
 	}
-	fields := selection.MirrorFields
+	return mirrorMoveQueue(operation, operation.AcceptedPreparation, selection.MirrorFields)
+}
+
+// mirrorMoveQueue reads a Move's queue from the mirror cut in fields, split
+// against what the person confirmed. It changes nothing.
+func mirrorMoveQueue(operation *core.MoveOperation, confirmed *core.MovePreparation, fields *core.SyncWorkerFields) (capturedMoveQueue, error) {
+	id := operation.Selection.SessionID
 	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
 	if fields.QueuedPrompts == nil {
+		if confirmed != nil && len(confirmed.CarriedCommands) != 0 {
+			return capturedMoveQueue{}, errors.New("Move generation has no queue to carry started work from")
+		}
 		materialized, err := store.LoadSessionQueuedPrompts(id)
 		if err != nil {
-			return nil, nil, err
+			return capturedMoveQueue{}, err
 		}
 		queued, err := transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
 		if err != nil {
-			return nil, nil, err
+			return capturedMoveQueue{}, err
 		}
 		restoreQueue(&queued, fields.Mailbox.WakePrompts)
-		return queued, &mailbox, nil
+		return capturedMoveQueue{queuedPrompts: queued, mailbox: &mailbox}, nil
 	}
 	if operation.QueueAdmissionStarted {
-		if operation.AcceptedPreparation == nil {
+		if confirmed == nil {
 			// Forward recovery of a legacy Move starts admission without a
 			// confirmation. Discarding needs only the cut's mail; starting
 			// work needs the confirmed commands and their IDs.
 			if operation.Queue == core.ResumeQueueDispositionDiscard {
-				return []core.CanonicalQueuedPrompt{}, &mailbox, nil
+				return capturedMoveQueue{queuedPrompts: []core.CanonicalQueuedPrompt{}, mailbox: &mailbox}, nil
 			}
-			return nil, nil, errors.New("Move queue admission started without a confirmed queue")
+			return capturedMoveQueue{}, errors.New("Move queue admission started without a confirmed queue")
 		}
 		queued := cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
 		restoreQueue(&queued, fields.Mailbox.WakePrompts)
-		selected, err := selectConfirmedMirrorQueue(operation.AcceptedPreparation.QueuedCommands, queued, &mailbox)
+		selected, err := selectConfirmedMirrorQueue(slices.Concat(confirmed.CarriedCommands, confirmed.QueuedCommands), queued, &mailbox)
 		if err != nil {
-			return nil, nil, err
+			return capturedMoveQueue{}, err
 		}
-		return selected, &mailbox, nil
+		carried := len(confirmed.CarriedCommands)
+		return capturedMoveQueue{carried: selected[:carried:carried], queuedPrompts: selected[carried:], mailbox: &mailbox}, nil
 	}
 	cut, err := loadMirrorCut(id, fields)
 	if err != nil {
-		return nil, nil, err
+		return capturedMoveQueue{}, err
 	}
-	return cut.restoredQueue(fields, &mailbox), &mailbox, nil
+	carried, queued := splitMoveHead(&cut, cut.restoredQueue(fields, &mailbox), confirmed)
+	return capturedMoveQueue{carried: carried, queuedPrompts: queued, mailbox: &mailbox}, nil
 }
 
 // A captured Move still clones the recorded origin before unpacking the
@@ -552,6 +606,16 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	if err := validateMirrorRestoreLocation(source, &c.Config, *operation.Selection.TargetTemplateID, &selection, executor); err != nil {
 		return err
 	}
+	// Decide what the Move carries before the archive settles the source's
+	// unsent prompt, and refuse a changed queue before anything is committed.
+	if preparation == nil {
+		preparation = operation.AcceptedPreparation
+	}
+	if preparation != nil {
+		if err := stampMoveCarriedCommands(operation, preparation, selection.MirrorFields); err != nil {
+			return err
+		}
+	}
 	prepared, err := c.prepareMirrorArchive(source, &selection, false, nil, guard, false)
 	if err != nil {
 		return err
@@ -573,13 +637,49 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 		EventFrontier: prepared.Frontier,
 	}
 	githubToken := c.lazySessionGithubToken(ctx, id)
-	if preparation == nil {
-		preparation = operation.AcceptedPreparation
-	}
-	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
+	return c.validateMoveCheckpoint(&validation, githubToken, executor)
 }
 
-func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
+// stampMoveCarriedCommands checks that the queue the capture left is the one
+// the person confirmed, and records the started work the Move carries. It
+// reads the cut and changes nothing but the operation: a refusal must leave
+// the source as it was, so nothing the restore settles is committed first.
+func stampMoveCarriedCommands(operation *core.MoveOperation, preparation *core.MovePreparation, fields *core.SyncWorkerFields) error {
+	if fields == nil {
+		return errors.New("Move generation has no worker fields")
+	}
+	// The queue is read as it stands, before this attempt stamps it.
+	queue, err := mirrorMoveQueue(operation, preparation, fields)
+	if err != nil {
+		return err
+	}
+	actual := make([]string, 0, len(queue.queuedPrompts))
+	for i := range queue.queuedPrompts {
+		actual = append(actual, queue.queuedPrompts[i].CommandID)
+	}
+	expected := make([]string, 0, len(preparation.QueuedCommands))
+	for i := range preparation.QueuedCommands {
+		expected = append(expected, preparation.QueuedCommands[i].CommandID)
+	}
+	if !slices.Equal(actual, expected) {
+		return errors.New("pending queue changed before checkpoint capture; source retained, confirm Move again")
+	}
+	carried := transcript.MaterializedQueuedPromptsFromCanonical(queue.carried)
+	ReplaceQueuedImagesWithPlaceholders(carried)
+	accepted := operation.AcceptedPreparation
+	// preparation may be the accepted one itself, so compare before stamping.
+	changed := accepted != nil && !reflect.DeepEqual(accepted.CarriedCommands, carried)
+	preparation.CarriedCommands = carried
+	if !changed {
+		return nil
+	}
+	accepted.CarriedCommands = carried
+	// The next attempt cannot tell the carried prompt from the cut once the
+	// restore settles it, so the stamp is durable before that.
+	return store.SaveMoveOperation(operation)
+}
+
+func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	config, err := core.ConfigLoad()
@@ -606,19 +706,9 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 	}
 	bundleMove := !operation.InPlace
 	skipDaemonCheckpointPreflight := false
-	queueUnchanged := func(actual []string) error {
-		expected := make([]string, 0, len(preparation.QueuedCommands))
-		for i := range preparation.QueuedCommands {
-			expected = append(expected, preparation.QueuedCommands[i].CommandID)
-		}
-		if !slices.Equal(actual, expected) {
-			return errors.New("pending queue changed before checkpoint capture; source retained, confirm Move again")
-		}
-		return nil
-	}
-	if bundleMove || preparation != nil {
+	if bundleMove {
 		if snapshot := operation.SourceSnapshot; snapshot != nil {
-			if bundleMove && snapshot.Manifest != nil {
+			if snapshot.Manifest != nil {
 				manifest := snapshot.Manifest
 				if err := current.validateMoveBundleSources(operation, manifest, executor); err != nil {
 					return err
@@ -633,15 +723,6 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 				}
 			} else {
 				skipDaemonCheckpointPreflight = true
-			}
-			if preparation != nil {
-				actual := make([]string, 0, len(snapshot.QueuedPrompts))
-				for i := range snapshot.QueuedPrompts {
-					actual = append(actual, snapshot.QueuedPrompts[i].CommandID)
-				}
-				if err := queueUnchanged(actual); err != nil {
-					return err
-				}
 			}
 		} else {
 			session, err := sessionOf()
@@ -659,19 +740,8 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 			if err != nil {
 				return err
 			}
-			if bundleMove {
-				if err := current.validateMoveBundleSources(operation, &verified.Manifest, executor); err != nil {
-					return err
-				}
-			}
-			if preparation != nil {
-				actual := make([]string, 0, len(verified.CanonicalSession.QueuedPrompts))
-				for i := range verified.CanonicalSession.QueuedPrompts {
-					actual = append(actual, verified.CanonicalSession.QueuedPrompts[i].CommandID)
-				}
-				if err := queueUnchanged(actual); err != nil {
-					return err
-				}
+			if err := current.validateMoveBundleSources(operation, &verified.Manifest, executor); err != nil {
+				return err
 			}
 		}
 	}

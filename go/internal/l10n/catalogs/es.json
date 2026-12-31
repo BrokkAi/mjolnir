@@ -1387,6 +1387,10 @@
     "Alt+1-9 or Space choose option · Enter confirms": "Alt+1-9 o Space elegir opción · Enter confirmar",
     "Alt+q 1-9 context": "Alt+q 1-9 contexto",
     "Alt+←/→ steps": "Alt+←/→ pasos",
+    "Always sent after the move (%d command):": {
+      "one": "Siempre se envía después del traslado (%d comando):",
+      "other": "Siempre se envían después del traslado (%d comandos):"
+    },
     "Amazon EC2": "Amazon EC2",
     "An API key for %s is available.": "Hay una clave de API disponible para %s.",
     "An SSH destination cannot start with '-'.": "Una dirección SSH no puede empezar por '-'.",
@@ -3011,6 +3015,8 @@
     "Moved %s to workspace \"%s\".": "Traslado de %s al espacio de trabajo \"%s\" completado.",
     "Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.": "Traslado de %s / %s a %s / %s en un entorno nuevo. El trabajo en cola se aceptó. El prompt interrumpido no se volvió a enviar.",
     "Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": "Traslado de %s / %s a %s / %s en un entorno nuevo. El trabajo en cola se descartó; sesión lista e inactiva. El prompt interrumpido no se volvió a enviar.",
+    "Moved from %s / %s to %s / %s in a fresh environment. Work the agent had not received was carried over, and queued work was accepted.": "Traslado de %s / %s a %s / %s en un entorno nuevo. El trabajo que el agente no había recibido se trasladó, y el trabajo en cola se aceptó.",
+    "Moved from %s / %s to %s / %s in a fresh environment. Work the agent had not received was carried over; queued work was discarded.": "Traslado de %s / %s a %s / %s en un entorno nuevo. El trabajo que el agente no había recibido se trasladó; el trabajo en cola se descartó.",
     "Move…": "Mover…",
     "Moving": "Traslado",
     "Moving %s to %s/%s (operation %s)…": "Trasladando %s a %s/%s (operación %s)…",

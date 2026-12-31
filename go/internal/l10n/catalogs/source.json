@@ -5418,6 +5418,13 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Always sent after the move (%d command):": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "Always sent after the move (%d commands):"
+    },
     "Amazon EC2": {
       "in": [
         "internal/client/settings_schema.go"
@@ -13427,6 +13434,16 @@
       ]
     },
     "Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Moved from %s / %s to %s / %s in a fresh environment. Work the agent had not received was carried over, and queued work was accepted.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Moved from %s / %s to %s / %s in a fresh environment. Work the agent had not received was carried over; queued work was discarded.": {
       "in": [
         "internal/controller/controller_move_session_admit.go"
       ]

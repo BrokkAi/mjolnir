@@ -123,6 +123,14 @@ function queueText(item: MovePreparation['queued_commands'][number]): string {
   return parts.length ? parts.join(' ') : JSON.stringify(item.content ?? item);
 }
 
+function QueueRows({ items }: { items: MovePreparation['queued_commands'] }) {
+  return items.map((item, index) => (
+    <p key={item.command_id || index} className="truncate text-xs text-fg">
+      {index + 1}. {queueText(item)}
+    </p>
+  ));
+}
+
 function checkpointSummary(checkpoint: ExistingCheckpointSummary): string {
   if (checkpoint.age_seconds === undefined) {
     return checkpoint.verified ? t('Existing checkpoint verified') : t('Existing checkpoint unverified');
@@ -1069,6 +1077,20 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
+              {(preparation.carried_commands?.length ?? 0) > 0 && !upgrade && (
+                <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    {tn(
+                      preparation.carried_commands?.length ?? 0,
+                      'Always sent after the move (%d command):',
+                      'Always sent after the move (%d commands):',
+                      preparation.carried_commands?.length ?? 0,
+                    )}
+                  </h3>
+                  <QueueRows items={preparation.carried_commands ?? []} />
+                </div>
+              )}
+
               {preparation.queued_commands.length > 0 && !upgrade && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
@@ -1079,11 +1101,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       preparation.queued_commands.length,
                     )}
                   </h3>
-                  {preparation.queued_commands.map((item, index) => (
-                    <p key={item.command_id || index} className="truncate text-xs text-fg">
-                      {index + 1}. {queueText(item)}
-                    </p>
-                  ))}
+                  <QueueRows items={preparation.queued_commands} />
                   {preparation.locked_queue ? (
                     <p className="text-xs text-warn">
                       {tf(

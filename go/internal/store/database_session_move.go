@@ -258,6 +258,29 @@ func CommitMoveSourceRetired(operation *core.MoveOperation) error {
 	return err
 }
 
+// discardMoveQueue clears the queue the person chose to discard. The started
+// work the Move carried is at the destination, so its rows stay.
+func discardMoveQueue(tx *Transaction, operation *core.MoveOperation) error {
+	sessionID := operation.Selection.SessionID
+	var kept []core.MaterializedQueuedPrompt
+	if preparation := operation.AcceptedPreparation; preparation != nil && len(preparation.CarriedCommands) != 0 {
+		carried := make(map[string]struct{}, len(preparation.CarriedCommands))
+		for i := range preparation.CarriedCommands {
+			carried[preparation.CarriedCommands[i].CommandID] = struct{}{}
+		}
+		queued, err := readMaterializedQueuedPrompts(tx, sessionID)
+		if err != nil {
+			return err
+		}
+		for i := range queued {
+			if _, ok := carried[queued[i].CommandID]; ok {
+				kept = append(kept, queued[i])
+			}
+		}
+	}
+	return replaceMaterializedQueue(tx, sessionID, kept)
+}
+
 func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOperation) error {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -268,7 +291,7 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 		return err
 	}
 	if operation.Queue == core.ResumeQueueDispositionDiscard {
-		if err := replaceMaterializedQueue(tx, operation.Selection.SessionID, nil); err != nil {
+		if err := discardMoveQueue(tx, operation); err != nil {
 			return err
 		}
 	}

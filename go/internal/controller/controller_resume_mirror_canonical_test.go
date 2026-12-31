@@ -1986,9 +1986,10 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	// 1. Before QueueAdmissionStarted: moveConfirmation must present and hash
 	// the exact lagging mirror queue (re-keyed off user:queued-at-s) rather
 	// than SQLite's empty queue at F.
-	active, confirmed, _, err := controller.moveConfirmation(&operation.Selection, nil)
+	first, err := controller.moveConfirmation(&operation.Selection, nil)
 	requireNoError(t, err)
-	if active {
+	confirmed := first.queued
+	if first.active {
 		t.Fatal("active = true, want false for captured retry")
 	}
 	wantID := core.MirrorReplayCommandID("queued-at-s")
@@ -2010,8 +2011,9 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	if got := materializedIDs(confirmed); !slices.Equal(got, wantQueue) {
 		t.Fatalf("confirmed queue = %v, want %v", got, wantQueue)
 	}
-	admitted, _, err := controller.moveMirrorQueue(&operation)
+	admittedQueue, err := controller.moveMirrorQueue(&operation)
 	requireNoError(t, err)
+	admitted := admittedQueue.queuedPrompts
 	if got := canonicalIDs(admitted); !slices.Equal(got, wantQueue) {
 		t.Fatalf("admitted queue = %v, want %v", got, wantQueue)
 	}
@@ -2056,13 +2058,14 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "effort-at-s", StartedAtMs: 211})
 	mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{CommandID: "effort-at-s", Outcome: core.RelayCommandOutcomeConfigured{}})
 
-	_, retryConfirmed, _, err := controller.moveConfirmation(&operation.Selection, nil)
+	retry, err := controller.moveConfirmation(&operation.Selection, nil)
 	requireNoError(t, err)
-	if got := materializedIDs(retryConfirmed); !slices.Equal(got, wantQueue) {
+	if got := materializedIDs(retry.queued); !slices.Equal(got, wantQueue) {
 		t.Fatalf("retry confirmed queue = %v, want stable %v", got, wantQueue)
 	}
-	retryAdmitted, _, err := controller.moveMirrorQueue(&operation)
+	retryAdmittedQueue, err := controller.moveMirrorQueue(&operation)
 	requireNoError(t, err)
+	retryAdmitted := retryAdmittedQueue.queuedPrompts
 	if got := canonicalIDs(retryAdmitted); !slices.Equal(got, wantQueue) || string(retryAdmitted[0].Content[0]) != string(rawPrompt) {
 		t.Fatalf("retry admitted queue = %+v, want stable %v with the cut's content", retryAdmitted, wantQueue)
 	}
@@ -2073,14 +2076,15 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	legacy := operation
 	legacy.AcceptedPreparation = nil
 	legacy.Queue = core.ResumeQueueDispositionDiscard
-	discarded, discardedMail, err := controller.moveMirrorQueue(&legacy)
+	discardedQueue, err := controller.moveMirrorQueue(&legacy)
 	requireNoError(t, err)
+	discarded, discardedMail := discardedQueue.queuedPrompts, discardedQueue.mailbox
 	if len(discarded) != 0 || discardedMail == nil || !mirrorMailboxEqual(*discardedMail, fields.Mailbox.Mailbox) {
 		t.Fatalf("legacy discard admitted queue = %+v, mail = %+v; want no commands and the cut's mail", discarded, discardedMail)
 	}
 	legacy.Queue = core.ResumeQueueDispositionStart
-	if started, _, err := controller.moveMirrorQueue(&legacy); err == nil {
-		t.Fatalf("legacy start without a confirmation admitted %+v, want an error", started)
+	if started, err := controller.moveMirrorQueue(&legacy); err == nil {
+		t.Fatalf("legacy start without a confirmation admitted %+v, want an error", started.queuedPrompts)
 	}
 
 	// 3. Explicit user discard on Resume (discardQueuedPrompts=true,

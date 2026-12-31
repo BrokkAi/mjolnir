@@ -479,6 +479,10 @@
     "All suspended sessions": "Toutes les sessions suspendues",
     "All workspaces": "Tous les espaces de travail",
     "Allocation": "Allocation",
+    "Always sent after the move (%d command):": {
+      "one": "Toujours envoyé après le déplacement (%d commande) :",
+      "other": "Toujours envoyés après le déplacement (%d commandes) :"
+    },
     "Answer": "Réponse",
     "Answer sent.": "Réponse envoyée.",
     "Answer the highlighted field before continuing.": "Répondez au champ mis en évidence avant de continuer.",

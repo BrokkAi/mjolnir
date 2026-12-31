@@ -395,6 +395,54 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ In-progress Git operation (api:linked: merge) stays in the raw checkout and does │       │
 │       │ not travel with the session.                                                     │       │
 │       │                                                                                  │       │
+│       │ Always sent after the move (1 command):                                          │       │
+│       │   1. prompt: Continue                                                            │       │
+│       │                                                                                  │       │
+│       │ Queued prompts: 1                                                                │       │
+│       │                                                                                  │       │
+│       │ Attached directories: 0                                                          │       │
+│       │                                                                                  │       │
+│       │ Sub-agents                                                                       │       │
+│       │ ☐ Workers                                                                        │       │
+│       │ ☐ Orchestrators                                                                  │  ─────╯
+│       │ ☐ Oracle                                                                         │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: None
+=== move_of_a_raw_checkout_asks_nothing (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Compute: fixed/default resources                                                 │       │
+│       │                                                                                  │       │
+│       │ In-progress Git operation (api:linked: merge) stays in the raw checkout and does │       │
+│       │ not travel with the session.                                                     │       │
+│       │                                                                                  │       │
+│       │ Always sent after the move (1 command):                                          │       │
+│       │   1. prompt: Continue                                                            │       │
+│       │                                                                                  │       │
+│       │ Queued prompts: 1                                                                │       │
+│       │                                                                                  │       │
 │       │ Attached directories: 0                                                          │       │
 │       │                                                                                  │       │
 │       │ Sub-agents                                                                       │       │
@@ -402,13 +450,11 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ ☐ Orchestrators                                                                  │       │
 │       │ ☐ Oracle                                                                         │       │
 │       │ Set up workers in Settings → Sub-agents.                                         │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │  ─────╮
+│       │ ☒ Discard 1 queued command after move                                            │  ─────╯
+│       │   1. prompt: Summarize                                                           │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
-╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
 ╭ Targ                                                                                           ▄ ╮
 │  Hos                                                                                        hine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

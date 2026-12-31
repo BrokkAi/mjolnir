@@ -323,6 +323,40 @@ func TestMoveQueueAdmissionReleasesGenerationWithDiscard(t *testing.T) {
 	dtTrue(t, saved.QueueAdmissionFinished)
 }
 
+// Discard clears the queue but keeps the started work the Move carried, which
+// is already at the destination.
+func TestMoveQueueAdmissionDiscardKeepsCarriedWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	record := session("queue-carried", "project")
+	dtOK(t, saveNewSessionTo(path, &record, nil, false, false))
+	connection := moveTestOpen(t, path)
+	row := func(id string) core.MaterializedQueuedPrompt {
+		return core.MaterializedQueuedPrompt{
+			CommandID: id, Kind: core.QueuedCommandKindPrompt{},
+			Content: []any{map[string]any{"type": "text", "text": id}}, QueuedAtMs: 1,
+		}
+	}
+	tx, err := connection.Begin()
+	dtOK(t, err)
+	dtOK(t, replaceMaterializedQueue(tx, record.ID, []core.MaterializedQueuedPrompt{row("P"), row("Q1"), row("later"), row("Q2")}))
+	dtOK(t, tx.Commit())
+	intent := moveTestOperation(&record)
+	intent.Queue = core.ResumeQueueDispositionDiscard
+	intent.QueueAdmissionFinished = true
+	intent.AcceptedPreparation = &core.MovePreparation{
+		CarriedCommands: []core.MaterializedQueuedPrompt{row("P")},
+		QueuedCommands:  []core.MaterializedQueuedPrompt{row("Q1"), row("Q2")},
+	}
+	dtOK(t, finishMoveQueueAdmissionWith(connection, &intent))
+	remaining, err := readMaterializedQueuedPrompts(connection, record.ID)
+	dtOK(t, err)
+	var ids []string
+	for _, prompt := range remaining {
+		ids = append(ids, prompt.CommandID)
+	}
+	dtEqual(t, strings.Join(ids, ","), "P")
+}
+
 func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy-move.sqlite")
 	source := session("source", "project")

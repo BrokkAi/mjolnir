@@ -1749,6 +1749,8 @@ export interface MovePreparation {
   cross_harness: boolean;
   active: boolean;
   queued_commands: MaterializedQueuedPrompt[];
+  /** Work the agent never received; always sent after the move, whatever the queue choice. */
+  carried_commands?: MaterializedQueuedPrompt[];
   locked_queue?: ResumeQueueDisposition;
   fingerprint: string;
   operation_id: string;
