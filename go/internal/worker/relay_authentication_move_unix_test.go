@@ -331,15 +331,19 @@ func TestLoginRecoveryMoveQuiescesWhileTheAuthenticationRetryIsOwed(t *testing.T
 // decision that checks it is idle: a prompt accepted after the daemon's last
 // look, behind the dispatch hold, ends the retry, and the worker refuses the
 // reload with a typed refusal instead of switching the profile under the new
-// prompt. Where the retry is still owed the same reload proceeds.
+// prompt. A fresh login the worker holds ends the Move too: the worker
+// submits the retry itself on it. Where the retry is still owed the same
+// reload proceeds.
 func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t *testing.T) {
 	const operationID = "move-superseded"
 	for _, test := range []struct {
 		name        string
 		newerPrompt bool
+		freshLogin  bool
 	}{
-		{"the retry is still owed", false},
-		{"a newer prompt was accepted behind the hold", true},
+		{"the retry is still owed", false, false},
+		{"a newer prompt was accepted behind the hold", true, false},
+		{"the worker holds a fresh login behind the hold", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -382,6 +386,7 @@ func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t 
 			}
 			var storeID string
 			var binding core.MoveLoginRecovery
+			var freshFingerprint string
 			relay.Write(func(guard *DurableRelay) {
 				if _, err := guard.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native"}); err != nil {
 					t.Fatal(err)
@@ -414,6 +419,16 @@ func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t 
 					submitRelay(guard, "newer-prompt", prompt("a different request"))
 					if state := guard.OperationalState(); binding.OwedBy(&state) {
 						t.Fatal("a prompt accepted behind the hold did not end the retry")
+					}
+				}
+				if test.freshLogin {
+					freshFingerprint = login(sourceHome, "token-H")
+					// What credential installation does once the file is written.
+					if err := observeInitialLogin(context.Background(), &endpoint, guard.loginIdentity); err != nil {
+						t.Fatal(err)
+					}
+					if state := guard.OperationalState(); binding.OwedBy(&state) {
+						t.Fatal("a fresh login held behind the hold did not end the Move")
 					}
 				}
 			})
@@ -468,7 +483,7 @@ func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t 
 				})
 				return fingerprint
 			}
-			if !test.newerPrompt {
+			if !test.newerPrompt && !test.freshLogin {
 				if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
 					t.Fatalf("restart = %#v", response.Body)
 				}
@@ -485,8 +500,15 @@ func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t 
 				t.Fatalf("refusal = %+v, want the typed, final superseded refusal", refused.Error)
 			}
 			// The session keeps its profile and login, and runs the new prompt.
-			if got := held(); got != rejected {
-				t.Fatalf("held login = %q, want the source's %q", got, rejected)
+			wantHeld := rejected
+			if test.freshLogin {
+				wantHeld = freshFingerprint
+			}
+			if got := held(); got != wantHeld {
+				t.Fatalf("held login = %q, want the source's %q", got, wantHeld)
+			}
+			if test.freshLogin {
+				return
 			}
 			relay.Write(func(guard *DurableRelay) {
 				response := guard.Handle(relayRequest("release", core.RelayRequestReleaseInPlaceMoveDispatch{OperationID: operationID, ExpectedStoreID: storeID}))

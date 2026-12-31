@@ -1789,6 +1789,15 @@ func TestAnExpiredLoginWithoutARefreshTokenAsksTheEndpointNothing(t *testing.T) 
 	if seen := server.seen(); len(seen) != 0 {
 		t.Fatal(seen)
 	}
+	// The scheduled grant check tells it from a login that is only not
+	// renewable now: nothing can renew an expired one.
+	if found, err := claudeScheduledCheck(t.Context(), home, refresh.executor()); err != nil || found != GrantRefresh(GrantRefreshExpired{}) {
+		t.Fatalf("%v, %v", found, err)
+	}
+	claudeWriteCredentials(t, home, claudeCredentials("fresh", nil, core.EpochMillis()+claudeOneHourMs))
+	if found, err := claudeScheduledCheck(t.Context(), home, refresh.executor()); err != nil || found == GrantRefresh(GrantRefreshExpired{}) {
+		t.Fatalf("%v, %v", found, err)
+	}
 }
 
 // A usage request that the API refused finds, on its first read, a valid

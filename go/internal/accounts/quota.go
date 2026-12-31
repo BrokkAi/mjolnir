@@ -369,9 +369,10 @@ type QuotaReportPublication struct {
 //
 // LoginError is what people see, and it follows any failed check after a
 // rejection. The terminal refusal is a separate fact for the automatic
-// failover: only a check the provider refused for good (Cause "refused")
-// that covered rejected logins records them, and every other outcome ends
-// it. A transient failure ("refresh", "login_source"), a deferral, a wait or
+// failover: only a check that concluded for good that the login cannot be
+// renewed (Cause "refused": the provider refused it; "expired": it expired
+// with no refresh token) that covered rejected logins records them, and every
+// other outcome ends it. A transient failure ("refresh", "login_source"), a deferral, a wait or
 // a renewal never concludes that a login is expired.
 func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.HarnessKind, check GrantCheck, rejectedLogins map[string]struct{}) bool {
 	var loginError *string
@@ -381,7 +382,7 @@ func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.Har
 		switch check := check.(type) {
 		case GrantCheckFailed:
 			failed = true
-			if check.Cause == GrantCauseRefused {
+			if check.Cause == GrantCauseRefused || check.Cause == GrantCauseExpired {
 				terminal = slices.Sorted(maps.Keys(rejectedLogins))
 			}
 		case GrantCheckWaiting:
@@ -412,6 +413,11 @@ func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.Har
 // GrantCauseRefused is the GrantCheckFailed.Cause of a check whose renewal
 // the provider refused: the login is not renewed again until it changes.
 const GrantCauseRefused = "refused"
+
+// GrantCauseExpired is the GrantCheckFailed.Cause of a check that found the
+// login's access token expired with no refresh token: nothing renews it until
+// the person signs in again. It is final, like GrantCauseRefused.
+const GrantCauseExpired = "expired"
 
 // TerminallyRefused says whether the last grant check concluded that the
 // login whose access-token hash is fingerprint cannot be renewed.
@@ -729,7 +735,8 @@ type GrantCheckRenewed struct{ DueAtMs *int64 }
 // once per change of Cause, so a login that keeps failing is not logged on
 // every attempt.
 type GrantCheckFailed struct {
-	// Cause is which step failed: "login_source", "refresh" or "refused".
+	// Cause is which step failed: "login_source", "refresh", "refused" or
+	// "expired".
 	Cause string
 	// Detail is the failure as it is logged.
 	Detail string
@@ -781,6 +788,10 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	switch refresh := refresh.(type) {
 	case GrantRefreshNotRefreshable:
 		return GrantCheckWaiting{}
+	case GrantRefreshExpired:
+		// Final: only signing in again helps, so a session that failed on
+		// this login has nothing to wait for (ObserveGrant).
+		return GrantCheckFailed{Cause: GrantCauseExpired, Detail: "the Claude login expired and holds no refresh token to renew it"}
 	case GrantRefreshDeferred:
 		// Due, but a handoff is waiting: the next daemon decides again.
 		return GrantCheckDeferred{}

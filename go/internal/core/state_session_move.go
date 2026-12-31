@@ -1772,7 +1772,14 @@ type MoveLoginRecovery struct {
 // proves the turn is still the last. TurnCompletion is that turn's completion
 // identity. The daemon checks it at preparation and acceptance and the worker
 // at its reload admission: this is the one predicate.
+//
+// HeldLoginFingerprint is the login the worker holds now. A worker that holds
+// a login other than the rejected one submits the retry itself (RetryOwner),
+// so a Move would take the session away from a login that can continue the
+// turn. A worker that holds no readable login (nil) cannot submit it, so the
+// Move is still owed.
 func (b *MoveLoginRecovery) OwedBy(operational *RelayOperationalState) bool {
 	return operational.AuthenticationRetryIntent != nil && *operational.AuthenticationRetryIntent == b.RejectedLogin &&
-		operational.TurnCompletion != nil && operational.TurnCompletion.CompletedOrdinal == b.CompletedOrdinal
+		operational.TurnCompletion != nil && operational.TurnCompletion.CompletedOrdinal == b.CompletedOrdinal &&
+		(operational.HeldLoginFingerprint == nil || *operational.HeldLoginFingerprint == b.RejectedLogin)
 }

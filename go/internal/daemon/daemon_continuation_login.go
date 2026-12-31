@@ -398,12 +398,10 @@ func loginIntent(id string, view *client.ManagedSessionView) (ordinal uint64, fi
 	if cause == nil || cause.LoginFingerprint == nil {
 		return 0, "", false
 	}
-	// The same turn the controller binds the Move to (checkLoginRecoveryMove).
-	if operational.TurnCompletion == nil || operational.TurnCompletion.CompletedOrdinal != cause.Ordinal {
-		return 0, "", false
-	}
-	intent := operational.AuthenticationRetryIntent
-	if intent == nil || *intent != *cause.LoginFingerprint {
+	// The same turn and the same predicate the controller binds the Move to
+	// (checkLoginRecoveryMove) and the worker admits the reload with.
+	binding := core.MoveLoginRecovery{CompletedOrdinal: cause.Ordinal, RejectedLogin: *cause.LoginFingerprint}
+	if !binding.OwedBy(operational) {
 		return 0, "", false
 	}
 	return cause.Ordinal, *cause.LoginFingerprint, true

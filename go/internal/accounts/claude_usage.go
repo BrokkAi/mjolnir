@@ -505,6 +505,10 @@ type GrantRefresh interface {
 // carries no refresh token.
 type GrantRefreshNotRefreshable struct{}
 
+// GrantRefreshExpired: the login's access token has expired and it holds no
+// refresh token: nothing can renew it until the person signs in again.
+type GrantRefreshExpired struct{}
+
 // GrantRefreshCurrent: enough lifetime remains. The login becomes due at
 // this epoch time.
 type GrantRefreshCurrent struct{ DueAtMs int64 }
@@ -526,6 +530,7 @@ type GrantRefreshRenewed struct {
 }
 
 func (GrantRefreshNotRefreshable) isGrantRefresh() {}
+func (GrantRefreshExpired) isGrantRefresh()        {}
 func (GrantRefreshCurrent) isGrantRefresh()        {}
 func (GrantRefreshDeferred) isGrantRefresh()       {}
 func (GrantRefreshRefused) isGrantRefresh()        {}
@@ -559,8 +564,10 @@ func RefreshGrantIfDue(ctx context.Context, source LoginSource, environment map[
 		return nil, err
 	}
 	switch found := found.(type) {
-	case ClaudeFoundNotSignedIn, ClaudeFoundNotRefreshable, ClaudeFoundExpired:
+	case ClaudeFoundNotSignedIn, ClaudeFoundNotRefreshable:
 		return GrantRefreshNotRefreshable{}, nil
+	case ClaudeFoundExpired:
+		return GrantRefreshExpired{}, nil
 	case ClaudeFoundCurrent:
 		return GrantRefreshCurrent{DueAtMs: found.DueAtMs}, nil
 	case ClaudeFoundDeferred:
