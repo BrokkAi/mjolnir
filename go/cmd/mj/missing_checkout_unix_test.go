@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Hard-won: #2416: Suspend refused a deleted attached directory and lost access to the conversation.
@@ -103,7 +105,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 				}
 				git("worktree", "add", l.project, "attached")
 				mustWrite(t, filepath.Join(l.project, "tracked"), []byte("edited\n"), 0644)
-				retrySuspendAndWaitSuspended(t, l, "ordinary retry")
+				retryAndWait(t, l, "suspended", "suspend", "ordinary retry")
 			} else {
 				l.succeed("suspend", "--session", l.session)
 				l.wait("suspended", "after suspend")
@@ -296,13 +298,12 @@ func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
 		t.Fatal(err)
 	}
 	checkFailedSuspend(t, l, false)
-	retrySuspendAndWaitSuspended(t, l, "after retry")
+	retryAndWait(t, l, "suspended", "suspend", "after retry")
 }
 
-// retrySuspendAndWaitSuspended starts Suspend from an Error state whose public
-// LastError stays visible while the retry starts and runs in state suspending,
-// failing immediately if a different error replaces it.
-func retrySuspendAndWaitSuspended(t *testing.T, l localSession, what string) {
+// The previous error can remain visible while Suspend or Resume starts.
+// Fail immediately if a different error replaces it.
+func retryAndWait(t *testing.T, l localSession, want, command, what string, options ...string) {
 	t.Helper()
 	var before struct {
 		Error string `json:"error"`
@@ -310,23 +311,24 @@ func retrySuspendAndWaitSuspended(t *testing.T, l localSession, what string) {
 	if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &before); err != nil {
 		t.Fatal(err)
 	}
-	l.succeed("suspend", "--session", l.session)
+	l.succeed(append([]string{command, "--session", l.session}, options...)...)
 	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
 		var view struct {
-			State string  `json:"state"`
-			Error *string `json:"error"`
+			State  string  `json:"state"`
+			IsIdle bool    `json:"is_idle"`
+			Error  *string `json:"error"`
 		}
 		if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
 			t.Fatal(err)
 		}
-		if view.State == "suspended" {
+		if view.State == want && (want != "running" || view.IsIdle && view.Error == nil) {
 			return true
 		}
 		if view.Error != nil && *view.Error != before.Error {
 			t.Fatalf("%s: the session failed in state %s: %s", what, view.State, *view.Error)
 		}
 		return false
-	}, "%s: session did not become suspended", what)
+	}, "%s: session did not become %s", what, want)
 }
 
 func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
@@ -422,5 +424,314 @@ func TestSuspendErrorWithNoRemote(t *testing.T) {
 	}
 	if data, err := os.ReadFile(file); err != nil || string(data) != "edited\n" {
 		t.Fatalf("resumed worktree: %q, %v", data, err)
+	}
+}
+
+// deletedAttached is a session whose attached directory was deleted while it
+// was suspended or, "retained", failed with its worker stopped and its
+// environment still on disk.
+type deletedAttached struct {
+	l      localSession
+	load   func() core.SessionRecord
+	before core.SessionRecord
+}
+
+func newDeletedAttached(t *testing.T, mode string) deletedAttached {
+	t.Helper()
+	return newDeletedAttachedFrom(t, mode, func(_, project string) (string, string) { return project, "" })
+}
+
+// newDeletedAttachedFrom is newDeletedAttached for a directory that setup
+// prepares.
+func newDeletedAttachedFrom(t *testing.T, mode string, setup func(root, project string) (string, string)) deletedAttached {
+	t.Helper()
+	l := newLocalSession(t, setup)
+	l.answer("before deletion")
+	database := filepath.Join(l.data, "mj.sqlite3")
+	load := func() core.SessionRecord {
+		t.Helper()
+		state, err := store.LoadStateFrom(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, ok := state.Sessions.Get(l.session)
+		if !ok || record.ProjectDirectory == nil || record.Project == nil {
+			t.Fatal("missing attached session or project")
+		}
+		return record
+	}
+	before := load()
+	if mode == "suspended" {
+		l.succeed("suspend", "--session", l.session)
+		l.wait("suspended", "before deletion")
+	} else {
+		// Simulate worker failure with the environment still on disk.
+		l.succeed("daemon", "stop")
+		if err := l.storage.stopLocalWorkers(); err != nil {
+			t.Fatal(err)
+		}
+		db := openSQLite(t, database)
+		if _, err := db.Exec("UPDATE sessions SET state='error' WHERE session_id=?", l.session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(l.project); err != nil {
+		t.Fatal(err)
+	}
+	return deletedAttached{l, load, before}
+}
+
+// requireReplacementGuidance checks that Resume without a directory refuses
+// and names the flag that supplies one.
+func (d deletedAttached) requireReplacementGuidance(t *testing.T) {
+	t.Helper()
+	refused := d.l.mj("resume", "--session", d.l.session, "--json")
+	if refused.Status.Success() || !strings.Contains(string(refused.Stderr), "resume --session "+d.l.session+" --project-directory") {
+		t.Fatalf("missing replacement guidance: %s %s", refused.Stdout, refused.Stderr)
+	}
+}
+
+func newReplacementDirectory(t *testing.T, l localSession) (replacement, canonical string) {
+	t.Helper()
+	replacement = filepath.Join(l.root, "new directory")
+	mustMkdirAll(t, replacement)
+	canonical, err := core.Canonicalize(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return replacement, canonical
+}
+
+// requireFirstPrompt sends the first prompt after the move. The stand-in
+// echoes all text blocks, including hidden context, so the reply shows what
+// the harness was told before the prompt. A retained session also gets its
+// transcript, because it starts a fresh conversation.
+func (d deletedAttached) requireFirstPrompt(t *testing.T, mode, canonical string) {
+	t.Helper()
+	var reply struct {
+		FinalMessage string `json:"final_message"`
+	}
+	const first = "first prompt after deletion"
+	if err := json.Unmarshal(d.l.succeed("prompt", "--session", d.l.session, "--timeout", "180", "--json", first), &reply); err != nil {
+		t.Fatal(err)
+	}
+	context, _, found := strings.Cut(reply.FinalMessage, first)
+	if !found || !strings.Contains(context, *d.before.ProjectDirectory) || !strings.Contains(context, canonical) {
+		t.Fatalf("expected both paths before the first prompt, got %q", reply.FinalMessage)
+	}
+	if !strings.Contains(context, "was deleted") || !strings.Contains(context, "Uncommitted edits from the old directory were not restored") {
+		t.Fatalf("missing directory-change notice before the first prompt: %q", reply.FinalMessage)
+	}
+	if mode == "retained" && !strings.Contains(context, "before deletion") {
+		t.Fatalf("expected the compacted transcript before the first prompt, got %q", reply.FinalMessage)
+	}
+	// A second turn runs without the one-shot prefix, in the new directory.
+	d.l.answer("write-file resumed")
+	if _, err := os.Stat(filepath.Join(canonical, "resumed")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitForResumeFailure waits for a Resume that was accepted to fail and
+// returns the session's error.
+func waitForResumeFailure(t *testing.T, l localSession) string {
+	t.Helper()
+	var failure string
+	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+		var view struct {
+			State string  `json:"state"`
+			Error *string `json:"error"`
+		}
+		if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
+			t.Fatal(err)
+		}
+		if view.State == "error" && view.Error != nil {
+			failure = *view.Error
+			return true
+		}
+		return false
+	}, "the resume did not fail")
+	return failure
+}
+
+// Hard-won: #2429: deleting an attached directory stranded the session.
+func TestResumeDeletedAttachedDirectory(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"suspended", "retained"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			d := newDeletedAttached(t, mode)
+			l, before := d.l, d.before
+			d.requireReplacementGuidance(t)
+			replacement, canonical := newReplacementDirectory(t, l)
+			retryAndWait(t, l, "running", "resume", "after resume", "--project-directory", replacement, "--json")
+			after := d.load()
+			if *after.ProjectDirectory != canonical || after.BundleID != before.BundleID {
+				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *after.ProjectDirectory, after.BundleID, canonical, before.BundleID)
+			}
+			source, err := after.Project.SourceKey()
+			if err != nil || source != (core.RepositoryIdentityLocal{Root: canonical}).Key() || !after.Project.PrimaryIsPlainDirectory() {
+				t.Fatalf("wrong project after resume: %+v (%v)", after.Project, err)
+			}
+			d.requireFirstPrompt(t, mode, canonical)
+		})
+	}
+}
+
+// A retained session's recovery runs in two steps: it stages the recovery
+// files in the worker root, then publishes the replacement directory. A
+// failure before the second step leaves the old directory recorded, so
+// Resume still asks for a replacement. A failure after it leaves the
+// replacement recorded, so a plain Resume finishes the move.
+func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("before recovery files are staged", func(t *testing.T) {
+		t.Parallel()
+		d := newDeletedAttached(t, "retained")
+		l := d.l
+		replacement, canonical := newReplacementDirectory(t, l)
+		blocker := filepath.Join(l.workerRoot, "resume-parent-current-seed.json")
+		mustMkdirAll(t, blocker)
+		mustWrite(t, filepath.Join(blocker, "keep"), []byte("x"), 0o644)
+		l.succeed("resume", "--session", l.session, "--project-directory", replacement, "--json")
+		t.Logf("failure: %s", waitForResumeFailure(t, l))
+		if got := d.load(); *got.ProjectDirectory != *d.before.ProjectDirectory {
+			t.Fatalf("the failed resume moved the session to %q", *got.ProjectDirectory)
+		}
+		d.requireReplacementGuidance(t)
+		if err := os.RemoveAll(blocker); err != nil {
+			t.Fatal(err)
+		}
+		retryAndWait(t, l, "running", "resume", "after retry", "--project-directory", replacement, "--json")
+		d.requireFirstPrompt(t, "retained", canonical)
+	})
+	for _, mode := range []string{"retained", "suspended"} {
+		t.Run("after the replacement is published/"+mode, func(t *testing.T) {
+			t.Parallel()
+			d := newDeletedAttached(t, mode)
+			l := d.l
+			replacement, canonical := newReplacementDirectory(t, l)
+			// The harness fails to start, after the recovery files are staged.
+			cache, err := core.ManagedHarnessCacheRoot(map[string]string{
+				"LocalAppData": filepath.Join(l.root, "local-app-data"), "XDG_CACHE_HOME": filepath.Join(l.root, "cache"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			harness := filepath.Join(core.ManagedHarnessInstallDir(cache, core.HarnessKindKimi), "bin", standInHarnessProgram)
+			if err := os.Remove(harness); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, harness, []byte("#!/bin/sh\nexit 1\n"), 0o755)
+			l.succeed("resume", "--session", l.session, "--project-directory", replacement, "--json")
+			t.Logf("failure: %s", waitForResumeFailure(t, l))
+			if got := d.load(); *got.ProjectDirectory != canonical {
+				t.Fatalf("the replacement was not kept: %q", *got.ProjectDirectory)
+			}
+			if err := os.Remove(harness); err != nil {
+				t.Fatal(err)
+			}
+			installStandInHarness(t, filepath.Dir(harness))
+			retryAndWait(t, l, "running", "resume", "after retry")
+			if mode == "retained" {
+				d.requireFirstPrompt(t, mode, canonical)
+				return
+			}
+			// A stopped session's plain retry can lose the one-shot notice
+			// after boot failure. The history and working directory must survive.
+			if history := string(l.succeed("transcript", "--session", l.session, "--json")); !strings.Contains(history, "before deletion") {
+				t.Fatalf("the retry lost the conversation: %s", history)
+			}
+			l.answer("write-file resumed")
+			if _, err := os.Stat(filepath.Join(canonical, "resumed")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A stopped session can use an unsealed mirror's native conversation
+// even when the mirror has no usable Git capture (#2429).
+func TestResumeDeletedAttachedDirectoryFromAMirrorWithoutUsableGit(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"history-only", "missing git", "damaged git"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			// A Git worktree attached from a local origin, so the mirror holds Git.
+			d := newDeletedAttachedFrom(t, "suspended", func(root, project string) (string, string) {
+				resumeCheckoutGit(t, project, "init", "-q")
+				mustWrite(t, filepath.Join(project, "tracked"), []byte("clean\n"), 0o644)
+				resumeCheckoutGit(t, project, "add", "tracked")
+				resumeCheckoutGit(t, project, "commit", "-qm", "base")
+				origin := filepath.Join(root, "origin.git")
+				resumeCheckoutGit(t, project, "clone", "--bare", ".", origin)
+				resumeCheckoutGit(t, project, "remote", "add", "origin", origin)
+				resumeCheckoutGit(t, project, "fetch", "origin")
+				attached := filepath.Join(root, "attached")
+				resumeCheckoutGit(t, project, "worktree", "add", "-b", "attached", attached)
+				return attached, ""
+			})
+			l := d.l
+			l.succeed("daemon", "stop")
+			db := openSQLite(t, filepath.Join(l.data, "mj.sqlite3"))
+			var build string
+			if err := db.QueryRow("SELECT build_dir FROM session_mirrors WHERE session_id=?", l.session).Scan(&build); err != nil {
+				t.Fatal(err)
+			}
+			directory := core.DataLayoutAt(l.data).SessionMirrorBuildDir(l.session, build)
+			sessionRoot := core.DataLayoutAt(l.data).SessionMirrorBuildDir(l.session, "")
+			manifestPath := filepath.Join(directory, "manifest.json")
+			data, err := os.ReadFile(manifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest checkpoint.Manifest
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			var git []checkpoint.ManifestFile
+			for _, file := range manifest.Files {
+				if strings.HasPrefix(file.Path, "git/") {
+					git = append(git, file)
+				}
+			}
+			if manifest.HistoryOnly || len(git) == 0 {
+				t.Fatalf("the suspended mirror has history only = %v and %d Git files; want a complete one", manifest.HistoryOnly, len(git))
+			}
+			switch kind {
+			case "history-only":
+				manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return strings.HasPrefix(file.Path, "git/") })
+				manifest.HistoryOnly, manifest.Git, manifest.RepositoriesCovered = true, core.GitCaptureBorrowed{}, []string{}
+				data, err = core.SerdeJSON(&manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, manifestPath, data, 0o644)
+				if _, err := db.Exec("UPDATE session_mirrors SET manifest_sha256=? WHERE session_id=?", store.MirrorManifestSHA256(data), l.session); err != nil {
+					t.Fatal(err)
+				}
+			case "missing git":
+				for _, file := range git {
+					if err := os.Remove(filepath.Join(sessionRoot, file.Storage)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "damaged git":
+				mustWrite(t, filepath.Join(sessionRoot, git[0].Storage), []byte("not the recorded bytes"), 0o644)
+			}
+			if _, err := db.Exec("DELETE FROM session_mirror_seals WHERE session_id=?", l.session); err != nil {
+				t.Fatal(err)
+			}
+
+			replacement, canonical := newReplacementDirectory(t, l)
+			retryAndWait(t, l, "running", "resume", "after resume", "--project-directory", replacement, "--json")
+			if got := d.load(); *got.ProjectDirectory != canonical || got.BundleID != d.before.BundleID {
+				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *got.ProjectDirectory, got.BundleID, canonical, d.before.BundleID)
+			}
+			if history := string(l.succeed("transcript", "--session", l.session, "--json")); !strings.Contains(history, "before deletion") {
+				t.Fatalf("the resume lost the conversation: %s", history)
+			}
+			d.requireFirstPrompt(t, "suspended", canonical)
+		})
 	}
 }

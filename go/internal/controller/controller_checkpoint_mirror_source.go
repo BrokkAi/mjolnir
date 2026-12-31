@@ -212,9 +212,17 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 	if err != nil {
 		return preparedMirrorArchive{}, err
 	}
-	primary, repositories, err := c.mirrorRepositoryTemplates(record, manifest, selection.MissingRepositories)
-	if err != nil {
-		return preparedMirrorArchive{}, err
+	// A replacement supplies its own files. Give archive synthesis no
+	// repository templates when verification intentionally omitted Git.
+	var primary string
+	var repositories []core.RepositoryMetadata
+	if selection.scope == restoreScopeNativeHistory {
+		primary = mirrorPrimary(record, manifest, record.ProjectBundle(&c.Config))
+	} else {
+		primary, repositories, err = c.mirrorRepositoryTemplates(record, manifest, selection.MissingRepositories)
+		if err != nil {
+			return preparedMirrorArchive{}, err
+		}
 	}
 	if conversionSource != nil {
 		for index := range repositories {

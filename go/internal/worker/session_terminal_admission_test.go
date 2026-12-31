@@ -27,9 +27,7 @@ import (
 func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderAReservation(t *testing.T) {
 	reserve := func(cell *RelayCell, commandID string, automatic bool) *uint64 {
 		t.Helper()
-		response := RelayWriteValue(cell, func(owner *DurableRelay) core.RelayResponseEnvelope {
-			return owner.Handle(relayRequest(commandID, core.RelayRequestReserveIdle{CommandID: commandID, Unrequested: automatic}))
-		})
+		response := reserveIdleAsDispatched(cell, commandID, automatic)
 		reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
 		if !ok {
 			t.Fatalf("unexpected reservation %#v", response.Body)
@@ -99,11 +97,14 @@ func TestScheduledWakesAllowIdleReservations(t *testing.T) {
 			defer guard.Shutdown()
 			reserve := func(id string) *uint64 {
 				t.Helper()
-				var request core.RelayRequest = core.RelayRequestReserveIdle{CommandID: id, Unrequested: name == "automatic"}
+				var response core.RelayResponseEnvelope
 				if name == "suspend" {
-					request = core.RelayRequestReserveSuspendIdle{CommandID: id}
+					response = RelayWriteValue(cell, func(r *DurableRelay) core.RelayResponseEnvelope {
+						return r.Handle(relayRequest(id, core.RelayRequestReserveSuspendIdle{CommandID: id}))
+					})
+				} else {
+					response = reserveIdleAsDispatched(cell, id, name == "automatic")
 				}
-				response := RelayWriteValue(cell, func(r *DurableRelay) core.RelayResponseEnvelope { return r.Handle(relayRequest(id, request)) })
 				payload := rtOkPayload(t, response)
 				if name == "suspend" {
 					return payload.(core.RelayResponsePayloadSuspendReservation).Ordinal

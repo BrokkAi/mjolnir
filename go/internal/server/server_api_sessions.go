@@ -774,6 +774,9 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 			// session wants.
 			AdditionalMounts:   nil,
 			ResourceAllocation: nil,
+			// The daemon accepts it only for a stopped attached session whose
+			// recorded directory is confirmed missing.
+			ProjectDirectory: request.ProjectDirectory,
 		}
 		response = ResumeSessionResponse{
 			SessionID:   sessionID,

@@ -355,7 +355,7 @@ type SessionHandleBackend interface {
 	EnqueueSubmit(ctx context.Context, commandID string, command core.RelayCommand) (PendingRelaySubmit, error)
 	EnqueueSync(ctx context.Context) (PendingRelaySync, error)
 	RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error
-	StopBackgroundTask(ctx context.Context, backgroundTaskID string) error
+	StopBackgroundTask(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error
 	Reviewer(ctx context.Context, role *string, action ReviewerAction) (ReviewerOutcome, error)
 }
 
@@ -595,7 +595,11 @@ func (h SessionHandle) RespondElicitation(ctx context.Context, elicitationID str
 }
 
 func (h SessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	return h.backend.StopBackgroundTask(ctx, backgroundTaskID)
+	return h.StopBackgroundTaskIfIdle(ctx, backgroundTaskID, nil)
+}
+
+func (h SessionHandle) StopBackgroundTaskIfIdle(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
+	return h.backend.StopBackgroundTask(ctx, backgroundTaskID, ifIdle)
 }
 
 func (h SessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
@@ -912,7 +916,7 @@ func (s *replacementTestSession) RespondElicitation(ctx context.Context, elicita
 	return errors.New("unsupported test operation")
 }
 
-func (s *replacementTestSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
+func (s *replacementTestSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
 	return errors.New("unsupported test operation")
 }
 

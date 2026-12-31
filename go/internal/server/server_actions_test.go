@@ -107,6 +107,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		`{"action":"check-availability"}`,
 		`{"action":"refresh-capacity","target_id":"t"}`,
 		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"start","additional_mounts":null,"resource_allocation":null}`,
+		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"start","additional_mounts":null,"resource_allocation":null,"project_directory":"/home/dev/moved project"}`,
 		`{"action":"open","session_id":"s"}`,
 		`{"action":"prompt","session_id":"s","text":"hello"}`,
 		`{"action":"run-shell","session_id":"s","command":"ls"}`,
@@ -200,5 +201,52 @@ func TestLifecycleFailureWordsRefusal(t *testing.T) {
 		if want := "Restart failed: " + tc.want + " Reference 123."; got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+}
+
+// The unavailable preflight answer carries the guidance for a missing
+// directory as its detail and reads back as written.
+func TestResumePreflightUnavailableGuidanceWireForm(t *testing.T) {
+	detail := "The working directory /work/gone dir no longer exists. Choose another directory with `" +
+		core.MjCommand("resume --session abc --project-directory <path>") +
+		"`, or recreate the original directory (for a Git worktree, run `git worktree add`)."
+	encoded, err := json.Marshal(PreflightResumeUnavailable{Detail: detail})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]string
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"kind": "unavailable", "detail": detail}
+	if !reflect.DeepEqual(members, want) {
+		t.Fatalf("wrote %s, want %v", encoded, want)
+	}
+	decoded, err := DecodePreflightResume(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decoded.(PreflightResumeUnavailable); !ok || got.Detail != detail {
+		t.Fatalf("read back %#v", decoded)
+	}
+	if _, err := DecodePreflightResume([]byte(`{"kind":"missing-directory","original_directory":"/x","target_id":"t"}`)); err == nil {
+		t.Fatal("a kind this wire does not have was accepted")
+	}
+}
+
+// The Resume request omits the replacement directory when none is named, and
+// reads it back when one is.
+func TestResumeRequestReplacementDirectoryWireForm(t *testing.T) {
+	none, err := json.Marshal(ResumeSessionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(none), "project_directory") {
+		t.Fatalf("an absent directory was written: %s", none)
+	}
+	named := "/home/dev/moved"
+	request, err := DecodeJSONBody[ResumeSessionRequest]([]byte(`{"project_directory":"/home/dev/moved"}`), true)
+	if err != nil || request.ProjectDirectory == nil || *request.ProjectDirectory != named {
+		t.Fatalf("decoded %+v, %v", request, err)
 	}
 }

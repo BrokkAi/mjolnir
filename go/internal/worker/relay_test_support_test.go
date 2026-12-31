@@ -317,7 +317,9 @@ func openRelayForHarness(t testing.TB, root, sessionID, relayVersion string, har
 }
 
 func openRelayForHarnessWithParkedMove(t testing.TB, root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
-	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, sessionID, relayVersion, harness, initialCommands, parkedMove)
+	relay, err := DurableRelayOpenForLaunch(root, relayVersion, &core.WorkerLaunchConfig{
+		SessionID: sessionID, Harness: harness, InitialCommands: initialCommands, ParkedMove: parkedMove,
+	})
 	return closedWithTest(t, relay, err)
 }
 

@@ -676,4 +676,29 @@ func TestCompletedParentRecoveryUsesArchiveReceipt(t *testing.T) {
 	old := restoreSourceIdMirror{buildDir: "old", manifestSHA256: strings.Repeat("b", 64)}
 	check("replaced mirror", restoreSourceIdReceiptKey(old), newer, true, undated, recoveryNoticeID(prefix, old))
 	check("store only", "", nil, false, "durable state", "")
+	t.Run("interrupted directory replacement", func(t *testing.T) {
+		// Staging the next directory did not commit. The original notice
+		// must still deduplicate against the committed operation.
+		bound, proposed := t.TempDir(), t.TempDir()
+		c.State.Sessions.GetMut(id).ProjectDirectory = &bound
+		write("resume-parent-current-seed.json", core.RestoredRelaySeed{})
+		write("resume-parent-recovery.json", checkpoint.CheckpointRestoreSpec{
+			QueuePolicy:      checkpoint.QueueRestorePolicyRestore,
+			WorkspaceRoot:    restoreTargetPath(&backend, proposed),
+			DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "proposed"},
+			Previous: &checkpoint.ParentDirectoryReceipt{
+				WorkspaceRoot:    restoreTargetPath(&backend, bound),
+				DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "bound"},
+			},
+		})
+		recorded, err := c.finishParentRecoveryNotice(ctx, id, &backend, root, false, stagedMoveExecutor(), nil)
+		requireNoError(t, err)
+		snapshot, err := worker.ReadRelaySnapshot(relayRoot)
+		requireNoError(t, err)
+		_, committed := snapshot.HandledCommands["resume-directory-bound"]
+		_, candidate := snapshot.HandledCommands["resume-directory-proposed"]
+		if !recorded || !committed || candidate {
+			t.Fatalf("notice recorded=%v committed=%v proposed=%v", recorded, committed, candidate)
+		}
+	})
 }

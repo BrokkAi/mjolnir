@@ -1,11 +1,14 @@
-// The decision whether a session's worker may be parked: stopped while the
-// session is idle, although nobody asked for it.
+// The decision whether a session's worker may be replaced or parked although
+// nobody asked for it: an idle park, the park of a finished sub-agent, and an
+// automatic upgrade. Each stops the worker, and stopping a worker ends the
+// processes its agent detached from it.
 //
-// Parking must never end work. What the relay knows is decided on its writer,
-// as every reservation is. What it does not know is which processes the agent
-// left behind, such as a server started with nohup. Listing them takes too
-// long for the writer, so the list is read first, and the decision then
-// refuses when anything that could have started a process has happened since.
+// A reservation nobody asked for must never end work. What the relay knows is
+// decided on its writer, as every reservation is. What it does not know is
+// which processes the agent left behind, such as a server started with nohup.
+// Listing them takes too long for the writer, so the list is read first, and
+// the decision then refuses when anything that could have started a process
+// has happened since.
 //
 // Nor does the worker know what the agent expects to happen without Mjolnir,
 // such as a timer of its own. So an idle session's agent is asked first, and
@@ -16,6 +19,9 @@
 // The idle time is a condition for asking, not for the parking that follows:
 // the question's own turn restarts the idle clock. A session that never had a
 // turn is not asked, so there the idle time is the condition for parking.
+//
+// An upgrade and a sub-agent's park have no terms and no question. Their
+// only term is that no process was left behind.
 
 package worker
 
@@ -32,8 +38,8 @@ import (
 // parkScan is what was learned off the relay writer for one park decision,
 // with the marks that show whether it still holds.
 type parkScan struct {
-	// launch, ordinal and admissions are read on the relay writer before the
-	// processes are.
+	// launch, ordinal and admissions are read on the relay writer, in the
+	// step that finds the session idle, before the processes are.
 	launch     *harnessLaunchRecord
 	ordinal    uint64
 	admissions uint64
@@ -43,38 +49,59 @@ type parkScan struct {
 	hookEpoch *uint64
 }
 
-// parkRequest is what one request asks of the park decision: the reservation
-// itself, or the question to the agent that has to precede it.
+// parkKind is what a park request asks for.
+type parkKind int
+
+const (
+	// parkKindTerms is the reservation of an idle park, which carries its
+	// terms.
+	parkKindTerms parkKind = iota
+	// parkKindQuestion is the question to the agent that precedes it.
+	parkKindQuestion
+	// parkKindReplacement is a reservation nobody asked for, whose only term
+	// is the process check: an automatic worker upgrade, and the park of a
+	// finished sub-agent. The controller sends both as the same request
+	// (core.WorkerReplacementAutomaticUpgrade, core.WorkerReplacementIdlePark).
+	parkKindReplacement
+)
+
+// parkRequest is what one request asks of the park decision.
 type parkRequest struct {
 	commandID string
 	minIdleMs uint64
-	question  bool
+	kind      parkKind
 }
 
-// parkRequestOf is the park request a relay request carries, or nil.
+// parkRequestOf is the park request a relay request carries, or nil. A
+// reservation somebody asked for, such as an explicit upgrade or restart, has
+// none: it ends the processes by design.
 func parkRequestOf(request core.RelayRequest) *parkRequest {
 	switch request := request.(type) {
 	case core.RelayRequestReserveIdle:
 		if request.Park != nil {
-			return &parkRequest{commandID: request.CommandID, minIdleMs: request.Park.MinIdleMs}
+			return &parkRequest{commandID: request.CommandID, minIdleMs: request.Park.MinIdleMs, kind: parkKindTerms}
+		}
+		if request.Unrequested {
+			return &parkRequest{commandID: request.CommandID, kind: parkKindReplacement}
 		}
 	case core.RelayRequestSubmit:
 		if question, ok := request.Command.(core.RelayCommandParkQuestion); ok {
-			return &parkRequest{commandID: request.CommandID, minIdleMs: question.MinIdleMs, question: true}
+			return &parkRequest{commandID: request.CommandID, minIdleMs: question.MinIdleMs, kind: parkKindQuestion}
 		}
 	default:
 	}
 	return nil
 }
 
-// decidePark answers a park request. scan is scanProcesses outside tests. The
-// caller checks ctx: an answer given after it ended is worth nothing.
+// decidePark answers a park request, the only way a reservation nobody asked
+// for is granted. scan is scanProcesses outside tests. The caller checks ctx:
+// an answer given after it ended is worth nothing.
 func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, request parkRequest, preparation core.HarnessPreparation, observer *WorkObserver, refresh *antigravityRefreshChannel, scan func(*WorkObserver) core.Observed[core.ProcessFacts]) core.RelayResponseEnvelope {
 	answer := func(body core.RelayResponseBody) *core.RelayResponseEnvelope {
 		return &core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: body}
 	}
 	refuse := func(reason string) *core.RelayResponseEnvelope {
-		if request.question {
+		if request.kind == parkKindQuestion {
 			return answer(core.RelayResponseBodyError{Error: *relayProtocolRefusal(core.RelayErrorCodeInvalidState, reason, false)})
 		}
 		return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{Refused: &reason}})
@@ -85,9 +112,21 @@ func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayReques
 			return answer(rejection)
 		}
 		// A question already accepted is answered like any repeated command.
-		if guard.isQuiesced() || (request.question && guard.hasHandledCommand(request.commandID)) {
+		if guard.isQuiesced() || (request.kind == parkKindQuestion && guard.hasHandledCommand(request.commandID)) {
 			handled := guard.Handle(envelope)
 			return &handled
+		}
+		if request.kind == parkKindReplacement {
+			// The relay answers what no list of processes could change: a
+			// confirmation of a barrier already accepted, a worker whose
+			// agent never ran, and a session that is not idle. Only a
+			// grant needs the list.
+			if guard.hasHandledCommand(request.commandID) || guard.hasNoLiveHarness(preparation) ||
+				guard.reserveIdleRefused(request.commandID, true, preparation) {
+				handled := guard.handleWithPreparation(envelope, nil, preparation)
+				return &handled
+			}
+			return nil
 		}
 		if reason := guard.parkBlocker(&request, preparation, inventoryPending); reason != "" {
 			return refuse(reason)
@@ -95,10 +134,17 @@ func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayReques
 		return nil
 	}
 
-	// A busy session is refused without the cost of the scans.
+	// A busy session is refused without the cost of the scans. The marks are
+	// read in the same step as that decision: work admitted between the two
+	// would be part of the baseline, and could start a process and end again
+	// while the list is read, with nothing to show for it.
+	var learned parkScan
 	antigravity := false
 	early := RelayWriteValue(relay, func(guard *DurableRelay) *core.RelayResponseEnvelope {
 		antigravity = guard.backgroundWork == BackgroundWorkPolicyAntigravityTasks
+		learned.launch = guard.harnessLaunchRecord()
+		learned.ordinal = guard.LatestOrdinal()
+		learned.admissions = guard.unjournaledAdmissions
 		return blocked(guard, antigravity)
 	})
 	if early != nil {
@@ -108,15 +154,9 @@ func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayReques
 		return *refuse("this worker cannot look at its processes")
 	}
 
-	var learned parkScan
 	if antigravity && refresh != nil {
 		learned.hookEpoch = refresh.request(ctx)
 	}
-	relay.Write(func(guard *DurableRelay) {
-		learned.launch = guard.harnessLaunchRecord()
-		learned.ordinal = guard.LatestOrdinal()
-		learned.admissions = guard.unjournaledAdmissions
-	})
 	processes, err := workFactsBlocking(func() core.Observed[core.ProcessFacts] { return scan(observer) })
 	if err != nil {
 		processes = core.ObservedUnavailable[core.ProcessFacts](err.Error())
@@ -135,9 +175,9 @@ func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayReques
 		if reason := guard.parkScanBlocker(&learned); reason != "" {
 			return *refuse(reason)
 		}
-		if request.question {
-			guard.parkQuestionGranted = request.commandID
-			defer func() { guard.parkQuestionGranted = "" }()
+		guard.parkGranted = request.commandID
+		defer func() { guard.parkGranted = "" }()
+		if request.kind != parkKindTerms {
 			return guard.handleWithPreparation(envelope, nil, preparation)
 		}
 		next := relayStagedSnapshot(&guard.snapshot)
@@ -182,10 +222,10 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 		return reason
 	}
 	inquiry := r.snapshot.CurrentParkInquiry()
-	if !request.question && inquiry != nil {
+	if request.kind != parkKindQuestion && inquiry != nil {
 		return inquiry.ParkBlocker()
 	}
-	if !request.question {
+	if request.kind != parkKindQuestion {
 		return r.parkIdleTimeBlocker(request.minIdleMs)
 	}
 	if reason := r.parkQuestionBlocker(request.commandID, inquiry); reason != "" {

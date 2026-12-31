@@ -50,7 +50,7 @@ func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
 	commands := newCommandChannel(1)
 	answer := backgroundTaskStopResponse(context.Background(), relayRequest("stop", core.RelayRequestStopBackgroundTask{
 		BackgroundTaskID: "air:4:root:sleeper",
-	}), commands, relay, nil)
+	}), commands, relay, nil, nil)
 	failure, failed := answer.Body.(core.RelayResponseBodyError)
 	if !failed {
 		t.Fatalf("failed replay must reject the stop: %#v", answer.Body)
@@ -84,7 +84,7 @@ func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
 	}
 	answer = backgroundTaskStopResponse(context.Background(), relayRequest("monitor-stop", core.RelayRequestStopBackgroundTask{
 		BackgroundTaskID: "monitor:watcher",
-	}), nil, relay, stopMonitor)
+	}), nil, relay, stopMonitor, nil)
 	okBody, isOK := answer.Body.(core.RelayResponseBodyOk)
 	if !isOK {
 		t.Fatalf("a monitor stop without an ACP runtime: %#v", answer.Body)
@@ -835,5 +835,97 @@ func TestADeltaUploadIsRefusedAfterTheReplicaIsSwapped(t *testing.T) {
 	worker.memory = original
 	if !reflect.DeepEqual(worker.replica(), base) {
 		t.Fatalf("replica = %v", worker.replica())
+	}
+}
+
+// #2223: a newer prompt can finish or be interrupted between the daemon's
+// idle observation and the stop reaching the relay writer.
+func TestBackgroundStopAdmissionAtRelayWriter(t *testing.T) {
+	for _, task := range []string{"air:4:root:srv", "monitor:watcher"} {
+		monitorTask := strings.HasPrefix(task, "monitor:")
+		for _, row := range []struct {
+			name           string
+			upgrade, admit bool
+		}{
+			{"idle", false, true}, {"accepted", false, false}, {"active", false, false}, {"queued", false, false}, {"turn", false, false},
+			{"interrupted", false, false}, {"after interruption", false, true}, {"session reopened", false, false},
+			// A live monitor can wake the session, so it always blocks an upgrade.
+			{"unneeded", true, !monitorTask}, {"unknown", true, false}, {"needed", true, false}, {"terminal", true, false}, {"shell", true, false},
+		} {
+			t.Run(task+"/"+row.name, func(t *testing.T) {
+				r := settledClaudeRelay(t, t.TempDir())
+				r.setAcpReady(true)
+				verdictAirTaskChanged(t, r, core.AirTaskUpdateSpawned{TaskID: "srv", Description: "cargo test", CanStop: true})
+				if monitorTask {
+					if ok, err := r.registerMonitor("watcher", "watching"); !ok || err != nil {
+						t.Fatalf("monitor %t %v", ok, err)
+					}
+				}
+				settledFinishedTurnWithServer(t, r)
+				expected := r.snapshot.TurnCompletion.CompletedOrdinal
+				if row.upgrade && row.name != "unknown" {
+					verdictPrepare(t, r)
+					pending := verdictPending(t, r)
+					scores := [3]float64{0, 1, 0}
+					if row.name == "needed" {
+						scores = [3]float64{1, 0, 0}
+					}
+					verdictApplyGlide(t, r, pending.Generation, glideAnswer("finished", &scores))
+					if needed := r.ActivityFacts().BackgroundNeeded; needed == nil || *needed != (row.name == "needed") {
+						t.Fatalf("unexpected judgment %v", needed)
+					}
+				}
+				if !row.admit && !row.upgrade {
+					readyCheckpoint(r, "barrier-1")
+				}
+				newer := expected + 2
+				switch row.name {
+				case "accepted":
+					r.snapshot.LatestPromptAcceptedOrdinal = &expected
+				case "active":
+					r.snapshot.ActivePrompt = &core.ActiveRelayPrompt{}
+				case "queued":
+					r.snapshot.QueuedPrompts = []core.QueuedRelayPrompt{{CommandID: "next"}}
+				case "turn":
+					r.snapshot.LastHarnessTurnStartedOrdinal = &newer
+				case "interrupted", "after interruption":
+					r.snapshot.LatestPromptAcceptedOrdinal = &newer
+					if row.name == "after interruption" {
+						expected = newer + 3
+					}
+				case "session reopened":
+					r.snapshot.NativeSessionOpenedOrdinal = &newer
+				case "terminal":
+					r.sessionTerminals = 1
+				case "shell":
+					r.snapshot.ActiveUserShells = map[string]core.ActiveUserShell{"shell": {CommandID: "shell", Command: "make"}}
+				}
+				relay := NewRelayCell(r)
+				defer relay.Close()
+				commands := newCommandChannel(1)
+				request := relayRequest("stop", core.RelayRequestStopBackgroundTask{BackgroundTaskID: task, IfIdle: &core.StopBackgroundTaskIfIdle{ExpectedCompletedOrdinal: expected, RequireUnneeded: row.upgrade}})
+				stopped := false
+				monitor := func(context.Context, string) error { stopped = true; return nil }
+				result := make(chan core.RelayResponseEnvelope, 1)
+				go func() { result <- backgroundTaskStopResponse(t.Context(), request, commands, relay, monitor, nil) }()
+				var answer core.RelayResponseEnvelope
+				sent := false
+				select {
+				case answer = <-result:
+				case <-commands.rx.Ready():
+					cmd, _, _ := commands.rx.TryRecv()
+					cmd.(CommandRequestStopBackgroundTask).Resolved <- nil
+					sent = true
+					answer = <-result
+				}
+				if row.admit {
+					if _, ok := answer.Body.(core.RelayResponseBodyOk); !ok || stopped != monitorTask || stopped == sent {
+						t.Fatalf("sent=%v monitor=%v response %#v", sent, stopped, answer.Body)
+					}
+				} else if failure, ok := answer.Body.(core.RelayResponseBodyError); !ok || failure.Error.Code != core.RelayErrorCodeInvalidState || stopped || sent || r.cutSpoiledFor != nil {
+					t.Fatalf("sent=%v monitor=%v spoiled=%v response %#v", sent, stopped, r.cutSpoiledFor, answer.Body)
+				}
+			})
+		}
 	}
 }

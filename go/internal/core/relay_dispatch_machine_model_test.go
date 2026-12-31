@@ -1019,7 +1019,7 @@ func (m dmPromotionModel) check(s dmPromotionState) error {
 	}
 	switch hold {
 	case "parked-move":
-		event.ParkedMove = true
+		event.StartupPrefix = true
 	case "live-baseline":
 		event.LiveBaseline = true
 	case "in-place-move":

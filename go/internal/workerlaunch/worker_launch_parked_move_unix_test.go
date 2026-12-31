@@ -112,7 +112,7 @@ func restageParkedMove(t *testing.T, id string, fenced bool) {
 	} else {
 		workerLaunchWriteFile(t, settings, string(body))
 	}
-	relay := workerLaunchValue[*worker.DurableRelay](t)(worker.DurableRelayOpenForHarnessWithParkedMove(root, id, core.PackageVersion, core.HarnessKindCodex, nil, &move))
+	relay := workerLaunchValue[*worker.DurableRelay](t)(worker.DurableRelayOpenForLaunch(root, core.PackageVersion, &first))
 	err = relay.BeginPendingParkedMove()
 	relay.Shutdown()
 	workerLaunchMust(t, err)

@@ -31,6 +31,10 @@ type resumeRepair struct {
 	// a retained environment. It is nil where nothing selected one: replay,
 	// restart recovery and container upgrade. repairSelection selects then.
 	selection *restoreSelection
+	// replacement is prospective until the old worker stops and the parent
+	// recovery receipt is durable. Retries then read just the launch prefix.
+	replacement     *PreparedDirectoryProject
+	directoryChange *core.ResumeDirectoryLaunch
 }
 
 // repairSelection is the recovery copy a repair of record restores from: the
@@ -40,6 +44,16 @@ func (c *Controller) repairSelection(resume resumeRepair, record *core.SessionRe
 		return *resume.selection, nil
 	}
 	return selectRestoreSource(record, &c.Config, restoreScopeNativeHistory, nil)
+}
+
+// A parent that names a native conversation can recover without a copy,
+// but cannot ignore a copy that failed verification without a usable fallback.
+func (c *Controller) parentRecoverySelection(resume resumeRepair, record *core.SessionRecord) (restoreSelection, error) {
+	selection, err := c.repairSelection(resume, record)
+	if err == nil && record.NativeSessionID != nil {
+		_, err = selection.intoSource()
+	}
+	return selection, err
 }
 
 // withoutQueueClear is the repair of a worker whose queue the caller already
@@ -212,11 +226,27 @@ func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLo
 	return unidentifiedParentBoot, nil
 }
 
-// continuePublishedCheckout never selects a recovery source again. Only the
-// boot observed before publication can still need a swap.
-func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID string, resume resumeRepair, before *string, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
+// A pending rebind must stop any old boot before publication. After checkout
+// publication only the recorded old boot can still need a swap.
+func (c *Controller) continueCheckoutRepair(ctx context.Context, sessionID string, resume resumeRepair, before *string, prep LifecycleWorker, executor core.CommandExecutor, holds AccountHolds) (core.MaterializedSession, error) {
 	fail := func(err error) (core.MaterializedSession, error) {
+		// Both kinds of preparation yield to the lifecycle for another pass.
+		if errors.Is(err, prep.Request) || errors.Is(err, prep.CheckoutRequest) {
+			return core.MaterializedSession{}, err
+		}
 		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
+	}
+	if resume.replacement != nil {
+		// Decide before yielding for preparation, clearing the queue or
+		// stopping a live worker. Recovery uses this same verified selection.
+		if resume.durable == nil {
+			return fail(errors.New("a directory change needs a durable Resume"))
+		}
+		selection, err := c.parentRecoverySelection(resume, c.State.Sessions.Index(sessionID))
+		if err != nil {
+			return fail(err)
+		}
+		resume.selection = &selection
 	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -226,7 +256,7 @@ func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID st
 	if err != nil {
 		return fail(err)
 	}
-	if boot != "" && (before == nil || boot != *before) {
+	if resume.replacement == nil && boot != "" && (before == nil || boot != *before) {
 		// The new boot is observed before any yield, as in Resume's own live
 		// repair.
 		live := prep
@@ -237,17 +267,17 @@ func (c *Controller) continuePublishedCheckout(ctx context.Context, sessionID st
 		return fail(err)
 	}
 	if boot == "" {
-		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
-	}
-	prep = prep.forLiveCheckout()
-	if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, prep); err != nil {
-		// A preparation request ends this pass without failing the repair.
-		if prep.CheckoutRequest != nil && errors.Is(err, prep.CheckoutRequest) {
-			return core.MaterializedSession{}, err
+		result, err := c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
+		if err != nil {
+			return fail(err)
 		}
+		return result, nil
+	}
+	live := prep.forLiveCheckout()
+	if err := c.validateLiveCheckoutPrepared(ctx, sessionID, &backend, live); err != nil {
 		return fail(err)
 	}
-	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, prep.Prepared, executor)
+	result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, live.Prepared, executor)
 	if err != nil {
 		return fail(err)
 	}

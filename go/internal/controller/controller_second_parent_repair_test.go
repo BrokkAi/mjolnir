@@ -137,7 +137,7 @@ func TestSecondParentRepair(t *testing.T) {
 				}
 				seed, err = checkpoint.RelaySeedForRestore(&fresh, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyRestore)
 				requireNoError(t, err)
-				_, err = seedParentRestarts(&seed, &fresh, 8192)
+				_, err = seedParentRestarts(&seed, &fresh, 8192, nil)
 				requireNoError(t, err)
 				if seed.PendingPromptContext == nil || !strings.Contains(*seed.PendingPromptContext, "work") {
 					t.Fatal("fresh repair omitted history")

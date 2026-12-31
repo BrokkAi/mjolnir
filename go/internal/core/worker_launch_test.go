@@ -603,6 +603,40 @@ func TestLaunchPolicyAcceptsLegacySelectorsAndBooleans(t *testing.T) {
 	}
 }
 
+func TestResumeDirectoryLaunchWire(t *testing.T) {
+	launch := workerLaunchMustDecode(t, workerLaunchJSON())
+	if _, ok := workerLaunchToValue(t, launch)["resume_directory"]; ok {
+		t.Fatal("ordinary launch wrote a directory handoff")
+	}
+	for _, discard := range []bool{false, true} {
+		want := ResumeDirectoryLaunch{OperationID: "op", PromptContext: "notice", DiscardNative: discard}
+		read, saved := workerLaunchReadRewrite(t, "resume_directory", want)
+		if !reflect.DeepEqual(read.ResumeDirectory, &want) || read.ParkedMove != nil {
+			t.Fatalf("unexpected directory handoff %+v or Move %+v", read.ResumeDirectory, read.ParkedMove)
+		}
+		if !reflect.DeepEqual(saved["resume_directory"], workerLaunchToValue(t, want)) {
+			t.Fatalf("rewritten handoff %+v", saved["resume_directory"])
+		}
+	}
+	for _, refused := range []string{
+		`null`,
+		`{"operation_id":"op"}`,
+		`{"prompt_context":"notice"}`,
+		`{"operation_id":null,"prompt_context":"notice"}`,
+		`{"operation_id":"op","prompt_context":null}`,
+		`{"operation_id":"op","prompt_context":"notice","discard_native":null}`,
+		`{"operation_id":"op","prompt_context":"notice","operation_id":"other"}`,
+		`{"operation_id":"op","prompt_context":"notice","discard_native":true,"discard_native":false}`,
+		`{"operation_id":"op","prompt_context":"notice","Discard_Native":true}`,
+		`{"operation_id":"op","prompt_context":"notice","extra":true}`,
+	} {
+		var handoff ResumeDirectoryLaunch
+		if err := json.Unmarshal([]byte(refused), &handoff); err == nil {
+			t.Fatalf("%s was accepted as %+v", refused, handoff)
+		}
+	}
+}
+
 // A parked Move launch reads as serde reads it: what serde refuses is
 // refused here too.
 func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {

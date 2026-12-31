@@ -874,6 +874,34 @@ func TestCheckpointWireRequiresTheNewCaptureModeAndRejectsLegacyFields(t *testin
 	}
 }
 
+func TestCheckpointRestoreSpecPreviousDirectoryHandoff(t *testing.T) {
+	t.Parallel()
+	staged := CheckpointRestoreSpec{
+		QueuePolicy:      QueueRestorePolicyRestore,
+		WorkspaceRoot:    "/primary",
+		DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "primary-op"},
+		Previous: &ParentDirectoryReceipt{
+			WorkspaceRoot:    "/previous",
+			DirectoryHandoff: &core.ResumeDirectoryLaunch{OperationID: "previous-op"},
+		},
+	}
+	var spec CheckpointRestoreSpec
+	checkpointNoError(t, json.Unmarshal(checkpointMust(core.SerdeJSON(staged))(t), &spec))
+	if got := spec.DirectoryHandoffFor("/primary"); got == nil || got.OperationID != "primary-op" {
+		t.Fatalf("primary handoff = %+v, want primary-op", got)
+	}
+	if got := spec.DirectoryHandoffFor("/previous"); got == nil || got.OperationID != "previous-op" {
+		t.Fatalf("previous handoff = %+v, want previous-op", got)
+	}
+	if got := spec.DirectoryHandoffFor("/elsewhere"); got != nil {
+		t.Fatalf("unmatched handoff = %+v, want nil", got)
+	}
+	spec.WorkspaceRoot = "/previous"
+	if got := spec.DirectoryHandoffFor("/previous"); got == nil || got.OperationID != "primary-op" {
+		t.Fatalf("shared-root handoff = %+v, want primary-op", got)
+	}
+}
+
 // cloneJSONObject copies a JSON object built in a test.
 func cloneJSONObject(value map[string]any) map[string]any {
 	clone := make(map[string]any, len(value))

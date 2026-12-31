@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -847,10 +848,17 @@ func TestAutomaticWorkerUpgradeReportsPrivateCacheWarning(t *testing.T) {
 	}
 }
 
-func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
-	if !startupPromptTestStore(t) {
-		return
-	}
+type automaticUpgradeFixture struct {
+	ctl            controller.Controller
+	handle         *sessionruntime.ManagedSessionHandle
+	observation    *WorkerUpgradeObservation
+	revalidated    string
+	upgrade        func(string) (controller.WorkerUpgradeOutcome, func(context.Context) bool, error)
+	requireFailure func(string)
+}
+
+func newAutomaticUpgradeFixture(t *testing.T, unverified bool) automaticUpgradeFixture {
+	t.Helper()
 	dir := t.TempDir()
 	name := "podman"
 	if runtime.GOOS == "windows" {
@@ -913,6 +921,17 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 			t.Fatalf("expected failure at %s, got %v, %v", fail, outcome, err)
 		}
 	}
+	return automaticUpgradeFixture{ctl, handle, &observation, revalidated, upgrade, requireFailure}
+}
+
+func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	f := newAutomaticUpgradeFixture(t, unverified)
+	state, session := f.observation.runtime, f.observation.Session
+	handle, revalidated := f.handle, f.revalidated
+	upgrade, requireFailure := f.upgrade, f.requireFailure
 	requireFailure("prepare-harness")
 	if notices := noticeTexts(state); len(notices) != 0 {
 		t.Fatalf("failed preparation published notices: %v", notices)
@@ -960,6 +979,108 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 		t.Fatal("worker replacement did not reach the swapping phase")
 	}
 	requirePrivateCacheWarning(t, state, session.ID, "Rust build cache is unavailable")
+}
+
+func TestAnAutomaticUpgradeStopsOnlyBackgroundJevReleasedAndWaitsForOtherProcesses(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	f := newAutomaticUpgradeFixture(t, false)
+	observation := f.observation
+	session := observation.Session
+	// The daemon reads the published command inventory from the manager.
+	// The stand-in relay independently scans processes at reservation.
+	manager := newTestRemoteManager(t, session.ID)
+	state := moveTestRuntime(t, f.ctl, manager.control)
+	observation.runtime = state
+	fixture := heldChild{t: t, manager: manager, state: state}
+	processes := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay", "park-processes")
+	liveMust(t, os.WriteFile(processes, []byte("1"), 0600))
+	// Only the stop RPC can make the process disappear. An early
+	// stop lets a busy upgrade through, a late stop defers the swap.
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			request, ok := manager.requests.Recv(ctx)
+			if !ok {
+				return
+			}
+			if stop, ok := request.(sessionruntime.RemoteSessionRequestStopBackgroundTask); ok {
+				if stop.IfIdle == nil || !stop.IfIdle.RequireUnneeded || stop.IfIdle.ExpectedCompletedOrdinal != 10 {
+					t.Errorf("upgrade condition %+v", stop.IfIdle)
+				}
+				manager.stoppedTasks = append(manager.stoppedTasks, stop.BackgroundTaskID)
+				stop.Reply.Send(os.Remove(processes))
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		<-finished
+		if !slices.Equal(manager.stoppedTasks, []string{"task"}) {
+			t.Errorf("stopped %v", manager.stoppedTasks)
+		}
+	}()
+	requireDeferred := func() {
+		t.Helper()
+		outcome, park, err := f.upgrade("container ls")
+		if _, deferred := outcome.(controller.WorkerUpgradeOutcomeDeferred); !deferred || park != nil || err != nil {
+			t.Fatalf("expected busy worker, got %T, park=%t, error=%v", outcome, park != nil, err)
+		}
+		controller.WaitUntilTheActorServesAgain(t.Context(), f.handle)
+	}
+	requireDeferred() // A detached process with no tracked commands.
+	turn := core.MaterializedTurnOutcome{CompletedOrdinal: 10}
+	needed, unneeded, known := true, false, true
+	for _, row := range []struct {
+		protocol uint32
+		judgment *bool
+		// A shell command a person runs holds the upgrade even when Jev
+		// released the background commands, so they must not be stopped.
+		shells []core.ActiveUserShell
+	}{
+		{136, nil, nil}, {136, &needed, nil}, {136, &unneeded, []core.ActiveUserShell{{CommandID: "shell", Command: "make", CreatedAtMs: 1}}},
+		{135, &unneeded, nil}, {136, &unneeded, nil},
+	} {
+		view := readyStartupView()
+		view.Snapshot.Materialized.LastTurnOutcome = &turn
+		op := view.Snapshot.Operational.Mut()
+		op.BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: 1, Command: "sleep 1000", CanStop: true}}
+		op.RelayProtocolVersion = &row.protocol
+		op.BackgroundNeeded = row.judgment
+		op.ActiveUserShells = row.shells
+		// The idle Codex worker the swap reserves: its inventory and goal
+		// state are known, so only the judgment and the shell decide.
+		op.BackgroundWorkKnown = &known
+		op.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+		fixture.publishAndWait(session.ID, view, func(current client.ManagedSessionView) bool {
+			if current.Snapshot == nil {
+				return false
+			}
+			got := current.Snapshot.Operational.Get()
+			return equalOptions(got.RelayProtocolVersion, &row.protocol) && len(got.BackgroundCommands) == 1 && equalOptions(got.BackgroundNeeded, row.judgment) && len(got.ActiveUserShells) == len(row.shells)
+		}, "background judgment")
+		observation.stopAt = &turn.CompletedOrdinal
+		if row.protocol < 136 {
+			requireDeferred()
+			continue
+		}
+		if row.judgment == &unneeded && len(row.shells) == 0 {
+			break
+		}
+		idle := core.NewIdleContext(session.HarnessKind, core.WorkerReplacementAutomaticUpgrade)
+		if op.IdleFor(&idle).IsIdle() {
+			t.Fatal("background commands or a shell did not hold the upgrade")
+		}
+		requireDeferred() // A stale quiet observation cannot stop the command.
+	}
+	// This failure is reached only after the worker granted the reservation.
+	f.requireFailure("container ls")
+	if phase, err := store.WorkerRestartPhaseOf(session.ID); err != nil || phase == nil || *phase != store.WorkerRestartPhaseSwapping {
+		t.Fatalf("expected worker swap, got phase %v, error %v", phase, err)
+	}
 }
 
 func TestRefusedParkKeepsTheUpgradeNoticeOwner(t *testing.T) {

@@ -2580,7 +2580,7 @@ func (a *sessionActor) handleStopBackgroundTask(command ActorCommandStopBackgrou
 	}
 	a.relayOperation("stop_background_task", "relay background task stop failed", "background task stop result receiver was already closed", command.Reply,
 		func(ctx context.Context) error {
-			return a.connection.StopBackgroundTask(ctx, command.BackgroundTaskID)
+			return a.connection.StopBackgroundTask(ctx, command.BackgroundTaskID, command.IfIdle)
 		})
 }
 

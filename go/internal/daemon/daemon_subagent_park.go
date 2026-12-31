@@ -71,56 +71,66 @@ func (r *RuntimeState) workLiveness(ctx context.Context, sessionID string) core.
 	return livenessOf(view)
 }
 
-// Ask an idle child's worker to stop the background tasks its harness
-// tracks, the capability behind `mj stop-task`. Nothing is stopped while a
-// turn runs or a prompt is queued, or once the child has completed a turn
-// other than `judgedOrdinal`, the one the park was decided on: the tasks are
-// read from a view idle at that turn, so a task a newer turn started is never
-// among them, and the view is read again before each stop. One failed stop
-// never skips the rest, and a task that already ended is not a failure. The
-// whole step is bound by [`PARK_TIMEOUT`], the park's own bound; a step that
-// runs out leaves the idle reservation to refuse the park, which is retried.
-func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string, judgedOrdinal uint64) {
+// Stop tracked tasks before parking a told child or automatically upgrading
+// a worker. From protocol 136 the worker checks for newer input at each stop
+// and rechecks idle and Jev's judgment for upgrades. Older workers retain
+// the observed child park check and skip pre-upgrade stops.
+func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string, judgedOrdinal uint64, upgrade *core.IdleContext) {
 	handle, err := r.sessionManager.Client().Session(ctx, sessionID)
 	if err != nil {
 		return
 	}
 	// The stoppable tasks of an idle, connected view, and whether there is
 	// such a view.
-	tasks := func(handle client.SessionHandle) ([]string, bool) {
+	tasks := func(handle client.SessionHandle) ([]string, *core.StopBackgroundTaskIfIdle, bool) {
 		view := handle.View()
 		if view.Snapshot == nil || !view.Connected {
-			return nil, false
+			return nil, nil, false
 		}
 		snapshot := view.Snapshot
 		_, executionIdle := snapshot.Materialized.Execution.(core.MaterializedExecutionStateIdle)
 		if !executionIdle || snapshot.Materialized.ActiveTurn != nil || len(snapshot.Materialized.QueuedPrompts) != 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		if last := snapshot.Materialized.LastTurnOutcome; last == nil || last.CompletedOrdinal != judgedOrdinal {
-			return nil, false
+			return nil, nil, false
+		}
+		op := snapshot.Operational.Get()
+		// The upgrade's own verdict, so that nothing it would refuse for
+		// (a person's shell, a goal) lets the tasks be stopped.
+		if upgrade != nil && (!op.IdleFor(upgrade).IsIdle() || !core.BackgroundUnneeded(op.BackgroundNeeded)) {
+			return nil, nil, false
 		}
 		stoppable := []string{}
-		for _, command := range snapshot.Operational.Get().BackgroundCommands {
+		for _, command := range op.BackgroundCommands {
 			if command.CanStop {
 				stoppable = append(stoppable, command.ID)
 			}
 		}
-		return stoppable, true
+		if v := op.RelayProtocolVersion; v != nil && *v >= core.RelayUnrequestedProcessCheckProtocol {
+			return stoppable, &core.StopBackgroundTaskIfIdle{ExpectedCompletedOrdinal: judgedOrdinal, RequireUnneeded: upgrade != nil}, true
+		}
+		return stoppable, nil, upgrade == nil
 	}
-	wanted, idle := tasks(handle)
-	if !idle {
+	wanted, _, idle := tasks(handle)
+	if !idle || len(wanted) == 0 {
 		return
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, parkTimeout)
 	defer cancel()
+	why := "sub-agent park"
+	if upgrade != nil {
+		why = "automatic worker upgrade"
+	}
+	log := slog.With("session_id", sessionID, "reason", why)
 	stopped := 0
 	for _, task := range wanted {
 		// A turn that started since leaves the rest to its own judgement.
-		if _, stillIdle := tasks(handle); !stillIdle {
+		_, condition, stillIdle := tasks(handle)
+		if !stillIdle {
 			break
 		}
-		err := handle.StopBackgroundTask(stopCtx, task)
+		err := handle.StopBackgroundTaskIfIdle(stopCtx, task, condition)
 		if stopCtx.Err() != nil {
 			break
 		}
@@ -129,18 +139,22 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 			continue
 		}
 		// Ended on its own since the view was read: nothing to stop.
-		if now, known := tasks(handle); !known || !slices.Contains(now, task) {
+		now, _, known := tasks(handle)
+		if !known {
+			break
+		}
+		if !slices.Contains(now, task) {
 			continue
 		}
-		slog.Warn("could not stop a sub-agent's background task before its park", "session_id", sessionID, "task", task, "error", errorChainText(err))
+		log.Warn("could not stop background task", "task", task, "error", errorChainText(err))
 	}
 	switch {
 	case ctx.Err() != nil:
 		// The requester left: nothing more to report.
 	case stopCtx.Err() != nil:
-		slog.Warn("stopping a sub-agent's background tasks outlasted the park bound", "session_id", sessionID)
+		log.Warn("timed out stopping background tasks")
 	case stopped > 0:
-		slog.Info("stopped a told sub-agent's background tasks before its park", "session_id", sessionID, "stopped", stopped)
+		log.Info("stopped background tasks", "stopped", stopped)
 	}
 }
 
@@ -191,7 +205,7 @@ func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string, 
 		// to stop them. Doing it here, in the serialized decision,
 		// means a later message waits for this park instead of
 		// finding its tasks gone.
-		state.stopIdleBackgroundTasks(ctx, sessionID, completedOrdinal)
+		state.stopIdleBackgroundTasks(ctx, sessionID, completedOrdinal, nil)
 		loaded, err := blocking(ctx, controller.ControllerLoad)
 		if err != nil {
 			return nil, err
@@ -201,7 +215,12 @@ func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string, 
 		if err != nil {
 			return nil, err
 		}
-		slog.Info("sub-agent park finished", "session_id", sessionID, "outcome", parkOutcomeName(outcome))
+		// A busy park repeats until the child's detached processes exit.
+		level := slog.LevelInfo
+		if outcome == core.ParkOutcomeBusy {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "sub-agent park finished", "session_id", sessionID, "outcome", parkOutcomeName(outcome))
 		return daemonLifecycleResultPark{value: outcome}, nil
 	}
 	terminated, err := blocking(ctx, func() (bool, error) {

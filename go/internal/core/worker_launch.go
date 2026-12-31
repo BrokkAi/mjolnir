@@ -340,6 +340,7 @@ type WorkerLaunchConfig struct {
 	// worker has shipped yet (#1799).
 	WindowsWorkerStore        string
 	ParkedMove                *ParkedMoveLaunch
+	ResumeDirectory           *ResumeDirectoryLaunch
 	AcceptedReloadOperationID *string
 	// CPUAccounting is chosen from the target locator, never from ambient
 	// container detection.
@@ -484,6 +485,7 @@ type WorkerLaunchConfig struct {
 type workerLaunchConfigWireOut struct {
 	WindowsWorkerStore        string                     `json:"windows_worker_store,omitempty"`
 	ParkedMove                *ParkedMoveLaunch          `json:"parked_move,omitempty"`
+	ResumeDirectory           *ResumeDirectoryLaunch     `json:"resume_directory,omitempty"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id,omitempty"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials,omitempty"`
@@ -529,6 +531,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 	out := workerLaunchConfigWireOut{
 		WindowsWorkerStore:        c.WindowsWorkerStore,
 		ParkedMove:                c.ParkedMove,
+		ResumeDirectory:           c.ResumeDirectory,
 		AcceptedReloadOperationID: c.AcceptedReloadOperationID,
 		NoGithubCredentials:       c.NoGithubCredentials,
 		GithubSubscribe:           c.GithubSubscribe,
@@ -587,6 +590,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 type workerLaunchConfigWireIn struct {
 	WindowsWorkerStore        string                     `json:"windows_worker_store"`
 	ParkedMove                *ParkedMoveLaunch          `json:"parked_move"`
+	ResumeDirectory           *ResumeDirectoryLaunch     `json:"resume_directory"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials"`
@@ -718,6 +722,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 	out := WorkerLaunchConfig{
 		WindowsWorkerStore:        in.WindowsWorkerStore,
 		ParkedMove:                in.ParkedMove,
+		ResumeDirectory:           in.ResumeDirectory,
 		AcceptedReloadOperationID: in.AcceptedReloadOperationID,
 		CPUAccounting:             CpuAccountingModeProcessTree,
 		NoGithubCredentials:       in.NoGithubCredentials,
@@ -782,6 +787,30 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 	}
 	*c = out
 	return nil
+}
+
+// ResumeDirectoryLaunch installs a one-time notice before queued prompts.
+// Retained sessions start a new conversation with the transcript in the notice.
+type ResumeDirectoryLaunch struct {
+	OperationID   string `json:"operation_id"`
+	PromptContext string `json:"prompt_context"`
+	DiscardNative bool   `json:"discard_native,omitempty"`
+}
+
+func (d *ResumeDirectoryLaunch) UnmarshalJSON(data []byte) error {
+	type wire ResumeDirectoryLaunch
+	var decoded wire
+	if err := SerdeDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	*d = ResumeDirectoryLaunch(decoded)
+	return nil
+}
+
+// The notice and its marker commit together. An interrupted directory
+// replacement has no claim on the next launch.
+func ResumeDirectoryAppliedMarker(operationID string) string {
+	return "resume-directory:" + operationID
 }
 
 // The relay records ownership and application separately for each Move.

@@ -598,7 +598,10 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			func() (*workerlaunch.StagedWorkerProfile, error) {
 				syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 				defer syncing.End()
-				profile, err := c.prepareWorkerFilesFor(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall, BinaryInstalled: true}, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
+				profile, err := c.prepareWorkerFilesFor(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.WorkerFilePreparation{
+					Kind: workerstaging.WorkerFilePreparationInstall, BinaryInstalled: true,
+					DirectoryChange: restore.DirectoryChange,
+				}, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
 				if err != nil {
 					return nil, err
 				}

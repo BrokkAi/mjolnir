@@ -224,19 +224,65 @@ func LoadSessionResumeIntent(sessionID string) (*SessionResumeIntent, error) {
 // PublishSessionResumeCheckout records successful publication and its pre-restore boot once.
 func PublishSessionResumeCheckout(sessionID, operationID string, bootID *string) error {
 	_, err := submitDatabaseWrite("publish session resume checkout", func(connection *Connection) (unitResult, error) {
-		changed, err := sessionRestartRowsAffected(connection.Exec(`UPDATE session_resume_intents
-             SET phase='checkout_published', checkout_swap_boot_id=?3, updated_at=?4
-             WHERE session_id=?1 AND operation_id=?2 AND phase='repairing'`,
-			sessionID, operationID, bootID, core.FormatChronoRFC3339(time.Now())))
+		return unitResult{}, publishSessionResumeCheckoutWith(connection, sessionID, operationID, bootID)
+	})
+	return err
+}
+
+// PublishSessionResumeRebind publishes the new attached directory, placement
+// and transcript handoff together. The old boot has already stopped.
+func PublishSessionResumeRebind(session *core.SessionRecord, operationID, originalDirectory string) error {
+	sessionCopy := *session
+	_, err := submitDatabaseWrite("publish session resume rebind", func(connection *Connection) (unitResult, error) {
+		if err := validateSessionRecord(&sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		// The accepted repair only owns the checkout. Leave concurrent edits
+		// to the session's title and other independently owned fields alone.
+		project, err := optionalJSONColumn(sessionCopy.Project)
+		if err != nil {
+			return unitResult{}, err
+		}
+		changed, err := sessionRestartRowsAffected(tx.Exec(`UPDATE sessions
+             SET project_directory=?2, project_json=coalesce(?3, project_json), native_session_id=NULL
+             WHERE session_id=?1 AND project_directory=?4 AND EXISTS (
+                 SELECT 1 FROM session_resume_intents i JOIN environment_bindings b USING(session_id)
+                 WHERE i.session_id=?1 AND i.binding_environment_id=b.environment_id)`,
+			sessionCopy.ID, optionalPathBlob(sessionCopy.ProjectDirectory), project, pathToBlob(originalDirectory)))
 		if err != nil {
 			return unitResult{}, err
 		}
 		if changed != 1 {
-			return unitResult{}, fmt.Errorf("session %s: %w", sessionID, ErrSessionResumeIntentStale)
+			return unitResult{}, fmt.Errorf("session %s: %w", sessionCopy.ID, ErrSessionResumeIntentStale)
 		}
-		return unitResult{}, nil
+		if err := captureSessionEnvironment(tx, &sessionCopy, nil); err != nil {
+			return unitResult{}, err
+		}
+		if err := publishSessionResumeCheckoutWith(tx, sessionCopy.ID, operationID, nil); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
 	})
 	return err
+}
+
+func publishSessionResumeCheckoutWith(q Queryer, sessionID, operationID string, bootID *string) error {
+	changed, err := sessionRestartRowsAffected(q.Exec(`UPDATE session_resume_intents
+         SET phase='checkout_published', checkout_swap_boot_id=?3, updated_at=?4
+         WHERE session_id=?1 AND operation_id=?2 AND phase='repairing'`,
+		sessionID, operationID, bootID, core.FormatChronoRFC3339(time.Now())))
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return fmt.Errorf("session %s: %w", sessionID, ErrSessionResumeIntentStale)
+	}
+	return nil
 }
 
 // AdvanceSessionResumeIntentPostRunning moves the operation's row to

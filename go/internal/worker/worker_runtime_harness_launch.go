@@ -144,7 +144,7 @@ func (l *PreparedHarnessLaunch) harnessLaunch() harnessLaunchRecord {
 	}
 	return harnessLaunchRecord{
 		Root:    l.managed.InstallRoot(),
-		Helpers: l.harness.LazyHelperExecutables(),
+		Helpers: l.harness.LazyHelpers(),
 	}
 }
 

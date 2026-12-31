@@ -175,9 +175,21 @@ func deserializeQueuePolicy(data []byte) (QueueRestorePolicy, error) {
 	return "", errors.New("data did not match any variant of untagged enum Wire")
 }
 
+// ParentDirectoryReceipt keeps one binding's launch prefix without nesting
+// the restore spec from an earlier attempt.
+type ParentDirectoryReceipt struct {
+	WorkspaceRoot    string                      `json:"workspace_root"`
+	DirectoryHandoff *core.ResumeDirectoryLaunch `json:"directory_handoff,omitempty"`
+}
+
 type CheckpointRestoreSpec struct {
-	ArchivePath   string `json:"archive_path"`
-	WorkspaceRoot string `json:"workspace_root"`
+	// A retained parent recovery receipt outlives the Resume intent. Keep
+	// the same launch prefix until the replacement consumes the handoff.
+	DirectoryHandoff *core.ResumeDirectoryLaunch `json:"directory_handoff,omitempty"`
+	// Previous belongs to the committed binding while the new one is staged.
+	Previous      *ParentDirectoryReceipt `json:"previous,omitempty"`
+	ArchivePath   string                  `json:"archive_path"`
+	WorkspaceRoot string                  `json:"workspace_root"`
 	// ReportRoot is the target-side root for report files; older controllers
 	// restore beside repositories.
 	ReportRoot *string `json:"report_root,omitempty"`
@@ -228,6 +240,17 @@ func (s *CheckpointRestoreSpec) UnmarshalJSON(data []byte) error {
 	}
 	type plain CheckpointRestoreSpec
 	return checkpointStrictDecode(data, (*plain)(s), true)
+}
+
+// DirectoryHandoffFor selects the launch prefix for the recorded workspace.
+func (s *CheckpointRestoreSpec) DirectoryHandoffFor(workspaceRoot string) *core.ResumeDirectoryLaunch {
+	if s.WorkspaceRoot == workspaceRoot {
+		return s.DirectoryHandoff
+	}
+	if s.Previous != nil && s.Previous.WorkspaceRoot == workspaceRoot {
+		return s.Previous.DirectoryHandoff
+	}
+	return nil
 }
 
 func RestoreCheckpoint(spec *CheckpointRestoreSpec, git GitCommandRunner) error {

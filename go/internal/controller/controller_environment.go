@@ -1200,11 +1200,11 @@ func resumeCheckoutDirectory(controller *Controller, sessionID string, backend *
 //sumtype:decl
 type resumeEnvironment interface{ isResumeEnvironment() }
 
-type resumeEnvironmentLiveWorker struct{}
+type resumeEnvironmentLiveWorker struct{ partial bool }
 
 type resumeEnvironmentWorkerMissing struct{}
 
-type resumeEnvironmentParentDataMissing struct{}
+type resumeEnvironmentParentDataMissing struct{ partial bool }
 
 type resumeEnvironmentRetainedContainerMissing struct{}
 
@@ -1859,14 +1859,14 @@ func resumeWorkerLive(output core.CommandOutput, err error) (bool, error) {
 func (checkout resumeCheckoutEvidence) classify(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor, live bool, liveErr error) (resumeEnvironment, error) {
 	if live {
 		if checkout.present {
-			return resumeEnvironmentLiveWorker{}, nil
+			return resumeEnvironmentLiveWorker{partial: checkout.recovery == "partial"}, nil
 		}
 		return resumeEnvironmentCheckoutMissing{live: true}, nil
 	}
 	switch checkout.recovery {
 	case "partial", "checkout-partial":
 		if checkout.present {
-			return resumeEnvironmentParentDataMissing{}, nil
+			return resumeEnvironmentParentDataMissing{partial: checkout.recovery == "partial"}, nil
 		}
 		return resumeEnvironmentCheckoutMissing{}, nil
 	case "recoverable", "nothing", "absent":

@@ -107,8 +107,8 @@ type ObserverChildren = core.ObserverChildren
 // milliseconds at which its session was configured, bridgeStart when and as
 // which process its bridge started, Root its managed
 // install root ("" for a launch Mjolnir did not manage, which leaves the
-// provenance proof inactive) and Helpers the declared lazy-helper
-// executable base names inside Root (see core.HarnessPin.LazyHelpers).
+// provenance proof inactive) and Helpers the declared lazy helpers inside
+// Root (see core.HarnessPin.LazyHelpers).
 // Stored immutably behind one atomic in the relay; a scan loads the one
 // record current when it starts and derives readiness, root and helpers
 // from it, so a restart mid-scan cannot pair two launches' state.
@@ -116,7 +116,7 @@ type harnessLaunchRecord struct {
 	ReadyMs int64
 	bridgeStart
 	Root    string
-	Helpers []string
+	Helpers []core.LazyHelper
 }
 
 // bridgeStart is the start of a launch's bridge process. The zero value is a
@@ -196,10 +196,11 @@ type ScanContext struct {
 	// the launch names none, which leaves the provenance exception
 	// inactive.
 	HarnessRoot string
-	// HarnessHelpers are the declared lazy-helper executable base names
-	// for this launch's harness; a process joins the provenance proof
-	// only when its executable's base name is one of them.
-	HarnessHelpers []string
+	// HarnessHelpers are the declared lazy helpers for this launch's
+	// harness; a process joins the provenance proof only when its
+	// executable's base name is one of them and, for a helper that names a
+	// parent, its parent's is that.
+	HarnessHelpers []core.LazyHelper
 	// ResolutionMs is the resolution of the ages in the table
 	// (ProcessTable.ResolutionMs).
 	ResolutionMs int64
@@ -361,7 +362,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 //     have left it (workFactsNotLeftBehind), or it is the bridge itself;
 //   - provenance: the parent is harness-owned and the executable is one
 //     of the harness's declared lazy helpers inside this launch's managed
-//     harness install root.
+//     harness install root (and started by the parent executable the
+//     helper names, if it names one).
 //
 // The worker itself never seeds ownership: the only seeds are processes
 // of the first proof, so a process the agent orphaned onto the worker (its
@@ -412,7 +414,7 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 			if !ok {
 				continue
 			}
-			if workFactsUnderHarnessRoot(child, scan, describe) {
+			if workFactsUnderHarnessRoot(child, rowByPid[queue[head]], scan, describe) {
 				owned[childPid] = struct{}{}
 				queue = append(queue, childPid)
 			}
@@ -440,12 +442,14 @@ func workFactsNotLeftBehind(row *ProcRow, scan *ScanContext) bool {
 // workFactsUnderHarnessRoot is the provenance proof: the process is still
 // there to describe, its authoritatively reported executable is one of
 // this harness's declared lazy helpers, and it lies inside this launch's
-// managed harness install root. An agent shell can exec any other
-// installed binary (a nested `codex exec` keeps its harness-owned parent
-// and an in-root exe), so install-root membership alone proves nothing,
-// and an exe path guessed from listing text proves nothing either. An
-// unknown root or an empty helper set proves nothing.
-func workFactsUnderHarnessRoot(row *ProcRow, scan *ScanContext, describe func(*ProcRow) Described) bool {
+// managed harness install root. A helper that names its parent executable
+// also needs the owned parent's authoritatively reported executable to be
+// that one. An agent shell can exec any other installed binary (a nested
+// `codex exec` keeps its harness-owned parent and an in-root exe), so
+// install-root membership alone proves nothing, and an exe path guessed
+// from listing text proves nothing either. An unknown root or an empty
+// helper set proves nothing.
+func workFactsUnderHarnessRoot(row, parent *ProcRow, scan *ScanContext, describe func(*ProcRow) Described) bool {
 	if scan.HarnessRoot == "" || len(scan.HarnessHelpers) == 0 {
 		return false
 	}
@@ -453,18 +457,56 @@ func workFactsUnderHarnessRoot(row *ProcRow, scan *ScanContext, describe func(*P
 	if described.Gone || described.Exe == nil || !described.ExeAuthoritative {
 		return false
 	}
-	components := workFactsPathComponents(*described.Exe)
-	if len(components) == 0 || !slices.Contains(scan.HarnessHelpers, components[len(components)-1]) {
+	var parentExe *string
+	if parent != nil {
+		if parentDescribed := describe(parent); !parentDescribed.Gone && parentDescribed.ExeAuthoritative {
+			parentExe = parentDescribed.Exe
+		}
+	}
+	return workFactsProvenance(*described.Exe, parentExe, scan.HarnessRoot, scan.HarnessHelpers, runtime.GOOS == "windows")
+}
+
+// workFactsProvenance is whether exe is one of helpers, by base name, lies
+// strictly inside root, and, when the helper names a parent, was started by an
+// executable of that name (parentExe is nil when that is not known). windows
+// is the operating system's naming rule, a parameter so that every platform's
+// rule can be tested.
+func workFactsProvenance(exe string, parentExe *string, root string, helpers []core.LazyHelper, windows bool) bool {
+	components := workFactsPathComponentsOn(exe, windows)
+	if len(components) == 0 {
 		return false
 	}
-	return workFactsPathInside(*described.Exe, scan.HarnessRoot)
+	name := workFactsExecutableName(components[len(components)-1], windows)
+	parentName := ""
+	if parentExe != nil {
+		if parentComponents := workFactsPathComponentsOn(*parentExe, windows); len(parentComponents) > 0 {
+			parentName = workFactsExecutableName(parentComponents[len(parentComponents)-1], windows)
+		}
+	}
+	declared := slices.ContainsFunc(helpers, func(helper core.LazyHelper) bool {
+		return workFactsExecutableName(helper.Exe, windows) == name &&
+			(helper.Parent == "" || parentName != "" && workFactsExecutableName(helper.Parent, windows) == parentName)
+	})
+	return declared && workFactsPathInside(exe, root, windows)
+}
+
+// workFactsExecutableName is the name an executable is compared by: on
+// Windows the image path carries the extension ("codex-code-mode-host.exe")
+// while a declared helper does not, and file names there are case-insensitive;
+// elsewhere the name is exact.
+func workFactsExecutableName(name string, windows bool) string {
+	if !windows {
+		return name
+	}
+	name = strings.ToLower(name)
+	return strings.TrimSuffix(name, ".exe")
 }
 
 // workFactsPathInside is whether path lies strictly inside root, compared
 // by path components exactly as the own-executable comparison compares.
-func workFactsPathInside(path, root string) bool {
-	inside := workFactsPathComponents(path)
-	outer := workFactsPathComponents(root)
+func workFactsPathInside(path, root string, windows bool) bool {
+	inside := workFactsPathComponentsOn(path, windows)
+	outer := workFactsPathComponentsOn(root, windows)
 	if len(inside) <= len(outer) {
 		return false
 	}
@@ -724,9 +766,16 @@ func workFactsExitStatus(state *os.ProcessState) string {
 
 // workFactsPathComponents is a path's components as Rust's Path::components
 // yields them, for comparing paths as Rust's PathBuf equality does: the root
-// as "/", "." dropped except at the start, ".." kept.
+// as "/", "." dropped except at the start, ".." kept. On Windows the
+// separator may also be a backslash and the components are lower-cased,
+// because file names there are case-insensitive: the image path the kernel
+// reports and the install root the worker built may differ in case.
 func workFactsPathComponents(path string) []string {
-	separator := func(r rune) bool { return r == '/' || (runtime.GOOS == "windows" && r == '\\') }
+	return workFactsPathComponentsOn(path, runtime.GOOS == "windows")
+}
+
+func workFactsPathComponentsOn(path string, windows bool) []string {
+	separator := func(r rune) bool { return r == '/' || (windows && r == '\\') }
 	var components []string
 	if path != "" && separator(rune(path[0])) {
 		components = append(components, "/")
@@ -734,6 +783,9 @@ func workFactsPathComponents(path string) []string {
 	for index, part := range strings.FieldsFunc(path, separator) {
 		if part == "." && !(index == 0 && components == nil && strings.HasPrefix(path, ".")) {
 			continue
+		}
+		if windows {
+			part = strings.ToLower(part)
 		}
 		components = append(components, part)
 	}

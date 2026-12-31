@@ -1377,8 +1377,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayLiveSyncProgressProtocol || RelayLiveSyncProgressProtocol != 135 || RelayWorkerLogReportsProtocol != 134 || RelayMergeAutostashProtocol != 133 || RelayParkCommitProtocol != 132 || RelayOperationEditsProtocol != 131 || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 135, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelayUnrequestedProcessCheckProtocol || RelayUnrequestedProcessCheckProtocol != 136 || RelayLiveSyncProgressProtocol != 135 || RelayWorkerLogReportsProtocol != 134 || RelayMergeAutostashProtocol != 133 || RelayParkCommitProtocol != 132 || RelayOperationEditsProtocol != 131 || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 136, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {
@@ -1761,5 +1761,27 @@ func TestWorkerLogReportsProtocolBoundary(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, r) {
 			t.Fatalf("response %s => %#v: %v", data, got, err)
 		}
+	}
+}
+
+func TestStopBackgroundTaskProtocol(t *testing.T) {
+	req := RelayRequestStopBackgroundTask{BackgroundTaskID: "task"}
+	if got := RelayRequestMinimumProtocol(req); got != 9 {
+		t.Fatal(got)
+	}
+	req.IfIdle = &StopBackgroundTaskIfIdle{ExpectedCompletedOrdinal: 10, RequireUnneeded: true}
+	if got := RelayRequestMinimumProtocol(req); got != 136 {
+		t.Fatal(got)
+	}
+	if RelayRequestSupportedAt(req, 135) || !RelayRequestSupportedAt(req, 136) {
+		t.Fatal("conditional stop requires protocol 136")
+	}
+	encoded, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(encoded)
+	if err != nil || !reflect.DeepEqual(decoded, req) {
+		t.Fatalf("decoded %s as %#v: %v", encoded, decoded, err)
 	}
 }

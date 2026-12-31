@@ -1016,6 +1016,77 @@ func TestPublicationPreservesOnlyStartedParkedMove(t *testing.T) {
 	}
 }
 
+func TestPublicationRefusesADistinctMoveWhileOneIsStartedAndAllowsTheSameOne(t *testing.T) {
+	root := t.TempDir()
+	fresh := launchTestSettings(runtimeRelayTestsSessionID)
+	withMove := func(id string) []byte {
+		return []byte(strings.Replace(string(fresh), `"cwd":"/workspace"`, `"cwd":"/workspace","parked_move":{"operation_id":"`+id+`","prompt_context":"resume note"}`, 1))
+	}
+	first := withMove("move-a")
+	var config core.WorkerLaunchConfig
+	if err := json.Unmarshal(first, &config); err != nil || config.ParkedMove == nil {
+		t.Fatalf("initial settings: %v", err)
+	}
+	if result, err := publishFixture(root, 0, "", "worker-owner-first", "build", first); err != nil || result != LaunchPublished {
+		t.Fatalf("publish: %s %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+	owner.Release()
+	if err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept: %s %v", result, err)
+	}
+	relay, err := openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, config.ParkedMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.BeginPendingParkedMove(); err != nil {
+		t.Fatal(err)
+	}
+	relay.Shutdown()
+	record, err = ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(root, core.FencedWorkerSettingsFile)
+	before := runtimeRelayReadFile(t, settings)
+
+	// A distinct pending Move is refused and leaves the started one in place.
+	_, err = publishFixture(root, record.Revision, record.State, "worker-owner-distinct", "build", withMove("move-b"))
+	if err == nil || !strings.Contains(err.Error(), "launch conflicts with unfinished Move move-a") {
+		t.Fatalf("distinct Move: %v", err)
+	}
+	if after := runtimeRelayReadFile(t, settings); string(after) != string(before) {
+		t.Fatalf("a refused publication changed the settings: %s", after)
+	}
+	same, err := ReadLaunchRecord(root)
+	if err != nil || same.Revision != record.Revision || same.OperationID != record.OperationID {
+		t.Fatalf("a refused publication changed the record: %#v, %v", same, err)
+	}
+
+	// The same Move may be published again, as a retry of its own launch.
+	if result, err := publishFixture(root, record.Revision, record.State, "worker-owner-same", "build", first); err != nil || result != LaunchPublished {
+		t.Fatalf("same Move: %s %v", result, err)
+	}
+	next, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{settings, next.BootInputs} {
+		var got core.WorkerLaunchConfig
+		if err := json.Unmarshal(runtimeRelayReadFile(t, path), &got); err != nil || !reflect.DeepEqual(got.ParkedMove, config.ParkedMove) {
+			t.Fatalf("settings %s: %v", path, err)
+		}
+	}
+}
+
 func TestPublicationTakesTheStartedParkedMoveFromThePreviousBootInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1206,6 +1277,110 @@ func TestPublicationWithTruncatedPriorSettings(t *testing.T) {
 				if got := runtimeRelayReadFile(t, path); string(got) != string(fresh) {
 					t.Fatalf("%s was not replaced: %s", path, got)
 				}
+			}
+		})
+	}
+}
+
+func TestPublicationOverlaysInterruptedDirectoryLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		retained, opened bool
+	}{
+		{"stopped before open", false, false},
+		{"stopped after open", false, true},
+		{"retained before open", true, false},
+		{"retained after open", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := runtimeRelayOpen(t, root, "1.0.0")
+			if tc.retained {
+				runtimeRelaySessionOpened(t, source, "native-A", false)
+			}
+			runtimeRelayQueue(t, source, "queued", "queued work")
+			source.Shutdown()
+
+			publish := func(previous LaunchRecord, dir string, discard bool) *core.WorkerLaunchConfig {
+				t.Helper()
+				var config core.WorkerLaunchConfig
+				runtimeRelayMust(t, json.Unmarshal(launchTestSettings(runtimeRelayTestsSessionID), &config))
+				config.Cwd = "/workspace/" + dir
+				config.ResumeDirectory = &core.ResumeDirectoryLaunch{
+					OperationID:   "directory-" + dir,
+					PromptContext: "directory " + dir,
+					DiscardNative: discard,
+				}
+				input, err := json.Marshal(config)
+				runtimeRelayMust(t, err)
+				if result, err := publishFixture(root, previous.Revision, previous.State, "worker-owner-"+dir, "build", input); err != nil || result != LaunchPublished {
+					t.Fatalf("publish %s: %s %v", dir, result, err)
+				}
+				record, err := ReadLaunchRecord(root)
+				runtimeRelayMust(t, err)
+				owner, err := WorkerRootOwnerAcquire(root)
+				runtimeRelayMust(t, err)
+				defer owner.Release()
+				result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+				if err != nil || result != LaunchDidAccept {
+					t.Fatalf("accept %s: %s %v", dir, result, err)
+				}
+				var boot core.WorkerLaunchConfig
+				runtimeRelayMust(t, json.Unmarshal(runtimeRelayReadFile(t, record.BootInputs), &boot))
+				if boot.ParkedMove != nil || !reflect.DeepEqual(boot.ResumeDirectory, config.ResumeDirectory) {
+					t.Fatalf("boot %s: directory %#v, Move %#v", dir, boot.ResumeDirectory, boot.ParkedMove)
+				}
+				return &boot
+			}
+			b := publish(LaunchRecord{}, "B", tc.retained)
+			relay := runtimeRelayOpenForLaunch(t, root, b)
+			if tc.opened {
+				runtimeRelaySessionOpened(t, relay, "native-B", false)
+			}
+			relay.Shutdown()
+			stored := runtimeRelayStoredSnapshot(t, root)
+			for _, marker := range []string{
+				core.ParkedMoveStartedMarker("directory-B"),
+				core.ParkedMoveAppliedMarker("directory-B"),
+				core.ResumeDirectoryAppliedMarker("directory-B"),
+			} {
+				if _, ok := stored.HandledCommands[marker]; ok {
+					t.Fatalf("interrupted launch recorded %s", marker)
+				}
+			}
+
+			// C replaces B in the retained journal, which may now name native-B.
+			record, err := ReadLaunchRecord(root)
+			runtimeRelayMust(t, err)
+			c := publish(record, "C", true)
+			relay = runtimeRelayOpenForLaunch(t, root, c)
+			if resume := selectResumeSession(c, relay); resume != nil {
+				t.Fatalf("C resumes %q, want a fresh session", *resume)
+			}
+			relay.setAcpReady(true)
+			runtimeRelaySessionOpened(t, relay, "native-C", false)
+			runtimeRelayMust(t, relay.completeStartupPrefixes())
+			claimed, err := relay.ClaimPendingCommands(true)
+			runtimeRelayMust(t, err)
+			if len(claimed) != 1 || claimed[0].CommandID != "queued" || !runtimeRelayIs(claimed[0].HiddenPromptContext, "directory C") {
+				t.Fatalf("want queued work with only C's note, got %#v", claimed)
+			}
+			_, err = relay.RecordCommandCompleted("queued", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			runtimeRelayMust(t, err)
+			relay.Shutdown()
+
+			relay = runtimeRelayOpenForLaunch(t, root, c)
+			if !relay.hasHandledCommand(core.ResumeDirectoryAppliedMarker("directory-C")) ||
+				relay.hasHandledCommand(core.ParkedMoveStartedMarker("directory-C")) ||
+				relay.hasHandledCommand(core.ParkedMoveAppliedMarker("directory-C")) {
+				t.Fatal("expected only the directory receipt for C")
+			}
+			if resume := selectResumeSession(c, relay); !runtimeRelayIs(resume, "native-C") {
+				t.Fatalf("restart resumes %v, want native-C", resume)
+			}
+			runtimeRelayMust(t, relay.ApplyResumeDirectoryLaunch(c.ResumeDirectory))
+			if relay.hasPendingStartupPrefix() || relay.snapshot.PendingPromptContext != nil {
+				t.Fatal("replaying C reinstalled the handoff")
 			}
 		})
 	}

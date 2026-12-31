@@ -573,7 +573,7 @@ func Classify(facts *ActivityFacts) ActivityState {
 		sinceMs := *facts.InferredIdleSinceMs
 		return ActivityState{Kind: ActivityStateIdle, SinceMs: &sinceMs}
 	}
-	backgroundUnneeded := facts.BackgroundNeeded != nil && !*facts.BackgroundNeeded
+	backgroundUnneeded := BackgroundUnneeded(facts.BackgroundNeeded)
 	if (facts.BackgroundCommands > 0 && !backgroundUnneeded) || facts.ActiveUserShells > 0 {
 		return ActivityState{Kind: ActivityStateBackground, StartedAtMs: facts.BackgroundStartedAtMs}
 	}
@@ -699,7 +699,7 @@ func QuietOf(facts *ActivityFacts) Quiet {
 	// Only the provider can settle work it owns. For leftover processes we
 	// also take Jev's judgment into account.
 	if state.Kind == ActivityStateBackground ||
-		((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) &&
+		(!BackgroundUnneeded(facts.BackgroundNeeded) &&
 			(facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) {
 		return no(quietBackground)
 	}
@@ -1435,3 +1435,6 @@ func activitySaturatingDurationSub(a, b time.Duration) time.Duration {
 	}
 	return a - b
 }
+
+// BackgroundUnneeded reports whether Jev explicitly released the background work.
+func BackgroundUnneeded(needed *bool) bool { return needed != nil && !*needed }

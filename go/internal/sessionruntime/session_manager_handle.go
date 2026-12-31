@@ -650,9 +650,13 @@ func (h *ManagedSessionHandle) RespondElicitation(ctx context.Context, elicitati
 	return h.receiveActorReply(ctx, result)
 }
 
-func (h *ManagedSessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
+func (h *ManagedSessionHandle) StopBackgroundTask(ctx context.Context, id string) error {
+	return h.StopBackgroundTaskIfIdle(ctx, id, nil)
+}
+
+func (h *ManagedSessionHandle) StopBackgroundTaskIfIdle(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
 	reply, result := async.NewOneshot[error]()
-	if err := h.Commands.Send(ctx, ActorCommandStopBackgroundTask{BackgroundTaskID: backgroundTaskID, Reply: reply}); err != nil {
+	if err := h.Commands.Send(ctx, ActorCommandStopBackgroundTask{IfIdle: ifIdle, BackgroundTaskID: backgroundTaskID, Reply: reply}); err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)
 	}
 	return h.receiveActorReply(ctx, result)

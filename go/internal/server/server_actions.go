@@ -569,6 +569,10 @@ type ControllerActionResume struct {
 	// retain the historical inheritance behavior.
 	AdditionalMounts   *[]core.AdditionalMount         `json:"additional_mounts" serde:"default"`
 	ResourceAllocation *core.SessionResourceAllocation `json:"resource_allocation" serde:"default"`
+	// ProjectDirectory is the existing directory on the session's target to
+	// resume an attached session in after its own directory was deleted.
+	// Absent for every other Resume.
+	ProjectDirectory *string `json:"project_directory,omitempty" serde:"default"`
 }
 
 // ControllerActionMove confirms a previously prepared move. Preparation is a

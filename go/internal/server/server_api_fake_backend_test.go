@@ -284,7 +284,7 @@ func (s *fakeSession) RespondElicitation(ctx context.Context, elicitationID stri
 	return nil
 }
 
-func (s *fakeSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
+func (s *fakeSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string, ifIdle *core.StopBackgroundTaskIfIdle) error {
 	return nil
 }
 

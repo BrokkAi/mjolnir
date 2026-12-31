@@ -140,7 +140,7 @@ func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *tes
 	id := core.RestartContinuationID(core.RestartContinuationID("original"))
 	pending := "pending context"
 	seed := core.RestoredRelaySeed{PendingPromptContext: &pending, QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
-	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	missing, err := seedParentRestarts(&seed, &prior, 8192, nil)
 	requireNoError(t, err)
 	if task := parentRestartTask(t, seed.QueuedPrompts[0]); len(missing) != 0 || !strings.Contains(task, "work") || strings.Contains(task, "use blue") {
 		t.Fatalf("wrong interrupted task %q, missing %v", task, missing)
@@ -155,7 +155,7 @@ func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *tes
 	again := core.RestoredRelaySeed{}
 	again.QueuedPrompts, err = transcript.CanonicalQueuedPromptsFromMaterialized(projection)
 	requireNoError(t, err)
-	missing, err = seedParentRestarts(&again, &prior, 8192)
+	missing, err = seedParentRestarts(&again, &prior, 8192, nil)
 	requireNoError(t, err)
 	if len(missing) != 0 || !reflect.DeepEqual(again.QueuedPrompts, seed.QueuedPrompts) {
 		t.Fatalf("second repair changed task: %+v, missing %v", again.QueuedPrompts, missing)
@@ -168,7 +168,7 @@ func TestSeedParentRestartsDoesNotRecoverAcrossClear(t *testing.T) {
 	prior.Transcript[1].StableID = core.ContextBoundaryPrefix + "clear"
 	id := core.RestartContinuationID("original")
 	seed := core.RestoredRelaySeed{QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
-	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	missing, err := seedParentRestarts(&seed, &prior, 8192, nil)
 	requireNoError(t, err)
 	if got := parentRestartTask(t, seed.QueuedPrompts[0]); !reflect.DeepEqual(missing, []string{id}) || !strings.Contains(got, "interrupted task is unavailable") {
 		t.Fatalf("replacement %q, missing %v", got, missing)
@@ -184,7 +184,7 @@ func TestSeedParentRestartsPreservesWakeWrapperAndSkipsOtherPrompts(t *testing.T
 		{CommandID: id, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>"}`)}},
 	}
 	seed := core.RestoredRelaySeed{QueuedPrompts: append([]core.CanonicalQueuedPrompt(nil), queued...)}
-	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	missing, err := seedParentRestarts(&seed, &prior, 8192, nil)
 	requireNoError(t, err)
 	task := parentRestartTask(t, seed.QueuedPrompts[2])
 	if len(missing) != 0 || !reflect.DeepEqual(seed.QueuedPrompts[:2], queued[:2]) || !strings.Contains(task, "<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>") {

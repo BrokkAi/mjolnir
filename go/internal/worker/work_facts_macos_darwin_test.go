@@ -183,7 +183,7 @@ func TestDarwinLazyHelperProvenanceUsesKernelExecutablePath(t *testing.T) {
 			HarnessAgeMs:   700_000,
 			Launch:         workFactsFirstLaunch,
 			HarnessRoot:    installRoot,
-			HarnessHelpers: []string{"codex-code-mode-host"},
+			HarnessHelpers: []core.LazyHelper{{Exe: "codex-code-mode-host"}},
 			ResolutionMs:   0,
 		}, describe)
 		return workFactsShownPids(&facts)

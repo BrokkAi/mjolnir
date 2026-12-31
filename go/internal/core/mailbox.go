@@ -1164,7 +1164,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 			lines = append(lines, report.Facts.RenderLines()...)
 			if running, ok := report.Facts.RunningProcesses(); ok && running > 0 &&
 				!(report.Parked != nil && *report.Parked) {
-				lines = append(lines, "Mjolnir parks a finished child after sending this report. Parking stops the harness and the processes under it; a detached process may keep running.")
+				lines = append(lines, "Mjolnir parks a finished child after sending this report. It first stops the background commands the harness tracks. It does not park the child while any other process the child started is still running, and tries again later.")
 			}
 		}
 		if report.ReportDir != nil {

@@ -790,6 +790,10 @@ func forwardRemoteSessionRequest(ctx context.Context, request sessionruntime.Rem
 		}()
 		request.Reply.Send(err)
 	case sessionruntime.RemoteSessionRequestStopBackgroundTask:
+		if request.IfIdle != nil {
+			request.Reply.Send(errors.New("conditional background stops are owned by the daemon"))
+			return
+		}
 		err := func() error {
 			daemon, err := client.ConnectExisting(ctx)
 			if err != nil {

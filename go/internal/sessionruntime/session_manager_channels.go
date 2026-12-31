@@ -145,6 +145,7 @@ type RemoteSessionRequestRespondElicitation struct {
 
 // RemoteSessionRequestStopBackgroundTask forwards a background task stop.
 type RemoteSessionRequestStopBackgroundTask struct {
+	IfIdle           *core.StopBackgroundTaskIfIdle
 	SessionID        string
 	BackgroundTaskID string
 	Reply            *async.OneshotSender[error]

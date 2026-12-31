@@ -208,6 +208,7 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 			}
 		case ActorCommandStopBackgroundTask:
 			request = RemoteSessionRequestStopBackgroundTask{
+				IfIdle:           command.IfIdle,
 				SessionID:        sessionID,
 				BackgroundTaskID: command.BackgroundTaskID,
 				Reply:            command.Reply,

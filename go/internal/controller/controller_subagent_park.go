@@ -13,8 +13,9 @@
 // restart uses, when its parent gives it more input.
 //
 // A top-level session that nobody has used for a while is parked the same way
-// (ParkIdleSession), except that the worker first looks for processes the
-// park would end, and that any input wakes it.
+// (ParkIdleSession), except that its worker also decides on the session's idle
+// time and on what its agent waits for, and that any input wakes it. Both
+// parks wait while the worker sees a process the agent started.
 //
 // The daemon runs both as lifecycle operations of the session, so they are
 // serialized with its close, suspend, destroy and each other.

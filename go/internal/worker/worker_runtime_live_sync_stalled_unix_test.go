@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +54,7 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	}
 	relay := NewRelayCell(durable)
 	wake, fatal := newDispatchWakeChannel(), make(chan error, 1)
-	connect := func() (*net.UnixConn, *bufio.Reader, *core.JoinHandle[error]) {
+	connect := func() (*testStreamConn, *bufio.Reader, *core.JoinHandle[error]) {
 		server, client := runtimeUnixStreamPair(t)
 		task := core.Spawn(func() error {
 			return serveClientWithMemory(context.Background(), server, relay, wake, credentialEndpointResult{err: errors.New("no credentials")}, defaultConnectionRuntime(), fatal)
@@ -72,7 +71,7 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 			t.Fatalf("server: %v, join: %v", err, joinErr)
 		}
 	}
-	request := func(c *net.UnixConn, r *bufio.Reader, body core.RelayRequest) core.RelayResponseEnvelope {
+	request := func(c *testStreamConn, r *bufio.Reader, body core.RelayRequest) core.RelayResponseEnvelope {
 		t.Helper()
 		runtimeUnixSend(t, c, "test", body)
 		for {
@@ -86,7 +85,7 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 		}
 	}
 	repository := core.SyncRepository{ID: "primary", Checkout: repo, Primary: true}
-	prepare := func(c *net.UnixConn, r *bufio.Reader) core.RelayResponsePayloadSyncPrepared {
+	prepare := func(c *testStreamConn, r *bufio.Reader) core.RelayResponsePayloadSyncPrepared {
 		t.Helper()
 		payload := runtimeUnixPayload(t, request(c, r, core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{repository}}))
 		prepared, ok := payload.(core.RelayResponsePayloadSyncPrepared)
@@ -95,7 +94,7 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 		}
 		return prepared
 	}
-	release := func(c *net.UnixConn, r *bufio.Reader, id string) {
+	release := func(c *testStreamConn, r *bufio.Reader, id string) {
 		t.Helper()
 		payload := runtimeUnixPayload(t, request(c, r, core.RelayRequestReleaseSync{PrepareID: id}))
 		if _, ok := payload.(core.RelayResponsePayloadSyncReleased); !ok {

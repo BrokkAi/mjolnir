@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"weak"
@@ -21,65 +22,97 @@ import (
 
 // A process the agent started with setsid is ended by stopping the worker and
 // is known to nothing but the process table. Over a relay connection, it
-// refuses a park for as long as it lives, and its exit allows the park.
-func TestADetachedProcessRefusesAParkUntilItExits(t *testing.T) {
-	session := fmt.Sprintf("park-test-%d", os.Getpid())
-	durable := readySuspendRelay(t, t.TempDir())
-	observer := workFactsRealObserver(session)
-	// Only the marked processes: other tests of this binary start children.
-	observer.WorkerPID = 4_000_000_000
-	observer.HarnessLaunch = durable.HarnessLaunchClock()
-	relay := NewRelayCell(durable)
-	defer relay.Close()
-	runtime := defaultConnectionRuntime()
-	runtime.observer = &observer
-	connection := antigravityDispatchServe(t, relay, newDispatchWakeChannel(),
-		newSharedCredentials(credentialEndpointResult{err: errors.New("no credentials")}), runtime)
-	defer connection.finish(t)
-	request := func(commandID string) (*uint64, string) {
-		t.Helper()
-		return parkAnswer(t, relay, commandID, connection.exchange(t, core.RelayRequestEnvelope{
-			RequestID: commandID, ProtocolVersion: core.RelayProtocolVersion,
-			Request: core.RelayRequestReserveIdle{CommandID: commandID, Park: &core.IdleParkTerms{}},
-		}))
-	}
-	launch := func(seconds int) uint32 {
-		t.Helper()
-		workFactsLaunchOrphan(t, session, seconds)
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			facts := scanProcesses(&observer)
-			if facts.Value != nil && facts.Value.Running == 1 && facts.Value.Shown[0].Command == fmt.Sprintf("sleep %d", seconds) {
-				return facts.Value.Shown[0].Pid
+// refuses every reservation nobody asked for as long as it lives, and its exit
+// allows the next one.
+//
+// The unrequested reservation without park terms is the request of an
+// automatic worker upgrade (WorkerReplacementAutomaticUpgrade) and of a
+// sub-agent's park (ParkSubagentWorker): the controller sends both as
+// ReserveIdle{Unrequested: true} with a fresh command ID per attempt
+// (controller_checkpoint_workspace_lease.go). A reservation somebody asked for
+// ends the process by design and is granted.
+func TestADetachedProcessRefusesAReservationNobodyAskedForUntilItExits(t *testing.T) {
+	for index, row := range []struct {
+		name    string
+		request func(commandID string) core.RelayRequestReserveIdle
+		refused bool
+	}{
+		{"an idle park", func(commandID string) core.RelayRequestReserveIdle {
+			return core.RelayRequestReserveIdle{CommandID: commandID, Park: &core.IdleParkTerms{}}
+		}, true},
+		{"an automatic upgrade or a sub-agent's park", func(commandID string) core.RelayRequestReserveIdle {
+			return core.RelayRequestReserveIdle{CommandID: commandID, Unrequested: true}
+		}, true},
+		{"a requested replacement", func(commandID string) core.RelayRequestReserveIdle {
+			return core.RelayRequestReserveIdle{CommandID: commandID}
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seconds := 301 + index
+			session := fmt.Sprintf("park-test-%d-%d", os.Getpid(), index)
+			durable := readySuspendRelay(t, t.TempDir())
+			observer := workFactsRealObserver(session)
+			// Only the marked processes: other tests of this binary start children.
+			observer.WorkerPID = 4_000_000_000
+			observer.HarnessLaunch = durable.HarnessLaunchClock()
+			relay := NewRelayCell(durable)
+			defer relay.Close()
+			runtime := defaultConnectionRuntime()
+			runtime.observer = &observer
+			connection := antigravityDispatchServe(t, relay, newDispatchWakeChannel(),
+				newSharedCredentials(credentialEndpointResult{err: errors.New("no credentials")}), runtime)
+			defer connection.finish(t)
+			request := func(commandID string) (*uint64, string) {
+				t.Helper()
+				return parkAnswer(t, relay, commandID, connection.exchange(t, core.RelayRequestEnvelope{
+					RequestID: commandID, ProtocolVersion: core.RelayProtocolVersion,
+					Request: row.request(commandID),
+				}))
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the orphan did not start: %+v", facts)
+
+			workFactsLaunchOrphan(t, session, seconds)
+			var pid uint32
+			deadline := time.Now().Add(20 * time.Second)
+			for pid == 0 {
+				facts := scanProcesses(&observer)
+				if facts.Value != nil && facts.Value.Running == 1 && facts.Value.Shown[0].Command == fmt.Sprintf("sleep %d", seconds) {
+					pid = facts.Value.Shown[0].Pid
+				} else if time.Now().After(deadline) {
+					t.Fatalf("the orphan did not start: %+v", facts)
+				} else {
+					time.Sleep(20 * time.Millisecond)
+				}
 			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	gone := func() {
-		t.Helper()
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			if facts := scanProcesses(&observer); facts.Value != nil && facts.Value.Running == 0 {
+			t.Cleanup(func() { workFactsKill(pid) })
+
+			ordinal, refused := request("over-process")
+			if !row.refused {
+				if ordinal == nil {
+					t.Fatalf("refused over a process: %s", refused)
+				}
 				return
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("the orphan did not exit")
+			if ordinal != nil || !strings.Contains(refused, fmt.Sprintf("sleep %d", seconds)) || parkHasBarrier(relay) {
+				t.Fatalf("ordinal %v, refused %q", ordinal, refused)
 			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-
-	pid := launch(301)
-	if ordinal, refused := request("over-process"); ordinal != nil || !strings.Contains(refused, "sleep 301") || parkHasBarrier(relay) {
-		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
-	}
-	workFactsKill(pid)
-	gone()
-	if ordinal, refused := request("after-exit"); ordinal == nil {
-		t.Fatalf("refused after the process exited: %s", refused)
+			if err := syscall.Kill(int(pid), 0); err != nil {
+				t.Fatalf("the refusal did not leave the process alone: %v", err)
+			}
+			workFactsKill(pid)
+			deadline = time.Now().Add(20 * time.Second)
+			for {
+				if facts := scanProcesses(&observer); facts.Value != nil && facts.Value.Running == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the orphan did not exit")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if ordinal, refused := request("after-exit"); ordinal == nil {
+				t.Fatalf("refused after the process exited: %s", refused)
+			}
+		})
 	}
 }
 

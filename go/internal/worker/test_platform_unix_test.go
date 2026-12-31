@@ -40,9 +40,13 @@ func testKillProcess(pid int) error {
 	return syscall.Kill(pid, syscall.SIGKILL)
 }
 
+// testStreamConn is one end of a local stream, as core's local sockets make
+// it on this platform.
+type testStreamConn = net.UnixConn
+
 // testUnixStreamPair is tokio's UnixStream::pair: two connected Unix stream
 // sockets.
-func testUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+func testUnixStreamPair(t *testing.T) (*testStreamConn, *testStreamConn) {
 	t.Helper()
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
