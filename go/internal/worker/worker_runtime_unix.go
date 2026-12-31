@@ -6674,7 +6674,8 @@ func restartHarnessInPlaceResponseWith(ctx context.Context, envelope core.RelayR
 	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan ReloadResolution, 1)
 	reload := CommandRequestReloadLaunchConfig{
-		IdleFor: request.IdleFor,
+		IdleFor:       request.IdleFor,
+		LoginRecovery: request.LoginRecovery,
 		// The coordinator reconciles the service at committed reload
 		// admission.
 		UtilMCPSocket: nil,
@@ -6708,6 +6709,10 @@ func restartHarnessInPlaceResponseWith(ctx context.Context, envelope core.RelayR
 	if !resolutionOK || resolution.Kind != ReloadResolutionStarted {
 		if resolutionOK && resolution.Kind == ReloadResolutionBusy {
 			return answer(core.RelayError(core.RelayErrorCodeInvalidState, resolution.Message, true, nil))
+		}
+		if resolutionOK && resolution.Kind == ReloadResolutionLoginRecoverySuperseded {
+			return answer(core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+				resolution.Message, false, core.RelayErrorDetailLoginRecoverySuperseded{OperationID: restartGuard.operationID})})
 		}
 		// The reload has ended; its acknowledgement discarded a transition
 		// the coordinator did not claim.

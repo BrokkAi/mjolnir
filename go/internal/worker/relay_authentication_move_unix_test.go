@@ -178,11 +178,11 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 			owner := weak.Make(relay)
 			bridge := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
 			for _, purpose := range []core.MovePurpose{core.MovePurposeManual, core.MovePurposeQuotaRetry} {
-				if bridge.tryRetireBridge(purpose) {
+				if bridge.tryRetireBridge(purpose, nil) == bridgeRetired {
 					t.Fatalf("%s Move retired the bridge while the authentication retry is owed", purpose)
 				}
 			}
-			if !bridge.tryRetireBridge(core.MovePurposeLoginRecovery) {
+			if bridge.tryRetireBridge(core.MovePurposeLoginRecovery, nil) != bridgeRetired {
 				t.Fatal("login recovery Move could not retire the bridge while the authentication retry is owed")
 			}
 			credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint})
@@ -323,5 +323,181 @@ func TestLoginRecoveryMoveQuiescesWhileTheAuthenticationRetryIsOwed(t *testing.T
 	}
 	if _, _, owed := relay.authenticationRetryIntent(); !owed {
 		t.Fatal("the quiescence checks withdrew the retry intent")
+	}
+}
+
+// A login recovery Move is authorized by the retry the worker owes for the
+// failed turn, and the worker checks that at its reload admission, in the
+// decision that checks it is idle: a prompt accepted after the daemon's last
+// look, behind the dispatch hold, ends the retry, and the worker refuses the
+// reload with a typed refusal instead of switching the profile under the new
+// prompt. Where the retry is still owed the same reload proceeds.
+func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t *testing.T) {
+	const operationID = "move-superseded"
+	for _, test := range []struct {
+		name        string
+		newerPrompt bool
+	}{
+		{"the retry is still owed", false},
+		{"a newer prompt was accepted behind the hold", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			sourceHome, destinationHome := filepath.Join(root, "source"), filepath.Join(root, "destination")
+			login := func(home, token string) string {
+				t.Helper()
+				body := `{"claudeAiOauth":{"accessToken":"` + token + `","expiresAt":1000}}`
+				if err := os.MkdirAll(home, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(core.HarnessAuthenticationMarker(core.HarnessKindClaude, home), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fingerprint, ok := core.ClaudeAccessTokenFingerprint([]byte(body))
+				if !ok {
+					t.Fatalf("no access token in %s", body)
+				}
+				return fingerprint
+			}
+			rejected, destinationFingerprint := login(sourceHome, "token-F"), login(destinationHome, "token-G")
+			launchFor := func(home string) core.WorkerLaunchConfig {
+				launch := launchConfig(root)
+				prepareReloadLaunch(t, root, &launch)
+				launch.Cwd = root
+				launch.Harness = core.HarnessKindClaude
+				launch.HarnessHome = home
+				launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": home}
+				return launch
+			}
+			source, destination := launchFor(sourceHome), launchFor(destinationHome)
+			durable, err := openRelay(t, root, source.SessionID, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setVerdictHarness(t, durable, core.HarnessKindClaude)
+			relay := NewRelayCell(durable)
+			endpoint, err := credentialEndpoint(&source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var storeID string
+			var binding core.MoveLoginRecovery
+			relay.Write(func(guard *DurableRelay) {
+				if _, err := guard.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := guard.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}); err != nil {
+					t.Fatal(err)
+				}
+				guard.setAcpReady(true)
+				storeID = *guard.OperationalState().StoreID
+				path := core.HarnessAuthenticationMarker(core.HarnessKindClaude, sourceHome)
+				guard.authenticationLoginPath = &path
+				if err := observeInitialLogin(context.Background(), &endpoint, guard.loginIdentity); err != nil {
+					t.Fatal(err)
+				}
+				submitRelay(guard, "user-request", prompt("finish this task"))
+				authenticationClaim(t, guard)
+				authenticationFailure(t, guard, "user-request", rejected)
+				state := guard.OperationalState()
+				binding = core.MoveLoginRecovery{CompletedOrdinal: state.TurnCompletion.CompletedOrdinal, RejectedLogin: rejected}
+				if !binding.OwedBy(&state) {
+					t.Fatal("the authentication failure leaves no retry intent")
+				}
+				// The daemon's last look, the hold and a prompt that is accepted
+				// after it.
+				response := guard.Handle(relayRequest("hold", core.RelayRequestHoldInPlaceMoveDispatch{OperationID: operationID, ExpectedStoreID: storeID}))
+				if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+					t.Fatalf("hold = %#v", response.Body)
+				}
+				if test.newerPrompt {
+					submitRelay(guard, "newer-prompt", prompt("a different request"))
+					if state := guard.OperationalState(); binding.OwedBy(&state) {
+						t.Fatal("a prompt accepted behind the hold did not end the retry")
+					}
+				}
+			})
+			events, _ := newRuntimeEventChannel(1)
+			owner := weak.Make(relay)
+			bridge := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
+			credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint})
+			commands := newCommandChannel(1)
+			shared := &sharedSubagents{}
+			defer shared.stop()
+			// The session's coordinator, which serves the reload.
+			served := core.Spawn(func() error {
+				reload, ok := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
+				if !ok {
+					return os.ErrInvalid
+				}
+				if reload.Leases != nil {
+					defer reload.Leases.Release()
+				}
+				if reload.LoginRecovery == nil || *reload.LoginRecovery != binding {
+					reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "the reload does not carry the binding"})
+					return os.ErrInvalid
+				}
+				restart, _, err := bridge.command(reload)
+				if err != nil || restart == nil {
+					return err
+				}
+				if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart); err != nil {
+					reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: err.Error()})
+					return err
+				}
+				reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+				return nil
+			})
+			response := restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
+				RequestID:       "reload",
+				ProtocolVersion: 90,
+				Request: core.RelayRequestRestartHarnessInPlace{
+					OperationID: operationID, ExpectedStoreID: storeID, LaunchConfig: destination,
+					IdleFor: core.MovePurposeLoginRecovery, LoginRecovery: &binding,
+				},
+			}, commands, relay, credentials, root, shared, nil)
+			if err, joinErr := served.Join(context.Background()); joinErr != nil || err != nil {
+				t.Fatal(joinErr, err)
+			}
+			held := func() string {
+				var fingerprint string
+				relay.Read(func(guard *DurableRelay) {
+					if state := guard.OperationalState(); state.HeldLoginFingerprint != nil {
+						fingerprint = *state.HeldLoginFingerprint
+					}
+				})
+				return fingerprint
+			}
+			if !test.newerPrompt {
+				if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+					t.Fatalf("restart = %#v", response.Body)
+				}
+				if got := held(); got != destinationFingerprint {
+					t.Fatalf("held login = %q, want the destination's %q", got, destinationFingerprint)
+				}
+				return
+			}
+			refused, ok := response.Body.(core.RelayResponseBodyError)
+			if !ok {
+				t.Fatalf("restart = %#v, want a refusal", response.Body)
+			}
+			if detail, ok := refused.Error.Detail.(core.RelayErrorDetailLoginRecoverySuperseded); !ok || detail.OperationID != operationID || refused.Error.Retryable {
+				t.Fatalf("refusal = %+v, want the typed, final superseded refusal", refused.Error)
+			}
+			// The session keeps its profile and login, and runs the new prompt.
+			if got := held(); got != rejected {
+				t.Fatalf("held login = %q, want the source's %q", got, rejected)
+			}
+			relay.Write(func(guard *DurableRelay) {
+				response := guard.Handle(relayRequest("release", core.RelayRequestReleaseInPlaceMoveDispatch{OperationID: operationID, ExpectedStoreID: storeID}))
+				if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+					t.Fatalf("release = %#v", response.Body)
+				}
+				claimed := authenticationClaim(t, guard)
+				if len(claimed) != 1 || claimed[0].CommandID != "newer-prompt" {
+					t.Fatalf("claimed after the refusal = %v, want the newer prompt", claimed)
+				}
+			})
+		})
 	}
 }

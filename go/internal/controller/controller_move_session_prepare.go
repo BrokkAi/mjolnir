@@ -736,7 +736,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 					if !held {
 						return core.MovePreparation{}, errors.New("login recovery Move source unavailable")
 					}
-					loginFingerprint, err := LoginRecoveryMoveFingerprint(id, fingerprint, request.LoginRecovery, snapshot.Operational.Get())
+					loginFingerprint, err := LoginRecoveryMoveFingerprint(id, fingerprint, request.LoginRecovery, sourceHarness, snapshot.Operational.Get())
 					if err != nil {
 						return core.MovePreparation{}, err
 					}

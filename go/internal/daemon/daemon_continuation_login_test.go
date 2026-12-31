@@ -3,16 +3,20 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -50,6 +54,15 @@ type loginMoveLog struct {
 	// deferStart makes the next started Move find work that began after its
 	// preparation: the controller's deferred outcome.
 	deferStart bool
+	// structural names a destination whose preparation is refused for a lasting
+	// reason: the typed refusal of a Move that cannot take the session as it is.
+	structural map[string]bool
+	// outcome, when set, is what the next started Move ends with instead of
+	// "completed".
+	outcome string
+	// superseded makes every preparation find that the worker no longer owes
+	// the retry.
+	superseded bool
 }
 
 func (l *loginMoveLog) moves() loginRecoveryMoves {
@@ -64,8 +77,14 @@ func (l *loginMoveLog) moves() loginRecoveryMoves {
 			l.mu.Lock()
 			defer l.mu.Unlock()
 			l.prepares++
+			if l.superseded {
+				return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveSuperseded
+			}
 			if l.busy {
 				return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveBusy
+			}
+			if l.structural[profileID] {
+				return core.MoveSessionRequest{}, core.RefusalPrecondition("the environment would change").WithCode(controller.QuotaMoveSafetyRefusal)
 			}
 			if l.refuse[profileID] {
 				return core.MoveSessionRequest{}, fmt.Errorf("Move to %s refused", profileID)
@@ -77,8 +96,8 @@ func (l *loginMoveLog) moves() loginRecoveryMoves {
 			admission.Release()
 			l.mu.Lock()
 			l.begun = append(l.begun, request.Preparation.OperationID)
-			hold, holdErr, deferred := l.hold, l.holdErr, l.deferStart
-			l.hold, l.holdErr, l.deferStart = nil, nil, false
+			hold, holdErr, deferred, outcome := l.hold, l.holdErr, l.deferStart, l.outcome
+			l.hold, l.holdErr, l.deferStart, l.outcome = nil, nil, false, ""
 			l.mu.Unlock()
 			l.started <- request.Preparation.OperationID
 			if deferred {
@@ -86,7 +105,12 @@ func (l *loginMoveLog) moves() loginRecoveryMoves {
 			}
 			if hold != nil {
 				<-hold
-				return core.MoveOutcome{}, holdErr
+				if holdErr != nil {
+					return core.MoveOutcome{}, holdErr
+				}
+			}
+			if outcome != "" {
+				return core.MoveOutcome{Outcome: outcome}, nil
 			}
 			return core.MoveOutcome{Outcome: "completed"}, nil
 		},
@@ -233,6 +257,7 @@ func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
 	if config.QuotaRecoveryEnabled() {
 		t.Fatal("the failover must not need quota recovery (Jev) to be on")
 	}
+	log.structural = map[string]bool{}
 	return &loginFixture{t: t, state: state, reports: guarded, config: config, moves: log, remote: continuationRemote(t), alpha: alphaLogin, catalog: catalog, discoveryFails: discoveryFails}
 }
 
@@ -310,6 +335,11 @@ func (f *loginFixture) moveSession(profile string) {
 // view is the session's view after the failed turn: connected, on a worker
 // that offers login-recovery Moves, still owing its authentication retry.
 func (f *loginFixture) view(turn failedLogin) client.ManagedSessionView {
+	return loginViewFor(turn)
+}
+
+// loginViewFor is the view of the session after turn failed.
+func loginViewFor(turn failedLogin) client.ManagedSessionView {
 	view := continuationTestView(loginFixtureSession, true)
 	operational := view.Snapshot.Operational.Mut()
 	protocol := core.RelayLoginRecoveryMoveProtocol
@@ -476,6 +506,20 @@ func (f *loginFixture) requireOneMove(destination string, turn failedLogin) {
 	if len(prepared) != 1 || prepared[0] != want {
 		f.t.Fatalf("prepared = %v, want [%s]", prepared, want)
 	}
+}
+
+// preparations is how many Move preparations the daemon made.
+func (f *loginFixture) preparations() int {
+	f.moves.mu.Lock()
+	defer f.moves.mu.Unlock()
+	return f.moves.prepares
+}
+
+// sleepUntil advances the bubble's clock to d after start and lets the service
+// act on it.
+func sleepUntil(start time.Time, d time.Duration) {
+	time.Sleep(d - time.Since(start))
+	synctest.Wait()
 }
 
 // Today a session whose login the provider refused for good is left to wait
@@ -890,9 +934,10 @@ func TestALoginReplacedWhileTheMoveIsPreparedDoesNotStartTheMove(t *testing.T) {
 }
 
 // Work that starts after the Move was prepared makes the controller defer the
-// Move, which is not a failure: the failover waits for a later view that shows
-// the work ended, and moves on it.
-func TestAMoveDeferredByWorkThatStartedAfterPreparationWaitsForTheNextView(t *testing.T) {
+// Move, which is not a failure and not a person's cancellation: the failover
+// waits, nothing is blocked, and it moves when the session's input changes
+// (here the worker reconnects).
+func TestAMoveDeferredByWorkThatStartedAfterPreparationWaitsForAChange(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
@@ -914,9 +959,11 @@ func TestAMoveDeferredByWorkThatStartedAfterPreparationWaitsForTheNextView(t *te
 	if got := f.blockedReports(); len(got) != 0 {
 		t.Fatalf("a deferred Move was reported blocked: %v", got)
 	}
-	publish(f.view(f.alpha))
+	reconnected := f.view(f.alpha)
+	reconnected.ConnectionGeneration++
+	publish(reconnected)
 	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
-		t.Fatalf("started Move = %q (%v), want move-bravo on the next view", operation, ok)
+		t.Fatalf("started Move = %q (%v), want move-bravo after the worker reconnected", operation, ok)
 	}
 }
 
@@ -1038,4 +1085,506 @@ func TestASessionIsNotBlockedWhileTheCandidateProfilesCannotBeRead(t *testing.T)
 		t.Fatal("the catalog did not publish")
 	}
 	f.requireOneMove("bravo", f.alpha)
+}
+
+// fakeLogin is the failover's seams with no daemon behind them, for the tests
+// of its waiting rules on a fake clock: what a decision reads is the input it
+// is handed, and what it ends with is what move answers.
+type fakeLogin struct {
+	mu      sync.Mutex
+	moves   []loginDecisionInput
+	move    func(input loginDecisionInput) (loginMoveResult, error)
+	blocked []string
+}
+
+func (l *fakeLogin) seams() *loginSeams {
+	return &loginSeams{
+		claim:    func(string) claim { return claimAllowed },
+		evidence: func() loginEvidenceStamp { return loginEvidenceStamp{} },
+		harness:  func(string) (core.HarnessKind, bool) { return core.HarnessKindClaude, true },
+		confirm: func(context.Context, string, loginDecisionInput) (loginConfirmation, error) {
+			return loginConfirmation{kind: loginConfirmed}, nil
+		},
+		move: func(_ context.Context, _ string, input loginDecisionInput, _ func() (*core.UpgradeWork, error), _ func() bool) (loginMoveResult, error) {
+			l.mu.Lock()
+			l.moves = append(l.moves, input)
+			move := l.move
+			l.mu.Unlock()
+			return move(input)
+		},
+		blocked: func(profile string, sessions []string) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.blocked = append(l.blocked, fmt.Sprintf("%s:%v", profile, sessions))
+		},
+	}
+}
+
+func (l *fakeLogin) decisions() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.moves)
+}
+
+// runFakeLogin runs the continuation service with the fake seams, in the
+// caller's synctest bubble, and publishes view.
+func runFakeLogin(t *testing.T, l *fakeLogin, view client.ManagedSessionView) (publish func(client.ManagedSessionView), finish func()) {
+	t.Helper()
+	remote := continuationRemote(t)
+	environment := continuationEnvironment(remote)
+	environment.profile = func(string) (string, bool) { return "alpha", true }
+	environment.login = l.seams()
+	ctx, cancel := context.WithCancel(t.Context())
+	_, task := spawnIn(environment, *remote.Updates, ctx)
+	publish = func(view client.ManagedSessionView) {
+		t.Helper()
+		if err := remote.Publisher.Publish(ctx, loginFixtureSession, core.DeepClone(view)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+	}
+	publish(view)
+	return publish, func() { continuationFinish(t, remote, cancel, task) }
+}
+
+// A failure that no event ends (every drawn preparation failed for a reason
+// that may pass, or the Move could not start) is neither a block nor a wait for
+// a change that may never come: the decision runs again when the backoff is
+// due, and again later, each time after twice as long, whatever the views
+// repeat meanwhile. It is quota's cadence with its own count.
+func TestAFailureNothingEndsIsDecidedAgainAfterTheBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &fakeLogin{move: func(loginDecisionInput) (loginMoveResult, error) {
+			return loginMoveResult{kind: loginMoveRetries, reason: "a destination's Move could not be prepared"}, nil
+		}}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		view := loginViewFor(turn)
+		start := time.Now()
+		publish, finish := runFakeLogin(t, l, view)
+		defer finish()
+		for _, step := range []struct {
+			at   time.Duration
+			want int
+		}{{29 * time.Second, 1}, {35 * time.Second, 2}, {85 * time.Second, 2}, {95 * time.Second, 3}, {205 * time.Second, 3}, {215 * time.Second, 4}} {
+			// The same view again is no change.
+			publish(view)
+			sleepUntil(start, step.at)
+			if got := l.decisions(); got != step.want {
+				t.Fatalf("decisions at %v = %d, want %d", step.at, got, step.want)
+			}
+		}
+		if len(l.blocked) != 0 {
+			t.Fatalf("a failure was reported as a block: %v", l.blocked)
+		}
+	})
+}
+
+// A busy refusal on a view that looks runnable means a blocker only the worker
+// sees, which no view will show: the failover backs off like any failure.
+func TestABusyRefusalOnAViewThatLooksRunnableBacksOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &fakeLogin{move: func(input loginDecisionInput) (loginMoveResult, error) {
+			if !input.safeToMove {
+				t.Error("the fixture's view is not safe to move")
+			}
+			return loginMoveResult{}, controller.ErrLoginRecoveryMoveBusy
+		}}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		start := time.Now()
+		_, finish := runFakeLogin(t, l, loginViewFor(turn))
+		defer finish()
+		if got := l.decisions(); got != 1 {
+			t.Fatalf("decisions = %d, want 1", got)
+		}
+		sleepUntil(start, 29*time.Second)
+		if got := l.decisions(); got != 1 {
+			t.Fatalf("decisions before the backoff = %d, want 1", got)
+		}
+		sleepUntil(start, 35*time.Second)
+		if got := l.decisions(); got != 2 {
+			t.Fatalf("decisions after the backoff = %d, want 2", got)
+		}
+		if len(l.blocked) != 0 {
+			t.Fatalf("a busy session was reported blocked: %v", l.blocked)
+		}
+	})
+}
+
+// A busy refusal on a view that shows the blocker (here a foreign checkpoint
+// barrier) waits for a change of the view, however long that takes: a backoff
+// would retry a blocker the view already says is there. The first view that
+// can run decides again.
+func TestABusyRefusalOnAViewThatShowsTheBlockerWaitsForAViewThatCanRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &fakeLogin{move: func(input loginDecisionInput) (loginMoveResult, error) {
+			if !input.safeToMove {
+				return loginMoveResult{}, controller.ErrLoginRecoveryMoveBusy
+			}
+			return loginMoveResult{kind: loginMoved, destination: "bravo"}, nil
+		}}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		barrier := "another checkpoint"
+		held := loginViewFor(turn)
+		held.Snapshot.Operational.Mut().CheckpointBarrier = &barrier
+		publish, finish := runFakeLogin(t, l, held)
+		defer finish()
+		if got := l.decisions(); got != 1 {
+			t.Fatalf("decisions = %d, want 1", got)
+		}
+		// Far beyond the longest backoff, with the barrier shown again.
+		time.Sleep(3 * quotaRetryBackoffCeiling)
+		publish(held)
+		time.Sleep(3 * quotaRetryBackoffCeiling)
+		synctest.Wait()
+		if got := l.decisions(); got != 1 {
+			t.Fatalf("decisions while the view shows the barrier = %d, want 1", got)
+		}
+		publish(loginViewFor(turn))
+		if got := l.decisions(); got != 2 {
+			t.Fatalf("decisions on a view without the barrier = %d, want 2", got)
+		}
+		if len(l.blocked) != 0 {
+			t.Fatalf("a session held by a barrier was reported blocked: %v", l.blocked)
+		}
+	})
+}
+
+// The session's model can be unknown at first (the harness has not published
+// its configuration): the failover waits silently, and the view that supplies
+// the model decides again with no other change.
+func TestAnUnknownModelWaitsInSilenceAndTheViewThatSuppliesItMovesTheSession(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	unknown := f.view(f.alpha)
+	unknown.Snapshot.Operational.Mut().Config = nil
+	if effective := core.EffectiveSessionConfigFromOperational(unknown.Snapshot.Operational.Get().Config, unknown.Snapshot.Operational.Get().ConfigOptions); effective.Model != nil {
+		t.Fatalf("the fixture's model is known: %v", *effective.Model)
+	}
+	publish := f.run(unknown)
+	f.requireNoMove("the session's model is unknown")
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("an unknown model blocked the session: %v", got)
+	}
+	publish(f.view(f.alpha))
+	f.requireOneMove("bravo", f.alpha)
+}
+
+// Evidence that changes while the Move starts is not lost: the start fails,
+// and the change is decided on at once, once, rather than after the backoff or
+// never.
+func TestEvidenceThatChangesWhileTheMoveStartsIsTakenInOnceTheStartFails(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	release := make(chan struct{})
+	f.moves.mu.Lock()
+	f.moves.hold, f.moves.holdErr = release, errors.New("the Move could not start")
+	f.moves.mu.Unlock()
+	f.run(f.view(f.alpha))
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+	}
+	// Bravo's quota runs out while the Move is starting.
+	f.quota("bravo", 0)
+	close(release)
+	if got := f.awaitBlocked(); got != "alpha:one" {
+		t.Fatalf("blocked report = %q, want alpha:one: the quota change was not decided on", got)
+	}
+	f.requireNoMove("bravo has no quota")
+	if got := f.preparations(); got != 1 {
+		t.Fatalf("preparations = %d, want 1: the change was decided on without a Move to prepare", got)
+	}
+	if extra := f.blockedReports(); len(extra) != 0 {
+		t.Fatalf("a settled session reported again: %v", extra)
+	}
+}
+
+// A view that ends the failed turn the Move is starting for cannot replace the
+// failover: the Move finishes first, and the new failed turn is decided
+// afterwards. Replacing the failover would start a second Move beside the
+// first.
+func TestANewFailedTurnWhileTheMoveStartsWaitsForTheStartingMove(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	refusedForGood := accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused}
+	f.grant(f.alpha, refusedForGood)
+	release := make(chan struct{})
+	f.moves.mu.Lock()
+	f.moves.hold = release
+	f.moves.mu.Unlock()
+	publish := f.run(f.view(f.alpha))
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+	}
+	next := f.fail("alpha", "alpha-expired-again", loginFixtureOrdinal+1)
+	f.refuse(next)
+	f.grant(next, refusedForGood)
+	publish(f.view(next))
+	f.requireNoMoveStarted("the first Move is still starting")
+	if got := f.moves.startedMoves(); len(got) != 1 {
+		t.Fatalf("started Moves while the first one starts = %v, want one", got)
+	}
+	close(release)
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want a second Move for the new failed turn", operation, ok)
+	}
+	f.moves.mu.Lock()
+	prepared := append([]string(nil), f.moves.prepared...)
+	f.moves.mu.Unlock()
+	want := []string{
+		fmt.Sprintf("%s>bravo@%d/%s", loginFixtureSession, f.alpha.ordinal, f.alpha.fingerprint),
+		fmt.Sprintf("%s>bravo@%d/%s", loginFixtureSession, next.ordinal, next.fingerprint),
+	}
+	if !slices.Equal(prepared, want) {
+		t.Fatalf("prepared = %v, want %v", prepared, want)
+	}
+}
+
+// A person who cancelled the accepted Move stopped it: the failover does not
+// start another for the same failed turn, whatever changes afterwards.
+func TestAMoveThePersonCancelledIsNotStartedAgainForTheFailedTurn(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.mu.Lock()
+	f.moves.outcome = "cancelled"
+	f.moves.mu.Unlock()
+	publish := f.run(f.view(f.alpha))
+	if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+		t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+	}
+	f.requireNoMove("the person cancelled the Move")
+	// Evidence changes, and the worker reconnects.
+	f.quota("bravo", 70)
+	reconnected := f.view(f.alpha)
+	reconnected.ConnectionGeneration++
+	publish(reconnected)
+	f.requireNoMove("a change after the person cancelled the Move")
+	if got := f.moves.startedMoves(); len(got) != 1 {
+		t.Fatalf("started Moves = %v, want one", got)
+	}
+	if got := f.reservations(); got != 0 {
+		t.Fatalf("reservations held after the cancelled Move = %d", got)
+	}
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a cancelled Move was reported blocked: %v", got)
+	}
+}
+
+// storeLoginMove records the Move the previous daemon left for the session's
+// failed turn.
+func (f *loginFixture) storeLoginMove(phase core.MovePhase, cancellationRequested bool) {
+	f.t.Helper()
+	operation := core.MoveOperation{
+		OperationID:           "earlier-login-move",
+		Selection:             core.MoveSelection{SessionID: loginFixtureSession},
+		InPlace:               true,
+		Queue:                 core.ResumeQueueDispositionStart,
+		Phase:                 phase,
+		CancellationRequested: cancellationRequested,
+		LoginRecovery:         &core.MoveLoginRecovery{CompletedOrdinal: f.alpha.ordinal, RejectedLogin: f.alpha.fingerprint},
+	}
+	if err := store.SaveMoveOperation(&operation); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// The next daemon knows what the person cancelled from the stored Move, which
+// keeps the failed turn it carried.
+func TestAfterARestartACancelledMoveIsNotRepeated(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.storeLoginMove(core.MovePhaseCancelled, true)
+	f.run(f.view(f.alpha))
+	f.requireNoMove("the earlier daemon's Move was cancelled by the person")
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a cancelled Move was reported blocked: %v", got)
+	}
+}
+
+// A Move deferred for work, which the store also records as cancelled but
+// with no request, is not a cancellation: the next daemon decides it again.
+func TestAfterARestartAMoveDeferredForWorkIsDecidedAgain(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.storeLoginMove(core.MovePhaseCancelled, false)
+	f.run(f.view(f.alpha))
+	f.requireOneMove("bravo", f.alpha)
+}
+
+// A destination whose preparation is refused is not an empty pool. A pool that
+// was read and holds no destination is blocked; a preparation refused for a
+// reason that may pass is retried (and holds no reservation meanwhile); one
+// refused by the typed safety refusal, which no retry changes, waits for a
+// change. The classification reads the refusal's code, not its words.
+func TestARefusedPreparationIsAnEmptyPoolOnlyWhenNoDestinationWasDrawn(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	input := loginDecisionInput{
+		binding:       loginBinding{profile: "alpha", ordinal: f.alpha.ordinal, fingerprint: f.alpha.fingerprint},
+		turnCommandID: fmt.Sprintf("turn-%d", f.alpha.ordinal),
+		connected:     true, model: loginFixtureModel, hasModel: true, safeToMove: true,
+	}
+	admit := func() (*core.UpgradeWork, error) { return core.UpgradeGate().EnterUnlessDraining("test") }
+	begin := func() bool { return true }
+	decide := func() loginMoveResult {
+		t.Helper()
+		result, err := f.state.moveForExpiredLogin(t.Context(), loginFixtureSession, input, admit, begin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.reservations(); got != 0 {
+			t.Fatalf("reservations held after the decision = %d", got)
+		}
+		return result
+	}
+	f.moves.mu.Lock()
+	f.moves.refuse["bravo"] = true
+	f.moves.mu.Unlock()
+	if got := decide(); got.kind != loginMoveRetries || len(got.refusals) != 1 || got.refusals[0].structural {
+		t.Fatalf("a preparation that failed for no typed reason = %+v, want a retry", got)
+	}
+	f.moves.mu.Lock()
+	f.moves.refuse["bravo"] = false
+	f.moves.structural["bravo"] = true
+	f.moves.mu.Unlock()
+	if got := decide(); got.kind != loginMoveWaits || len(got.refusals) != 1 || !got.refusals[0].structural {
+		t.Fatalf("a preparation refused by the safety refusal = %+v, want a wait for a change", got)
+	}
+	f.moves.mu.Lock()
+	f.moves.structural["bravo"] = false
+	f.moves.mu.Unlock()
+	f.quota("bravo", 0)
+	if got := decide(); got.kind != loginMoveNoDestination || len(got.refusals) != 0 {
+		t.Fatalf("a pool with no healthy destination = %+v, want blocked", got)
+	}
+	input.hasModel = false
+	if got := decide(); got.kind != loginMoveWaits {
+		t.Fatalf("an unknown model = %+v, want a wait for a change", got)
+	}
+}
+
+// A destination's refusal repeats on every decision while it stays the same;
+// it is news, and so logged at INFO, only the first time and when it changes.
+func TestARepeatedRefusalOfADestinationIsLoggedAtInfoOnce(t *testing.T) {
+	var out bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	service := &continuationService{ctx: t.Context()}
+	entry := &loginEntry{refused: map[string]string{}}
+	log := func(destination, text string) {
+		service.logLoginRefusals(entry, &loginResult{session: "one", refusals: []loginRefusal{{destination: destination, text: text}}})
+	}
+	log("bravo", "no")
+	log("bravo", "no")
+	log("bravo", "no")
+	log("bravo", "still no")
+	log("charlie", "no")
+	log("bravo", "still no")
+	var levels []string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		for _, level := range []string{"INFO", "DEBUG"} {
+			if strings.Contains(line, "level="+level) {
+				levels = append(levels, level)
+			}
+		}
+	}
+	if want := []string{"INFO", "DEBUG", "DEBUG", "INFO", "INFO", "DEBUG"}; !slices.Equal(levels, want) {
+		t.Fatalf("levels = %v, want %v\n%s", levels, want, out.String())
+	}
+}
+
+// A failed turn the worker no longer owes is the same for every destination: a
+// preparation that finds it ends the draw at once and the failover settles,
+// instead of preparing each destination, refused one by one.
+func TestASupersededFailedTurnEndsThePreparationForEveryDestination(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo", "charlie")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.mu.Lock()
+	f.moves.superseded = true
+	f.moves.mu.Unlock()
+	f.run(f.view(f.alpha))
+	f.requireNoMove("the worker no longer owes the retry")
+	if got := f.preparations(); got != 1 {
+		t.Fatalf("preparations = %d, want 1: the draw went on after the failed turn was superseded", got)
+	}
+	if got := f.blockedReports(); len(got) != 0 {
+		t.Fatalf("a superseded failed turn blocked the session: %v", got)
+	}
+	if got := f.reservations(); got != 0 {
+		t.Fatalf("reservations held after the superseded preparation = %d", got)
+	}
+}
+
+// A decision that found nothing to draw on an input that has changed since
+// says nothing about the session as it is: it is not published as a block, and
+// the next decision, on the input now, decides.
+func TestADecisionThatReadAnOutdatedInputIsNotPublishedAsABlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+		release := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+		l := &fakeLogin{}
+		l.move = func(loginDecisionInput) (loginMoveResult, error) {
+			call := l.decisions() - 1
+			if call < 2 {
+				close(started[call])
+				<-release[call]
+			}
+			return loginMoveResult{kind: loginMoveNoDestination}, nil
+		}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		publish, finish := runFakeLogin(t, l, loginViewFor(turn))
+		defer finish()
+		<-started[0]
+		// The worker reconnected while the decision looked for a destination.
+		reconnected := loginViewFor(turn)
+		reconnected.ConnectionGeneration++
+		publish(reconnected)
+		close(release[0])
+		<-started[1]
+		l.mu.Lock()
+		stale := append([]string(nil), l.blocked...)
+		l.mu.Unlock()
+		if len(stale) != 0 {
+			t.Fatalf("a decision that read an outdated input was published as a block: %v", stale)
+		}
+		close(release[1])
+		synctest.Wait()
+		l.mu.Lock()
+		reports := append([]string(nil), l.blocked...)
+		l.mu.Unlock()
+		if want := []string{"alpha:[one]"}; !slices.Equal(reports, want) {
+			t.Fatalf("blocked reports = %v, want %v", reports, want)
+		}
+	})
 }

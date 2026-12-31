@@ -432,6 +432,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 				preparation.Selection.SessionID,
 				preparation.Fingerprint,
 				login,
+				facts.harness,
 				operational,
 			)
 			if err != nil {
@@ -500,7 +501,7 @@ func (r *RuntimeState) prepareAutomaticMove(ctx context.Context, sessionID strin
 			"the Move would remove the session's saved container settings",
 		},
 		{preparation.CrossHarness, "the native conversation cannot be kept"},
-		{preparation.Active, "the session has active work or its worker is unavailable"},
+		{preparation.Active && login == nil, "the session has active work or its worker is unavailable"},
 		{preparation.StopsSubagents, "the Move cannot guarantee that sub-agents stay running"},
 		{preparation.Conversion != nil, "the workspace requires conversion"},
 	} {
@@ -512,6 +513,14 @@ func (r *RuntimeState) prepareAutomaticMove(ctx context.Context, sessionID strin
 		return core.MoveSessionRequest{}, core.RefusalPreconditionf(
 			"Cannot switch profiles automatically: %s", strings.Join(blockers, "; "),
 		).WithCode(controller.QuotaMoveSafetyRefusal)
+	}
+	// A source blocker, whatever its cause (work in flight, a foreign
+	// checkpoint barrier, an unready native session, work the store holds),
+	// is the source's, not the destination's: it ends the draw for every
+	// destination. The failover decides from its own view whether it waits for
+	// a change or backs off.
+	if login != nil && preparation.Active {
+		return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveBusy
 	}
 	queue := core.ResumeQueueDispositionStart
 	return core.MoveSessionRequest{

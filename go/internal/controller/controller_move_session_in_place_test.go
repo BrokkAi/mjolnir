@@ -94,13 +94,20 @@ func TestLoginRecoveryMoveBindsTheFailedTurnAndNeedsItsProtocol(t *testing.T) {
 		"background work still runs": {func(s *core.RelayOperationalState) {
 			s.BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: 1}}
 		}, false, true},
+		// Not work that ends on its own, but the Move cannot run: the same
+		// predicate the failover reads from the view (SafeToMove).
+		"a foreign checkpoint barrier": {func(s *core.RelayOperationalState) {
+			barrier := "another checkpoint"
+			s.CheckpointBarrier = &barrier
+		}, false, true},
+		"the native session is not ready":      {func(s *core.RelayOperationalState) { notReady := false; s.ACPReady = &notReady }, false, true},
 		"the worker no longer owes the retry":  {func(s *core.RelayOperationalState) { s.AuthenticationRetryIntent = nil }, true, false},
 		"a later turn failed on another login": {func(s *core.RelayOperationalState) { s.AuthenticationRetryIntent = &other }, true, false},
 		"a newer turn ended":                   {func(s *core.RelayOperationalState) { s.TurnCompletion.CompletedOrdinal++ }, true, false},
 		"no turn has ended":                    {func(s *core.RelayOperationalState) { s.TurnCompletion = nil }, true, false},
 	} {
 		operational := state(tc.mutate)
-		fingerprint, fingerprintErr := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, operational)
+		fingerprint, fingerprintErr := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, core.HarnessKindClaude, operational)
 		checkErr := checkLoginRecoveryMove(&binding, operational)
 		if superseded := errors.Is(fingerprintErr, ErrLoginRecoveryMoveSuperseded); superseded != tc.superseded ||
 			errors.Is(checkErr, ErrLoginRecoveryMoveSuperseded) != tc.superseded ||
@@ -111,12 +118,12 @@ func TestLoginRecoveryMoveBindsTheFailedTurnAndNeedsItsProtocol(t *testing.T) {
 	}
 	// The fingerprint names the binding, so another failed turn needs its own
 	// confirmation.
-	first, err := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, state(func(*core.RelayOperationalState) {}))
+	first, err := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, core.HarnessKindClaude, state(func(*core.RelayOperationalState) {}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	newer := core.MoveLoginRecovery{CompletedOrdinal: 8, RejectedLogin: "rejected"}
-	second, err := LoginRecoveryMoveFingerprint("sess-42", "base", &newer, state(func(s *core.RelayOperationalState) { s.TurnCompletion.CompletedOrdinal = 8 }))
+	second, err := LoginRecoveryMoveFingerprint("sess-42", "base", &newer, core.HarnessKindClaude, state(func(s *core.RelayOperationalState) { s.TurnCompletion.CompletedOrdinal = 8 }))
 	if err != nil || first == second {
 		t.Fatalf("fingerprints %q and %q for different failed turns: %v", first, second, err)
 	}
@@ -125,7 +132,7 @@ func TestLoginRecoveryMoveBindsTheFailedTurnAndNeedsItsProtocol(t *testing.T) {
 		protocol := core.RelayLoginRecoveryMoveProtocol - 1
 		s.RelayProtocolVersion = &protocol
 	})
-	if _, err := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, old); err == nil || errors.Is(err, ErrLoginRecoveryMoveSuperseded) {
+	if _, err := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, core.HarnessKindClaude, old); err == nil || errors.Is(err, ErrLoginRecoveryMoveSuperseded) {
 		t.Fatalf("a worker before the login recovery protocol was fingerprinted: %v", err)
 	} else if refusal, ok := core.RefusalOf(err); !ok {
 		t.Fatalf("not a refusal: %v", err)

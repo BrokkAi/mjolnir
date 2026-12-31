@@ -791,14 +791,10 @@ type continuationService struct {
 	seedJobs          *async.JoinSet[seedResult]
 	seedAfter         map[string]time.Time
 	// The expired-login failover of each session whose worker owes an
-	// authentication retry (daemon_continuation_login.go). loginEvidence is
-	// the stamp of the evidence the sessions were last woken for; loginViewSeq
-	// counts the worker views the failover took in; loginReported the blocked
-	// sessions last reported, by profile.
+	// authentication retry (daemon_continuation_login.go). loginReported is
+	// the blocked sessions last reported, by profile.
 	login         map[string]*loginEntry
 	loginJobs     *async.JoinSet[loginResult]
-	loginEvidence loginEvidenceStamp
-	loginViewSeq  uint64
 	loginReported map[string][]string
 	// seedInFlight holds the task of each session's running seed. Every
 	// task reports to handleSeedResult, which removes it.
@@ -977,7 +973,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	id := update.SessionID
 	view := update.View
 	s.latest[id] = view
-	s.observeLogin(id, &view)
+	s.followLogin(id, &view)
 	// A fenced in-place Move has no daemon-side owner while its lifecycle is
 	// gone. A fresh worker connection is the point where a recreated store or a
 	// settled reload can be reconciled by the Move controller.

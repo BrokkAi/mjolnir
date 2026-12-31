@@ -1764,3 +1764,15 @@ type MoveLoginRecovery struct {
 	CompletedOrdinal uint64 `json:"completed_ordinal"`
 	RejectedLogin    string `json:"rejected_login"`
 }
+
+// OwedBy reports whether the worker publishing operational still owes the
+// authentication retry of this failed turn. AuthenticationRetryIntent is the
+// rejected login hash of the failed turn the worker still owes a retry for;
+// the worker clears it when anything newer is accepted or started, so it alone
+// proves the turn is still the last. TurnCompletion is that turn's completion
+// identity. The daemon checks it at preparation and acceptance and the worker
+// at its reload admission: this is the one predicate.
+func (b *MoveLoginRecovery) OwedBy(operational *RelayOperationalState) bool {
+	return operational.AuthenticationRetryIntent != nil && *operational.AuthenticationRetryIntent == b.RejectedLogin &&
+		operational.TurnCompletion != nil && operational.TurnCompletion.CompletedOrdinal == b.CompletedOrdinal
+}

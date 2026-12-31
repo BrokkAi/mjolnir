@@ -1279,20 +1279,48 @@ func (s *servedSession) serve() (SessionRestart, error) {
 	}
 }
 
+// bridgeRetirement is how a request to retire the bridge for an idle-checked
+// Move ended.
+type bridgeRetirement int
+
+const (
+	// bridgeRetired: the bridge's sender is sealed for good.
+	bridgeRetired bridgeRetirement = iota
+	// bridgeBusy: work is in the way; the Move may try again.
+	bridgeBusy
+	// bridgeSuperseded: the Move carries a login recovery the worker no longer
+	// owes. Nothing changed.
+	bridgeSuperseded
+)
+
 // Decide on the relay writer. An earlier event is either in the verdict or
-// still counted at the gate. Success seals this bridge's sender for good.
-func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
+// still counted at the gate. Success seals this bridge's sender for good. A
+// login recovery Move is checked in the same decision as the idle verdict, so
+// no prompt accepted in between is missed.
+func (s *servedSession) tryRetireBridge(purpose core.MovePurpose, login *core.MoveLoginRecovery) bridgeRetirement {
 	if s.spec.TerminalOwner == nil {
-		return false
+		return bridgeBusy
 	}
 	owner := s.spec.TerminalOwner.Value()
 	if owner == nil {
-		return false
+		return bridgeBusy
 	}
-	retired, err := RelayTryReadValue(owner, func(r *DurableRelay) bool {
-		return r.safeToMove(s.spec.Harness, purpose, nil, nil) && s.events.retireIfDrained()
+	retired, err := RelayTryReadValue(owner, func(r *DurableRelay) bridgeRetirement {
+		if login != nil {
+			state := r.OperationalState()
+			if !login.OwedBy(&state) {
+				return bridgeSuperseded
+			}
+		}
+		if r.safeToMove(s.spec.Harness, purpose, nil, nil) && s.events.retireIfDrained() {
+			return bridgeRetired
+		}
+		return bridgeBusy
 	})
-	return err == nil && retired
+	if err != nil {
+		return bridgeBusy
+	}
+	return retired
 }
 
 // turnStop asks to stop a turn.
@@ -1543,9 +1571,16 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, request.Target, request.Resolved)
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
-		if request.IdleFor != "" && !s.tryRetireBridge(request.IdleFor) {
-			request.refuseBusy()
-			return nil, false, nil
+		if request.IdleFor != "" {
+			switch s.tryRetireBridge(request.IdleFor, request.LoginRecovery) {
+			case bridgeSuperseded:
+				request.refuseSuperseded()
+				return nil, false, nil
+			case bridgeBusy:
+				request.refuseBusy()
+				return nil, false, nil
+			case bridgeRetired:
+			}
 		}
 		var resumeSession *string
 		if request.LaunchConfig.NativeSessionID != nil {

@@ -975,6 +975,9 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	reload := core.RelayRequestRestartHarnessInPlace{
 		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
 		LaunchConfig: *launchConfig, CandidateID: &candidate, IdleFor: idleMovePurpose(operation),
+		// The worker checks that it still owes the failed turn's retry in
+		// the decision that checks it is idle.
+		LoginRecovery: operation.LoginRecovery,
 	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,
@@ -1016,6 +1019,12 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			committedFailure = &message
 		}
 	}
+	loginSuperseded := false
+	if isRejected {
+		if detail, ok := rejected.Err.Detail.(core.RelayErrorDetailLoginRecoverySuperseded); ok && detail.OperationID == operation.OperationID {
+			loginSuperseded = true
+		}
+	}
 	reloadInProgress := false
 	if isRejected {
 		if detail, ok := rejected.Err.Detail.(core.RelayErrorDetailReloadInProgress); ok && detail.OperationID == operation.OperationID {
@@ -1032,9 +1041,14 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			return err
 		}
 		*state.reloadProgress = inPlaceReloadProgressFailedAfterCommit
-	case isRejected && rejected.Err.Code == core.RelayErrorCodeInvalidState && rejected.Err.Detail == nil:
+	case isRejected && rejected.Err.Code == core.RelayErrorCodeInvalidState && (rejected.Err.Detail == nil || loginSuperseded):
 		*state.reloadProgress = inPlaceReloadProgressBeforeCommit
 		c.State.Sessions.Insert(id, *previousSession)
+		// The worker refused before it committed: the session keeps its
+		// profile, and the Move ends as superseded.
+		if loginSuperseded {
+			return ErrLoginRecoveryMoveSuperseded
+		}
 		// Only a retryable pre-commit refusal leaves the same quota
 		// assessment waiting for work. Committed reloads have typed details.
 		if operation.QuotaStopReason != nil && rejected.Err.Retryable {

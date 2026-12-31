@@ -22,19 +22,27 @@
 // without Jev, so it does not read the quota recovery setting: the worker's
 // authentication retry that it carries runs without Jev too.
 //
-// A session is in one of three states, owned by the service's loop:
+// A session's failover is a decision owed or not, derived and never flagged.
+// Each entry keeps the loginDecisionInput its last attempt read; the decision
+// is owed when the input now differs, or when the wait the last result named
+// is a backoff that is due. The wait is one of:
 //
-//	waiting  the facts do not hold yet, or the destinations could not be read;
-//	         nothing ticks, a change of evidence (the rejected logins, a quota
-//	         publication, the profile catalog's revision) wakes it
-//	blocked  the facts hold and no healthy destination exists; it settles
-//	         without a timer, and the same wakes decide again
-//	moved    the Move started; it settles until the failed turn changes
+//	change   the facts do not hold yet, or nothing can be done with them (the
+//	         model is unknown, the session works on a view that shows it, every
+//	         destination is refused for good); only a change of the input ends it
+//	blocked  a change wait for the facts holding and the candidate pool read and
+//	         empty; the only wait the quota publications count as blocked
+//	backoff  a failure that no event will end (a store error, a Move that
+//	         failed, a busy refusal on a view that looks runnable); a change of
+//	         the input or the backoff ends it
 //
-// One decision runs per wake, in a job off the loop. Confirming the facts and
-// preparing the Move can take long and are restartable, so they run outside
-// the upgrade admission; the handoff cancels them. Only the start of the Move
-// holds it.
+// and a decision ends for good when the Move started, the failed turn needs no
+// failover, or the person cancelled the Move.
+//
+// One decision runs at a time per session, in a job off the loop. Confirming
+// the facts and preparing the Move can take long and are restartable, so they
+// run outside the upgrade admission; the handoff cancels them. Only the start
+// of the Move holds it.
 
 package daemon
 
@@ -45,6 +53,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -60,6 +69,33 @@ type loginBinding struct {
 	fingerprint string
 }
 
+// loginDecisionInput is everything one decision reads of the session, the
+// daemon's evidence and the failed turn, as values that compare. The loop
+// projects the latest view into it (loginInput); a decision is handed it and
+// nothing else of the view, so a field outside it can neither be read nor
+// fail to wake the decision. An attempt stores the input it started with, and
+// the decision is owed again when the input now differs.
+type loginDecisionInput struct {
+	binding loginBinding
+	// turnCommandID is the failed turn's command, which names its profile in
+	// the store.
+	turnCommandID string
+	connected     bool
+	// connectionGeneration changes with every relay connection, so a
+	// reconnect folded into one view still counts as a change.
+	connectionGeneration uint64
+	// The session's effective model and effort, as core.EffectiveSessionConfigFromOperational
+	// reads them; absent is empty with its flag false.
+	model     string
+	hasModel  bool
+	effort    string
+	hasEffort bool
+	// safeToMove is the worker's own answer for this Move purpose, the one
+	// the Move's preparation and execution apply.
+	safeToMove bool
+	evidence   loginEvidenceStamp
+}
+
 type loginConfirmationKind int
 
 const (
@@ -67,8 +103,8 @@ const (
 	loginNotConfirmed loginConfirmationKind = iota
 	// Both daemon facts hold for the failed turn.
 	loginConfirmed
-	// The failed turn no longer needs a failover: the session moved on, or it
-	// is not one a failover moves.
+	// The failed turn no longer needs a failover: the session moved on, it is
+	// not one a failover moves, or the person cancelled the Move for it.
 	loginObsolete
 )
 
@@ -81,22 +117,37 @@ type loginMoveKind int
 
 const (
 	loginMoved loginMoveKind = iota
-	// No healthy destination exists.
-	loginNoDestination
-	// The destinations could not be read, or the facts stopped holding while
-	// the Move was prepared: the decision waits for a change of evidence.
-	loginMoveNotConfirmed
+	// The candidate pool was read and holds no healthy destination.
+	loginMoveNoDestination
+	// Nothing can be done until the input changes (not confirmed, the model
+	// unknown, every destination refused for a lasting reason).
+	loginMoveWaits
+	// A failure no event ends: the candidates could not be read, or a
+	// destination's preparation failed for a reason that may pass.
+	loginMoveRetries
 	// The failed turn no longer needs a failover.
 	loginMoveObsolete
+	// The person cancelled the Move after it was accepted.
+	loginMoveCancelled
 	// A handoff is waiting: the Move is not started, and the session is
 	// decided again once the gate admits work or the next daemon runs.
 	loginMoveDeferred
 )
 
+// loginRefusal is one destination whose Move preparation was refused.
+type loginRefusal struct {
+	destination string
+	text        string
+	// structural is a typed refusal that no retry changes: the destination
+	// cannot take this session as it is (controller.QuotaMoveSafetyRefusal).
+	structural bool
+}
+
 type loginMoveResult struct {
 	kind        loginMoveKind
 	destination string
 	reason      string
+	refusals    []loginRefusal
 }
 
 // loginSeams is what the failover owner asks of the daemon.
@@ -110,13 +161,14 @@ type loginSeams struct {
 	// harness is the harness of a profile.
 	harness func(profile string) (core.HarnessKind, bool)
 	// confirm checks facts (a) and (b), off the loop.
-	confirm func(ctx context.Context, id string, view client.ManagedSessionView, binding loginBinding) (loginConfirmation, error)
+	confirm func(ctx context.Context, id string, input loginDecisionInput) (loginConfirmation, error)
 	// move draws a destination and starts the Move, off the loop. It asks
 	// admit for the upgrade admission only right before it starts the Move,
 	// and hands it to the Move. It calls begin right after and starts the Move
 	// only if begin says true: from then on the Move is not abandoned, and
-	// before it the loop may abandon the decision.
-	move func(ctx context.Context, id string, view client.ManagedSessionView, binding loginBinding, admit func() (*core.UpgradeWork, error), begin func() bool) (loginMoveResult, error)
+	// before it the loop may abandon the decision. It returns the refusals it
+	// met even with an error.
+	move func(ctx context.Context, id string, input loginDecisionInput, admit func() (*core.UpgradeWork, error), begin func() bool) (loginMoveResult, error)
 	// blocked reports the sessions blocked on a profile's expired login.
 	blocked func(profile string, sessions []string)
 }
@@ -194,38 +246,62 @@ func (r *RuntimeState) loginRecoveryMoveFuncs() loginRecoveryMoves {
 type loginPhase int
 
 const (
-	// loginWaiting: not decided, or decided that the facts do not hold.
+	// loginWaiting: no decision runs. Whether one is owed follows from the
+	// entry and the current input (loginEntry.owed).
 	loginWaiting loginPhase = iota
 	// loginDeciding: a job decides.
 	loginDeciding
-	// loginSettled: the Move started, or the failed turn needs none.
+	// loginSettled: the Move started or was cancelled, or the failed turn
+	// needs none.
 	loginSettled
 )
+
+// loginWait is what a decision that ended without settling waits for.
+//
+//sumtype:decl
+type loginWait interface{ isLoginWait() }
+
+// loginWaitChange: nothing can be done with the input as it is; a change of
+// it ends the wait.
+type loginWaitChange struct{}
+
+// loginWaitBlocked is loginWaitChange for facts that hold with the candidate
+// pool read and empty: the sessions the quota publications count as blocked.
+type loginWaitBlocked struct{}
+
+// loginWaitBackoff: a failure with no event to wait for. A change of the
+// input, or the backoff, ends the wait.
+type loginWaitBackoff struct{}
+
+func (loginWaitChange) isLoginWait()  {}
+func (loginWaitBlocked) isLoginWait() {}
+func (loginWaitBackoff) isLoginWait() {}
 
 // loginEntry is the failover of one session's failed turn.
 type loginEntry struct {
 	binding loginBinding
 	phase   loginPhase
-	// wake says a decision is owed: it was not made since the last change of
-	// what it reads. The tick starts it when the session can be decided for.
-	wake bool
-	// blocked says the last decision found the facts holding and no
-	// destination. The count the quota publications show is the entries with
-	// it.
+	harness core.HarnessKind
+	// lastAttempt is the input the last attempt read, captured when it
+	// started; attempted is false while none has, or after one was deferred
+	// without reading anything it could act on.
+	lastAttempt loginDecisionInput
+	attempted   bool
+	// wait is what the last non-final result waits for.
+	wait loginWait
+	// failures counts the backoff results since the input last changed;
+	// retryAfter is when the backoff ends.
+	failures   uint32
+	retryAfter time.Time
+	// blocked says the last decision found the facts holding, the candidate
+	// pool read and empty, and read the input that is current. The count the
+	// quota publications show is the entries with it.
 	blocked bool
-	// busy says the last decision found the session working. It decides
-	// again on the first view that arrived after the one that decision read
-	// (lastViewSeq above busyAfterSeq) and shows the Move can run
-	// (core.RelayOperationalState.SafeToMove).
-	busy         bool
-	busyAfterSeq uint64
-	// lastViewSeq numbers the latest fresh view of the session the failover
-	// took in (continuationService.loginViewSeq).
-	lastViewSeq uint64
-	harness     core.HarnessKind
-	connected   bool
-	epoch       uint64
-	abort       async.AbortHandle
+	// refused is the last error text of each destination's refused Move
+	// preparation, so a repeat is not logged at INFO again.
+	refused map[string]string
+	epoch   uint64
+	abort   async.AbortHandle
 	// fate is who decides whether a running decision starts its Move: the
 	// job, which starts it (loginFateStarting), or the loop, which abandons
 	// the decision (loginFateAbandoned). Whichever swaps it first wins, so a
@@ -233,6 +309,20 @@ type loginEntry struct {
 	// decision whose Move started keeps the entry until the job reports,
 	// whatever the view says.
 	fate *atomic.Int32
+}
+
+// owed says a decision is owed: none ran for the input now, or the wait that
+// the last one named is a backoff that is due. Only a waiting entry is asked.
+func (e *loginEntry) owed(current loginDecisionInput, now time.Time) bool {
+	if !e.attempted || current != e.lastAttempt {
+		return true
+	}
+	switch e.wait.(type) {
+	case loginWaitBackoff:
+		return !now.Before(e.retryAfter)
+	case loginWaitChange, loginWaitBlocked, nil:
+	}
+	return false
 }
 
 const (
@@ -247,11 +337,12 @@ var errLoginAbandoned = errors.New("the expired-login failover was abandoned")
 type loginOutcomeKind int
 
 const (
-	loginOutcomeWaiting loginOutcomeKind = iota
+	// loginOutcomeWait: the decision ended and result.wait says what for.
+	loginOutcomeWait loginOutcomeKind = iota
 	loginOutcomeObsolete
-	loginOutcomeBlocked
 	loginOutcomeMoved
-	loginOutcomeFailed
+	// loginOutcomeCancelled: the person cancelled the accepted Move.
+	loginOutcomeCancelled
 	// loginOutcomeDeferred: the decision could not start the Move because a
 	// handoff is waiting. It is owed again.
 	loginOutcomeDeferred
@@ -260,13 +351,14 @@ const (
 type loginResult struct {
 	session string
 	epoch   uint64
-	// viewSeq is the entry's lastViewSeq when the decision started: the
-	// newest view it could read.
-	viewSeq     uint64
+	// input is what the decision read, as the attempt started.
+	input       loginDecisionInput
 	kind        loginOutcomeKind
+	wait        loginWait
 	destination string
 	reason      string
 	err         error
+	refusals    []loginRefusal
 }
 
 // loginIntent is the failed turn the session's worker still owes a retry
@@ -299,31 +391,41 @@ func loginIntent(id string, view *client.ManagedSessionView) (ordinal uint64, fi
 	return cause.Ordinal, *cause.LoginFingerprint, true
 }
 
-// observeLogin takes in a session's new view: it starts, keeps or ends the
-// session's failover.
-func (s *continuationService) observeLogin(id string, view *client.ManagedSessionView) {
-	s.followLogin(id, view, true)
+// loginInput projects the session's view and the daemon's evidence into the
+// input a decision for entry reads. Only the loop calls it.
+func (s *continuationService) loginInput(entry *loginEntry, view *client.ManagedSessionView) loginDecisionInput {
+	input := loginDecisionInput{
+		binding:              entry.binding,
+		connected:            view.Connected,
+		connectionGeneration: view.ConnectionGeneration,
+		evidence:             s.environment.login.evidence(),
+	}
+	if view.Snapshot == nil {
+		return input
+	}
+	if turn := view.Snapshot.Materialized.LastTurnOutcome; turn != nil {
+		input.turnCommandID = turn.CommandID
+	}
+	operational := view.Snapshot.Operational.Get()
+	effective := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions)
+	if effective.Model != nil {
+		input.model, input.hasModel = *effective.Model, true
+	}
+	if effective.Effort != nil {
+		input.effort, input.hasEffort = *effective.Effort, true
+	}
+	input.safeToMove = operational.SafeToMove(entry.harness, core.MovePurposeLoginRecovery)
+	return input
 }
 
-// followLogin is observeLogin for a view the loop took in now (fresh) or the
-// latest one it kept (resyncLogin). Only a fresh view is newer than what a
-// running decision read.
-func (s *continuationService) followLogin(id string, view *client.ManagedSessionView, fresh bool) {
+// followLogin takes in a session's view, the new one or the latest after a
+// decision ended: it starts, keeps or ends the session's failover.
+func (s *continuationService) followLogin(id string, view *client.ManagedSessionView) {
 	login := s.environment.login
 	if login == nil {
 		return
 	}
 	entry := s.login[id]
-	if fresh {
-		s.loginViewSeq++
-		if entry != nil {
-			entry.lastViewSeq = s.loginViewSeq
-		}
-	}
-	if entry != nil && entry.fate.Load() == loginFateStarting {
-		// The Move is started; the job reports it.
-		return
-	}
 	profile, hasProfile := s.environment.profile(id)
 	ordinal, fingerprint, intent := loginIntent(id, view)
 	if !hasProfile || !intent {
@@ -332,7 +434,11 @@ func (s *continuationService) followLogin(id string, view *client.ManagedSession
 	}
 	binding := loginBinding{profile: profile, ordinal: ordinal, fingerprint: fingerprint}
 	if entry != nil && entry.binding != binding {
-		s.dropLogin(id)
+		if !s.dropLogin(id) {
+			// The Move started for the old failed turn. Its result arrives,
+			// and the latest view is taken in then (resyncLogin).
+			return
+		}
 		entry = nil
 	}
 	if entry == nil {
@@ -340,117 +446,125 @@ func (s *continuationService) followLogin(id string, view *client.ManagedSession
 		if !known {
 			return
 		}
-		entry = &loginEntry{binding: binding, harness: harness, wake: true, lastViewSeq: s.loginViewSeq, fate: new(atomic.Int32)}
+		entry = &loginEntry{binding: binding, harness: harness, refused: map[string]string{}, fate: new(atomic.Int32)}
 		s.login[id] = entry
 	}
-	s.wakeIfIdle(entry, view)
-	if view.Connected && !entry.connected {
-		entry.wake = true
-	}
-	entry.connected = view.Connected
 	s.startLogin(id)
 }
 
-// wakeIfIdle decides again for a session found working once a view that came
-// after the decision's shows the Move can run: the same predicate the Move's
-// execution applies, so a blocker the decision hit is not retried on the view
-// that still has it. The loop asks it of each new view and of the latest one
-// when a busy result arrives, so a view that came in while the decision ran is
-// not missed.
-func (s *continuationService) wakeIfIdle(entry *loginEntry, view *client.ManagedSessionView) {
-	if !entry.busy || entry.lastViewSeq <= entry.busyAfterSeq || view.Snapshot == nil {
-		return
-	}
-	if view.Snapshot.Operational.Get().SafeToMove(entry.harness, core.MovePurposeLoginRecovery) {
-		entry.wake = true
-		entry.busy = false
-	}
-}
-
 // dropLogin ends a session's failover: the facts no longer hold for its
-// failed turn. A decision still running is abandoned.
-func (s *continuationService) dropLogin(id string) {
+// failed turn. A decision still running is abandoned. It reports whether the
+// failover is gone: false when the Move started, which finishes first.
+func (s *continuationService) dropLogin(id string) bool {
 	entry := s.login[id]
 	if entry == nil {
-		return
+		return true
 	}
 	if !entry.fate.CompareAndSwap(loginFateOpen, loginFateAbandoned) {
-		// The Move started.
-		return
+		return false
 	}
 	delete(s.login, id)
 	if entry.phase == loginDeciding {
 		entry.abort.Abort()
 	}
 	s.reportBlocked()
+	return true
 }
 
 // startLogin starts the decision a session is owed, once it can be decided
 // for: a connected worker, and no Move or other lifecycle operation on it.
 func (s *continuationService) startLogin(id string) {
 	entry := s.login[id]
-	if entry == nil || !entry.wake || entry.phase == loginDeciding || entry.phase == loginSettled {
+	if entry == nil || entry.phase != loginWaiting {
 		return
 	}
 	view, found := s.latest[id]
 	if !found || !view.Connected {
 		return
 	}
-	login := s.environment.login
-	if owner := login.claim(id); owner != claimAllowed {
+	input := s.loginInput(entry, &view)
+	if !entry.owed(input, time.Now()) {
 		return
 	}
+	login := s.environment.login
 	if s.gate.IsDraining() {
 		// The decision stays owed: the next daemon decides it from fresh
 		// views, or this one when the gate admits work again.
 		return
 	}
-	entry.wake = false
+	if owner := login.claim(id); owner != claimAllowed {
+		return
+	}
+	if entry.attempted && input != entry.lastAttempt {
+		entry.failures = 0
+	}
+	entry.lastAttempt, entry.attempted = input, true
 	entry.phase = loginDeciding
 	entry.epoch = s.nextEpoch()
-	binding, epoch, fate, viewSeq := entry.binding, entry.epoch, entry.fate, entry.lastViewSeq
+	epoch, fate := entry.epoch, entry.fate
 	admit := func() (*core.UpgradeWork, error) { return s.gate.EnterUnlessDraining("expired-login failover") }
 	entry.abort = s.loginJobs.Spawn(s.ctx, func(ctx context.Context) loginResult {
-		result := decideLogin(ctx, login, id, view, binding, epoch, admit, func() bool {
+		return decideLogin(ctx, login, id, input, epoch, admit, func() bool {
 			return fate.CompareAndSwap(loginFateOpen, loginFateStarting)
 		})
-		result.viewSeq = viewSeq
-		return result
 	})
 }
 
 // decideLogin is one decision: whether the facts hold and, if so, the Move.
 // Until the Move starts it holds no upgrade admission: a handoff cancels ctx.
-func decideLogin(ctx context.Context, login *loginSeams, id string, view client.ManagedSessionView, binding loginBinding, epoch uint64, admit func() (*core.UpgradeWork, error), begin func() bool) loginResult {
-	result := loginResult{session: id, epoch: epoch}
-	confirmation, err := login.confirm(ctx, id, view, binding)
+func decideLogin(ctx context.Context, login *loginSeams, id string, input loginDecisionInput, epoch uint64, admit func() (*core.UpgradeWork, error), begin func() bool) loginResult {
+	result := loginResult{session: id, epoch: epoch, input: input}
+	confirmation, err := login.confirm(ctx, id, input)
 	switch {
 	case err != nil:
-		result.kind, result.err = loginOutcomeFailed, err
+		result.fail(err)
 		return result
 	case confirmation.kind == loginObsolete:
 		result.kind, result.reason = loginOutcomeObsolete, confirmation.reason
 		return result
 	case confirmation.kind == loginNotConfirmed:
-		result.kind, result.reason = loginOutcomeWaiting, confirmation.reason
+		result.kind, result.wait, result.reason = loginOutcomeWait, loginWaitChange{}, confirmation.reason
 		return result
 	}
-	moved, err := login.move(ctx, id, view, binding, admit, begin)
+	moved, err := login.move(ctx, id, input, admit, begin)
+	result.refusals = moved.refusals
+	result.reason = moved.reason
 	switch {
 	case err != nil:
-		result.kind, result.err = loginOutcomeFailed, err
+		result.fail(err)
 	case moved.kind == loginMoved:
 		result.kind, result.destination = loginOutcomeMoved, moved.destination
 	case moved.kind == loginMoveObsolete:
-		result.kind, result.reason = loginOutcomeObsolete, moved.reason
-	case moved.kind == loginMoveNotConfirmed:
-		result.kind, result.reason = loginOutcomeWaiting, moved.reason
+		result.kind = loginOutcomeObsolete
+	case moved.kind == loginMoveCancelled:
+		result.kind = loginOutcomeCancelled
 	case moved.kind == loginMoveDeferred:
-		result.kind, result.reason = loginOutcomeDeferred, moved.reason
+		result.kind = loginOutcomeDeferred
+	case moved.kind == loginMoveWaits:
+		result.kind, result.wait = loginOutcomeWait, loginWaitChange{}
+	case moved.kind == loginMoveRetries:
+		result.kind, result.wait = loginOutcomeWait, loginWaitBackoff{}
 	default:
-		result.kind, result.reason = loginOutcomeBlocked, moved.reason
+		result.kind, result.wait = loginOutcomeWait, loginWaitBlocked{}
 	}
 	return result
+}
+
+// fail is the result of a decision that returned err. A refusal as superseded
+// is an end of the failed turn. A refusal as busy waits like quota's busy
+// Move: for a change when the view the decision read already shows the work,
+// and for the backoff when it looks runnable, since then the blocker is one
+// the worker does not show. Anything else is a failure no event ends.
+func (r *loginResult) fail(err error) {
+	r.err = err
+	switch {
+	case errors.Is(err, controller.ErrLoginRecoveryMoveSuperseded):
+		r.kind, r.reason = loginOutcomeObsolete, "the worker no longer owes the retry"
+	case errors.Is(err, controller.ErrLoginRecoveryMoveBusy) && !r.input.safeToMove:
+		r.kind, r.wait, r.reason = loginOutcomeWait, loginWaitChange{}, "the session is working"
+	default:
+		r.kind, r.wait = loginOutcomeWait, loginWaitBackoff{}
+	}
 }
 
 // handleLoginResult takes in a decision. A result of a decision the loop
@@ -463,9 +577,9 @@ func (s *continuationService) handleLoginResult(joined async.JoinResult[loginRes
 		slog.Error("expired-login failover task failed", "error", joined.Err.Error())
 		for id, entry := range s.login {
 			if entry.phase == loginDeciding && entry.abort.ID() == joined.ID {
-				// It waits for the next change, as a decision that failed does.
 				entry.phase = loginWaiting
 				entry.fate.Store(loginFateOpen)
+				s.backOffLogin(entry)
 				s.resyncLogin(id)
 				break
 			}
@@ -481,80 +595,94 @@ func (s *continuationService) handleLoginResult(joined async.JoinResult[loginRes
 	entry.fate.Store(loginFateOpen)
 	wasBlocked := entry.blocked
 	entry.blocked = false
+	s.logLoginRefusals(entry, &result)
+	attrs := []any{"session_id", result.session, "profile_id", entry.binding.profile}
 	switch result.kind {
-	case loginOutcomeWaiting:
-		slog.Debug("expired-login failover waits for confirmation", "session_id", result.session, "profile_id", entry.binding.profile, "reason", result.reason)
 	case loginOutcomeDeferred:
 		// A handoff is waiting; startLogin holds the decision back while it
 		// does, so this is no retry loop.
-		entry.wake = true
-		slog.Debug("expired-login failover waits for the handoff", "session_id", result.session, "profile_id", entry.binding.profile)
+		entry.attempted = false
+		slog.Debug("expired-login failover waits for the handoff", attrs...)
 	case loginOutcomeObsolete:
 		entry.phase = loginSettled
-		slog.Debug("expired-login failover is not needed for the failed turn", "session_id", result.session, "profile_id", entry.binding.profile, "reason", result.reason)
-	case loginOutcomeBlocked:
-		entry.blocked = true
-		if !wasBlocked {
-			slog.Info("an expired login blocks a session: no other profile can take it over", "session_id", result.session, "profile_id", entry.binding.profile, "reason", result.reason)
-		}
+		slog.Debug("expired-login failover is not needed for the failed turn", append(attrs, "reason", result.reason)...)
+	case loginOutcomeCancelled:
+		entry.phase = loginSettled
+		slog.Info("the person cancelled the Move off an expired login; the session is not moved again for this failed turn", attrs...)
 	case loginOutcomeMoved:
 		entry.phase = loginSettled
-		slog.Info("moved a session off an expired login", "session_id", result.session, "profile_id", entry.binding.profile, "destination_profile_id", result.destination)
-	case loginOutcomeFailed:
-		if errors.Is(result.err, controller.ErrLoginRecoveryMoveBusy) {
-			// Only a later view ends the wait, and the decision then reads the
-			// evidence as it is: a wake that came meanwhile is not kept.
-			entry.busy, entry.busyAfterSeq, entry.wake = true, result.viewSeq, false
-			slog.Debug("expired-login failover waits for the session's work to end", "session_id", result.session, "profile_id", entry.binding.profile)
-			break
+		slog.Info("moved a session off an expired login", append(attrs, "destination_profile_id", result.destination)...)
+	case loginOutcomeWait:
+		entry.wait = result.wait
+		switch result.wait.(type) {
+		case loginWaitChange:
+			entry.failures = 0
+			slog.Debug("expired-login failover waits for a change", append(attrs, "reason", result.reason)...)
+		case loginWaitBlocked:
+			entry.failures = 0
+			// A result that read an input that has changed since is no
+			// finding about the session as it is: the next tick decides it again.
+			if current, found := s.latest[result.session]; found && s.loginInput(entry, &current) == result.input {
+				entry.blocked = true
+				if !wasBlocked {
+					slog.Info("an expired login blocks a session: no other profile can take it over", append(attrs, "reason", result.reason)...)
+				}
+			}
+		case loginWaitBackoff:
+			s.backOffLogin(entry)
+			switch {
+			case result.err == nil:
+				slog.Debug("expired-login failover tries again after a change or the backoff", append(attrs, "reason", result.reason, "failures", entry.failures)...)
+			case errors.Is(result.err, controller.ErrLoginRecoveryMoveBusy):
+				slog.Debug("expired-login failover waits for the session's work to end", attrs...)
+			case errors.Is(result.err, context.Canceled):
+				slog.Debug("expired-login failover was stopped", attrs...)
+			default:
+				slog.Warn("expired-login failover did not complete; it tries again after a change or the backoff",
+					append(attrs, "error", result.err.Error(), "failures", entry.failures, "retry_after", entry.retryAfter.UTC().Format(time.RFC3339))...)
+			}
 		}
-		if errors.Is(result.err, controller.ErrLoginRecoveryMoveSuperseded) {
-			// The worker no longer owes the retry; its view ends this entry.
-			slog.Debug("expired-login failover was superseded", "session_id", result.session, "profile_id", entry.binding.profile)
-			break
-		}
-		slog.Warn("expired-login failover did not complete; the session waits for the next change", "session_id", result.session, "profile_id", entry.binding.profile, "error", result.err.Error())
 	}
 	s.reportBlocked()
 	s.resyncLogin(result.session)
 }
 
+// backOffLogin records a failure no event ends: the entry waits for a change
+// of its input or for the backoff, which doubles with each failure on an
+// unchanged input. It is quota's retry cadence, with this entry's own count.
+func (s *continuationService) backOffLogin(entry *loginEntry) {
+	entry.wait = loginWaitBackoff{}
+	entry.failures = min(entry.failures, ^uint32(0)-1) + 1
+	entry.retryAfter = time.Now().Add(core.BackoffDelay(30*time.Second, quotaRetryBackoffCeiling, entry.failures))
+}
+
+// logLoginRefusals logs each destination whose Move preparation was refused:
+// at INFO when the destination or its error is new to the entry, else at
+// DEBUG.
+func (s *continuationService) logLoginRefusals(entry *loginEntry, result *loginResult) {
+	for _, refusal := range result.refusals {
+		level := slog.LevelInfo
+		if previous, seen := entry.refused[refusal.destination]; seen && previous == refusal.text {
+			level = slog.LevelDebug
+		}
+		entry.refused[refusal.destination] = refusal.text
+		slog.Log(s.ctx, level, "expired-login Move preparation refused", "session_id", result.session, "profile_id", refusal.destination, "error", refusal.text, "structural", refusal.structural)
+	}
+}
+
 // resyncLogin takes in the latest view of a session whose decision ended.
-// While its Move was starting the loop took in no view or removal of it, so
-// an ended retry, a newer failed turn, a removal, a view showing its work
-// ended, or a wake that came meanwhile is taken in now, by followLogin. The
-// view is not a new one: a busy decision waits for one that came after it.
+// While its Move was starting the loop could not drop or replace the entry,
+// so an ended retry, a newer failed turn or a removal is taken in now.
 func (s *continuationService) resyncLogin(id string) {
 	if latest, found := s.latest[id]; found {
-		s.followLogin(id, &latest, false)
+		s.followLogin(id, &latest)
 		return
 	}
 	s.dropLogin(id)
 }
 
-// wakeLogin decides again for every session whose decision read evidence that
-// has changed since: the rejected logins, a quota publication, the profile
-// catalog. A session that
-// is settled, whose Move started, or that waits for a view is left alone.
-func (s *continuationService) wakeLogin() {
-	login := s.environment.login
-	if login == nil {
-		return
-	}
-	stamp := login.evidence()
-	if stamp == s.loginEvidence {
-		return
-	}
-	s.loginEvidence = stamp
-	for _, entry := range s.login {
-		if entry.phase != loginSettled && !entry.busy && entry.fate.Load() != loginFateStarting {
-			entry.wake = true
-		}
-	}
-}
-
-// tickLogin is the loop's tick for the failover: wakes, starts the decisions
-// owed, and forgets the sessions the daemon no longer has.
+// tickLogin is the loop's tick for the failover: starts the decisions owed
+// and forgets the sessions the daemon no longer has.
 func (s *continuationService) tickLogin(keep func(string) bool) {
 	if s.environment.login == nil {
 		return
@@ -564,7 +692,6 @@ func (s *continuationService) tickLogin(keep func(string) bool) {
 			s.dropLogin(id)
 		}
 	}
-	s.wakeLogin()
 	for _, id := range sortedKeys(s.login) {
 		s.startLogin(id)
 	}
@@ -602,22 +729,18 @@ func (s *continuationService) reportBlocked() {
 
 // confirmLoginFailover checks facts (a) and (b) for a failed turn, off the
 // loop. Neither is inferred from a text, a missing identity or a cached
-// quota.
-func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, view client.ManagedSessionView, binding loginBinding) (loginConfirmation, error) {
+// quota. It reads the failed turn from input, not from a view: the loop has
+// shown that the view's failed turn is the binding's.
+func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, input loginDecisionInput) (loginConfirmation, error) {
+	binding := input.binding
 	notConfirmed := func(reason string) (loginConfirmation, error) {
 		return loginConfirmation{kind: loginNotConfirmed, reason: reason}, nil
 	}
 	obsolete := func(reason string) (loginConfirmation, error) {
 		return loginConfirmation{kind: loginObsolete, reason: reason}, nil
 	}
-	if view.Snapshot == nil || view.Snapshot.Materialized.LastTurnOutcome == nil {
-		return notConfirmed("the session has no failed turn")
-	}
-	turn := *view.Snapshot.Materialized.LastTurnOutcome
-	cause := core.CredentialSyncCauseForFailedTurn(id, &turn)
-	if cause == nil || cause.Ordinal != binding.ordinal || cause.LoginFingerprint == nil || *cause.LoginFingerprint != binding.fingerprint {
-		return obsolete("the failed turn changed")
-	}
+	fingerprint := binding.fingerprint
+	cause := &core.CredentialSyncCause{SessionID: id, Ordinal: binding.ordinal, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &fingerprint}
 	type sessionFacts struct {
 		record  core.SessionRecord
 		found   bool
@@ -640,19 +763,36 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, view
 		// failover does not.
 		return obsolete("the session is a sub-agent")
 	}
-	type turnProfile struct {
+	type storedFacts struct {
 		turn, current string
 		found         bool
+		// cancelled: the person cancelled the Move for this failed turn. The
+		// stored Move keeps the binding, so the next daemon sees it too. A
+		// Move deferred for work has no cancellation request.
+		cancelled bool
 	}
-	provenance, err := spawnBlockingJoin(ctx, "load the failed turn's profile", func() (turnProfile, error) {
-		profile, current, found, err := store.LoadSessionTurnProfileCurrent(id, turn.CommandID)
-		return turnProfile{profile, current, found}, err
+	stored, err := spawnBlockingJoin(ctx, "load the failed turn's profile", func() (storedFacts, error) {
+		profile, current, found, err := store.LoadSessionTurnProfileCurrent(id, input.turnCommandID)
+		if err != nil {
+			return storedFacts{}, err
+		}
+		operation, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return storedFacts{}, err
+		}
+		cancelled := operation != nil && operation.LoginRecovery != nil &&
+			*operation.LoginRecovery == (core.MoveLoginRecovery{CompletedOrdinal: binding.ordinal, RejectedLogin: binding.fingerprint}) &&
+			operation.CancellationRequested && operation.Phase == core.MovePhaseCancelled
+		return storedFacts{turn: profile, current: current, found: found, cancelled: cancelled}, nil
 	})
 	if err != nil {
 		return loginConfirmation{}, err
 	}
-	if provenance.found && (provenance.turn != binding.profile || provenance.current != binding.profile) {
+	switch {
+	case stored.found && (stored.turn != binding.profile || stored.current != binding.profile):
 		return obsolete("the session changed profile after the failed turn")
+	case stored.cancelled:
+		return obsolete("the person cancelled the Move for this failed turn")
 	}
 	backend := r.quotaReportBackend()
 	if backend == nil {
@@ -663,7 +803,7 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, view
 		return loginConfirmation{}, err
 	}
 	rejected := backend.rejectedLogins.Lock()
-	verdict := rejected.FailureVerdict(binding.profile, cause, current, view.Connected)
+	verdict := rejected.FailureVerdict(binding.profile, cause, current, input.connected)
 	backend.rejectedLogins.Unlock()
 	if _, refused := verdict.(core.LoginFailureVerdictRefused); !refused {
 		return notConfirmed(fmt.Sprintf("the credential reconciliation has not refused the login: %T", verdict))
@@ -682,96 +822,128 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, view
 // confirmed expired and starts the login-recovery Move to it. Drawing and
 // preparing run without the upgrade admission; it is taken right before the
 // Move starts, and handed to it.
-func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, view client.ManagedSessionView, binding loginBinding, admit func() (*core.UpgradeWork, error), begin func() bool) (loginMoveResult, error) {
-	operational := view.Snapshot.Operational.Get()
-	effective := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions)
-	if effective.Model == nil {
-		return loginMoveResult{kind: loginNoDestination, reason: "the session's model is unknown"}, nil
+func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input loginDecisionInput, admit func() (*core.UpgradeWork, error), begin func() bool) (loginMoveResult, error) {
+	binding := input.binding
+	if !input.hasModel {
+		return loginMoveResult{kind: loginMoveWaits, reason: "the session's model is unknown"}, nil
+	}
+	var effort *string
+	if input.hasEffort {
+		effort = &input.effort
 	}
 	profile, found := withOwner2(r, func(owner *runtimeStateOwner) (core.HarnessProfile, bool) {
 		profile, found := owner.controller().Config.Profiles[binding.profile]
 		return profile, found
 	})
 	if !found {
-		return loginMoveResult{kind: loginNoDestination, reason: "the profile was removed"}, nil
+		return loginMoveResult{kind: loginMoveObsolete, reason: "the profile was removed"}, nil
 	}
 	moves := r.loginRecoveryMoveFuncs()
 	recovery := core.MoveLoginRecovery{CompletedOrdinal: binding.ordinal, RejectedLogin: binding.fingerprint}
+	var refusals []loginRefusal
 	drawn, err := planAutomaticMove(ctx, r, automaticMoveSource{
-		id: id, profile: binding.profile, harness: profile.Kind, model: *effective.Model, effort: effective.Effort,
+		id: id, profile: binding.profile, harness: profile.Kind, model: input.model, effort: effort,
 		nowMs: core.EpochMillis(),
 	}, automaticMovePreparation{
 		prepare: func(ctx context.Context, destination string) (core.MoveSessionRequest, error) {
 			return moves.prepare(ctx, id, destination, recovery)
 		},
-		// A busy source blocks every destination.
-		stops: func(err error) bool { return errors.Is(err, controller.ErrLoginRecoveryMoveBusy) },
+		// A busy source blocks every destination, and a failed turn the worker
+		// no longer owes ends the failover for all of them.
+		stops: func(err error) bool {
+			return errors.Is(err, controller.ErrLoginRecoveryMoveBusy) || errors.Is(err, controller.ErrLoginRecoveryMoveSuperseded)
+		},
 		refused: func(destination string, err error) {
-			slog.Info("expired-login Move preparation refused", "session_id", id, "profile_id", destination, "error", err.Error())
+			refusals = append(refusals, loginRefusal{destination: destination, text: err.Error(), structural: structuralMoveRefusal(err)})
 		},
 	})
 	if err != nil {
-		return loginMoveResult{}, err
+		return loginMoveResult{refusals: refusals}, err
 	}
 	if !drawn.available && !drawn.noneOffered {
-		// Not an absence of destinations: the catalog's next publication wakes
-		// the decision (loginEvidenceStamp).
-		return loginMoveResult{kind: loginMoveNotConfirmed, reason: "the candidate profiles could not be read"}, nil
+		// Not an absence of destinations: a failure the next catalog
+		// publication or the backoff retries.
+		return loginMoveResult{kind: loginMoveRetries, reason: "the candidate profiles could not be read", refusals: refusals}, nil
 	}
 	if drawn.move == nil {
-		return loginMoveResult{kind: loginNoDestination, reason: "no other enabled profile of this harness can take over this session"}, nil
+		switch {
+		case len(refusals) == 0:
+			return loginMoveResult{kind: loginMoveNoDestination, reason: "no other enabled profile of this harness can take over this session"}, nil
+		case slices.ContainsFunc(refusals, func(refusal loginRefusal) bool { return !refusal.structural }):
+			return loginMoveResult{kind: loginMoveRetries, reason: "a destination's Move could not be prepared", refusals: refusals}, nil
+		}
+		return loginMoveResult{kind: loginMoveWaits, reason: "no destination can take this session as it is", refusals: refusals}, nil
 	}
 	move := drawn.move
 	if err := ctx.Err(); err != nil {
 		move.reservation.Release()
-		return loginMoveResult{}, err
+		return loginMoveResult{refusals: refusals}, err
 	}
 	// The user can sign in again while the Move is prepared, and the worker
 	// publishes the retry intent until the new login reaches it: confirm the
 	// facts once more, right before the Move.
-	confirmation, err := r.confirmLoginFailover(ctx, id, view, binding)
+	confirmation, err := r.confirmLoginFailover(ctx, id, input)
 	if err != nil {
 		move.reservation.Release()
-		return loginMoveResult{}, err
+		return loginMoveResult{refusals: refusals}, err
 	}
 	switch confirmation.kind {
 	case loginConfirmed:
 	case loginObsolete:
 		move.reservation.Release()
-		return loginMoveResult{kind: loginMoveObsolete, reason: confirmation.reason}, nil
+		return loginMoveResult{kind: loginMoveObsolete, reason: confirmation.reason, refusals: refusals}, nil
 	case loginNotConfirmed:
 		move.reservation.Release()
-		return loginMoveResult{kind: loginMoveNotConfirmed, reason: confirmation.reason}, nil
+		return loginMoveResult{kind: loginMoveWaits, reason: confirmation.reason, refusals: refusals}, nil
 	}
 	work, err := admit()
 	if err != nil {
 		move.reservation.Release()
-		return loginMoveResult{kind: loginMoveDeferred, reason: err.Error()}, nil
+		return loginMoveResult{kind: loginMoveDeferred, reason: err.Error(), refusals: refusals}, nil
 	}
 	reason := fmt.Sprintf("the login for profile %s was refused and cannot be renewed", binding.profile)
 	if !begin() {
 		work.Release()
 		move.reservation.Release()
-		return loginMoveResult{}, errLoginAbandoned
+		return loginMoveResult{refusals: refusals}, errLoginAbandoned
 	}
 	// The Move owns its acceptance, its admission and its remaining
 	// transitions: the decision being abandoned does not abandon it.
 	outcome, err := moves.start(context.WithoutCancel(ctx), move.request, reason, work)
 	if err != nil {
 		move.reservation.Release()
-		return loginMoveResult{}, err
+		return loginMoveResult{refusals: refusals}, err
 	}
 	switch outcome.Outcome {
 	case "completed":
 	case controller.QuotaMoveDeferred:
 		// Work started after the Move was prepared; it is not a failure.
 		move.reservation.Release()
-		return loginMoveResult{}, controller.ErrLoginRecoveryMoveBusy
+		return loginMoveResult{refusals: refusals}, controller.ErrLoginRecoveryMoveBusy
+	case "cancelled":
+		// The person cancelled the accepted Move. A deferral is its own
+		// outcome (above), so this never retries work the person stopped.
+		move.reservation.Release()
+		return loginMoveResult{kind: loginMoveCancelled, refusals: refusals}, nil
 	default:
 		move.reservation.Release()
-		return loginMoveResult{}, fmt.Errorf("Move %s: %s", outcome.Outcome, debugOptionalString(outcome.Error))
+		return loginMoveResult{refusals: refusals}, fmt.Errorf("Move %s: %s", outcome.Outcome, debugOptionalString(outcome.Error))
 	}
 	session := id
 	move.reservation.Commit(&session)
-	return loginMoveResult{kind: loginMoved, destination: move.destination}, nil
+	return loginMoveResult{kind: loginMoved, destination: move.destination, refusals: refusals}, nil
+}
+
+// structuralMoveRefusal says a destination's Move preparation was refused for
+// a lasting reason, by the typed code the preparation gives such a refusal
+// (the environment would change, the native conversation cannot be kept, the
+// workspace needs conversion, sub-agents would stop). Every other failure may
+// pass.
+func structuralMoveRefusal(err error) bool {
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		return false
+	}
+	code, coded := refusal.Code()
+	return coded && code == controller.QuotaMoveSafetyRefusal
 }

@@ -439,7 +439,12 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 	case restarting:
 		var body core.RelayResponseBody
 		restarted := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}}
-		if standInExists(filepath.Join(root, "reject-in-place-restart")) {
+		if standInExists(filepath.Join(root, "supersede-in-place-restart")) {
+			// A worker that no longer owes the retry the Move carries.
+			body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+				"the worker no longer owes the authentication retry that authorized this Move", false,
+				core.RelayErrorDetailLoginRecoverySuperseded{OperationID: restart.OperationID})}
+		} else if standInExists(filepath.Join(root, "reject-in-place-restart")) {
 			body = core.RelayError(core.RelayErrorCodeInvalidState,
 				"cannot restart harness in place while a turn or effectful command is in progress", true, nil)
 		} else {
@@ -751,6 +756,9 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 			name = core.RelayRequestMethodName(req)
 			if mode == "purpose" {
 				name += " " + string(req.IdleFor)
+				if login := req.LoginRecovery; login != nil {
+					name += fmt.Sprintf(" %d/%s", login.CompletedOrdinal, login.RejectedLogin)
+				}
 			}
 		default:
 		}

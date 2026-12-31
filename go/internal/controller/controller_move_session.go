@@ -747,16 +747,18 @@ var (
 // TurnCompletion is that turn's completion identity, the ordinal the daemon
 // recorded as binding.CompletedOrdinal.
 func checkLoginRecoveryMove(binding *core.MoveLoginRecovery, operational *core.RelayOperationalState) error {
-	if operational.AuthenticationRetryIntent == nil || *operational.AuthenticationRetryIntent != binding.RejectedLogin ||
-		operational.TurnCompletion == nil || operational.TurnCompletion.CompletedOrdinal != binding.CompletedOrdinal {
+	if !binding.OwedBy(operational) {
 		return ErrLoginRecoveryMoveSuperseded
 	}
 	return nil
 }
 
 // LoginRecoveryMoveFingerprint binds an automatic expired-login Move to the
-// failed turn it recovers.
-func LoginRecoveryMoveFingerprint(sessionID string, base string, binding *core.MoveLoginRecovery, operational *core.RelayOperationalState) (string, error) {
+// failed turn it recovers. A source that is not safe to move for this purpose
+// (work in flight, a foreign checkpoint barrier, unknown native readiness or
+// background inventory) is ErrLoginRecoveryMoveBusy: the same predicate the
+// Move's execution applies and the failover reads from the view.
+func LoginRecoveryMoveFingerprint(sessionID string, base string, binding *core.MoveLoginRecovery, harness core.HarnessKind, operational *core.RelayOperationalState) (string, error) {
 	var protocol uint32
 	if operational.RelayProtocolVersion != nil {
 		protocol = *operational.RelayProtocolVersion
@@ -767,7 +769,7 @@ func LoginRecoveryMoveFingerprint(sessionID string, base string, binding *core.M
 	if err := checkLoginRecoveryMove(binding, operational); err != nil {
 		return "", err
 	}
-	if operational.MoveWorkInFlight(core.MovePurposeLoginRecovery) {
+	if !operational.SafeToMove(harness, core.MovePurposeLoginRecovery) {
 		return "", ErrLoginRecoveryMoveBusy
 	}
 	return digest([]any{base, binding})

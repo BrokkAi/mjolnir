@@ -735,9 +735,10 @@ func (c *ProfileCatalog) currentNotice() NoticeCallback {
 func (c *ProfileCatalog) Revision() uint64 { return c.revisions.Borrow() }
 
 func (c *ProfileCatalog) publish() {
-	// Only the wake-up matters to readers; concurrent publishes may store
-	// the same revision, and each still wakes every waiter.
-	c.revisions.SendReplace(c.revisions.Borrow() + 1)
+	// The increment happens under the cell's lock, so two concurrent
+	// publishes never store the same revision: a reader that compared
+	// revisions sees every publication.
+	c.revisions.SendModify(func(revision *uint64) { *revision++ })
 	c.publisherMu.Lock()
 	publisher := c.publisher
 	c.publisherMu.Unlock()
