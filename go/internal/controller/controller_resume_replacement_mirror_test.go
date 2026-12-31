@@ -104,7 +104,7 @@ const editsURL = "https://example.com/repo.git"
 
 func savedEditsFixture(t *testing.T, dir string, gitlink bool) checkpoint.RepositorySnapshot {
 	t.Helper()
-	return savedEditsFixtureFrom(t, dir, gitlink, nil)
+	return savedEditsFixtureFrom(t, dir, gitlink, false, nil)
 }
 
 // longFileBase is a file long enough that edits at its two ends are separate hunks.
@@ -112,8 +112,9 @@ var longFileBase = "first\n" + strings.Repeat("middle\n", 28) + "last\n"
 
 // savedEditsFixtureFrom clones the origin into dir. origins gives the origin
 // the saved checkout recorded and the one dir's clone has, from the origin's
-// path; nil means a network URL for both.
-func savedEditsFixtureFrom(t *testing.T, dir string, gitlink bool, origins func(local string) (recorded, actual string)) checkpoint.RepositorySnapshot {
+// path; nil means a network URL for both. executable also makes the tracked
+// long.txt executable in the saved checkout.
+func savedEditsFixtureFrom(t *testing.T, dir string, gitlink, executable bool, origins func(local string) (recorded, actual string)) checkpoint.RepositorySnapshot {
 	t.Helper()
 	f := newExportFixture(t, false)
 	exportWriteFile(t, filepath.Join(f.source, "long.txt"), []byte(longFileBase))
@@ -125,6 +126,9 @@ func savedEditsFixtureFrom(t *testing.T, dir string, gitlink bool, origins func(
 	f.base = repairGit(t, f.work, "rev-parse", "HEAD")
 	// Trailing whitespace is part of the saved edit.
 	exportWriteFile(t, filepath.Join(f.work, "long.txt"), []byte(strings.Replace(longFileBase, "first\n", "first   \n", 1)))
+	if executable {
+		requireNoError(t, os.Chmod(filepath.Join(f.work, "long.txt"), 0755))
+	}
 	recorded, actual := editsURL, editsURL
 	if origins != nil {
 		recorded, actual = origins(f.originURL)
@@ -188,14 +192,14 @@ func TestReplacementRestoreEdits(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	for i, kind := range []string{"archive", "mirror", "locked", "dirty", "collision", "different", "plain", "legacy", "no origin", "escape", "gitlink", "staged", "transport"} {
+	for i, kind := range []string{"archive", "mirror", "locked", "dirty", "collision", "different", "plain", "legacy", "no origin", "escape", "gitlink", "mode", "staged", "transport"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newReplacementResume(t, fmt.Sprintf("%032x", i+120), true, false, false)
 			r.restoreEdits = true
 			dir := r.replacement
 			if kind != "plain" {
 				requireNoError(t, os.RemoveAll(filepath.Join(dir, "src")))
-				repo := savedEditsFixture(t, dir, kind == "gitlink")
+				repo := savedEditsFixtureFrom(t, dir, kind == "gitlink", kind == "mode", nil)
 				if kind == "no origin" {
 					repo.Metadata.OriginDelta.OriginURL = nil
 				}
@@ -211,6 +215,10 @@ func TestReplacementRestoreEdits(t *testing.T) {
 			}
 			lock := filepath.Join(dir, ".git", "index.lock")
 			switch kind {
+			case "mode":
+				// An unrelated unstaged edit would let git apply accept the
+				// patch while it still changes the executable bit.
+				exportWriteFile(t, filepath.Join(dir, "long.txt"), []byte(strings.Replace(longFileBase, "last\n", "last, edited\n", 1)))
 			case "dirty":
 				// A staged edit undone in the worktree still makes the path
 				// dirty even though a forward apply would pass.
@@ -261,7 +269,7 @@ func TestReplacementRestoreEdits(t *testing.T) {
 					return
 				}
 				if (kind != "archive" && kind != "mirror" && kind != "locked" && kind != "staged") || (kind == "staged" && attempt == 1) {
-					reason := map[string]string{"dirty": "conflict", "collision": "conflict", "different": "different origin", "plain": "needs a Git checkout", "legacy": "predates", "no origin": "No origin", "escape": "outside", "gitlink": "submodule", "staged": "conflict"}[kind]
+					reason := map[string]string{"dirty": "conflict", "collision": "conflict", "different": "different origin", "plain": "needs a Git checkout", "legacy": "predates", "no origin": "No origin", "escape": "outside", "gitlink": "submodule", "mode": "The saved edits change a file's permissions.", "staged": "conflict"}[kind]
 					if accepted || !strings.Contains(msg, reason) || !strings.Contains(msg, "without --restore-uncommitted-edits") || before != r.replacementFiles(t) || binding != r.recordedBinding(t) {
 						t.Fatalf("expected refusal before mutation: %s", msg)
 					}
@@ -300,7 +308,7 @@ func newSavedEditsResume(t *testing.T, n int, origins func(string) (string, stri
 	r := newReplacementResume(t, fmt.Sprintf("%032x", n), true, false, false)
 	r.restoreEdits = true
 	requireNoError(t, os.RemoveAll(filepath.Join(r.replacement, "src")))
-	publishSavedEdits(t, r.id, savedEditsFixtureFrom(t, r.replacement, false, origins))
+	publishSavedEdits(t, r.id, savedEditsFixtureFrom(t, r.replacement, false, false, origins))
 	return r
 }
 
@@ -445,7 +453,7 @@ func TestReplacementRestoreEditsMatchesARelativeLegacyOrigin(t *testing.T) {
 	r := newReplacementResume(t, fmt.Sprintf("%032x", 330), true, false, false)
 	r.restoreEdits = true
 	requireNoError(t, os.RemoveAll(filepath.Join(r.replacement, "src")))
-	publishSavedEdits(t, r.id, savedEditsFixtureFrom(t, r.replacement, false, func(origin string) (string, string) {
+	publishSavedEdits(t, r.id, savedEditsFixtureFrom(t, r.replacement, false, false, func(origin string) (string, string) {
 		local = origin
 		return "repos/project", origin
 	}))

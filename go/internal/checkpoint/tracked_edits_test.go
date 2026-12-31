@@ -15,7 +15,7 @@ func TestTrackedEditsApply(t *testing.T) {
 	r := newSnapRepo(t)
 	src := r.checkout
 	write := func(name, value string) { snapMustDo(os.WriteFile(filepath.Join(src, name), []byte(value), 0644)) }
-	for _, name := range []string{"both", "cached", "gone", "mode", "staged"} {
+	for _, name := range []string{"both", "cached", "gone", "staged"} {
 		write(name, "base")
 	}
 	snapGit(src, "add", ".")
@@ -37,8 +37,9 @@ func TestTrackedEditsApply(t *testing.T) {
 	write("file", "unstaged")
 	snapGit(src, "rm", "--cached", "cached")
 	snapMustDo(os.Remove(filepath.Join(src, "gone")))
-	snapGit(src, "update-index", "--chmod=+x", "mode")
-	snapMustDo(os.Chmod(filepath.Join(src, "mode"), 0755))
+	write("script", "#!/bin/sh\n")
+	snapMustDo(os.Chmod(filepath.Join(src, "script"), 0755))
+	snapGit(src, "add", "script")
 	snapshot := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, src, filepath.Join(r.temp, "live"), nil, nil))
 	scratch := t.TempDir()
 	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
@@ -85,8 +86,8 @@ func TestTrackedEditsApply(t *testing.T) {
 	if len(missing) == 0 {
 		t.Fatal("fetch was not given the missing prerequisites")
 	}
-	want := []TrackedEditPath{{Path: "binary", Added: true}, {Path: "both"}, {Path: "file"}, {Path: "gone", Deleted: true}, {Path: "mode"}, {Path: "new file", Added: true}, {Path: "staged"}}
-	if !reflect.DeepEqual(edits, fetched) || !edits.StagingDiffers || !reflect.DeepEqual(edits.Paths, want) || !bytes.Contains(edits.Patch, []byte("new mode 100755")) || len(edits.Patch) <= 65536 {
+	want := []TrackedEditPath{{Path: "binary", Added: true}, {Path: "both"}, {Path: "file"}, {Path: "gone", Deleted: true}, {Path: "new file", Added: true}, {Path: "script", Added: true}, {Path: "staged"}}
+	if !reflect.DeepEqual(edits, fetched) || !edits.StagingDiffers || !reflect.DeepEqual(edits.Paths, want) || !bytes.Contains(edits.Patch, []byte("new file mode 100755")) || len(edits.Patch) <= 65536 {
 		t.Fatalf("paths=%+v staging differs=%v patch bytes=%d", edits.Paths, edits.StagingDiffers, len(edits.Patch))
 	}
 	snapMust(gitBytes(fileGit{}, dst, []string{"apply"}, edits.Patch, "apply tracked edits"))
@@ -97,7 +98,7 @@ func TestTrackedEditsApply(t *testing.T) {
 		}
 	}
 	snapGit(dst, added...)
-	for _, name := range []string{"binary", "both", "cached", "file", "mode", "new file", "staged"} {
+	for _, name := range []string{"binary", "both", "cached", "file", "new file", "script", "staged"} {
 		if !bytes.Equal(snapMust(os.ReadFile(filepath.Join(src, name))), snapMust(os.ReadFile(filepath.Join(dst, name)))) {
 			t.Errorf("%s differs", name)
 		}
@@ -105,7 +106,7 @@ func TestTrackedEditsApply(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "gone")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted file: %v", err)
 	}
-	if got := snapGit(dst, "diff", "--diff-filter=A", "--name-only"); got != "binary\nnew file" {
+	if got := snapGit(dst, "diff", "--diff-filter=A", "--name-only"); got != "binary\nnew file\nscript" {
 		t.Errorf("intent to add: %q", got)
 	}
 	if got := snapGit(dst, "diff", "--cached", "--name-only"); got != "" {
@@ -121,6 +122,14 @@ func TestTrackedEditsRefusals(t *testing.T) {
 	snapshot := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 	if _, err := DeriveTrackedEdits(fileGit{}, snapshot, r.checkout, nil, nil); !errors.Is(err, ErrTrackedEditsGitlink) {
 		t.Fatalf("gitlink: %v", err)
+	}
+	// An existing file's mode change is refused; added files keep theirs.
+	modeRepo := newSnapRepo(t)
+	snapGit(modeRepo.checkout, "update-index", "--chmod=+x", "file")
+	snapMustDo(os.Chmod(filepath.Join(modeRepo.checkout, "file"), 0755))
+	modeSnapshot := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, modeRepo.checkout, filepath.Join(modeRepo.temp, "live"), nil, nil))
+	if _, err := DeriveTrackedEdits(fileGit{}, modeSnapshot, modeRepo.checkout, nil, nil); !errors.Is(err, ErrTrackedEditsModeChange) {
+		t.Fatalf("mode change: %v", err)
 	}
 	for _, reason := range []TrackedEditsAbsence{TrackedEditsSkipped, TrackedEditsUnbornHead, TrackedEditsNoneSaved, TrackedEditsHistoryCutoff, TrackedEditsNoOrigin} {
 		s := snapshot

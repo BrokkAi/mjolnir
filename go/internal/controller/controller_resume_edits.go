@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -344,18 +342,9 @@ func (e *replacementEdits) apply() error {
 	if e == nil {
 		return nil
 	}
-	// Two Resumes restoring into one checkout would otherwise both pass the
-	// check below before either writes, and the later write would replace the
-	// earlier one. The check and the writes are one critical section.
-	for !replacementEditsLock.TryLock() {
-		if e.executor.CancellationRequested() {
-			return core.OperationCancelled("operation cancelled while waiting to restore saved edits")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	defer replacementEditsLock.Unlock()
 	// Recheck for changes during Resume preparation and worker stop. Git
-	// cannot lock the working tree against outside edits during restore.
+	// cannot lock the working tree against other writers, including another
+	// Resume, during restore.
 	needApply, err := e.verifyState()
 	if err != nil {
 		if reason, deliberate := savedEditsReason(err); deliberate {
@@ -384,14 +373,6 @@ func (e *replacementEdits) apply() error {
 	return nil
 }
 
-// replacementEditsLock serializes every restore of saved edits, whatever
-// checkout or host it writes to. No spelling of a checkout path (symlinks,
-// bind mounts, case) or of an SSH host (alias, hostname, explicit port) can be
-// trusted as the checkout's identity, so a key could split the lock. A restore
-// is a few short Git commands, so unrelated restores wait only seconds. It is
-// not sourceFetchLock: that lock is held across the network.
-var replacementEditsLock sync.Mutex
-
 // savedEditsReason words a deliberate refusal cause. Anything else is a
 // failure the caller reports as it is.
 func savedEditsReason(err error) (error, bool) {
@@ -411,6 +392,8 @@ func savedEditsReason(err error) (error, bool) {
 		return l10n.NewError("No origin was recorded."), true
 	case errors.Is(err, checkpoint.ErrTrackedEditsGitlink):
 		return l10n.NewError("The saved edits change a submodule."), true
+	case errors.Is(err, checkpoint.ErrTrackedEditsModeChange):
+		return l10n.NewError("The saved edits change a file's permissions."), true
 	case errors.Is(err, checkpoint.ErrTrackedEditsPrerequisites):
 		return l10n.NewError("Required Git objects are unavailable."), true
 	default:

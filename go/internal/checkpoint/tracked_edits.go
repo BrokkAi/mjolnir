@@ -25,6 +25,7 @@ func (a TrackedEditsAbsence) Error() string { return string(a) }
 
 var (
 	ErrTrackedEditsGitlink       = errors.New("saved changes include a submodule")
+	ErrTrackedEditsModeChange    = errors.New("saved changes modify a file's permissions")
 	ErrTrackedEditsPrerequisites = errors.New("saved Git prerequisites unavailable")
 )
 
@@ -197,6 +198,11 @@ func trackedTreeDiff(runner GitCommandRunner, dir, head, work string) (TrackedEd
 	for _, r := range records {
 		if r.oldMode == "160000" || r.newMode == "160000" {
 			return TrackedEdits{}, ErrTrackedEditsGitlink
+		}
+		// git apply treats a wrong executable bit as a warning, so a retry
+		// could not tell a missing mode change from a restored one.
+		if r.status == "M" && r.oldMode != r.newMode {
+			return TrackedEdits{}, ErrTrackedEditsModeChange
 		}
 		result.Paths = append(result.Paths, TrackedEditPath{Path: string(r.path), Added: r.status == "A", Deleted: r.status == "D"})
 	}

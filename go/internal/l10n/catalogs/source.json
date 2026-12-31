@@ -21768,6 +21768,11 @@
         "internal/controller/controller_resume_edits.go"
       ]
     },
+    "The saved edits change a file's permissions.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
     "The saved edits change a submodule.": {
       "in": [
         "internal/controller/controller_resume_edits.go"

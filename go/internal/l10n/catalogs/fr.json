@@ -4713,6 +4713,7 @@
     "The saved checkout had no commit.": "Le dépôt enregistré n’avait aucun commit.",
     "The saved checkout has limited history.": "Le dépôt enregistré a un historique limité.",
     "The saved checkout's origin is a path on the SSH host, which this machine cannot read.": "L’origine de la copie enregistrée est un chemin sur l’hôte SSH que cette machine ne peut pas lire.",
+    "The saved edits change a file's permissions.": "Les modifications enregistrées modifient les permissions d’un fichier.",
     "The saved edits change a submodule.": "Les modifications enregistrées touchent un sous-module.",
     "The selected recovery copy changed.": "La copie de récupération sélectionnée a changé.",
     "The session command queue could not accept the resend; try again": "La file de commandes de la session n'a pas pu accepter le renvoi ; réessayez",
