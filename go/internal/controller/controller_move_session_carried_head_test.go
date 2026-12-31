@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -23,6 +26,8 @@ const (
 	idQ1 = "queued-prompt"
 	idX  = "new-prompt"
 	idXC = "new-config"
+	// imageData is a queued image's payload, which no preview may carry.
+	imageData = "aW1hZ2UtYnl0ZXMtdGhhdC1tdXN0LW5vdC1sZWFr"
 )
 
 // capturedHead describes a source capture: the work it started, the queue
@@ -39,6 +44,8 @@ type capturedHead struct {
 	// behind the queue, or "config-ahead" in front of it.
 	extra  string
 	parked bool
+	// image puts an image block in every prompt the fixture queues.
+	image bool
 }
 
 // carried and queued are the command IDs a correct classification finds.
@@ -85,6 +92,7 @@ func TestCrossTargetMoveCarriesTheStartedHeadOfTheCapturedQueue(t *testing.T) {
 		{"config-with-tail", capturedHead{started: idC, queued: true}, false},
 		{"parked-prompt-with-tail", capturedHead{started: idP, queued: true, parked: true}, false},
 		{"parked-config-with-tail", capturedHead{started: idC, queued: true, parked: true}, false},
+		{"image-prompt-with-tail", capturedHead{started: idP, queued: true, image: true}, false},
 		// A confirmed queued configuration change that started before the
 		// capture is still queued work: the person's choice applies to it.
 		{"queued-config-started-since", capturedHead{started: idC, startedAfterConfirm: true}, false},
@@ -146,6 +154,23 @@ func TestCrossTargetMoveCarriesTheStartedHeadOfTheCapturedQueue(t *testing.T) {
 			if got := promptIDs(retry.queued); !slices.Equal(got, tc.head.wantQueued()) {
 				t.Fatalf("retry preview queued = %v, want %v", got, tc.head.wantQueued())
 			}
+			if tc.head.image {
+				// The preview, as preparation shows it, and the stored stamp
+				// hold a placeholder, never the image bytes of the capture.
+				ReplaceQueuedImagesWithPlaceholders(retry.carried)
+				ReplaceQueuedImagesWithPlaceholders(retry.queued)
+				for name, commands := range map[string][]core.MaterializedQueuedPrompt{
+					"stored carried": stored.AcceptedPreparation.CarriedCommands,
+					"retry carried":  retry.carried,
+					"retry queued":   retry.queued,
+				} {
+					encoded, err := core.SerdeJSON(commands)
+					requireNoError(t, err)
+					if !strings.Contains(string(encoded), "[Image attachment: image/png]") || strings.Contains(string(encoded), imageData) {
+						t.Fatalf("%s shows %s, want the image placeholder and no image data", name, encoded)
+					}
+				}
+			}
 		})
 	}
 }
@@ -201,6 +226,14 @@ func moveWithCapturedHead(t *testing.T, id string, head capturedHead) *capturedH
 		idQ1: core.RelayCommandPrompt{Prompt: textPrompt("later")},
 		idX:  core.RelayCommandPrompt{Prompt: textPrompt("new")},
 		idXC: core.RelayCommandSetConfig{Key: "effort", Value: "high"},
+	}
+	if head.image {
+		for _, id := range []string{idP, idQ1} {
+			commands[id] = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
+				textPrompt("look")[0],
+				{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{MimeType: "image/png", Data: imageData}},
+			}}
+		}
 	}
 	var ordinal uint64
 	var queue []core.CanonicalQueuedPrompt
@@ -323,5 +356,36 @@ func TestMoveAdmissionSendsCarriedWorkWhateverTheQueueChoice(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A queued block is a decoded object when it comes from the projection and
+// raw JSON when it comes from a capture; the preview hides images in both.
+func TestReplaceQueuedImagesWithPlaceholdersHandlesDecodedAndRawBlocks(t *testing.T) {
+	text := map[string]any{"type": "text", "text": "look"}
+	placeholder := func(mime string) map[string]any {
+		return map[string]any{"type": "text", "text": "[Image attachment: " + mime + "]"}
+	}
+	commands := []core.MaterializedQueuedPrompt{{CommandID: "p", Kind: core.QueuedCommandKindPrompt{}, Content: []any{
+		map[string]any{"type": "image", "mimeType": "image/png", "data": imageData},
+		map[string]any{"type": "image", "mime_type": "image/jpeg", "data": imageData},
+		map[string]any{"type": "image", "data": imageData},
+		text,
+		json.RawMessage(`{"type":"image","mimeType":"image/png","data":"` + imageData + `"}`),
+		json.RawMessage(`{"type":"image","mime_type":"image/gif","data":"` + imageData + `"}`),
+		json.RawMessage(`{"type":"image","data":"` + imageData + `"}`),
+		json.RawMessage(`{"type":"text","text":"look"}`),
+		json.RawMessage(`"image"`),
+		json.RawMessage(`null`),
+		"image",
+	}}}
+	ReplaceQueuedImagesWithPlaceholders(commands)
+	want := []any{
+		placeholder("image/png"), placeholder("image/jpeg"), placeholder("image"), text,
+		placeholder("image/png"), placeholder("image/gif"), placeholder("image"),
+		json.RawMessage(`{"type":"text","text":"look"}`), json.RawMessage(`"image"`), json.RawMessage(`null`), "image",
+	}
+	if got := commands[0].Content; !reflect.DeepEqual(got, want) {
+		t.Fatalf("content = %#v\nwant %#v", got, want)
 	}
 }

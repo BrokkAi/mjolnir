@@ -703,8 +703,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 						return core.MovePreparation{}, err
 					}
 				}
-				checked.QueuedCommands = confirmed.queued
+				ReplaceQueuedImagesWithPlaceholders(confirmed.queued)
 				ReplaceQueuedImagesWithPlaceholders(confirmed.carried)
+				checked.QueuedCommands = confirmed.queued
 				checked.CarriedCommands = confirmed.carried
 				if quotaMove != nil {
 					if !held {
