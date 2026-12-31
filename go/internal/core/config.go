@@ -3078,7 +3078,7 @@ var warnedYoloPaths = struct {
 // message. ok is false when the file is missing, unreadable or malformed
 // (normal startup reports that) or names no language.
 func ConfigLanguageFrom(path string) (language string, ok bool) {
-	contents, err := os.ReadFile(path)
+	contents, err := ReadSharedFile(path)
 	if err != nil {
 		return "", false
 	}
@@ -3094,7 +3094,7 @@ func ConfigLanguageFrom(path string) (language string, ok bool) {
 // file is missing and an error when it cannot be read, is malformed, or was
 // written by a newer Mjolnir.
 func ConfigLoadFrom(path string) (Config, error) {
-	contents, err := os.ReadFile(path)
+	contents, err := ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ConfigLoadFromBytes(path, nil, false, nil)
 	}
@@ -3403,7 +3403,7 @@ func (c Config) saveToLocked(path string) error {
 // its comments and layout. False when there is no file to keep, or it cannot
 // be edited in place.
 func configEditedFile(path, body string) (string, bool) {
-	existing, err := os.ReadFile(path)
+	existing, err := ReadSharedFile(path)
 	if err != nil {
 		return "", false
 	}
