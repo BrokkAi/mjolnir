@@ -1015,8 +1015,9 @@ func TestKimiNativeFixedWindowDoesNotResetOnALaterSettle(t *testing.T) {
 func TestKimiNativeStaggeredWindowsHoldUntilTheLatestDeadlineAndConsumeByIdentity(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	now := core.EpochMillis()
-	early := now + 1_000
-	late := now + 59_000
+	// Both are far enough away that a slow disk cannot reach them.
+	early := now + 3_600_000
+	late := now + 7_200_000
 	earlyID, lateID := "bash-early", "bash-late"
 	relay.kimiTaskSettlementsPending = []kimiTaskSettlement{
 		{taskID: &earlyID, deadlineMs: &early},
