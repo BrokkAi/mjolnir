@@ -120,7 +120,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	state.Sessions.Insert(id, session)
 	e := new(repairProbeExecutor)
 	for _, profile := range []*string{nil, &session.LastProfile} {
-		result := runResumePreflightWithExecutor(config, state, id, profile, session.TargetTemplateID, false, e)
+		result := runResumePreflightWithExecutor(t.Context(), config, state, id, profile, session.TargetTemplateID, false, e)
 		if _, ok := result.Value.(server.PreflightResumeReady); !ok || e.calls != 0 {
 			t.Fatalf("unchanged: %#v, commands=%d", result, e.calls)
 		}
@@ -129,12 +129,12 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	// environment, so the preflight says so without probing it (#3265).
 	turnedOff := config
 	turnedOff.DisabledTargets = map[string]struct{}{session.TargetTemplateID: {}}
-	result := runResumePreflightWithExecutor(turnedOff, state, id, nil, session.TargetTemplateID, false, e)
+	result := runResumePreflightWithExecutor(t.Context(), turnedOff, state, id, nil, session.TargetTemplateID, false, e)
 	if off, ok := result.Value.(server.PreflightResumeUnavailable); !ok || e.calls != 0 || !strings.Contains(off.Words.English(), "is turned off") {
 		t.Fatalf("turned off: %#v, commands=%d", result, e.calls)
 	}
 	other := "other"
-	result = runResumePreflightWithExecutor(config, state, id, &other, session.TargetTemplateID, false, e)
+	result = runResumePreflightWithExecutor(t.Context(), config, state, id, &other, session.TargetTemplateID, false, e)
 	unavailable, ok := result.Value.(server.PreflightResumeUnavailable)
 	if !ok || e.calls == 0 {
 		t.Fatalf("changed: %#v, commands=%d", result, e.calls)
@@ -152,7 +152,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		}
 		c := controller.Controller{Config: config, State: state}
 		_, err := c.PreflightResumeRepositorySources(context.Background(), id, profile, target, tui)
-		result := runResumePreflightWithExecutor(config, state, id, profile, target, false, web)
+		result := runResumePreflightWithExecutor(t.Context(), config, state, id, profile, target, false, web)
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "#1957") || tui.calls != 0 {
 			t.Errorf("TUI target %s: %v, commands=%d", target, err, tui.calls)
 		}
@@ -171,7 +171,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	state.Sessions.Insert(id, session)
 	absent := &repairProbeExecutor{absent: true}
 	if !checkCrossOS(&other, "podman", &repairProbeExecutor{absent: true}, absent) {
-		runResumePreflightWithExecutor(config, state, id, &other, "podman", false, absent)
+		runResumePreflightWithExecutor(t.Context(), config, state, id, &other, "podman", false, absent)
 		// The initial checkout check found nothing. Only a single lifecycle
 		// classification should run across the refusal and source checks.
 		if count := absent.purposes["probe Mjolnir worker daemon liveness"]; count != 1 {
@@ -212,7 +212,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 				continue
 			}
 			_, err := c.PreflightResumeRepositorySources(context.Background(), id, change.profile, change.target, tui)
-			result := runResumePreflightWithExecutor(config, state, id, change.profile, change.target, false, web)
+			result := runResumePreflightWithExecutor(t.Context(), config, state, id, change.profile, change.target, false, web)
 			if tc.refused {
 				if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
 					t.Errorf("%s, TUI target %s: %v", tc.name, change.target, err)
@@ -256,7 +256,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 			continue
 		}
 		_, err := c.PreflightResumeRepositorySources(context.Background(), id, change.profile, change.target, tui)
-		result := runResumePreflightWithExecutor(config, state, id, change.profile, change.target, false, web)
+		result := runResumePreflightWithExecutor(t.Context(), config, state, id, change.profile, change.target, false, web)
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
 			t.Errorf("old worker, TUI target %s: %v", change.target, err)
 		}
@@ -291,7 +291,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		}
 		tui, web := newProbe(), newProbe()
 		resultTUI, err := c.PreflightResumeRepositorySources(t.Context(), id, &other, "local-bare", tui)
-		result := runResumePreflightWithExecutor(config, state, id, &other, "local-bare", false, web)
+		result := runResumePreflightWithExecutor(t.Context(), config, state, id, &other, "local-bare", false, web)
 		if tc.refused {
 			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
 				t.Errorf("%s, TUI: %v", tc.name, err)

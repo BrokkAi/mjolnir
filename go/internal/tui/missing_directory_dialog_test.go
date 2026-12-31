@@ -372,3 +372,100 @@ func cancelMissingDirectory(t *testing.T, dashboard *DashboardState, terminal *d
 	terminal.draw(dashboard)
 	dashboard.HandleKey(key(tea.KeyEnter))
 }
+
+// acceptedWithRestoreTicked validates missingDirectoryReplacement, ticks the
+// opt-in and returns focus to the field.
+func acceptedWithRestoreTicked(t *testing.T) (*DashboardState, *dialogsTerminal) {
+	t.Helper()
+	dashboard, terminal := openMissingDirectoryFromResume(t, true)
+	typeAndCheck(t, dashboard, terminal, missingDirectoryReplacement)
+	dashboard.ApplyReplacementDirectoryValidation(dashboard.PathInputContext(), "/srv/real/replacement", "", nil)
+	terminal.draw(dashboard)
+	dashboard.HandleKey(key(' '))
+	dialog := missingDirectory(t, dashboard)
+	if dialog.currentPhase() != missingDirectoryAccepted || !dialog.restore {
+		t.Fatalf("phase %v, restore %t", dialog.currentPhase(), dialog.restore)
+	}
+	dialog.form.Focus(DialogControlField)
+	terminal.draw(dashboard)
+	return dashboard, terminal
+}
+
+// requireInvalidated fails unless the dialog no longer treats the text as
+// checked: Resume is off, the opt-in is gone and cleared, and Enter checks the
+// text the field now holds.
+func requireInvalidated(t *testing.T, dashboard *DashboardState, terminal *dialogsTerminal) {
+	t.Helper()
+	dialog := missingDirectory(t, dashboard)
+	if dialog.currentPhase() != missingDirectoryUnchecked || dialog.offersRestore() || dialog.restore {
+		t.Fatalf("phase %v, offered %t, ticked %t", dialog.currentPhase(), dialog.offersRestore(), dialog.restore)
+	}
+	terminal.draw(dashboard)
+	if strings.Contains(strings.Join(bufferLines(terminal.buffer), "\n"), "Restore saved uncommitted edits") {
+		t.Fatal("the opt-in is still drawn")
+	}
+	// Resume is disabled, so no key reaches it.
+	for range 6 {
+		if focused, _ := dialog.form.Focused(); focused == DialogControlPrimary {
+			t.Fatal("Resume can take focus for a directory that was not checked")
+		}
+		dashboard.HandleKey(key(tea.KeyTab))
+		terminal.draw(dashboard)
+		dialog = missingDirectory(t, dashboard)
+	}
+	dialog.form.Focus(DialogControlField)
+	terminal.draw(dashboard)
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionValidateReplacementDirectory)
+	if !ok || check.Directory != strings.TrimSpace(dialog.directory.Value()) {
+		t.Fatalf("Enter checks the new text: %#v", check)
+	}
+}
+
+// Accepting a path completion changes the text without an edit, and must end
+// the check like one.
+func TestMissingDirectoryAcceptedCompletionEndsTheCheck(t *testing.T) {
+	dashboard, terminal := acceptedWithRestoreTicked(t)
+	dashboard.HandleKey(dialogsControlKey(' '))
+	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), missingDirectoryReplacement, core.PathCompletion{
+		Candidates: []string{missingDirectoryReplacement + "-a/", missingDirectoryReplacement + "-b/"},
+	}, nil)
+	dialog := missingDirectory(t, dashboard)
+	if !dialog.directory.IsCompleting() || dialog.currentPhase() != missingDirectoryAccepted || !dialog.restore {
+		t.Fatal("opening the popup without changing the text keeps the check")
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if text := missingDirectory(t, dashboard).directory.Value(); text != missingDirectoryReplacement+"-a/" {
+		t.Fatalf("the completion was not accepted: %q", text)
+	}
+	requireInvalidated(t, dashboard, terminal)
+}
+
+func TestMissingDirectoryInsertedCompletionEndsTheCheckForGood(t *testing.T) {
+	dashboard, terminal := acceptedWithRestoreTicked(t)
+	insert := missingDirectoryReplacement + "-a/"
+	dashboard.HandleKey(dialogsControlKey(' '))
+	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), missingDirectoryReplacement, core.PathCompletion{
+		Candidates: []string{insert},
+		Insert:     &insert,
+	}, nil)
+	if text := missingDirectory(t, dashboard).directory.Value(); text != insert {
+		t.Fatalf("the single match was not inserted: %q", text)
+	}
+	requireInvalidated(t, dashboard, terminal)
+
+	// Editing back to the checked text does not bring the check back.
+	dashboard, terminal = acceptedWithRestoreTicked(t)
+	dashboard.HandleKey(dialogsControlKey(' '))
+	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), missingDirectoryReplacement, core.PathCompletion{
+		Candidates: []string{insert},
+		Insert:     &insert,
+	}, nil)
+	for range len("-a/") {
+		dashboard.HandleKey(key(tea.KeyBackspace))
+	}
+	dialog := missingDirectory(t, dashboard)
+	if dialog.directory.Value() != missingDirectoryReplacement {
+		t.Fatalf("text %q", dialog.directory.Value())
+	}
+	requireInvalidated(t, dashboard, terminal)
+}

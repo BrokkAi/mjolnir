@@ -75,11 +75,14 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // `MissingDirectory`: the person picks another directory on the same target.
 //
 // Wakes, launch retries and already-running sessions need no repository check.
-func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
-	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, restoresNothing, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
+//
+// ctx is the request's: reading the recovery copy and repairing the checkout
+// stop with it, and the executor stops the commands they start.
+func runResumePreflight(ctx context.Context, config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
+	return runResumePreflightWithExecutor(ctx, config, state, sessionID, profileID, targetID, restoresNothing, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
 }
 
-func runResumePreflightWithExecutor(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, executor core.CommandExecutor) resumePreflightResult {
+func runResumePreflightWithExecutor(ctx context.Context, config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, executor core.CommandExecutor) resumePreflightResult {
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
 		return resumeUnavailable(l10n.Msg("This session is no longer available."))
@@ -96,9 +99,6 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 		return resumeUnavailable(server.ResumeRefusalWords(err))
 	}
 	controllerArg := controller.Controller{Config: config, State: state}
-	// The preflight is synchronous; its cancellation arrives through the
-	// executor, so these checks have no context of their own.
-	ctx := context.Background()
 	if plan != client.ResumePlanNeedsDaemonDecision && plan != client.ResumePlanRawToWorkspace {
 		if err := controllerArg.PreflightResumeRepair(ctx, sessionID, profileID, targetID, executor); err != nil {
 			return resumePreflightFailure(sessionID, err)

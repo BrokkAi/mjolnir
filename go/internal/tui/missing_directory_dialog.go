@@ -50,6 +50,10 @@ type MissingDirectoryDialog struct {
 	launch     DashboardActionResumeSession
 	directory  chat.PathInput
 	phase      missingDirectoryPhase
+	// checked is the trimmed text the last check was asked about. A phase
+	// counts only while the field still holds it (currentPhase), whichever
+	// path changed the text.
+	checked string
 	// resolved and plain are the daemon's answer while phase is accepted: the
 	// directory it resolved the text to, and why it is not a committed Git
 	// checkout (empty for one).
@@ -77,7 +81,7 @@ func (d *MissingDirectoryDialog) updatePrevious(update modeUpdate) {
 // offersRestore is whether restoring saved edits can be asked for: the
 // recovery copy may hold some, and the checked directory is a Git checkout.
 func (d *MissingDirectoryDialog) offersRestore() bool {
-	return d.savedEdits && d.phase == missingDirectoryAccepted && d.plain == ""
+	return d.savedEdits && d.currentPhase() == missingDirectoryAccepted && d.plain == ""
 }
 
 // restoresEdits is the opt-in a launch carries.
@@ -85,10 +89,20 @@ func (d *MissingDirectoryDialog) restoresEdits() bool {
 	return d.offersRestore() && d.restore
 }
 
+// currentPhase is the phase for the text the field holds now: unchecked
+// unless that is the text the last check was asked about.
+func (d *MissingDirectoryDialog) currentPhase() missingDirectoryPhase {
+	if d.phase == missingDirectoryUnchecked || strings.TrimSpace(d.directory.Value()) != d.checked {
+		return missingDirectoryUnchecked
+	}
+	return d.phase
+}
+
 // edited ends whatever the check said about the earlier text, including the
 // opt-in, which a person must give again for the next directory.
 func (d *MissingDirectoryDialog) edited() {
 	d.phase = missingDirectoryUnchecked
+	d.checked = ""
 	d.resolved = ""
 	d.plain = ""
 	d.failure = ""
@@ -128,7 +142,7 @@ func (d *DashboardState) ShowMissingDirectoryDialog(launch DashboardActionResume
 func (d *DashboardState) ApplyReplacementDirectoryValidation(context string, resolved string, plain core.PlainDirectoryReason, err error) {
 	d.inPathDraft(context, func() {
 		mode, ok := d.mode.(ModeMissingDirectory)
-		if !ok || mode.phase != missingDirectoryChecking {
+		if !ok || mode.currentPhase() != missingDirectoryChecking {
 			return
 		}
 		dialog := mode.MissingDirectoryDialog
@@ -158,9 +172,13 @@ func (d *DashboardState) handleMissingDirectoryEvent(event tea.Msg, dialog Missi
 	dialog.form.Declare(DialogControlField, dialog.directory.ControlKind())
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
+	before := dialog.directory.Value()
+	// Accepting a completion changes the text without an edit interaction, so
+	// every way the value can change is caught by comparing it.
 	action, interaction, consumed := routePathCompletion(d, &dialog, result.Action)
 	d.mode = ModeMissingDirectory{&dialog}
 	if consumed {
+		d.invalidateIfChanged(&dialog, before)
 		return action
 	}
 	switch interaction := interaction.(type) {
@@ -171,14 +189,14 @@ func (d *DashboardState) handleMissingDirectoryEvent(event tea.Msg, dialog Missi
 		case DialogControlCancel:
 			return d.restoreDismissedMode(dialog.previous)
 		case DialogControlPrimary:
-			if dialog.phase == missingDirectoryAccepted {
+			if dialog.currentPhase() == missingDirectoryAccepted {
 				return d.confirmMissingDirectory(dialog)
 			}
 			return d.checkMissingDirectory(&dialog)
 		case DialogControlField:
 			// Enter only checks, so a quick second Enter cannot resume before
 			// the opt-in has been seen.
-			switch dialog.phase {
+			switch dialog.currentPhase() {
 			case missingDirectoryChecking:
 			case missingDirectoryAccepted:
 				if dialog.offersRestore() {
@@ -196,14 +214,21 @@ func (d *DashboardState) handleMissingDirectoryEvent(event tea.Msg, dialog Missi
 			dialog.restore = !dialog.restore
 		}
 	case chat.InteractionEdit[DialogControl]:
-		if interaction.ID == DialogControlField &&
-			chat.PathFieldApply(&dialog.directory, interaction.Edit) == chat.EditOutcomeChanged {
-			// A check asked for the old text is stale from here on.
-			d.pathChecks++
-			dialog.edited()
+		if interaction.ID == DialogControlField {
+			chat.PathFieldApply(&dialog.directory, interaction.Edit)
+			d.invalidateIfChanged(&dialog, before)
 		}
 	}
 	return DashboardActionNone{}
+}
+
+// invalidateIfChanged ends the check and the opt-in when the field no longer
+// holds before. A check asked for the old text is stale from here on.
+func (d *DashboardState) invalidateIfChanged(dialog *MissingDirectoryDialog, before string) {
+	if dialog.directory.Value() != before {
+		d.pathChecks++
+		dialog.edited()
+	}
 }
 
 // checkMissingDirectory asks for the typed directory to be checked in the
@@ -221,6 +246,7 @@ func (d *DashboardState) checkMissingDirectory(dialog *MissingDirectoryDialog) D
 	d.pathChecks++
 	dialog.directory.DismissCompletion()
 	dialog.phase = missingDirectoryChecking
+	dialog.checked = directory
 	dialog.failure = ""
 	return DashboardActionValidateReplacementDirectory{
 		TargetTemplateID: dialog.targetID,
@@ -243,7 +269,7 @@ func (d *DashboardState) confirmMissingDirectory(dialog MissingDirectoryDialog) 
 // focusedPathInput is CompletesPaths::focused_path_input. The directory is
 // on the session's target, so that machine completes it.
 func (d *MissingDirectoryDialog) focusedPathInput(dashboard *DashboardState) (*chat.PathInput, core.CompletionHost, core.CompletionKind, bool) {
-	if d.phase == missingDirectoryChecking || !d.form.IsFocused(DialogControlField) {
+	if d.currentPhase() == missingDirectoryChecking || !d.form.IsFocused(DialogControlField) {
 		return nil, nil, 0, false
 	}
 	return &d.directory, core.CompletionHostTarget{ID: d.targetID}, core.CompletionKindDirectories, true
@@ -260,7 +286,8 @@ func renderMissingDirectory(frame *chat.Frame, area uv.Rectangle, dialog *Missin
 	const widthPercent = 76
 	var top []chat.Line
 	// A short terminal cuts the text off at the bottom, so the reason comes first.
-	if dialog.phase == missingDirectoryRefused {
+	phase := dialog.currentPhase()
+	if phase == missingDirectoryRefused {
 		top = append(dialogsMessageLines(dialog.failure, dialogsWarningStyle()), chat.RawLine(""))
 	}
 	top = append(top,
@@ -271,7 +298,7 @@ func renderMissingDirectory(frame *chat.Frame, area uv.Rectangle, dialog *Missin
 		chat.RawLine(l10n.T("Resume in an existing directory on this target instead:")),
 	)
 	var status []chat.Line
-	switch dialog.phase {
+	switch phase {
 	case missingDirectoryUnchecked:
 		status = append(status, chat.StyledLine(l10n.T("Press Enter to check the directory."), chat.Muted()))
 	case missingDirectoryChecking:
@@ -355,7 +382,7 @@ func renderMissingDirectory(frame *chat.Frame, area uv.Rectangle, dialog *Missin
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
-		{ID: DialogControlPrimary, Label: l10n.T("Resume"), Enabled: dialog.phase == missingDirectoryAccepted},
+		{ID: DialogControlPrimary, Label: l10n.T("Resume"), Enabled: phase == missingDirectoryAccepted},
 	})
 	form.EndFrame(DialogControlField)
 }

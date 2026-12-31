@@ -150,7 +150,9 @@ func (d *DashboardState) applyPathCompletions(prefix string, completion core.Pat
 	case ModeRepositoryOrigin:
 		applyFocusedCompletion(screen.RepositoryOriginDialog, d, prefix, completion, err)
 	case ModeMissingDirectory:
+		before := screen.directory.Value()
 		applyFocusedCompletion(screen.MissingDirectoryDialog, d, prefix, completion, err)
+		d.invalidateIfChanged(screen.MissingDirectoryDialog, before)
 	default:
 	}
 	d.mode = mode

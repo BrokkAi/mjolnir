@@ -5827,7 +5827,7 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		if err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
-		return runResumePreflight(config, state, sessionID, profileID, targetID, decided != nil, cancelled)
+		return runResumePreflight(ctx, config, state, sessionID, profileID, targetID, decided != nil, cancelled)
 	})
 	if err != nil {
 		if ctx.Err() != nil {
