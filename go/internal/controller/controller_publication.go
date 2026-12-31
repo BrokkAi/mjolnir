@@ -556,17 +556,21 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 	return nil
 }
 
+func disableLazyFetch(env map[string]string) {
+	// The --no-lazy-fetch option needs Git 2.45. Older maintenance releases
+	// (2.39.4, 2.43.4, 2.44.1) read the variable, but 2.43.0 and 2.44.0
+	// ignore it and start a fetch. Allowing no protocol makes that fetch fail.
+	env["GIT_NO_LAZY_FETCH"] = "1"
+	env["GIT_ALLOW_PROTOCOL"] = "none"
+}
+
 // storedObjectsGit builds a Git command that sees only the objects and the
 // ancestry the repository really stores: no replacements, no grafts, and no
 // downloads from a promisor remote. Its settings are environment variables,
 // so an SSH target needs an executor that carries them to the host.
 func storedObjectsGit(target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
 	command := core.NewCommandSpec("git", append([]string{"-C", directory, "--no-replace-objects"}, args...)).WithPurpose(purpose)
-	// The --no-lazy-fetch option needs Git 2.45. Older maintenance releases
-	// (2.39.4, 2.43.4, 2.44.1) read the variable, but 2.43.0 and 2.44.0
-	// ignore it and start a fetch. Allowing no protocol makes that fetch fail.
-	command.Env["GIT_NO_LAZY_FETCH"] = "1"
-	command.Env["GIT_ALLOW_PROTOCOL"] = "none"
+	disableLazyFetch(command.Env)
 	// --no-replace-objects doesn't turn off .git/info/grafts.
 	command.Env["GIT_GRAFT_FILE"] = os.DevNull
 	if ssh := targets.ManagedTargetSSH(target); ssh != nil {

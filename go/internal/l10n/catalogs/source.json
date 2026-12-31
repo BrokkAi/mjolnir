@@ -17137,7 +17137,7 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
-    "Restore saved tracked edits in --project-directory without preserving staging": {
+    "Restore saved tracked edits in --project-directory without preserving staging. Do not edit the directory during restore. Identical files at saved new-file paths are marked intent-to-add, even if ignored.": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -21759,6 +21759,11 @@
       ]
     },
     "The saved checkout has limited history.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
+    "The saved checkout's origin is a path on the SSH host, which this machine cannot read.": {
       "in": [
         "internal/controller/controller_resume_edits.go"
       ]

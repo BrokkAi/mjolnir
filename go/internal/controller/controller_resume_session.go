@@ -2410,7 +2410,7 @@ func resumeDirectoryNotice(operationID, original, destination string, edits *rep
 	if edits == nil {
 		note += " Uncommitted edits from the old directory were not restored."
 	} else {
-		note += " Saved tracked edits were restored in the working tree. Staging was not preserved. New files are intent-to-add."
+		note += " Saved tracked edits are in the working tree. Staging was not preserved. New files are intent-to-add."
 		if edits.stagingDiffers {
 			note += " The saved index differed from the working tree."
 		}

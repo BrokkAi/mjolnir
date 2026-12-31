@@ -51,6 +51,24 @@ func (e *replacementEdits) git(input []byte, args ...string) (core.CommandOutput
 	return e.executor.ExecuteWithoutDeadline(&cmd)
 }
 
+// The index check reads blobs. It must not fetch missing objects from a
+// promisor remote, even when the checkout is on another host.
+func (e *replacementEdits) checkIndex() (core.CommandOutput, error) {
+	const purpose = "check saved edits against replacement index"
+	args := append(slices.Clone(applyOptions), "--cached", "--check", "-")
+	cmd := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, e.directory, args, purpose)
+	disableLazyFetch(cmd.Env)
+	if ssh := targets.ManagedTargetSSH(e.target); ssh != nil {
+		if ssh.Os.IsWindows() {
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+			return targets.OperationsFor(locator, workerstaging.ControlWorker{}).WindowsCheckoutGitWithEnv(e.executor, cmd.Args, cmd.Env, e.patch, purpose)
+		}
+		return workerstaging.ProjectGitExecutor(e.executor, ssh).ExecuteWithStdinWithoutDeadline(&cmd, bytes.NewReader(e.patch))
+	}
+	cmd = cmd.WithSensitiveStdin(e.patch)
+	return e.executor.ExecuteWithoutDeadline(&cmd)
+}
+
 func (e *replacementEdits) read(args ...string) (string, error) {
 	out, err := e.git(nil, args...)
 	if err != nil {
@@ -192,8 +210,11 @@ func (e *replacementEdits) requireSameOrigin(recorded, originBase, root string, 
 		return different
 	}
 	savedLocal, ok := saved.(checkpoint.RecordedOriginLocal)
-	if !ok || targets.ManagedTargetSSH(e.target) != nil {
+	if !ok {
 		return different
+	}
+	if targets.ManagedTargetSSH(e.target) != nil {
+		return savedEditsRefusal{l10n.NewError("The saved checkout's origin is a path on the SSH host, which this machine cannot read.")}
 	}
 	out, err := e.git(nil, "remote", "get-url", "origin")
 	if err != nil {
@@ -257,8 +278,7 @@ func (e *replacementEdits) checkPatch(prefix string, edits checkpoint.TrackedEdi
 // verifyState reads the replacement checkout and decides whether the saved
 // patch still has to be written (true) or is already there (false). It
 // refuses when a touched path is staged or changed, or when the patch fits
-// neither way. It runs for the dry run and again just before the write, so
-// the verdict is about the state the write meets.
+// neither way.
 func (e *replacementEdits) verifyState() (needApply bool, err error) {
 	// Status accepts no pathspec file. Filter its NUL records here and let
 	// apply --check reject existing files (including ignored ones) at additions.
@@ -288,7 +308,15 @@ func (e *replacementEdits) verifyState() (needApply bool, err error) {
 			return false, err
 		}
 		if forward.Status == 0 {
-			return true, nil
+			// Status omits untracked and ignored files. A worktree check
+			// alone can accept them as the input to a deletion or edit.
+			cached, err := e.checkIndex()
+			if err != nil {
+				return false, err
+			}
+			if cached.Status == 0 {
+				return true, nil
+			}
 		}
 	}
 	// A retry can see the whole change already present, including additions
@@ -312,8 +340,8 @@ func (e *replacementEdits) apply() error {
 	if e == nil {
 		return nil
 	}
-	// The checkout can change between the dry run and now, and the caller has
-	// published nothing yet, so refuse here as the dry run would have.
+	// Recheck for changes during Resume preparation and worker stop. Git
+	// cannot lock the working tree against outside edits during restore.
 	needApply, err := e.verifyState()
 	if err != nil {
 		if reason, deliberate := savedEditsReason(err); deliberate {

@@ -3,6 +3,7 @@ package targets
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,18 +193,24 @@ func (o Operations) WindowsCheckoutGit(executor core.CommandExecutor, args []str
 
 // WindowsCheckoutGitWithInput passes stdin separately from the encoded request.
 func (o Operations) WindowsCheckoutGitWithInput(executor core.CommandExecutor, args []string, stdin []byte, purpose string) (core.CommandOutput, error) {
+	return o.WindowsCheckoutGitWithEnv(executor, args, nil, stdin, purpose)
+}
+
+// WindowsCheckoutGitWithEnv sets env on Git itself, including on an SSH host.
+func (o Operations) WindowsCheckoutGitWithEnv(executor core.CommandExecutor, args []string, env map[string]string, stdin []byte, purpose string) (core.CommandOutput, error) {
 	windows, ok := WindowsTargetOf(o.locator)
 	if !ok {
 		return core.CommandOutput{}, errors.New("Windows target required")
 	}
 	if windows.Local() {
 		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		maps.Copy(command.Env, env)
 		if stdin != nil {
 			command = command.WithSensitiveStdin(stdin)
 		}
 		return executor.Execute(&command)
 	}
-	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args})
+	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args, Env: env})
 	if err != nil {
 		return core.CommandOutput{}, err
 	}

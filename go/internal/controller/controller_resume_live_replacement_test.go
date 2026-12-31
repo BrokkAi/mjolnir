@@ -1218,7 +1218,7 @@ func TestReplayedDirectoryRebindRestoresEdits(t *testing.T) {
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
 	notice := requireDirectoryLaunch(t, &launch, dir, f.options.Durable.OperationID)
-	if !strings.Contains(notice.PromptContext, "Staging was not preserved") || !strings.Contains(notice.PromptContext, "intent-to-add") {
+	if !strings.Contains(notice.PromptContext, "Saved tracked edits are in the working tree. Staging was not preserved") || !strings.Contains(notice.PromptContext, "intent-to-add") {
 		t.Fatalf("notice: %s", notice.PromptContext)
 	}
 }

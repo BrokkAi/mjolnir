@@ -487,3 +487,53 @@ func TestSavedEditPrerequisitesFetchCarriesTheSessionToken(t *testing.T) {
 		})
 	}
 }
+
+func TestReplacementRestoreEditsProtectsUntrackedFiles(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, kind := range []string{"delete", "modify"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newReplacementResume(t, fmt.Sprintf("%032x", i+410), true, false, false)
+			r.restoreEdits = true
+			dir := r.replacement
+			requireNoError(t, os.RemoveAll(filepath.Join(dir, "src")))
+			f := newExportFixture(t, false)
+			if kind == "delete" {
+				requireNoError(t, os.Remove(filepath.Join(f.work, "both.txt")))
+			}
+			publishSavedEdits(t, r.id, exportOriginDeltaRepository(t, &f, f.base))
+			repairGit(t, dir, "clone", f.originURL, ".")
+			repairGit(t, dir, "rm", "--cached", "both.txt")
+			repairGit(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "untrack")
+			if kind == "delete" {
+				exportWriteFile(t, filepath.Join(dir, ".git", "info", "exclude"), []byte("both.txt\n"))
+			}
+			before := r.replacementFiles(t)
+			checked := false
+			r.gitFault = func(cmd *core.CommandSpec) error {
+				if slices.Contains(cmd.Args, "--cached") && slices.Contains(cmd.Args, "apply") {
+					checked = cmd.Env["GIT_NO_LAZY_FETCH"] == "1" && cmd.Env["GIT_ALLOW_PROTOCOL"] == "none"
+				}
+				return nil
+			}
+			accepted := false
+			err := r.resume(t, "local-bare", dir, nil, func() { accepted = true })
+			if _, refused := core.RefusalOf(err); !refused || accepted || !strings.Contains(alternateErrorText(err), "conflict") || before != r.replacementFiles(t) {
+				t.Fatalf("want conflict with unchanged files and index, accepted=%v error=%v", accepted, err)
+			}
+			if !checked {
+				t.Fatal("expected an offline index check")
+			}
+		})
+	}
+}
+
+func TestReplacementRestoreEditsSSHPathOrigin(t *testing.T) {
+	e := replacementEdits{target: core.ManagedWorktreeTargetSsh{Destination: "fixture"}}
+	err := e.requireSameOrigin("/repo", "/old", "/new", nil)
+	if reason, ok := savedEditsReason(err); !ok || reason.Error() != "The saved checkout's origin is a path on the SSH host, which this machine cannot read." {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+}
