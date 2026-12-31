@@ -192,7 +192,7 @@ func TestReplacementRestoreEdits(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	for i, kind := range []string{"archive", "mirror", "locked", "dirty", "collision", "different", "plain", "legacy", "no origin", "escape", "gitlink", "mode", "staged", "transport"} {
+	for i, kind := range []string{"archive", "mirror", "locked", "dirty", "collision", "different", "plain", "legacy", "no origin", "escape", "gitlink", "mode", "staged", "transport", "assume-unchanged", "sparse"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newReplacementResume(t, fmt.Sprintf("%032x", i+120), true, false, false)
 			r.restoreEdits = true
@@ -219,6 +219,15 @@ func TestReplacementRestoreEdits(t *testing.T) {
 				// An unrelated unstaged edit would let git apply accept the
 				// patch while it still changes the executable bit.
 				exportWriteFile(t, filepath.Join(dir, "long.txt"), []byte(strings.Replace(longFileBase, "last\n", "last, edited\n", 1)))
+			case "assume-unchanged":
+				// Status hides this edit, which sits outside the patch hunk, so
+				// only the index flag shows that the path is not what it seems.
+				repairGit(t, dir, "update-index", "--assume-unchanged", "long.txt")
+				exportWriteFile(t, filepath.Join(dir, "long.txt"), []byte(strings.Replace(longFileBase, "last\n", "last, edited\n", 1)))
+			case "sparse":
+				// The saved addition falls outside the checked-out paths, so
+				// git add -N would fail after apply had written it.
+				repairGit(t, dir, "sparse-checkout", "set", "--no-cone", "/*", "!/new file")
 			case "dirty":
 				// A staged edit undone in the worktree still makes the path
 				// dirty even though a forward apply would pass.
@@ -269,7 +278,7 @@ func TestReplacementRestoreEdits(t *testing.T) {
 					return
 				}
 				if (kind != "archive" && kind != "mirror" && kind != "locked" && kind != "staged") || (kind == "staged" && attempt == 1) {
-					reason := map[string]string{"dirty": "conflict", "collision": "conflict", "different": "different origin", "plain": "needs a Git checkout", "legacy": "predates", "no origin": "No origin", "escape": "outside", "gitlink": "submodule", "mode": "The saved edits change a file's permissions.", "staged": "conflict"}[kind]
+					reason := map[string]string{"dirty": "conflict", "collision": "conflict", "different": "different origin", "plain": "needs a Git checkout", "legacy": "predates", "no origin": "No origin", "escape": "outside", "gitlink": "submodule", "mode": "The saved edits change a file's permissions.", "staged": "conflict", "assume-unchanged": "marks touched files to ignore changes", "sparse": "uses sparse checkout"}[kind]
 					if accepted || !strings.Contains(msg, reason) || !strings.Contains(msg, "without --restore-uncommitted-edits") || before != r.replacementFiles(t) || binding != r.recordedBinding(t) {
 						t.Fatalf("expected refusal before mutation: %s", msg)
 					}
@@ -572,6 +581,35 @@ func TestReplacementRestoreEditsProtectsUntrackedFiles(t *testing.T) {
 				t.Fatal("expected an offline index check")
 			}
 		})
+	}
+}
+
+// Status trusts the skip-worktree flag, so a saved deletion of a flagged file
+// that is absent on disk looks already restored (the reverse patch applies
+// to the index). Resume must refuse it.
+func TestReplacementRestoreEditsRefusesASavedDeletionOfASkipWorktreeFile(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	r := newReplacementResume(t, fmt.Sprintf("%032x", 420), true, false, false)
+	r.restoreEdits = true
+	dir := r.replacement
+	requireNoError(t, os.RemoveAll(filepath.Join(dir, "src")))
+	f := newExportFixture(t, false)
+	// The saved edits are only the deletion, so the reverse patch fits a
+	// checkout that lacks the file.
+	repairGit(t, f.work, "checkout", "HEAD", "--", "latin.txt", "blob.bin", "eol.txt")
+	repairGit(t, f.work, "rm", "--force", "both.txt")
+	publishSavedEdits(t, r.id, exportOriginDeltaRepository(t, &f, f.base))
+	repairGit(t, dir, "clone", f.originURL, ".")
+	repairGit(t, dir, "update-index", "--skip-worktree", "both.txt")
+	requireNoError(t, os.Remove(filepath.Join(dir, "both.txt")))
+	before := r.replacementFiles(t)
+	accepted := false
+	err := r.resume(t, "local-bare", dir, nil, func() { accepted = true })
+	if _, refused := core.RefusalOf(err); !refused || accepted || !strings.Contains(alternateErrorText(err), "marks touched files to ignore changes") || before != r.replacementFiles(t) {
+		t.Fatalf("want a refusal with unchanged files and index, accepted=%v error=%v", accepted, err)
 	}
 }
 

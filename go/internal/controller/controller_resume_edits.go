@@ -282,6 +282,38 @@ func (e *replacementEdits) checkPatch(prefix string, edits checkpoint.TrackedEdi
 // refuses when a touched path is staged or changed, or when the patch fits
 // neither way.
 func (e *replacementEdits) verifyState() (needApply bool, err error) {
+	// Status trusts skip-worktree and assume-unchanged flags, so a deleted or
+	// edited file can look clean or already restored, and a sparse cone can
+	// reject `add -N` of a new file after the patch wrote it. Refuse both
+	// before reading status. ls-files -v reads only the index, so it cannot
+	// fetch missing objects.
+	sparse, err := e.git(nil, "--no-optional-locks", "config", "--bool", "--get", "core.sparseCheckout")
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case sparse.Status == 0 && core.GitOutputLine(string(sparse.Stdout)) == "true":
+		return false, savedEditsRefusal{l10n.NewError("The replacement checkout uses sparse checkout or marks touched files to ignore changes.")}
+	case sparse.Status != 0 && sparse.Status != 1:
+		// Status 1 means the key is unset.
+		if _, err := checkedCommandBytes(sparse, "check replacement checkout"); err != nil {
+			return false, err
+		}
+	}
+	flagged, err := e.git(nil, "--no-optional-locks", "ls-files", "-v", "-z")
+	if err != nil {
+		return false, err
+	}
+	flags, err := checkedCommandBytes(flagged, "check replacement checkout")
+	if err != nil {
+		return false, err
+	}
+	for entry := range bytes.SplitSeq(flags, []byte{0}) {
+		if len(entry) > 2 && entry[1] == ' ' && e.touched[string(entry[2:])] &&
+			(entry[0] == 'S' || (entry[0] >= 'a' && entry[0] <= 'z')) {
+			return false, savedEditsRefusal{l10n.NewError("The replacement checkout uses sparse checkout or marks touched files to ignore changes.")}
+		}
+	}
 	// Status accepts no pathspec file. Filter its NUL records here and let
 	// apply --check reject existing files (including ignored ones) at additions.
 	out, err := e.git(nil, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "-uno")

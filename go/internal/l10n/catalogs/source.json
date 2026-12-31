@@ -21666,6 +21666,11 @@
         "internal/controller/controller_resume_edits.go"
       ]
     },
+    "The replacement checkout uses sparse checkout or marks touched files to ignore changes.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
     "The replacement directory needs a Git checkout.": {
       "in": [
         "internal/controller/controller_resume_edits.go"
