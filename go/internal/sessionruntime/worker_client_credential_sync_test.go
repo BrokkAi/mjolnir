@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1331,6 +1332,83 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	}
 	if _, ok := registry.Logins.DeliveryState(target.ProfileID, target.SessionID).(core.LoginDeliveryStatePending); !ok {
 		t.Fatal("late reply concluded edited copy")
+	}
+}
+
+// credentialStateFailsRelay plays a worker whose credential_state read fails.
+// Its first argument is the protocol it negotiates.
+const credentialStateFailsRelay = `
+import json, sys
+protocol, session = int(sys.argv[1]), sys.argv[2]
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "credential-state-fails", "session_id": session}}
+    else:
+        print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "error",
+                          "error": {"code": "internal", "message": method + " failed", "retryable": False}}), flush=True)
+        continue
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`
+
+// A failure-triggered pass pinned login A; the profile moved to B before the
+// pass registered, so the entry is B's and reconciliation reads B. When the
+// worker's credential_state read then fails, the pass settles the copy it
+// delivered (B), not its pinned reading (A): the entry ends without another
+// pass.
+func TestAFailedAttemptSettlesTheCopyReconciliationUsedNotThePinnedOne(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	write := func(login []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(codexLogin(t, "2026-09-25T21:00:00Z"))
+	target := deliveryRegistrationTarget()
+	target.Harness = core.HarnessKindCodex
+	target.ProfileHome = home
+	target.Spec = core.NewCommandSpec(core.TestPython(), []string{"-u", "-c", credentialStateFailsRelay,
+		strconv.FormatUint(uint64(core.RelayProtocolVersion), 10), target.SessionID}).
+		WithPurpose("credential state failure test relay")
+	registry := &DeliveryRegistry{}
+	profile := NewProfileLogin(nil, registry)
+	_, pinned := profile.Refresh(ctx, nil, &target, true)
+	if pinned == nil {
+		t.Fatal("the pass reads its own login")
+	}
+	write(codexLogin(t, "2026-09-25T22:00:00Z"))
+	profile.Refresh(ctx, nil, &target, false)
+	publication := newSyncPublication(consumeTargets(registry, target), nil)
+	profile.beginDelivery(nil, publication.PassTargetOf(&target))
+	state := func() core.LoginDeliveryState {
+		registry.Mu.Lock()
+		defer registry.Mu.Unlock()
+		return registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
+	}
+	if _, ok := state().(core.LoginDeliveryStatePending); !ok {
+		t.Fatalf("delivery state before the attempt: %#v", state())
+	}
+	pass := &passContext{
+		relays:       SessionRelaysDirect{},
+		skills:       failedCanonicalSkills("no skills in this test"),
+		slopcopLogin: HostSlopcopLoginUnknown{},
+		login:        PassLoginShared{Profile: profile},
+		profile:      profile,
+		publication:  publication,
+		triggeredBy:  &target.SessionID,
+		ownLogin:     pinned,
+	}
+	result := reconcileTarget(ctx, pass, &target, 0, false)
+	if result.outcome == nil || !slices.ContainsFunc(result.outcome.StepFailures, func(failure core.StepFailure) bool {
+		return failure.Step == core.SyncStepHarnessLogin
+	}) {
+		t.Fatalf("the credential_state read should fail the login step: %#v", result)
+	}
+	if _, ok := state().(core.LoginDeliveryStateConcluded); !ok {
+		t.Fatalf("delivery state after the failed attempt: %#v", state())
 	}
 }
 

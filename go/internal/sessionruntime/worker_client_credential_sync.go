@@ -1671,6 +1671,10 @@ type SessionSync struct {
 	// acknowledge delivery through that observation so a child cannot be held
 	// on a stale view.
 	reportsHeldLogin bool
+	// reconciledLogin is the login this sync selected and delivered
+	// (ReconcileOn's effectiveLogin), nil when it selected none. Settlement
+	// of the session's delivery entry names this copy.
+	reconciledLogin *CanonicalLogin
 }
 
 // ScopeExpectation is the role, role session and session policy credentials
@@ -1839,17 +1843,14 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 			github = GithubSyncKnown{Token: token}
 		}
 	}
+	// The session whose failure asked for this pass keeps the pass's own
+	// reading as refusal evidence only. It is delivered the newest login
+	// (SessionCanonical.Pinned), so settlement below names the copy
+	// reconciliation used, not this one.
 	var pinned *CanonicalLogin
-	// The session whose failure asked for this pass is delivered, and judged
-	// against, the reading the pass took.
 	if pass.triggeredBy != nil && *pass.triggeredBy == target.SessionID {
 		pinned = pass.ownLogin
 	}
-	reading := pinned
-	if reading == nil {
-		reading, _ = pass.profile.forTarget(target)
-	}
-	requested, requestedCopy := loginFingerprints(target, reading)
 	sync, err := ReconcileSession(ctx, pass.relays, target, pass.skills, github, HostLogins{
 		Slopcop:    pass.slopcopLogin,
 		Harness:    pass.login,
@@ -1860,6 +1861,17 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 	awaitsWorkerObservation := pass.runtime != nil && sync != nil && sync.reportsHeldLogin &&
 		(sync.UnchangedLogin != nil || slices.Contains(sync.Actions, core.CredentialSyncActionPushed)) &&
 		!slices.ContainsFunc(sync.Failures, func(failure core.StepFailure) bool { return failure.Step == core.SyncStepHarnessLogin })
+	// The copy this attempt delivered is the one reconciliation read. Only an
+	// attempt that returned no sync (it failed before reading) falls back to
+	// the profile's current reading.
+	var requested *string
+	var requestedCopy string
+	if sync != nil && sync.reconciledLogin != nil {
+		requested, requestedCopy = loginFingerprints(target, sync.reconciledLogin)
+	} else {
+		reading, _ := pass.profile.forTarget(target)
+		requested, requestedCopy = loginFingerprints(target, reading)
+	}
 	if !deferred && !awaitsWorkerObservation && !target.SkipsLoginFileSync && requested != nil {
 		currentLogin, _ := pass.profile.forTarget(target)
 		if current, currentCopy := loginFingerprints(target, currentLogin); current != nil && *current == *requested && currentCopy == requestedCopy {
@@ -3205,6 +3217,7 @@ func ReconcileOn(ctx context.Context, relay *RelayClient, target *core.Credentia
 	if !target.SkipsLoginFileSync {
 		if effectiveLogin.Err == nil {
 			login := effectiveLogin.Value
+			sync.reconciledLogin = login
 			// The session whose failure asked for this pass is delivered the
 			// newest login, like every session. Whether that login is the
 			// rejected one is only known from a reading under the native lock

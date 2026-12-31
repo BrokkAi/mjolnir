@@ -2384,20 +2384,24 @@ func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint, copyFingerp
 	if r.heldLogins[target.SessionID].holds(target, fingerprint, copyFingerprint) {
 		state = loginDeliveryStateWorkerHoldsCurrentLogin()
 	}
-	// The rejection stays while the copy and the target are the ones it was
-	// recorded for, whatever the generation, and goes when either changes or
-	// the worker holds the login.
-	_, pending := state.(LoginDeliveryStatePending)
-	kept := pending && r.rejections[target.SessionID].matches(target, copyFingerprint)
-	if !kept {
+	// The rejection is evidence about one copy on one target. It stays while
+	// both are the ones it was recorded for, whatever the generation and
+	// whatever the worker holds: a worker that rejected this copy and kept
+	// another with the same token still reports that token, which says
+	// nothing about this copy. It goes when the copy or the target changes.
+	keptRejection := r.rejections[target.SessionID].matches(target, copyFingerprint)
+	if !keptRejection {
 		delete(r.rejections, target.SessionID)
-	} else if delivery, ok := r.deliveries[target.SessionID]; ok &&
-		delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
-		// The entry follows the new generation and keeps its state.
-		// Only a pending registration gets here: when the worker already
-		// holds the login, kept is false and the entry is replaced below.
-		delivery.generation = pass.Generation
-		return
+	}
+	if _, pending := state.(LoginDeliveryStatePending); pending && keptRejection {
+		if delivery, ok := r.deliveries[target.SessionID]; ok &&
+			delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
+			// The entry follows the new generation and keeps its state.
+			// Only a pending registration gets here: when the worker already
+			// holds the login, the entry is replaced below.
+			delivery.generation = pass.Generation
+			return
+		}
 	}
 	r.putDelivery(pass, fingerprint, copyFingerprint, state)
 }

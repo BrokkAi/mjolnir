@@ -1690,6 +1690,31 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	early.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed", edited)
 	expect("edited file registered", early.DeliveryState(codex.ProfileID, codex.SessionID), loginDeliveryStateWorkerHoldsCurrentLogin())
 
+	// A rejection is about one copy, not about the token. The worker rejected
+	// copy Y and kept copy X, which has the same access token, so it reports
+	// that token and registering Y sees the worker "holding" it. The rejection
+	// stays: only a changed copy or target clears it.
+	tokenHeld := codex
+	tokenHeld.ProfileID = "old"
+	held := "tok"
+	tokenIdentity := uint32(RelayCodexTokenIdentityProtocol)
+	snapX := CredentialSnapshotOf(HarnessKindClaude, claudeLoginWithToken(t, "copy x"))
+	snapZ := CredentialSnapshotOf(HarnessKindClaude, claudeLoginWithToken(t, "copy z"))
+	var sameToken RejectedLogins
+	registered := sameToken.ConsumeTargets([]CredentialSyncTarget{tokenHeld})
+	pass = registered.PassTargetOf(&registered.Targets()[0])
+	sameToken.StartDelivery(pass, "tok", "copyY")
+	sameToken.ConcludeDelivery(pass, "tok", "copyY", concluded("rejected"), &snapX)
+	report = NewWorkerPublication(&held, nil, 1)
+	report.SetProtocol(&tokenIdentity)
+	sameToken.ObserveWorker(tokenHeld.ProfileID, tokenHeld.SessionID, &report)
+	sameToken.StartDelivery(pass, "tok", "copyY")
+	expect("the worker holds the token", sameToken.DeliveryState(tokenHeld.ProfileID, tokenHeld.SessionID), loginDeliveryStateWorkerHoldsCurrentLogin())
+	expectMismatch(&sameToken, &tokenHeld, "copyY", &snapX, true)
+	expectMismatch(&sameToken, &tokenHeld, "copyY", &snapZ, false)
+	sameToken.StartDelivery(pass, "tok", "copyZ")
+	expectMismatch(&sameToken, &tokenHeld, "copyY", &snapX, false)
+
 	var retargeted RejectedLogins
 	before = retargeted.ConsumeTargets([]CredentialSyncTarget{old})
 	pass = before.PassTargetOf(&before.Targets()[0])
