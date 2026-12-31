@@ -67,7 +67,7 @@ func runGit(encoded string) int {
 		}
 	}
 	command.Env = core.ChildEnvironmentForTarget(os.Environ(), request.Env, request.EnvRemove, core.ThisMachineOS())
-	state, err := core.RunInherited(command)
+	state, err := core.RunInteractive(command)
 	if err != nil {
 		return reportMainError(err)
 	}

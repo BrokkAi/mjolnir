@@ -308,8 +308,21 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, err
 		}
 	}
+	// A Move restores from the checkpoint it captured, not the record's own.
+	withMoveCheckpoint := func(record core.SessionRecord) core.SessionRecord {
+		if moveOperation != nil && moveOperation.Checkpoint != nil {
+			checkpointCopy := *moveOperation.Checkpoint
+			record.Checkpoint = &checkpointCopy
+		}
+		return record
+	}
 	// Validate before even a kept-target reopen can acknowledge the request.
 	var replacement *PreparedDirectoryProject
+	var edits *replacementEdits
+	var selection restoreSelection
+	if options.RestoreUncommittedEdits && options.ProjectDirectory == nil {
+		return none, core.RefusalPreconditionf("--restore-uncommitted-edits requires --project-directory.")
+	}
 	var directoryChange *core.ResumeDirectoryLaunch
 	published := durable.replaying() && durable.intent.Phase == store.SessionResumePhaseCheckoutPublished
 	if options.ProjectDirectory != nil && !published {
@@ -337,7 +350,20 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 		}
-		directoryChange = resumeDirectoryNotice(operationID, original, destination)
+		if options.RestoreUncommittedEdits {
+			// Select once, before even reopening a kept target. The rest of Resume
+			// consumes this same native history, regardless of Git availability.
+			source := withMoveCheckpoint(previous)
+			selection, err = selectRestoreSourceContext(ctx, &source, &c.Config, restoreScopeNativeHistory, nil)
+			if err != nil {
+				return none, err
+			}
+			edits, err = c.prepareReplacementEdits(ctx, &source, targetID, replacement, &selection, executor)
+			if err != nil {
+				return none, err
+			}
+		}
+		directoryChange = resumeDirectoryNotice(operationID, original, destination, edits)
 	}
 	// A stopped session whose target keeps a checkout no verified recovery
 	// copy covers (StoppedCheckoutKept) resumes in that target, through the
@@ -371,11 +397,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		// parent with a missing checkout still needs a private replacement.
 		prep.Request = nil
 	}
-	sourceRecord := previous
-	if moveOperation != nil && moveOperation.Checkpoint != nil {
-		checkpointCopy := *moveOperation.Checkpoint
-		sourceRecord.Checkpoint = &checkpointCopy
-	}
+	sourceRecord := withMoveCheckpoint(previous)
 	var condition resumeEnvironment
 	if !transferringWorkspace {
 		condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
@@ -401,7 +423,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, c.settleRepairFailure(sessionID, executor, errors.New("the kept target changed while Resume reopened it; Resume again"))
 		}
 	}
-	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable, replacement: replacement, directoryChange: directoryChange}
+	resume := resumeRepair{edits: edits, discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable, replacement: replacement, directoryChange: directoryChange}
 	parent, _ := condition.(resumeEnvironmentParentDataMissing)
 	liveParent, _ := condition.(resumeEnvironmentLiveWorker)
 	if (parent.partial || liveParent.partial) && previous.ProjectDirectory != nil {
@@ -473,9 +495,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	observation := resumeObservationOf(condition)
 	scope := observation.restoreScope(replacement != nil)
-	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scope, pinnedGeneration)
-	if err != nil {
-		return none, err
+	if edits == nil {
+		selection, err = selectRestoreSource(&sourceRecord, &c.Config, scope, pinnedGeneration)
+		if err != nil {
+			return none, err
+		}
 	}
 	if scope != restoreScopeNativeHistory && selection.Mirror != nil && len(selection.Mirror.Manifest().RetainedCheckouts) > 0 {
 		recoveryOwner := &sourceRecord
@@ -1418,6 +1442,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// not save its size as the host's remembered one: only a new session's
 	// "remember this size" choice does, and a resumed size is often
 	// inherited or a default.
+	if err := edits.apply(); err != nil {
+		*c.State.Sessions.GetMut(sessionID) = previous
+		return none, err
+	}
 	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), &requests); err != nil {
 		*c.State.Sessions.GetMut(sessionID) = previous
 		return none, err
@@ -2377,8 +2405,16 @@ func (c *Controller) MissingResumeDirectory(sessionID, targetID string, executor
 
 // The relay applies the launch prefix once, before it promotes queued work.
 // Installing context on the controller connection would be too late.
-func resumeDirectoryNotice(operationID, original, destination string) *core.ResumeDirectoryLaunch {
-	note := fmt.Sprintf("Your original working directory %q was deleted. This session resumed in %q. Uncommitted edits from the old directory were not restored.", original, destination)
+func resumeDirectoryNotice(operationID, original, destination string, edits *replacementEdits) *core.ResumeDirectoryLaunch {
+	note := fmt.Sprintf("Your original working directory %q was deleted. This session resumed in %q.", original, destination)
+	if edits == nil {
+		note += " Uncommitted edits from the old directory were not restored."
+	} else {
+		note += " Saved tracked edits were restored in the working tree. Staging was not preserved. New files are intent-to-add."
+		if edits.stagingDiffers {
+			note += " The saved index differed from the working tree."
+		}
+	}
 	return &core.ResumeDirectoryLaunch{OperationID: operationID, PromptContext: note}
 }
 

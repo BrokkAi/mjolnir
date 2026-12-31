@@ -187,19 +187,37 @@ func (o Operations) UploadWindowsFile(executor core.CommandExecutor, source, des
 
 // WindowsCheckoutGit runs Git through the pinned Windows helper's encoded request.
 func (o Operations) WindowsCheckoutGit(executor core.CommandExecutor, args []string, purpose string) (core.CommandOutput, error) {
+	return o.WindowsCheckoutGitWithInput(executor, args, nil, purpose)
+}
+
+// WindowsCheckoutGitWithInput passes stdin separately from the encoded request.
+func (o Operations) WindowsCheckoutGitWithInput(executor core.CommandExecutor, args []string, stdin []byte, purpose string) (core.CommandOutput, error) {
 	windows, ok := WindowsTargetOf(o.locator)
 	if !ok {
 		return core.CommandOutput{}, errors.New("Windows target required")
 	}
 	if windows.Local() {
 		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		if stdin != nil {
+			command = command.WithSensitiveStdin(stdin)
+		}
 		return executor.Execute(&command)
 	}
 	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args})
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	return o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-git", "--request", encoded})
+	helper := []string{"windows-git", "--request", encoded}
+	if stdin == nil {
+		return o.stager.RunWindowsStoreOperation(executor, o.locator, helper)
+	}
+	runner, ok := o.stager.(interface {
+		RunWindowsStoreOperationWithInput(core.CommandExecutor, *core.TargetsTargetLocator, []string, []byte) (core.CommandOutput, error)
+	})
+	if !ok {
+		return core.CommandOutput{}, ErrWindowsHelperUnavailable
+	}
+	return runner.RunWindowsStoreOperationWithInput(executor, o.locator, helper, stdin)
 }
 
 // WorkerBuildIDCommand identifies the installed worker's preflight protocol.

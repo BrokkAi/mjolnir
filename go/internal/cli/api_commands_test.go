@@ -3148,3 +3148,10 @@ func TestTranscriptRoleToolPrintsImportedCodexPatchFailure(t *testing.T) {
 		t.Fatalf("expected patch failure once in transcript: %q", printed)
 	}
 }
+
+func TestResumeRestoreEdits(t *testing.T) {
+	cmd := mustParse(t, "resume", "--session", "abc", "--project-directory", "/srv/project", "--restore-uncommitted-edits").(commandResume)
+	if !resumeRequest(&cmd.args).RestoreUncommittedEdits {
+		t.Fatal("restore request lost")
+	}
+}

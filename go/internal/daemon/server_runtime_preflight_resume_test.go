@@ -396,6 +396,7 @@ func TestResumeReplacementDirectoryIsStoredWithTheRequestAndReachesTheStore(t *t
 	directory := "/home/dev/moved project"
 	original := resumeRequest("c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", "default", "codex", "local-bare")
 	original.ProjectDirectory = &directory
+	original.RestoreUncommittedEdits = true
 	stored, err := json.Marshal(original)
 	if err != nil {
 		t.Fatal(err)
@@ -407,7 +408,7 @@ func TestResumeReplacementDirectoryIsStoredWithTheRequestAndReachesTheStore(t *t
 	if replayed.ProjectDirectory == nil || *replayed.ProjectDirectory != directory {
 		t.Fatalf("replay read %v from %s", replayed.ProjectDirectory, stored)
 	}
-	if options := resumeOptions(replayed, nil, nil); options.ProjectDirectory == nil || *options.ProjectDirectory != directory {
+	if options := resumeOptions(replayed, nil, nil); !options.RestoreUncommittedEdits || options.ProjectDirectory == nil || *options.ProjectDirectory != directory {
 		t.Fatalf("the store would apply %v", options.ProjectDirectory)
 	}
 	// A request that names none stores none, as older daemons wrote it.

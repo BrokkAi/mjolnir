@@ -609,6 +609,9 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
+		if typed.RestoreUncommittedEdits && typed.ProjectDirectory == nil {
+			return apiErrorBadRequestf("restore_uncommitted_edits requires project_directory")
+		}
 		if err := validateResumeProjectDirectory(session, typed.ProjectDirectory); err != nil {
 			return err
 		}

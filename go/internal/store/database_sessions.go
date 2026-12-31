@@ -5201,13 +5201,14 @@ func dismissRecordedFailureWith(connection Queryer, sessionID string, failure co
 // SessionResumeOptions is what a resume may change about the session it
 // restarts. A nil AdditionalMounts or ResourceAllocation is no request.
 type SessionResumeOptions struct {
-	ProjectDirectory      *string
-	MachineFingerprint    string // Capacity admission for a fresh placement only.
-	RequireVerifiedMirror bool
-	FromHostReplacement   bool
-	AdditionalMounts      *[]core.AdditionalMount
-	ResourceAllocation    core.SessionResourceAllocation
-	DiscardQueue          bool
+	ProjectDirectory        *string
+	RestoreUncommittedEdits bool
+	MachineFingerprint      string // Capacity admission for a fresh placement only.
+	RequireVerifiedMirror   bool
+	FromHostReplacement     bool
+	AdditionalMounts        *[]core.AdditionalMount
+	ResourceAllocation      core.SessionResourceAllocation
+	DiscardQueue            bool
 	// RebindWorkspaceID moves the session and its detached drafts to this
 	// workspace in the transaction that accepts the resume.
 	RebindWorkspaceID *string

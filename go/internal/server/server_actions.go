@@ -572,7 +572,8 @@ type ControllerActionResume struct {
 	// ProjectDirectory is the existing directory on the session's target to
 	// resume an attached session in after its own directory was deleted.
 	// Absent for every other Resume.
-	ProjectDirectory *string `json:"project_directory,omitempty" serde:"default"`
+	ProjectDirectory        *string `json:"project_directory,omitempty" serde:"default"`
+	RestoreUncommittedEdits bool    `json:"restore_uncommitted_edits,omitempty" serde:"default"`
 }
 
 // ControllerActionMove confirms a previously prepared move. Preparation is a

@@ -4528,6 +4528,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "--restore-uncommitted-edits requires --project-directory.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort": {
       "in": [
         "internal/cli/api_commands.go"
@@ -6384,6 +6389,11 @@
     "Cannot prepare host-only Git sources %s on the container host. Make sure Git is available and the host has an absolute home directory.": {
       "in": [
         "internal/buildcache/git_cache.go"
+      ]
+    },
+    "Cannot restore saved edits. %v The replacement directory and recovery copy are unchanged. Resume without --restore-uncommitted-edits.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
       ]
     },
     "Cannot resume the approved plan without an active prompt; select bypassPermissions and submit the implementation instruction.": {
@@ -9679,6 +9689,11 @@
     "Editing the most recently queued prompt": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Edits are present but marking new files failed. Retry Resume with the same flags or run git add -N on the new files: %v": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
       ]
     },
     "Effective SSH server limits on %s are unknown; passwordless `sudo -n sshd -T` could not read them.": {
@@ -13990,6 +14005,11 @@
         "internal/tui/priority_view.go"
       ]
     },
+    "No origin was recorded.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
     "No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -14038,6 +14058,11 @@
     "No recovery copy could be verified. Check the daemon log for details, then try again.": {
       "in": [
         "internal/controller/controller_resume.go"
+      ]
+    },
+    "No recovery copy is available.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.": {
@@ -14103,6 +14128,11 @@
     "No targets configured.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "No tracked edits were saved.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
       ]
     },
     "No turn to interrupt.": {
@@ -16903,6 +16933,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Required Git objects are unavailable.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
     "Required only for current-v1 workers created before ownership markers": {
       "in": [
         "internal/cli/main.go"
@@ -17102,6 +17137,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "Restore saved tracked edits in --project-directory without preserving staging": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Restore standard panes, or minimize all three for the conversation.": {
       "in": [
         "internal/tui/actions.go"
@@ -17121,6 +17161,11 @@
     "Restored from the live checkpoint taken at %s; work after that time isn't included.": {
       "in": [
         "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "Restoring edits failed after verification. Inspect the replacement directory with git status before retrying: %v": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
       ]
     },
     "Restoring needs a profile and a target template.": {
@@ -18008,6 +18053,16 @@
     "Saved draft: %s; Enter sends this text.": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Saved edits conflict with files in the replacement checkout.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
+    "Saved edits extend outside the replacement directory.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
       ]
     },
     "Saved target %s is unavailable. Use Change setup or %s to restore it.": {
@@ -20906,6 +20961,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The checkpoint skipped working tree changes.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
     "The configuration of %s changed. Check your choices before you continue.": {
       "in": [
         "internal/tui/availability.go",
@@ -21339,6 +21399,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "The mirror contains no portable checkout.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "The mirror did not restore these repositories: %s.": {
       "in": [
         "internal/controller/controller_resume_select.go"
@@ -21596,6 +21661,16 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
+    "The replacement checkout has a different origin.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
+    "The replacement directory needs a Git checkout.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
     "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
       "in": [
         "internal/daemon/daemon_restart.go"
@@ -21676,6 +21751,26 @@
     "The saved Git origin has an invalid `file://` URL. Keep the recovery copy and start a new session from the original repository or a backup.": {
       "in": [
         "internal/checkpoint/snapshot.go"
+      ]
+    },
+    "The saved checkout had no commit.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
+    "The saved checkout has limited history.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
+    "The saved edits change a submodule.": {
+      "in": [
+        "internal/controller/controller_resume_edits.go"
+      ]
+    },
+    "The selected recovery copy changed.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {
@@ -22148,6 +22243,11 @@
         "internal/chat/chat_active_dispatch.go",
         "internal/chat/chat_input_state.go",
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "This archive predates support for restoring tracked edits.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This changes the harness or model service; the transcript handoff is text-only.": {
@@ -30171,6 +30271,11 @@
     "restore execution mode: %s": {
       "in": [
         "internal/worker/acp_session.go"
+      ]
+    },
+    "restore_uncommitted_edits requires project_directory": {
+      "in": [
+        "internal/server/server_validation.go"
       ]
     },
     "restored %s into %s": {

@@ -1190,7 +1190,7 @@ func TestResumeForwardsTheReplacementWorkingDirectory(t *testing.T) {
 		body string
 		want *string
 	}{
-		{"named", `{"project_directory":"/home/dev/moved project"}`, ptr("/home/dev/moved project")},
+		{"named", `{"restore_uncommitted_edits":true,"project_directory":"/home/dev/moved project"}`, ptr("/home/dev/moved project")},
 		{"absent", `{}`, nil},
 	} {
 		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), makeStopped)
@@ -1200,7 +1200,7 @@ func TestResumeForwardsTheReplacementWorkingDirectory(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: action = %#v, want a resume", tc.name, action.Action)
 		}
-		if !reflect.DeepEqual(resume.ProjectDirectory, tc.want) {
+		if resume.RestoreUncommittedEdits != (tc.want != nil) || !reflect.DeepEqual(resume.ProjectDirectory, tc.want) {
 			t.Fatalf("%s: project directory = %v, want %v", tc.name, resume.ProjectDirectory, tc.want)
 		}
 		action.Reply.Send(AcceptedOutcome())
@@ -1226,6 +1226,7 @@ func TestResumeRefusesAReplacementWorkingDirectoryThatCannotApply(t *testing.T) 
 		body   string
 	}{
 		{"empty", makeStopped, `{"project_directory":"  "}`},
+		{"restore without directory", makeStopped, `{"restore_uncommitted_edits":true}`},
 		{"parked", func(snapshot *ViewerSnapshot) {
 			session := firstSession(snapshot)
 			session.State = core.SessionStateParked.AsStr()

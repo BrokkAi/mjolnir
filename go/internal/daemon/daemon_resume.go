@@ -533,13 +533,14 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 
 func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *string, replacement *hostReplacementResume) store.SessionResumeOptions {
 	return store.SessionResumeOptions{
-		RequireVerifiedMirror: replacement != nil,
-		FromHostReplacement:   replacement != nil,
-		AdditionalMounts:      request.AdditionalMounts,
-		ResourceAllocation:    request.ResourceAllocation,
-		DiscardQueue:          request.DiscardQueue,
-		RebindWorkspaceID:     rebindWorkspaceID,
-		ProjectDirectory:      request.ProjectDirectory,
+		RequireVerifiedMirror:   replacement != nil,
+		FromHostReplacement:     replacement != nil,
+		AdditionalMounts:        request.AdditionalMounts,
+		ResourceAllocation:      request.ResourceAllocation,
+		DiscardQueue:            request.DiscardQueue,
+		RebindWorkspaceID:       rebindWorkspaceID,
+		ProjectDirectory:        request.ProjectDirectory,
+		RestoreUncommittedEdits: request.RestoreUncommittedEdits,
 	}
 }
 
