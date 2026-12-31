@@ -4893,7 +4893,28 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			}
 			switch class := quiescedRequestClass(envelope.Request); class {
 			case quiescedRequestMutateHousekeeping, quiescedRequestMutateArchivedState:
-				admitted, refusal := relay.admitRequestMutation(ctx, class == quiescedRequestMutateArchivedState)
+				turnMemory := turnMemoryMutationNone
+				admission := requestMutationHousekeeping
+				if class == quiescedRequestMutateArchivedState {
+					turnMemory = classifyTurnMemoryMutation(envelope.Request, &transfer)
+					if turnMemory != turnMemoryMutationNone {
+						admission = requestMutationTurnMemory
+					} else {
+						admission = requestMutationArchivedState
+					}
+				}
+				admitted, refusal, busyForSuspend := relay.admitRequestMutation(ctx, admission)
+				if busyForSuspend {
+					response := core.RelayResponseEnvelope{
+						RequestID:       envelope.RequestID,
+						ProtocolVersion: envelope.ProtocolVersion,
+						Body:            turnMemoryBusyForSuspend(turnMemory, &transfer),
+					}
+					if err := writeLoggedResponse(writer, &response, sessionID, core.RelayRequestMethodName(envelope.Request)); err != nil {
+						return err
+					}
+					continue
+				}
 				if refusal != nil {
 					response := core.RelayResponseEnvelope{
 						RequestID:       envelope.RequestID,

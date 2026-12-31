@@ -165,6 +165,16 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 	panic(fmt.Sprintf("unclassified relay request %T", request))
 }
 
+// requestMutationAdmission controls how a wire mutation interacts with the
+// quiescence gate and a live checkpoint cut.
+type requestMutationAdmission int
+
+const (
+	requestMutationHousekeeping requestMutationAdmission = iota
+	requestMutationArchivedState
+	requestMutationTurnMemory
+)
+
 // requestMutationGuard is Rust's Arc<requestMutationGuard>: an admitted
 // mutation of state outside the relay. Every holder calls release once; the
 // last release invalidates the live checkpoint cut when the mutation spoils
@@ -176,6 +186,9 @@ type requestMutationGuard struct {
 	guard *quiesceMutationGuard
 	// spoilOnDrop is the cell whose cut the last release spoils.
 	spoilOnDrop *RelayCell
+	// preserveSuspendReservation keeps an earlier admitted turn-memory
+	// mutation's completion from spoiling a live idle-suspend reservation.
+	preserveSuspendReservation bool
 }
 
 // clone is Arc::clone: another holder of the same admission.
@@ -193,9 +206,9 @@ func (g *requestMutationGuard) release() {
 	g.mu.Lock()
 	g.refs--
 	last := g.refs == 0
-	relay, guard := g.spoilOnDrop, g.guard
+	relay, guard, preserveSuspend := g.spoilOnDrop, g.guard, g.preserveSuspendReservation
 	if last {
-		g.spoilOnDrop, g.guard = nil, nil
+		g.spoilOnDrop, g.guard, g.preserveSuspendReservation = nil, nil, false
 	}
 	g.mu.Unlock()
 	if !last || guard == nil {
@@ -207,6 +220,9 @@ func (g *requestMutationGuard) release() {
 	}
 	relay.WriteDetached(func(state *DurableRelay) {
 		defer guard.release()
+		if preserveSuspend && state.readyBarrierIsSuspendReservation() {
+			return
+		}
 		if err := state.spoilCheckpointCut(); err != nil {
 			slog.Warn("could not invalidate checkpoint cut after archived-state mutation", "error", err)
 		}
@@ -223,12 +239,15 @@ func (g *requestMutationGuard) spoilOnRelease(c *RelayCell) {
 	g.spoilOnDrop = c
 }
 
-// admitRequestMutation admits a mutation under the gate. With spoilCut it
-// first invalidates the live checkpoint cut on the relay writer, refusing
-// the request when the relay has quiesced meanwhile; the cut is invalidated
-// again when the guard is released. ctx ends the wait for the writer, not the
-// write, which still releases its hold on the gate.
-func (c *RelayCell) admitRequestMutation(ctx context.Context, spoilCut bool) (*requestMutationGuard, *core.RelayResponseBody) {
+// admitRequestMutation admits a mutation under the gate. For archived-state
+// mutations it first checks quiescence and invalidates any live checkpoint cut
+// on the relay writer; the cut is invalidated again when the guard is released.
+// For turn-memory mutations it declines with busyForSuspend when an
+// idle-suspend reservation is already live, and otherwise preserves a later
+// idle-suspend reservation on final release so RequestQuiesce can drain the
+// in-flight write cleanly. ctx ends the wait for the writer, not the write,
+// which still releases its hold on the gate.
+func (c *RelayCell) admitRequestMutation(ctx context.Context, admission requestMutationAdmission) (*requestMutationGuard, *core.RelayResponseBody, bool) {
 	errorBody := func(code core.RelayErrorCode, message string) *core.RelayResponseBody {
 		var body core.RelayResponseBody = core.RelayResponseBodyError{Error: core.RelayProtocolError{
 			Code:    code,
@@ -238,56 +257,71 @@ func (c *RelayCell) admitRequestMutation(ctx context.Context, spoilCut bool) (*r
 	}
 	guard := c.mutationGate.tryEnter()
 	if guard == nil {
-		return nil, errorBody(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+		return nil, errorBody(core.RelayErrorCodeInvalidState, "relay session is quiescing"), false
 	}
+	spoilCut := admission != requestMutationHousekeeping
 	if spoilCut {
+		type writerOutcome struct {
+			refusal        *core.RelayResponseBody
+			busyForSuspend bool
+		}
 		held := guard.clone()
-		var reply *relayReply[*core.RelayResponseBody]
+		var reply *relayReply[writerOutcome]
 		if c.writer != nil {
-			reply = newRelayReply[*core.RelayResponseBody](c.writer)
+			reply = newRelayReply[writerOutcome](c.writer)
 		}
 		submitErr := c.submit(&relayWrite{op: func(relay *DurableRelay) func() {
 			defer held.release()
-			var refusal *core.RelayResponseBody
+			var outcome writerOutcome
 			switch {
 			case relay.isQuiesced():
-				refusal = errorBody(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+				outcome.refusal = errorBody(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+			case admission == requestMutationTurnMemory && relay.hasLiveSuspendReservation():
+				outcome.busyForSuspend = true
 			default:
 				if err := relay.spoilCheckpointCut(); err != nil {
-					refusal = errorBody(core.RelayErrorCodeInternal, err.Error())
+					outcome.refusal = errorBody(core.RelayErrorCodeInternal, err.Error())
 				}
 			}
-			return func() { reply.value <- refusal }
+			return func() { reply.value <- outcome }
 		}})
 		if submitErr != nil {
 			held.release()
 			guard.release()
-			return nil, errorBody(core.RelayErrorCodeInternal, submitErr.Error())
+			return nil, errorBody(core.RelayErrorCodeInternal, submitErr.Error()), false
 		}
-		var refusal *core.RelayResponseBody
+		var outcome writerOutcome
 		select {
-		case refusal = <-reply.value:
+		case outcome = <-reply.value:
 		case <-reply.exited:
 			select {
-			case refusal = <-reply.value:
+			case outcome = <-reply.value:
 			default:
 				guard.release()
-				return nil, errorBody(core.RelayErrorCodeInternal, RelayWriterClosed{}.Error())
+				return nil, errorBody(core.RelayErrorCodeInternal, RelayWriterClosed{}.Error()), false
 			}
 		case <-ctx.Done():
 			guard.release()
-			return nil, errorBody(core.RelayErrorCodeInternal, ctx.Err().Error())
+			return nil, errorBody(core.RelayErrorCodeInternal, ctx.Err().Error()), false
 		}
-		if refusal != nil {
+		if outcome.busyForSuspend {
 			guard.release()
-			return nil, refusal
+			return nil, nil, true
+		}
+		if outcome.refusal != nil {
+			guard.release()
+			return nil, outcome.refusal, false
 		}
 	}
-	result := &requestMutationGuard{refs: 1, guard: guard}
+	result := &requestMutationGuard{
+		refs:                       1,
+		guard:                      guard,
+		preserveSuspendReservation: admission == requestMutationTurnMemory,
+	}
 	if spoilCut {
 		result.spoilOnDrop = c
 	}
-	return result, nil
+	return result, nil, false
 }
 
 // reserveIdleAfterAntigravityRefresh validates the authoritative scan and
@@ -731,6 +765,10 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			accepted, ok := answer.(core.RelayResponsePayloadAccepted)
 			if !ok {
 				panic("barrier submission returns accepted ordinal")
+			}
+			if !alreadyAccepted {
+				barrierID := request.CommandID
+				r.suspendReservationFor = &barrierID
 			}
 			ordinal := accepted.Ordinal
 			payload = core.RelayResponsePayloadSuspendReservation{Ordinal: &ordinal}
@@ -1190,6 +1228,21 @@ func (r *DurableRelay) reservationBarrierLive(commandID string) bool {
 	return isBarrier && (dispatch.State == core.RelayDispatchStateQueued ||
 		dispatch.State == core.RelayDispatchStatePending ||
 		dispatch.State == core.RelayDispatchStateInFlight)
+}
+
+// hasLiveSuspendReservation is whether an idle-suspend reservation barrier is
+// currently queued, pending, in flight, or held ready.
+func (r *DurableRelay) hasLiveSuspendReservation() bool {
+	return r.suspendReservationFor != nil && r.reservationBarrierLive(*r.suspendReservationFor)
+}
+
+// readyBarrierIsSuspendReservation is whether the currently ready checkpoint
+// barrier is the active idle-suspend reservation.
+func (r *DurableRelay) readyBarrierIsSuspendReservation() bool {
+	return r.suspendReservationFor != nil &&
+		r.snapshot.CheckpointReadyThrough != nil &&
+		r.snapshot.CheckpointBarrier != nil &&
+		*r.snapshot.CheckpointBarrier == *r.suspendReservationFor
 }
 
 func (r *DurableRelay) idleHarness() core.HarnessKind {

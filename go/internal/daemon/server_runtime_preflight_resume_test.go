@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -183,11 +184,21 @@ const (
 // attachedPreflightFixture is a stopped session attached to directory on the
 // named bare target, with no environment of its own.
 func attachedPreflightFixture(target, directory string) (core.Config, core.StateState, string) {
+	config := controller.ResumeCompatibilityConfig()
 	session := controller.RawSessionOn(target, directory)
+	recordRuntime(&session, config)
 	state := core.NewStateState()
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
 	state.Sessions.Insert(session.ID, session)
-	return controller.ResumeCompatibilityConfig(), state, session.ID
+	return config, state, session.ID
+}
+
+// recordRuntime records the target's settings on the session, as provisioning
+// does. Without them Resume cannot tell which system the session ran on, and
+// refuses to bring it to a Windows host.
+func recordRuntime(session *core.SessionRecord, config core.Config) {
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets[session.TargetTemplateID])
+	session.TargetRuntime = &settings
 }
 
 // directoryProbeExecutor answers every command with one scripted outcome, as
@@ -327,6 +338,7 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		// attached directory the user can replace.
 		config, state, _ := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
 		managed := controller.ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+		recordRuntime(&managed, config)
 		state.EnvironmentOwners.Insert(managed.ID, managed.ID)
 		state.Sessions.Insert(managed.ID, managed)
 		requireReady(t, "a managed worktree", runResumePreflightWithExecutor(config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{}))
@@ -336,8 +348,13 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		// The directory belongs to the session's own target; asked about
 		// another one, the session is not resumed in place.
 		config, state, id := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
+		want := "This session has no checkpoint to restore on the selected target."
+		if runtime.GOOS == "windows" {
+			// The container runs Linux, which is refused before the checkpoint.
+			want = "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead."
+		}
 		result := runResumePreflightWithExecutor(config, state, id, nil, "podman", false, core.ProcessExecutor{})
-		requireResumeUnavailable(t, result, "This session has no checkpoint to restore on the selected target.")
+		requireResumeUnavailable(t, result, want)
 	})
 }
 
