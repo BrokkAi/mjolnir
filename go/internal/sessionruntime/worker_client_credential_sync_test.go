@@ -1256,7 +1256,7 @@ func TestAnUnreadableLoginSettlesTheEntryOfATargetThatLeftAndCameBack(t *testing
 	}
 	first := consumeTargets(registry, target)
 	registry.Mu.Lock()
-	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed", "")
+	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed", "renewed")
 	registry.Mu.Unlock()
 	if _, ok := pending().(core.LoginDeliveryStatePending); !ok {
 		t.Fatalf("delivery state: %#v", pending())
@@ -1290,7 +1290,8 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	registry := &DeliveryRegistry{}
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
-	fingerprint := profile.fingerprint(&target)
+	reading, _ := profile.forTarget(&target)
+	fingerprint, copyFingerprint := loginFingerprints(&target, reading)
 	if fingerprint == nil {
 		t.Fatal("a readable login")
 	}
@@ -1302,7 +1303,7 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	rejected := func() bool {
 		registry.Mu.Lock()
 		defer registry.Mu.Unlock()
-		return registry.Logins.DeliveryMismatch(&target, *fingerprint, &observed)
+		return registry.Logins.DeliveryMismatch(&target, copyFingerprint, &observed)
 	}
 	if !rejected() {
 		t.Fatal("the rejected install was forgotten")
@@ -1314,8 +1315,8 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	if !rejected() {
 		t.Fatal("the returning pass forgot what the worker read back")
 	}
-	// A changed profile login ends it.
-	next := `{"auth_mode":"chatgpt","tokens":{"access_token":"next"},"last_refresh":"2026-09-26T21:00:00Z"}`
+	// A metadata edit ends it even with the same access token.
+	next := `{"auth_mode":"chatgpt","tokens":{"access_token":"access"},"last_refresh":"2026-09-26T21:00:00Z"}`
 	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(next), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1323,6 +1324,13 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	profile.beginDelivery(nil, pass)
 	if rejected() {
 		t.Fatal("a changed profile login did not end the rejection")
+	}
+	_ = loginInstallMismatch(profile, &target, pass.Generation, login, observed)
+	if rejected() || registry.Logins.DeliveryMismatch(&target, core.LoginCopyFingerprint(target.Harness, []byte(next)), &observed) {
+		t.Fatal("late reply reinstated rejection")
+	}
+	if _, ok := registry.Logins.DeliveryState(target.ProfileID, target.SessionID).(core.LoginDeliveryStatePending); !ok {
+		t.Fatal("late reply concluded edited copy")
 	}
 }
 
@@ -1344,7 +1352,8 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 	registry := &DeliveryRegistry{}
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
-	fingerprint := profile.fingerprint(&target)
+	reading, _ := profile.forTarget(&target)
+	fingerprint, copyFingerprint := loginFingerprints(&target, reading)
 	if fingerprint == nil {
 		t.Fatal("a readable login")
 	}
@@ -1363,7 +1372,7 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 	_ = loginInstallMismatch(profile, &target, inFlight.Generation, login, observed)
 	registry.Mu.Lock()
 	defer registry.Mu.Unlock()
-	if !registry.Logins.DeliveryMismatch(&target, *fingerprint, &observed) {
+	if !registry.Logins.DeliveryMismatch(&target, copyFingerprint, &observed) {
 		t.Fatal("the old install's reply was lost")
 	}
 	if _, ok := registry.Logins.DeliveryState("profile", "child").(core.LoginDeliveryStatePending); !ok {
@@ -1574,7 +1583,8 @@ func TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor(t *testing.T) {
 	registry := &DeliveryRegistry{}
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
-	expected := profile.fingerprint(&target)
+	reading, _ := profile.forTarget(&target)
+	expected, _ := loginFingerprints(&target, reading)
 	token, ok := core.CodexAccessTokenFingerprint(copied)
 	if !ok || expected == nil || *expected != token {
 		t.Fatalf("the pass expects %v, the worker holds %s", expected, token)

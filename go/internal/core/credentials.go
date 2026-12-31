@@ -295,20 +295,38 @@ func ClaudeOauthLoginPath(environment map[string]string) (string, bool) {
 // Stripping a refresh token or rewriting the JSON cannot authorize recovery
 // of a prompt that used the same login.
 func ClaudeAccessTokenFingerprint(bytes []byte) (string, bool) {
-	return accessTokenFingerprint(bytes, "/claudeAiOauth/accessToken")
+	login, _ := jsonvalue.Parse(bytes)
+	return accessTokenFingerprint(jvString(jvPointer(login, "/claudeAiOauth/accessToken")))
 }
 
 // CodexAccessTokenFingerprint identifies a failed login across stripped and canonical files.
 func CodexAccessTokenFingerprint(bytes []byte) (string, bool) {
-	return accessTokenFingerprint(bytes, "/tokens/access_token")
+	login, _ := jsonvalue.Parse(bytes)
+	return accessTokenFingerprint(codexChatGPTAccessToken(login))
 }
 
-func accessTokenFingerprint(bytes []byte, path string) (string, bool) {
-	login, err := jsonvalue.Parse(bytes)
-	if err != nil {
+func codexAuthMode(bytes []byte) *string {
+	login, _ := jsonvalue.Parse(bytes)
+	return codexAuthModeFromJSON(login)
+}
+
+func codexAuthModeFromJSON(login any) *string {
+	mode, ok := jvString(jvGet(login, "auth_mode"))
+	if !ok {
+		return nil
+	}
+	return &mode
+}
+
+func codexChatGPTAccessToken(login any) (string, bool) {
+	mode, _ := CodexLoginFromFile(CustodyLoginFilePresent{AuthMode: codexAuthModeFromJSON(login)})
+	if mode == CodexLoginApiKey {
 		return "", false
 	}
-	token, ok := jvString(jvPointer(login, path))
+	return jvString(jvPointer(login, "/tokens/access_token"))
+}
+
+func accessTokenFingerprint(token string, ok bool) (string, bool) {
 	if !ok || token == "" {
 		return "", false
 	}
@@ -796,8 +814,7 @@ func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 		oauth, _ := jvGet(json, "claudeAiOauth")
 		return ClaudeOAuthExpiresAtMs(oauth)
 	case HarnessKindCodex:
-		tokens, _ := jvGet(json, "tokens")
-		token, ok := jvString(jvGet(tokens, "access_token"))
+		token, ok := codexChatGPTAccessToken(json)
 		if !ok {
 			return 0, false
 		}
@@ -2269,7 +2286,7 @@ type workerView struct {
 }
 
 type loginDelivery struct {
-	legacyCodexFile string
+	copyFingerprint string
 	target          CredentialSyncTarget
 	// generation is the generation target was taken at.
 	generation  uint64
@@ -2281,9 +2298,9 @@ type loginDelivery struct {
 // this one. The same requested login is not reinstalled unless the held copy
 // changes.
 type installRejection struct {
-	target      CredentialSyncTarget
-	fingerprint string
-	readBack    CredentialSnapshot
+	target          CredentialSyncTarget
+	copyFingerprint string
+	readBack        CredentialSnapshot
 }
 
 // DeliveryState is the delivery state of the session's login, or nil.
@@ -2346,46 +2363,43 @@ func (r *RejectedLogins) mayChange(change DeliveryChange, pass PassTarget) bool 
 	return DeliveryEntryUpdate(change, entry, current, pass.stamped(), (*CredentialSyncTarget).Equal) == EntryUpdateReplace
 }
 
-// holds compares in the worker's protocol in either arrival order. The
-// registry always keys the delivery and any install rejection by identity.
-func (v workerView) holds(target *CredentialSyncTarget, fingerprint, legacyCodexFile string) bool {
+// holds compares the identity reported by the worker's protocol in either
+// arrival order. Install rejections always refer to a specific copy.
+func (v workerView) holds(target *CredentialSyncTarget, fingerprint, copyFingerprint string) bool {
 	if v.profileID != target.ProfileID || v.held == nil {
 		return false
 	}
 	if target.Harness == HarnessKindCodex && v.legacyCodexFile {
-		fingerprint = legacyCodexFile
+		fingerprint = copyFingerprint
 	}
 	return fingerprint != "" && *v.held == fingerprint
 }
 
-func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint, legacyCodexFile string) {
+func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint, copyFingerprint string) {
 	if !r.mayChange(DeliveryChangeRegister, pass) {
 		return
 	}
 	target := pass.Target
 	var state LoginDeliveryState = LoginDeliveryStatePending{}
-	if r.heldLogins[target.SessionID].holds(target, fingerprint, legacyCodexFile) {
+	if r.heldLogins[target.SessionID].holds(target, fingerprint, copyFingerprint) {
 		state = loginDeliveryStateWorkerHoldsCurrentLogin()
 	}
-	// The rejection stays while the login and the target are the ones it was
+	// The rejection stays while the copy and the target are the ones it was
 	// recorded for, whatever the generation, and goes when either changes or
 	// the worker holds the login.
 	_, pending := state.(LoginDeliveryStatePending)
-	rejection, hasRejection := r.rejections[target.SessionID]
-	kept := pending && hasRejection && rejection.target.Equal(target) && rejection.fingerprint == fingerprint
+	kept := pending && r.rejections[target.SessionID].matches(target, copyFingerprint)
 	if !kept {
 		delete(r.rejections, target.SessionID)
 	} else if delivery, ok := r.deliveries[target.SessionID]; ok &&
 		delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
-		// The entry follows the new generation and file and keeps its state.
+		// The entry follows the new generation and keeps its state.
 		// Only a pending registration gets here: when the worker already
 		// holds the login, kept is false and the entry is replaced below.
 		delivery.generation = pass.Generation
-		delivery.legacyCodexFile = legacyCodexFile
 		return
 	}
-	r.putDelivery(pass, fingerprint, state)
-	r.deliveries[target.SessionID].legacyCodexFile = legacyCodexFile
+	r.putDelivery(pass, fingerprint, copyFingerprint, state)
 }
 
 // SettleDelivery: the pass has no login to deliver to this session (the
@@ -2395,33 +2409,37 @@ func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint, legacyCodex
 func (r *RejectedLogins) SettleDelivery(pass PassTarget, reason string) {
 	if r.mayChange(DeliveryChangeRegister, pass) {
 		delete(r.rejections, pass.Target.SessionID)
-		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
+		r.putDelivery(pass, "", "", LoginDeliveryStateConcluded{Reason: reason})
 	}
 }
 
 // ConcludeDelivery: a pass records what became of its install: two writes
 // with different owners. The delivery status goes to the pass's own entry
 // only; an entry that is no longer the pass's is left alone. The worker's
-// read-back, when it rejected the install, is a fact about one login on one
+// read-back, when it rejected the install, is a fact about one copy on one
 // target, so it is kept unless the consumed publication gives the session
 // another target, whatever the generation or whose entry it is now: a pass
 // that registered a new generation before the reply arrived, or a session that
 // is out of the list when the reply arrives and comes back unchanged, still
-// does not send the login again. The caller checked that fingerprint is the
-// profile's current login.
-func (r *RejectedLogins) ConcludeDelivery(pass PassTarget, fingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
-	if readBack != nil && r.isNotRetargeted(pass.Target) {
+// does not send the login again. The caller checked the copy against the current profile.
+func (r *RejectedLogins) ConcludeDelivery(pass PassTarget, fingerprint, copyFingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
+	// Registration can advance to another copy of the same login between
+	// the profile read and taking the registry lock.
+	if d := r.deliveries[pass.Target.SessionID]; d != nil && d.target.Equal(pass.Target) && d.fingerprint == fingerprint && d.copyFingerprint != "" && d.copyFingerprint != copyFingerprint {
+		return
+	}
+	if readBack != nil && copyFingerprint != "" && r.isNotRetargeted(pass.Target) {
 		if r.rejections == nil {
 			r.rejections = map[string]*installRejection{}
 		}
 		r.rejections[pass.Target.SessionID] = &installRejection{
-			target:      *pass.Target,
-			fingerprint: fingerprint,
-			readBack:    *readBack,
+			target:          *pass.Target,
+			copyFingerprint: copyFingerprint,
+			readBack:        *readBack,
 		}
 	}
 	if r.mayChange(DeliveryChangeConclude, pass) {
-		r.putDelivery(pass, fingerprint, state)
+		r.putDelivery(pass, fingerprint, copyFingerprint, state)
 	}
 }
 
@@ -2436,16 +2454,17 @@ func (r *RejectedLogins) isNotRetargeted(target *CredentialSyncTarget) bool {
 	return !ok || current.Target.Equal(target)
 }
 
-func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint string, state LoginDeliveryState) {
+func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint, copyFingerprint string, state LoginDeliveryState) {
 	if r.deliveries == nil {
 		r.deliveries = map[string]*loginDelivery{}
 	}
 	prev, hadPrev := r.deliveries[pass.Target.SessionID]
 	r.deliveries[pass.Target.SessionID] = &loginDelivery{
-		target:      *pass.Target,
-		generation:  pass.Generation,
-		fingerprint: fingerprint,
-		state:       state,
+		target:          *pass.Target,
+		generation:      pass.Generation,
+		fingerprint:     fingerprint,
+		copyFingerprint: copyFingerprint,
+		state:           state,
 	}
 	if !hadPrev || prev.target.ProfileID != pass.Target.ProfileID || prev.fingerprint != fingerprint || prev.state != state {
 		r.notifyChanged()
@@ -2455,25 +2474,28 @@ func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint string, state 
 // RecordDelivery replaces the entry whatever it is, at generation 0.
 // Production changes an entry only through the methods above; this is for
 // fixtures.
-func (r *RejectedLogins) RecordDelivery(target *CredentialSyncTarget, fingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
+func (r *RejectedLogins) RecordDelivery(target *CredentialSyncTarget, fingerprint, copyFingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
 	delete(r.rejections, target.SessionID)
-	if readBack != nil {
+	if readBack != nil && copyFingerprint != "" {
 		if r.rejections == nil {
 			r.rejections = map[string]*installRejection{}
 		}
 		r.rejections[target.SessionID] = &installRejection{
-			target:      *target,
-			fingerprint: fingerprint,
-			readBack:    *readBack,
+			target:          *target,
+			copyFingerprint: copyFingerprint,
+			readBack:        *readBack,
 		}
 	}
-	r.putDelivery(PassTargetUnpublished(target), fingerprint, state)
+	r.putDelivery(PassTargetUnpublished(target), fingerprint, copyFingerprint, state)
 }
 
-func (r *RejectedLogins) DeliveryMismatch(target *CredentialSyncTarget, fingerprint string, held *CredentialSnapshot) bool {
-	rejection, ok := r.rejections[target.SessionID]
-	return ok && rejection.target.Equal(target) && rejection.fingerprint == fingerprint &&
-		rejection.readBack.Equal(*held)
+func (r *installRejection) matches(target *CredentialSyncTarget, copyFingerprint string) bool {
+	return r != nil && r.target.Equal(target) && r.copyFingerprint != "" && r.copyFingerprint == copyFingerprint
+}
+
+func (r *RejectedLogins) DeliveryMismatch(target *CredentialSyncTarget, copyFingerprint string, held *CredentialSnapshot) bool {
+	rejection := r.rejections[target.SessionID]
+	return rejection.matches(target, copyFingerprint) && rejection.readBack.Equal(*held)
 }
 
 // ObserveWorker publishes and acknowledges under the same registry lock that
@@ -2513,7 +2535,7 @@ func (r *RejectedLogins) ObserveWorker(profileID, sessionID string, publication 
 		(prev.observedThrough != next.observedThrough && len(r.failures[sessionID]) > 0)
 	if publication.Held != nil {
 		if delivery, ok := r.deliveries[sessionID]; ok &&
-			next.holds(&delivery.target, delivery.fingerprint, delivery.legacyCodexFile) &&
+			next.holds(&delivery.target, delivery.fingerprint, delivery.copyFingerprint) &&
 			delivery.state == LoginDeliveryState(LoginDeliveryStatePending{}) {
 			delivery.state = loginDeliveryStateWorkerHoldsCurrentLogin()
 			changed = true
@@ -2572,19 +2594,19 @@ func (r *RejectedLogins) UnreadableDelivery(pass PassTarget, reason string) {
 			}
 		}
 	} else if r.mayChange(DeliveryChangeRegister, pass) {
-		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
+		r.putDelivery(pass, "", "", LoginDeliveryStateConcluded{Reason: reason})
 	}
 }
 
 // EndDelivery: a pass records on its own entry that its delivery ended,
 // keeping what the entry saved (a rejected install). An entry that is no
 // longer the pass's is left alone.
-func (r *RejectedLogins) EndDelivery(pass PassTarget, fingerprint *string, reason string) {
+func (r *RejectedLogins) EndDelivery(pass PassTarget, fingerprint *string, copyFingerprint, reason string) {
 	if !r.mayChange(DeliveryChangeConclude, pass) {
 		return
 	}
 	delivery, ok := r.deliveries[pass.Target.SessionID]
-	if ok && (fingerprint == nil || delivery.fingerprint == *fingerprint) {
+	if ok && (fingerprint == nil || delivery.fingerprint == *fingerprint && delivery.copyFingerprint == copyFingerprint) {
 		next := LoginDeliveryStateConcluded{Reason: reason}
 		if delivery.state != next {
 			delivery.state = next

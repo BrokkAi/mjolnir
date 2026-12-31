@@ -1352,7 +1352,7 @@ func (m ldDelivery) saveRegistry(s *ldState, i int, r *RejectedLogins) {
 func (m ldDelivery) endDelivery(s *ldState, i int, requested string, passStamp uint8) {
 	if requested != "" && s.daemon.published.ok && ldFp(m.kind, s.daemon.published.v.login) == requested {
 		r := m.registry(s, i)
-		r.EndDelivery(m.passTarget(s, i, ldMemberThis, passStamp), &requested, "")
+		r.EndDelivery(m.passTarget(s, i, ldMemberThis, passStamp), &requested, requested, "")
 		m.saveRegistry(s, i, r)
 	}
 }
@@ -1371,7 +1371,7 @@ func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 		case ldMutantUnreadableClearsMismatch:
 			r.SettleDelivery(pass, "")
 		case ldMutantUnreadableDoesNotRegister:
-			r.EndDelivery(pass, nil, "")
+			r.EndDelivery(pass, nil, "", "")
 		default:
 			r.UnreadableDelivery(pass, "")
 		}
@@ -1379,7 +1379,7 @@ func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 		if m.mutant == ldMutantRegisterClearsRejection && before != nil && before.generation != pass.Generation {
 			delete(r.rejections, id)
 		}
-		r.StartDelivery(pass, fp, "")
+		r.StartDelivery(pass, fp, fp)
 	}
 	entry := r.deliveries[id]
 	if s.daemon.member[i] != ldMemberThis && entry != before {
@@ -1451,7 +1451,7 @@ func (m ldDelivery) consume(s *ldState, i int) {
 	s.daemon.retargeted[i] = false
 	if inPlace {
 		r := m.registry(s, i)
-		r.EndDelivery(m.passTarget(s, i, ldMemberThis, old), nil, "")
+		r.EndDelivery(m.passTarget(s, i, ldMemberThis, old), nil, "", "")
 		m.saveRegistry(s, i, r)
 	}
 }
@@ -2053,7 +2053,7 @@ func (m ldDelivery) complete(s *ldState, i int, flight ldFlight, delivered bool)
 				if m.mutant == ldMutantNewerEntryDropsEvidence && flight.reregistered {
 					evidence = nil
 				}
-				r.ConcludeDelivery(pass, job.reqFp, ldConcluded, evidence)
+				r.ConcludeDelivery(pass, job.reqFp, job.reqFp, ldConcluded, evidence)
 				if flight.reregistered && r.DeliveryMismatch(pass.Target, job.reqFp, &readBack) {
 					s.ev.lateReplyRejectionRemembered = true
 				}
@@ -2429,7 +2429,7 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 		r := m.registry(&s, i)
 		pass := m.passTarget(&s, i, ldMemberOther, s.daemon.stamp[i])
 		if m.qRegisters {
-			r.StartDelivery(pass, "other", "")
+			r.StartDelivery(pass, "other", "other")
 		} else {
 			r.SettleDelivery(pass, "")
 		}
@@ -3074,7 +3074,7 @@ func (s ldState) Key() string {
 			b.WriteString(rejection.target.ProfileID)
 			b.WriteString(rejection.target.ProfileHome)
 			b.WriteByte(',')
-			b.WriteString(rejection.fingerprint)
+			b.WriteString(rejection.copyFingerprint)
 			b.WriteByte(',')
 			b.WriteString(rejection.readBack.Fingerprint)
 			b.WriteByte(',')

@@ -6000,6 +6000,16 @@ func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
 	if lines := strings.Count(string(installs), "\n"); lines != 1 {
 		t.Fatalf("install attempts: %d", lines)
 	}
+	edited := strings.Replace(string(codexLogin(t, "2026-09-25T22:00:00Z")), "access-2026-09-25T22", "access-2026-09-25T21", 1)
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(edited), 0644); err != nil {
+		t.Fatal(err)
+	}
+	handle.SyncProfileNow(target.ProfileID, nil)
+	next()
+	installs, err = os.ReadFile(attempts)
+	if err != nil || strings.Count(string(installs), "\n") != 2 {
+		t.Fatalf("expected retry after metadata edit: %q %v", installs, err)
+	}
 }
 
 // nextCredentialResult is the coordinator's next result, within five seconds.

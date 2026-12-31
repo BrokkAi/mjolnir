@@ -3836,16 +3836,7 @@ func (h HarnessProfile) CodexLogin() (CodexLogin, bool) {
 	if err != nil {
 		return CodexLoginFromFile(CustodyLoginFileUnreadable{})
 	}
-	var authMode *string
-	var value any
-	if json.Unmarshal(bytes, &value) == nil {
-		if object, ok := value.(map[string]any); ok {
-			if mode, ok := object["auth_mode"].(string); ok {
-				authMode = &mode
-			}
-		}
-	}
-	return CodexLoginFromFile(CustodyLoginFilePresent{AuthMode: authMode})
+	return CodexLoginFromFile(CustodyLoginFilePresent{AuthMode: codexAuthMode(bytes)})
 }
 
 // ExcludeHarnessEnvironment removes from environment every variable this
