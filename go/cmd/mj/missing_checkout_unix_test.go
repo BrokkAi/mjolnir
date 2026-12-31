@@ -491,22 +491,18 @@ func (d deletedAttached) requireReplacementGuidance(t *testing.T) {
 	}
 }
 
-func newReplacementDirectory(t *testing.T, l localSession) (replacement, canonical string) {
+func newReplacementDirectory(t *testing.T, l localSession) string {
 	t.Helper()
-	replacement = filepath.Join(l.root, "new directory")
+	replacement := filepath.Join(l.root, "new directory")
 	mustMkdirAll(t, replacement)
-	canonical, err := core.Canonicalize(replacement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return replacement, canonical
+	return replacement
 }
 
 // requireFirstPrompt sends the first prompt after the move. The stand-in
 // echoes all text blocks, including hidden context, so the reply shows what
 // the harness was told before the prompt. A retained session also gets its
 // transcript, because it starts a fresh conversation.
-func (d deletedAttached) requireFirstPrompt(t *testing.T, mode, canonical string) {
+func (d deletedAttached) requireFirstPrompt(t *testing.T, mode, replacement string) {
 	t.Helper()
 	var reply struct {
 		FinalMessage string `json:"final_message"`
@@ -516,7 +512,7 @@ func (d deletedAttached) requireFirstPrompt(t *testing.T, mode, canonical string
 		t.Fatal(err)
 	}
 	context, _, found := strings.Cut(reply.FinalMessage, first)
-	if !found || !strings.Contains(context, *d.before.ProjectDirectory) || !strings.Contains(context, canonical) {
+	if !found || !strings.Contains(context, *d.before.ProjectDirectory) || !strings.Contains(context, replacement) {
 		t.Fatalf("expected both paths before the first prompt, got %q", reply.FinalMessage)
 	}
 	if !strings.Contains(context, "was deleted") || !strings.Contains(context, "Uncommitted edits from the old directory were not restored") {
@@ -527,7 +523,7 @@ func (d deletedAttached) requireFirstPrompt(t *testing.T, mode, canonical string
 	}
 	// A second turn runs without the one-shot prefix, in the new directory.
 	d.l.answer("write-file resumed")
-	if _, err := os.Stat(filepath.Join(canonical, "resumed")); err != nil {
+	if _, err := os.Stat(filepath.Join(replacement, "resumed")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -563,17 +559,22 @@ func TestResumeDeletedAttachedDirectory(t *testing.T) {
 			d := newDeletedAttached(t, mode)
 			l, before := d.l, d.before
 			d.requireReplacementGuidance(t)
-			replacement, canonical := newReplacementDirectory(t, l)
+			replacement := newReplacementDirectory(t, l)
 			retryAndWait(t, l, "running", "resume", "after resume", "--project-directory", replacement, "--json")
 			after := d.load()
-			if *after.ProjectDirectory != canonical || after.BundleID != before.BundleID {
-				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *after.ProjectDirectory, after.BundleID, canonical, before.BundleID)
+			if *after.ProjectDirectory != replacement || after.BundleID != before.BundleID {
+				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *after.ProjectDirectory, after.BundleID, replacement, before.BundleID)
+			}
+			// ProjectDirectory preserves the caller's path spelling; Project canonicalizes the local root.
+			canonical, err := core.Canonicalize(replacement)
+			if err != nil {
+				t.Fatal(err)
 			}
 			source, err := after.Project.SourceKey()
 			if err != nil || source != (core.RepositoryIdentityLocal{Root: canonical}).Key() || !after.Project.PrimaryIsPlainDirectory() {
 				t.Fatalf("wrong project after resume: %+v (%v)", after.Project, err)
 			}
-			d.requireFirstPrompt(t, mode, canonical)
+			d.requireFirstPrompt(t, mode, replacement)
 		})
 	}
 }
@@ -589,7 +590,7 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 		t.Parallel()
 		d := newDeletedAttached(t, "retained")
 		l := d.l
-		replacement, canonical := newReplacementDirectory(t, l)
+		replacement := newReplacementDirectory(t, l)
 		blocker := filepath.Join(l.workerRoot, "resume-parent-current-seed.json")
 		mustMkdirAll(t, blocker)
 		mustWrite(t, filepath.Join(blocker, "keep"), []byte("x"), 0o644)
@@ -603,14 +604,14 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		retryAndWait(t, l, "running", "resume", "after retry", "--project-directory", replacement, "--json")
-		d.requireFirstPrompt(t, "retained", canonical)
+		d.requireFirstPrompt(t, "retained", replacement)
 	})
 	for _, mode := range []string{"retained", "suspended"} {
 		t.Run("after the replacement is published/"+mode, func(t *testing.T) {
 			t.Parallel()
 			d := newDeletedAttached(t, mode)
 			l := d.l
-			replacement, canonical := newReplacementDirectory(t, l)
+			replacement := newReplacementDirectory(t, l)
 			// The harness fails to start, after the recovery files are staged.
 			cache, err := core.ManagedHarnessCacheRoot(map[string]string{
 				"LocalAppData": filepath.Join(l.root, "local-app-data"), "XDG_CACHE_HOME": filepath.Join(l.root, "cache"),
@@ -625,7 +626,7 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 			mustWrite(t, harness, []byte("#!/bin/sh\nexit 1\n"), 0o755)
 			l.succeed("resume", "--session", l.session, "--project-directory", replacement, "--json")
 			t.Logf("failure: %s", waitForResumeFailure(t, l))
-			if got := d.load(); *got.ProjectDirectory != canonical {
+			if got := d.load(); *got.ProjectDirectory != replacement {
 				t.Fatalf("the replacement was not kept: %q", *got.ProjectDirectory)
 			}
 			if err := os.Remove(harness); err != nil {
@@ -634,7 +635,7 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 			installStandInHarness(t, filepath.Dir(harness))
 			retryAndWait(t, l, "running", "resume", "after retry")
 			if mode == "retained" {
-				d.requireFirstPrompt(t, mode, canonical)
+				d.requireFirstPrompt(t, mode, replacement)
 				return
 			}
 			// A stopped session's plain retry can lose the one-shot notice
@@ -643,7 +644,7 @@ func TestResumeDeletedAttachedDirectoryRetriesAfterFailure(t *testing.T) {
 				t.Fatalf("the retry lost the conversation: %s", history)
 			}
 			l.answer("write-file resumed")
-			if _, err := os.Stat(filepath.Join(canonical, "resumed")); err != nil {
+			if _, err := os.Stat(filepath.Join(replacement, "resumed")); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -723,15 +724,15 @@ func TestResumeDeletedAttachedDirectoryFromAMirrorWithoutUsableGit(t *testing.T)
 				t.Fatal(err)
 			}
 
-			replacement, canonical := newReplacementDirectory(t, l)
+			replacement := newReplacementDirectory(t, l)
 			retryAndWait(t, l, "running", "resume", "after resume", "--project-directory", replacement, "--json")
-			if got := d.load(); *got.ProjectDirectory != canonical || got.BundleID != d.before.BundleID {
-				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *got.ProjectDirectory, got.BundleID, canonical, d.before.BundleID)
+			if got := d.load(); *got.ProjectDirectory != replacement || got.BundleID != d.before.BundleID {
+				t.Fatalf("resumed in %q with bundle %q, want %q and %q", *got.ProjectDirectory, got.BundleID, replacement, d.before.BundleID)
 			}
 			if history := string(l.succeed("transcript", "--session", l.session, "--json")); !strings.Contains(history, "before deletion") {
 				t.Fatalf("the resume lost the conversation: %s", history)
 			}
-			d.requireFirstPrompt(t, "suspended", canonical)
+			d.requireFirstPrompt(t, "suspended", replacement)
 		})
 	}
 }
