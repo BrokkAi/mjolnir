@@ -300,9 +300,9 @@ func (f *loginFixture) refuse(turn failedLogin) {
 	}
 	fingerprint := turn.fingerprint
 	cause := &core.CredentialSyncCause{SessionID: loginFixtureSession, Ordinal: turn.ordinal, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &fingerprint}
-	snapshot := core.CredentialSnapshotOf(core.HarnessKindClaude, login)
+	snapshot := core.LoginIdentity(core.HarnessKindClaude, login)
 	result := core.CredentialSyncResult{ProfileID: turn.profile, Trigger: cause, Outcomes: []core.CredentialSyncOutcome{{
-		SessionID: loginFixtureSession, UnchangedLogin: &snapshot, CurrentAccessToken: &fingerprint,
+		SessionID: loginFixtureSession, UnchangedLogin: snapshot, CurrentAccessToken: &fingerprint,
 		Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{},
 	}}}
 	registry := f.state.rejectedLogins.Lock()

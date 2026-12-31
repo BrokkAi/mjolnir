@@ -1256,7 +1256,7 @@ func TestAnUnreadableLoginSettlesTheEntryOfATargetThatLeftAndCameBack(t *testing
 	}
 	first := consumeTargets(registry, target)
 	registry.Mu.Lock()
-	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed")
+	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed", "")
 	registry.Mu.Unlock()
 	if _, ok := pending().(core.LoginDeliveryStatePending); !ok {
 		t.Fatalf("delivery state: %#v", pending())
@@ -1550,8 +1550,7 @@ func TestCanonicalSkillsCacheRetainsLiveSources(t *testing.T) {
 // A Codex session holds its profile's login without the refresh token. The
 // pass's expected identity and the one the worker publishes for that copy
 // must be the same, or the delivery stays pending although the session holds
-// exactly what was sent; the profile's own file, still holding the grant,
-// is not what the worker holds.
+// exactly what was sent. Before protocol 138 only the stripped file matches.
 func TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor(t *testing.T) {
 	ctx := t.Context()
 	home := t.TempDir()
@@ -1576,29 +1575,36 @@ func TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor(t *testing.T) {
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
 	expected := profile.fingerprint(&target)
-	if expected == nil || *expected != snapshot.Fingerprint {
-		t.Fatalf("the pass expects %v, the worker holds %s", expected, snapshot.Fingerprint)
+	token, ok := core.CodexAccessTokenFingerprint(copied)
+	if !ok || expected == nil || *expected != token {
+		t.Fatalf("the pass expects %v, the worker holds %s", expected, token)
 	}
 	state := func() core.LoginDeliveryState {
 		registry.Mu.Lock()
 		defer registry.Mu.Unlock()
 		return registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
 	}
-	publish := func(held string) {
+	publish := func(protocol uint32, held string) {
 		registry.Mu.Lock()
 		defer registry.Mu.Unlock()
 		publication := core.NewWorkerPublication(&held, nil, 1)
+		publication.SetProtocol(&protocol)
 		registry.Logins.ObserveWorker(target.ProfileID, target.SessionID, &publication)
 	}
 	pass := consumeTargets(registry, target).PassTargetOf(&target)
 	profile.beginDelivery(nil, pass)
 	// The worker holds the profile's own file, an older install.
-	publish(core.CredentialFingerprint(canonical))
+	publish(137, core.CredentialFingerprint(canonical))
 	if _, pending := state().(core.LoginDeliveryStatePending); !pending {
 		t.Fatalf("the full file is not the stripped copy: %#v", state())
 	}
-	publish(snapshot.Fingerprint)
+	publish(137, snapshot.Fingerprint)
 	if _, settled := state().(core.LoginDeliveryStateConcluded); !settled {
 		t.Fatalf("the stripped copy the pass sent: %#v", state())
+	}
+	publish(138, token)
+	profile.beginDelivery(nil, pass)
+	if _, settled := state().(core.LoginDeliveryStateConcluded); !settled {
+		t.Fatalf("the upgraded worker already holds this token: %#v", state())
 	}
 }

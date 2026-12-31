@@ -1172,8 +1172,8 @@ type RelayOperationalState struct {
 	// started, nobody withdrew or paused the work), even while a checkpoint
 	// or other transient state delays the submit. Absent from older workers.
 	AuthenticationRetryIntent *string `json:"authentication_retry_intent,omitempty"`
-	// Identity observed in the session's credential store. Claude reports
-	// its access-token hash; other harnesses report the credential file hash.
+	// Identity observed in the session's credential store. Claude and Codex
+	// ChatGPT (since protocol 138) report access-token hashes, others file hashes.
 	HeldLoginFingerprint *string `json:"held_login_fingerprint,omitempty"`
 	SessionID            string  `json:"session_id"`
 	// Start of the latest turn, retained until its background work settles.

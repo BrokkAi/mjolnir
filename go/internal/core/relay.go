@@ -432,7 +432,9 @@ const (
 	// 137 adds the login_recovery Move purpose: an in-place Move that carries
 	// the worker's owed authentication retry to another profile.
 	RelayLoginRecoveryMoveProtocol uint32 = 137
-	RelayProtocolVersion                  = RelayLoginRecoveryMoveProtocol
+	// 138 names a Codex ChatGPT login by its access token in held_login_fingerprint.
+	RelayCodexTokenIdentityProtocol uint32 = 138
+	RelayProtocolVersion                   = RelayCodexTokenIdentityProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

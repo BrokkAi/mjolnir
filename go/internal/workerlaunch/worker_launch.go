@@ -152,7 +152,7 @@ func WorkerPlacement(ctx context.Context, config *core.Config, state *core.State
 // StagedWorkerProfile carries the settings and credential identities staged
 // together for a worker. Login is nil unless a refresh or candidate copied a
 // login; LoginExpiresAtMs is that login's expiry, read from the same bytes
-// (nil when the login names none, and for every harness but Claude).
+// (nil when the login names none or is identified by file).
 // AwsProfile is nil when no AWS credentials were staged.
 type StagedWorkerProfile struct {
 	Site             core.LaunchSite

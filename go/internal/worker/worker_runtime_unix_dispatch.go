@@ -1889,7 +1889,6 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			slog.Warn("could not read committed login before harness restart", "error", err)
 		}
 	} else {
-		loginIdentity.observeFile(nil)
 		loginIdentity.installed(nil)
 	}
 	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))

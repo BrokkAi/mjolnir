@@ -79,7 +79,7 @@ func TestAStaleLoginStaysQuietAndEveryOtherAuthFailureReachesThePerson(t *testin
 			LoginFingerprint: pointerTo("failed-token"),
 		},
 		Outcomes: []core.CredentialSyncOutcome{{
-			UnchangedLogin:     pointerTo(core.CredentialSnapshotOf(core.HarnessKindClaude, []byte("fixture"))),
+			UnchangedLogin:     core.LoginFingerprintAccessToken{Value: "fixture"},
 			CurrentAccessToken: pointerTo("failed-token"),
 			SessionID:          "018f9dd2-a3b4",
 			Actions:            []core.CredentialSyncAction{},

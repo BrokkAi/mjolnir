@@ -2319,25 +2319,18 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 	if progress.wakeError != nil {
 		detail, evidence := core.WakeFailureDecode(*progress.wakeError)
 		if evidence != nil && evidence.Kind == core.WakeFailureAuthentication {
-			current, err := a.currentChildProfileLogin(ctx, record, evidence.ProfileID)
+			read := core.LoginFingerprintReadFile
+			if staged, ok := evidence.StagedLogin.(core.LoginFingerprintFile); ok {
+				read = func(kind core.HarnessKind, marker string) (core.LoginFingerprint, error) {
+					return core.LoginMatchingWakeEvidence(kind, marker, staged)
+				}
+			}
+			current, err := a.currentChildProfileLoginBy(ctx, record, evidence.ProfileID, read)
 			if err != nil {
 				return nil, false, err
 			}
-			// Evidence stored by an earlier release names a stripped harness's
-			// login by its whole file. The same login is not a renewal.
-			var whole core.LoginFingerprint
-			if _, file := evidence.StagedLogin.(core.LoginFingerprintFile); file && evidence.StagedLogin != current {
-				if whole, err = a.currentChildProfileLoginBy(ctx, record, evidence.ProfileID, core.LoginFingerprintReadFileWhole); err != nil {
-					return nil, false, err
-				}
-			}
 			rejected := a.rejectedLogins.Lock()
 			verdict := rejected.WakeVerdict(evidence.StagedLogin, current)
-			if whole != nil {
-				if _, refused := rejected.WakeVerdict(evidence.StagedLogin, whole).(core.LoginFailureVerdictRefused); refused {
-					verdict = core.LoginFailureVerdictRefused{}
-				}
-			}
 			a.rejectedLogins.Unlock()
 			return childStateFromLoginVerdict(evidence.ProfileID, verdict, detail), true, nil
 		}

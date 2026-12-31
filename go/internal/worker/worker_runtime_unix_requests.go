@@ -786,28 +786,11 @@ func readHeldLogin(ctx context.Context, endpoint *CredentialEndpoint, loginIdent
 		snapshot, bytes, err := core.ReadCredentialFile(kind, marker)
 		return held{snapshot, bytes}, err
 	})
-	var fingerprint *string
-	if kind == core.HarnessKindClaude {
-		if err == nil {
-			if value, ok := core.ClaudeAccessTokenFingerprint(read.bytes); ok {
-				fingerprint = &value
-			}
-		}
-		loginIdentity.installed(fingerprint)
-	} else {
-		if err == nil && read.snapshot.Present {
-			value := read.snapshot.Fingerprint
-			fingerprint = &value
-		}
-		loginIdentity.observeFile(fingerprint)
-		var token *string
-		if err == nil && kind == core.HarnessKindCodex {
-			if value, ok := core.CodexAccessTokenFingerprint(read.bytes); ok {
-				token = &value
-			}
-		}
-		loginIdentity.installed(token)
+	var identity core.LoginFingerprint
+	if err == nil && read.snapshot.Present {
+		identity = core.LoginIdentity(kind, read.bytes)
 	}
+	loginIdentity.installLogin(identity)
 	if err != nil {
 		return core.CredentialSnapshot{}, err
 	}

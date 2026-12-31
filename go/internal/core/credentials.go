@@ -1736,10 +1736,10 @@ type CredentialSyncOutcome struct {
 	// it decides what an authentication failure means; see
 	// ClassifyAuthenticationFailure.
 	CurrentAccessToken *string
-	// UnchangedLogin is the snapshot that initially matched the failing
+	// UnchangedLogin is the login that initially matched the failing
 	// session without any credential mutation. Refusal evidence must refer to
 	// this observation, never to a later reading of the profile's login.
-	UnchangedLogin *CredentialSnapshot
+	UnchangedLogin LoginFingerprint
 	// Actions and Failure are Rust's `outcome: Result<Vec<_>, String>`:
 	// every action taken for the session, or (Failure set) why the reconcile
 	// failed. An empty action list means the copies already agreed.
@@ -2033,6 +2033,7 @@ type rejectedLoginProfile struct {
 //sumtype:decl
 type LoginFingerprint interface {
 	isLoginFingerprint()
+	Hash() string
 }
 
 type LoginFingerprintAccessToken struct{ Value string }
@@ -2041,6 +2042,27 @@ type LoginFingerprintFile struct{ Value string }
 
 func (LoginFingerprintAccessToken) isLoginFingerprint() {}
 func (LoginFingerprintFile) isLoginFingerprint()        {}
+
+func (f LoginFingerprintAccessToken) Hash() string { return f.Value }
+func (f LoginFingerprintFile) Hash() string        { return f.Value }
+
+// LoginIdentity names a present login consistently across host and session.
+// A Claude login without a token has no identity. Codex also supports API keys.
+func LoginIdentity(kind HarnessKind, data []byte) LoginFingerprint {
+	if kind == HarnessKindClaude {
+		token, ok := ClaudeAccessTokenFingerprint(data)
+		if !ok {
+			return nil
+		}
+		return LoginFingerprintAccessToken{Value: token}
+	}
+	if kind == HarnessKindCodex {
+		if token, ok := CodexAccessTokenFingerprint(data); ok {
+			return LoginFingerprintAccessToken{Value: token}
+		}
+	}
+	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, data)}
+}
 
 func (f LoginFingerprintAccessToken) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{"access_token": f.Value})
@@ -2080,10 +2102,7 @@ func UnmarshalLoginFingerprint(data []byte) (LoginFingerprint, error) {
 
 // LoginCopyFingerprint is the fingerprint of the login file a session holds
 // for the profile login bytes: of the copy CredentialCopyForHarness makes, which
-// is the file itself where copies keep the refresh token. A worker reports the
-// fingerprint of the file it holds, so the daemon and a staged home name a
-// login by this fingerprint and a profile's login and the stripped copy of it
-// are the same login (#1874). Claude is named by its access token instead.
+// is the file itself where copies keep the refresh token.
 func LoginCopyFingerprint(kind HarnessKind, bytes []byte) string {
 	return CredentialFingerprint(CredentialCopyForHarness(kind, bytes))
 }
@@ -2097,7 +2116,7 @@ func LoginFingerprintReadFile(kind HarnessKind, marker string) (LoginFingerprint
 
 // LoginReadFile is LoginFingerprintReadFile with the login's expiry in epoch
 // milliseconds, read from the same bytes. The expiry is nil when the login
-// names none, and for every harness but Claude.
+// names none or is identified by file.
 func LoginReadFile(kind HarnessKind, marker string) (LoginFingerprint, *int64, error) {
 	snapshot, bytes, err := ReadCredentialFile(kind, marker)
 	if err != nil {
@@ -2106,35 +2125,26 @@ func LoginReadFile(kind HarnessKind, marker string) (LoginFingerprint, *int64, e
 	if !snapshot.Present {
 		return nil, nil, nil
 	}
-	if kind == HarnessKindClaude {
-		token, ok := ClaudeAccessTokenFingerprint(bytes)
-		if !ok {
-			return nil, nil, nil
-		}
-		var expiresAt *int64
+	identity := LoginIdentity(kind, bytes)
+	if _, ok := identity.(LoginFingerprintAccessToken); ok {
 		if expiry, ok := CredentialExpiry(kind, bytes); ok {
-			expiresAt = &expiry
+			return identity, &expiry, nil
 		}
-		return LoginFingerprintAccessToken{Value: token}, expiresAt, nil
 	}
-	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, bytes)}, nil, nil
+	return identity, nil, nil
 }
 
-// LoginFingerprintReadFileWhole is the identity LoginFingerprintReadFile gave
-// a non-Claude login before copies were stripped: the hash of the whole file.
-// A wake failure stored by an earlier release names the login it was staged
-// with this way, and the same login is still the profile's when its whole
-// file hashes to it. Where copies keep the refresh token it is the identity
-// LoginFingerprintReadFile gives.
-func LoginFingerprintReadFileWhole(kind HarnessKind, marker string) (LoginFingerprint, error) {
-	if kind == HarnessKindClaude {
-		return LoginFingerprintReadFile(kind, marker)
-	}
-	snapshot, _, err := ReadCredentialFile(kind, marker)
+// LoginMatchingWakeEvidence compares both historical file identities against
+// the same reading that determines the current identity.
+func LoginMatchingWakeEvidence(kind HarnessKind, marker string, staged LoginFingerprintFile) (LoginFingerprint, error) {
+	snapshot, data, err := ReadCredentialFile(kind, marker)
 	if err != nil || !snapshot.Present {
 		return nil, err
 	}
-	return LoginFingerprintFile{Value: snapshot.Fingerprint}, nil
+	if staged.Value == snapshot.Fingerprint || staged.Value == LoginCopyFingerprint(kind, data) {
+		return staged, nil
+	}
+	return LoginIdentity(kind, data), nil
 }
 
 // LoginFailureVerdict is the one verdict on a failed turn. Its variants are
@@ -2165,6 +2175,7 @@ func (LoginFailureVerdictRetryOwed) isLoginFailureVerdict() {}
 func (LoginFailureVerdictUnrefused) isLoginFailureVerdict() {}
 
 type loginFailure struct {
+	claude      bool
 	profileID   string
 	fingerprint *string
 	// conclusion is nil until a sync concludes this failure.
@@ -2229,11 +2240,16 @@ func loginDeliveryStateWorkerHoldsCurrentLogin() LoginDeliveryState {
 // A worker that never reports a login (older than protocol 69, or its
 // credential read failed) still publishes, with Held unknown.
 type WorkerPublication struct {
-	Held *string
+	legacyCodexFile bool
+	Held            *string
 	// RetryIntent is the rejected login the worker still owes a retry for.
 	RetryIntent *string
 	// ObservedThrough is the relay ordinal the published view had applied.
 	ObservedThrough uint64
+}
+
+func (p *WorkerPublication) SetProtocol(protocol *uint32) {
+	p.legacyCodexFile = protocol == nil || *protocol < RelayCodexTokenIdentityProtocol
 }
 
 func NewWorkerPublication(held, retryIntent *string, observedThrough uint64) WorkerPublication {
@@ -2245,6 +2261,7 @@ func NewWorkerPublication(held, retryIntent *string, observedThrough uint64) Wor
 // is the absent entry, and "published without a login" is held nil. The two
 // never share a representation.
 type workerView struct {
+	legacyCodexFile bool
 	profileID       string
 	held            *string
 	retryIntent     *string
@@ -2252,7 +2269,8 @@ type workerView struct {
 }
 
 type loginDelivery struct {
-	target CredentialSyncTarget
+	legacyCodexFile string
+	target          CredentialSyncTarget
 	// generation is the generation target was taken at.
 	generation  uint64
 	fingerprint string
@@ -2328,13 +2346,25 @@ func (r *RejectedLogins) mayChange(change DeliveryChange, pass PassTarget) bool 
 	return DeliveryEntryUpdate(change, entry, current, pass.stamped(), (*CredentialSyncTarget).Equal) == EntryUpdateReplace
 }
 
-func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint string) {
+// holds compares in the worker's protocol in either arrival order. The
+// registry always keys the delivery and any install rejection by identity.
+func (v workerView) holds(target *CredentialSyncTarget, fingerprint, legacyCodexFile string) bool {
+	if v.profileID != target.ProfileID || v.held == nil {
+		return false
+	}
+	if target.Harness == HarnessKindCodex && v.legacyCodexFile {
+		fingerprint = legacyCodexFile
+	}
+	return fingerprint != "" && *v.held == fingerprint
+}
+
+func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint, legacyCodexFile string) {
 	if !r.mayChange(DeliveryChangeRegister, pass) {
 		return
 	}
 	target := pass.Target
 	var state LoginDeliveryState = LoginDeliveryStatePending{}
-	if held, ok := r.HeldLoginFingerprint(target.ProfileID, target.SessionID); ok && held == fingerprint {
+	if r.heldLogins[target.SessionID].holds(target, fingerprint, legacyCodexFile) {
 		state = loginDeliveryStateWorkerHoldsCurrentLogin()
 	}
 	// The rejection stays while the login and the target are the ones it was
@@ -2347,11 +2377,15 @@ func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint string) {
 		delete(r.rejections, target.SessionID)
 	} else if delivery, ok := r.deliveries[target.SessionID]; ok &&
 		delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
-		// The entry follows the new generation and keeps its state.
+		// The entry follows the new generation and file and keeps its state.
+		// Only a pending registration gets here: when the worker already
+		// holds the login, kept is false and the entry is replaced below.
 		delivery.generation = pass.Generation
+		delivery.legacyCodexFile = legacyCodexFile
 		return
 	}
 	r.putDelivery(pass, fingerprint, state)
+	r.deliveries[target.SessionID].legacyCodexFile = legacyCodexFile
 }
 
 // SettleDelivery: the pass has no login to deliver to this session (the
@@ -2463,6 +2497,7 @@ func (r *RejectedLogins) ObserveWorker(profileID, sessionID string, publication 
 	}
 	prev, hadPrev := r.heldLogins[sessionID]
 	next := workerView{
+		legacyCodexFile: publication.legacyCodexFile,
 		profileID:       profileID,
 		held:            credentialsCloneString(publication.Held),
 		retryIntent:     credentialsCloneString(publication.RetryIntent),
@@ -2478,7 +2513,7 @@ func (r *RejectedLogins) ObserveWorker(profileID, sessionID string, publication 
 		(prev.observedThrough != next.observedThrough && len(r.failures[sessionID]) > 0)
 	if publication.Held != nil {
 		if delivery, ok := r.deliveries[sessionID]; ok &&
-			delivery.target.ProfileID == profileID && delivery.fingerprint == *publication.Held &&
+			next.holds(&delivery.target, delivery.fingerprint, delivery.legacyCodexFile) &&
 			delivery.state == LoginDeliveryState(LoginDeliveryStatePending{}) {
 			delivery.state = loginDeliveryStateWorkerHoldsCurrentLogin()
 			changed = true
@@ -2670,6 +2705,7 @@ func (r *RejectedLogins) Conclude(result *CredentialSyncResult, profile *Harness
 		return nil
 	}
 	verdict := conclusion.verdict()
+	failure.claude = profile != nil && profile.Kind == HarnessKindClaude
 	failure.conclusion = conclusion
 	changed = true
 	return verdict
@@ -2717,12 +2753,13 @@ func (r *RejectedLogins) syncConclusion(result *CredentialSyncResult, cause *Cre
 	if profile.Kind == HarnessKindClaude && verdict == AuthenticationVerdictLoginRenewed {
 		return loginConclusionRenewed{}
 	}
-	snapshot := reached.UnchangedLogin
-	if snapshot == nil || !snapshot.Present {
+	if reached.UnchangedLogin == nil {
 		return unrefused("credential reconciliation found no unchanged login")
 	}
 	if profile.Kind != HarnessKindClaude {
-		return loginConclusionRefused{identity: LoginFingerprintFile{Value: snapshot.Fingerprint}}
+		// Codex has no native lock spanning renewal. As for file logins,
+		// the unchanged observation itself names the refusal.
+		return loginConclusionRefused{identity: reached.UnchangedLogin}
 	}
 	if cause.LoginFingerprint != nil && verdict == AuthenticationVerdictCurrentLoginRefused {
 		return loginConclusionRefused{identity: LoginFingerprintAccessToken{Value: *cause.LoginFingerprint}}
@@ -2741,6 +2778,7 @@ func (r *RejectedLogins) FailureVerdict(profileID string, cause *CredentialSyncC
 		return LoginFailureVerdictUnrefused{Reason: "credential reconciliation has no result for this turn"}
 	}
 	facts := holdFacts{
+		claude:         failure.claude,
 		failed:         failure.fingerprint,
 		conclusion:     failure.conclusion,
 		delivery:       r.DeliveryState(profileID, cause.SessionID),

@@ -44,47 +44,56 @@ type ClaudeLoginState struct {
 	// tokio::sync::Mutex<()>).
 	installation sync.Mutex
 	// observedMu guards the observed (revision, fingerprint) pair.
-	observedMu          sync.Mutex
-	observedRevision    uint64
-	observedFingerprint *string
-	fileFingerprintMu   sync.Mutex
-	fileFingerprint     *string
+	observedMu       sync.Mutex
+	observedRevision uint64
+	observed         core.LoginFingerprint
 }
 
 func (c *ClaudeLoginIdentity) snapshot() (uint64, *string) {
 	c.state.observedMu.Lock()
 	defer c.state.observedMu.Unlock()
-	return c.state.observedRevision, c.state.observedFingerprint
+	if token, ok := c.state.observed.(core.LoginFingerprintAccessToken); ok {
+		return c.state.observedRevision, &token.Value
+	}
+	return c.state.observedRevision, nil
 }
 
 func (c *ClaudeLoginIdentity) observe(expected uint64, fingerprint *string) {
 	c.state.observedMu.Lock()
 	defer c.state.observedMu.Unlock()
 	if c.state.observedRevision == expected {
-		c.state.observedFingerprint = fingerprint
+		c.state.observed = tokenIdentity(fingerprint)
 	}
 }
 
+func tokenIdentity(fingerprint *string) core.LoginFingerprint {
+	if fingerprint == nil {
+		return nil
+	}
+	return core.LoginFingerprintAccessToken{Value: *fingerprint}
+}
 func (c *ClaudeLoginIdentity) installed(fingerprint *string) {
+	c.installLogin(tokenIdentity(fingerprint))
+}
+
+func (c *ClaudeLoginIdentity) installLogin(identity core.LoginFingerprint) {
 	c.state.observedMu.Lock()
 	defer c.state.observedMu.Unlock()
 	if c.state.observedRevision == ^uint64(0) {
 		panic("Claude login revision exhausted")
 	}
 	c.state.observedRevision++
-	c.state.observedFingerprint = fingerprint
+	c.state.observed = identity
 }
 
-func (c *ClaudeLoginIdentity) fileFingerprint() *string {
-	c.state.fileFingerprintMu.Lock()
-	defer c.state.fileFingerprintMu.Unlock()
-	return c.state.fileFingerprint
-}
-
-func (c *ClaudeLoginIdentity) observeFile(fingerprint *string) {
-	c.state.fileFingerprintMu.Lock()
-	defer c.state.fileFingerprintMu.Unlock()
-	c.state.fileFingerprint = fingerprint
+func (c *ClaudeLoginIdentity) heldFingerprint() *string {
+	c.state.observedMu.Lock()
+	defer c.state.observedMu.Unlock()
+	if c.state.observed == nil {
+		return nil
+	}
+	value := c.state.observed.Hash()
+	return &value
 }
 
 // installation takes the credential installation lock and returns the

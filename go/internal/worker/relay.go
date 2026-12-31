@@ -1773,11 +1773,7 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 	// The worker alone decides whether it still owes a retry of a failed
 	// turn (the durable intent, apart from its submit gate); the daemon only
 	// reads the answer. authentication_retry_waiting is retired.
-	if r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindClaude {
-		_, state.HeldLoginFingerprint = r.loginIdentity.snapshot()
-	} else {
-		state.HeldLoginFingerprint = r.loginIdentity.fileFingerprint()
-	}
+	state.HeldLoginFingerprint = r.loginIdentity.heldFingerprint()
 	if _, rejected, ok := r.authenticationRetryIntent(); ok {
 		state.AuthenticationRetryIntent = &rejected
 	}

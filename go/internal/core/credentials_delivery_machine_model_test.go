@@ -204,17 +204,22 @@ func ldDesired(kind HarnessKind, canon ldSnap) ldSnap {
 	return modelSome(ldLogin{g: canon.v.g, refresh: !kind.CopiesOmitRefreshToken()})
 }
 
-// ldFp is the identity a login is judged by: Claude's token hash, the file a
-// session holds for it for the others (LoginCopyFingerprint), which is the
-// whole file where copies keep the refresh token.
-func ldFp(kind HarnessKind, snap ldSnap) string {
+// ldIdentity uses model token names for Claude and Codex ChatGPT.
+func ldIdentity(kind HarnessKind, snap ldSnap) LoginFingerprint {
 	if !snap.ok {
-		return ""
+		return nil
 	}
-	if kind == HarnessKindClaude {
-		return ldTok(snap.v.g)
+	if kind.CopiesOmitRefreshToken() {
+		return LoginFingerprintAccessToken{Value: ldTok(snap.v.g)}
 	}
-	return ldSnapshot(kind, ldDesired(kind, snap)).Fingerprint
+	return LoginFingerprintFile{Value: ldSnapshot(kind, ldDesired(kind, snap)).Fingerprint}
+}
+
+func ldFp(kind HarnessKind, snap ldSnap) string {
+	if id := ldIdentity(kind, snap); id != nil {
+		return id.Hash()
+	}
+	return ""
 }
 
 type ldMutant int
@@ -1374,7 +1379,7 @@ func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 		if m.mutant == ldMutantRegisterClearsRejection && before != nil && before.generation != pass.Generation {
 			delete(r.rejections, id)
 		}
-		r.StartDelivery(pass, fp)
+		r.StartDelivery(pass, fp, "")
 	}
 	entry := r.deliveries[id]
 	if s.daemon.member[i] != ldMemberThis && entry != before {
@@ -1479,15 +1484,6 @@ func (m ldDelivery) registerPass(s *ldState, slot int) {
 	m.endPassIfDone(s)
 }
 
-// currentFingerprint is the login the pass's readings were taken of, as the
-// daemon's registry sees it now.
-func (m ldDelivery) currentFingerprint(s *ldState) LoginFingerprint {
-	if !s.canon.ok {
-		return nil
-	}
-	return LoginFingerprintAccessToken{Value: ldTokRef(s.canon.v.g)}
-}
-
 // verdict is the parent's wait on the child whose turn failed, from the
 // registry.
 func (m ldDelivery) verdict(s *ldState, i int) (LoginFailureVerdict, bool) {
@@ -1542,6 +1538,7 @@ func (m ldDelivery) verdict(s *ldState, i int) (LoginFailureVerdict, bool) {
 		}
 	}
 	return holdVerdict(&holdFacts{
+		claude:       m.kind == HarnessKindClaude,
 		failed:       &failed,
 		conclusion:   conclusion,
 		delivery:     delivery,
@@ -1550,7 +1547,7 @@ func (m ldDelivery) verdict(s *ldState, i int) (LoginFailureVerdict, bool) {
 		actorConnected: w.alive &&
 			(w.life == ldLifeLive || w.life == ldLifeMoved) &&
 			m.mutant != ldMutantNoViewMeansNoPublication,
-		current: m.currentFingerprint(s),
+		current: ldIdentity(m.kind, s.canon),
 	}), true
 }
 
@@ -1872,8 +1869,7 @@ func (m ldDelivery) conclude(s *ldState, i int, pass ldPass) {
 			entry.CurrentAccessToken = &current
 		}
 		if outcome.unchanged.ok {
-			snapshot := ldSnapshot(m.kind, outcome.unchanged.v)
-			entry.UnchangedLogin = &snapshot
+			entry.UnchangedLogin = ldIdentity(m.kind, outcome.unchanged.v)
 		}
 		if outcome.failed {
 			failureText := "the login step failed"
@@ -1921,7 +1917,7 @@ func (m ldDelivery) conclude(s *ldState, i int, pass ldPass) {
 				}) == AuthenticationVerdictCurrentLoginRefused &&
 					basis.cause == modelSome(ldPair{uint8(i), failure.ordinal})
 			}
-			if !evidenced {
+			if m.kind == HarnessKindClaude && !evidenced {
 				s.ev.refusedWithoutEvidence = true
 			}
 			if pass.outcome.ok && pass.outcome.v.superseded {
@@ -2381,7 +2377,7 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 				cause = modelSome(ldPair{trigger.i, failure.v.ordinal})
 			}
 		}
-		reading := ldReading{locked: action.flag, cause: cause, error: s.unreadable}
+		reading := ldReading{locked: action.flag && m.kind == HarnessKindClaude, cause: cause, error: s.unreadable}
 		if !s.unreadable {
 			reading.login = s.canon
 		}
@@ -2433,7 +2429,7 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 		r := m.registry(&s, i)
 		pass := m.passTarget(&s, i, ldMemberOther, s.daemon.stamp[i])
 		if m.qRegisters {
-			r.StartDelivery(pass, "other")
+			r.StartDelivery(pass, "other", "")
 		} else {
 			r.SettleDelivery(pass, "")
 		}

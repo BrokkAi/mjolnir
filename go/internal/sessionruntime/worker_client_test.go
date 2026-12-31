@@ -4342,9 +4342,9 @@ func TestATriggeredSyncReportsTheSessionItReachedWithNothingToChange(t *testing.
 
 	session := SessionID
 	triggered := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
-	unchanged := core.CredentialSnapshotOf(core.HarnessKindCodex, codexLogin(t, "2026-09-25T20:00:00.000Z"))
+	unchanged := core.LoginIdentity(core.HarnessKindCodex, codexLogin(t, "2026-09-25T20:00:00.000Z"))
 	requireEqual(t, []core.CredentialSyncOutcome{{
-		UnchangedLogin:     &unchanged,
+		UnchangedLogin:     unchanged,
 		CurrentAccessToken: nil,
 		SessionID:          SessionID,
 		Actions:            []core.CredentialSyncAction{},

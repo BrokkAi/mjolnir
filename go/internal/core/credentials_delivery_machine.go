@@ -412,6 +412,7 @@ func RetryOwner(facts *RetryFacts) RetryDecision {
 // delivery state and the reconciliation's conclusion all come from the one
 // registry.
 type holdFacts struct {
+	claude bool
 	// failed is the hash of the token the turn failed on.
 	failed     *string
 	conclusion loginConclusion
@@ -497,7 +498,9 @@ func holdVerdict(facts *holdFacts) LoginFailureVerdict {
 		}
 		return LoginFailureVerdictUnrefused{Reason: reason}
 	}
-	if facts.failed != nil {
+	// Only Claude judges renewal against the failed token. Codex revalidates
+	// the login actually observed unchanged, even if the turn used another token.
+	if facts.claude && facts.failed != nil {
 		if token, ok := facts.current.(LoginFingerprintAccessToken); ok && *facts.failed != token.Value {
 			return renewed()
 		}

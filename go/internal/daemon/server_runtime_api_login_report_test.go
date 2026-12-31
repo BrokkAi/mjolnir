@@ -71,8 +71,8 @@ func newChildLoginFixture(t *testing.T, current, failed string) *childLoginFixtu
 	if !ok {
 		t.Fatal("missing current fingerprint")
 	}
-	snapshot := core.CredentialSnapshotOf(core.HarnessKindClaude, currentLogin)
-	result := core.CredentialSyncResult{ProfileID: "helper", Trigger: &core.CredentialSyncCause{SessionID: "child-1", Ordinal: 9, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failedToken}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "child-1", UnchangedLogin: &snapshot, CurrentAccessToken: &token, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
+	snapshot := core.LoginIdentity(core.HarnessKindClaude, currentLogin)
+	result := core.CredentialSyncResult{ProfileID: "helper", Trigger: &core.CredentialSyncCause{SessionID: "child-1", Ordinal: 9, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failedToken}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "child-1", UnchangedLogin: snapshot, CurrentAccessToken: &token, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
 	return &childLoginFixture{profile: profile, result: result, rejected: &sessionruntime.DeliveryRegistry{}, catalog: catalog, conversation: conversation, exports: newParkingTestExports(core.SessionStateRunning, nil, false)}
 }
 func (f *childLoginFixture) conclude() {
@@ -156,7 +156,7 @@ func TestRenewedChildLoginWithoutAWorkerHoldIsReportedAsRetryable(t *testing.T) 
 	renewed := f.renewedToken(t)
 	target := f.target()
 	r := f.rejected.Lock()
-	r.StartDelivery(core.PassTargetUnpublished(&target), renewed)
+	r.StartDelivery(core.PassTargetUnpublished(&target), renewed, "")
 	f.rejected.Unlock()
 	if got := loginReconcile(t, backend); !isNotFinished(got) {
 		t.Fatalf("result = %#v", got)
@@ -187,7 +187,7 @@ func TestALoginRenewedDuringACheckpointBarrierNeverReportsTheChild(t *testing.T)
 	failed, renewed := f.failedToken(), f.renewedToken(t)
 	target := f.target()
 	r := f.rejected.Lock()
-	r.StartDelivery(core.PassTargetUnpublished(&target), renewed)
+	r.StartDelivery(core.PassTargetUnpublished(&target), renewed, "")
 	f.rejected.Unlock()
 	f.publish(&failed, &failed)
 	notTold := func() {
@@ -483,6 +483,10 @@ func TestAStoredWholeFileCodexRefusalStillReadsAsRefusedAfterTheUpgrade(t *testi
 	}
 	if !refusedAfterWake() {
 		t.Fatal("the login the provider refused was read as renewed")
+	}
+	stored.Value = core.LoginCopyFingerprint(core.HarnessKindCodex, refused)
+	if !refusedAfterWake() {
+		t.Fatal("stripped login read as renewed")
 	}
 	write("2026-12-02T00:00:00Z")
 	if refusedAfterWake() {

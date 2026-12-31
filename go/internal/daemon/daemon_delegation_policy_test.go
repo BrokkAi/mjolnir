@@ -296,7 +296,7 @@ func TestALaterAuthWarningDoesNotDisplaceTheFailedTurnsReconciliation(t *testing
 			Partial:   false,
 			Outcomes: []core.CredentialSyncOutcome{{
 				SessionID:          cause.SessionID,
-				UnchangedLogin:     policyTestPtr(core.CredentialSnapshotOf(core.HarnessKindClaude, []byte("fixture"))),
+				UnchangedLogin:     core.LoginFingerprintAccessToken{Value: "fixture"},
 				CurrentAccessToken: cause.LoginFingerprint,
 				Actions:            []core.CredentialSyncAction{},
 				StepFailures:       nil,

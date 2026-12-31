@@ -1660,7 +1660,7 @@ func (GithubSyncUnavailable) isGithubSync() {}
 // took, and the failure of each step that failed. Every step runs whether or
 // not another failed.
 type SessionSync struct {
-	UnchangedLogin *core.CredentialSnapshot
+	UnchangedLogin core.LoginFingerprint
 	// CurrentAccessToken is the access-token hash of the profile's login as
 	// this sync read it.
 	CurrentAccessToken *string
@@ -1925,7 +1925,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 
 const notALoginTarget = "not an eligible login target: shares the profile login or uses another authentication scheme"
 
-func loginDisposition(target *core.CredentialSyncTarget, unchangedLogin *core.CredentialSnapshot, actions []core.CredentialSyncAction, failures []core.StepFailure) string {
+func loginDisposition(target *core.CredentialSyncTarget, unchangedLogin core.LoginFingerprint, actions []core.CredentialSyncAction, failures []core.StepFailure) string {
 	if index := slices.IndexFunc(failures, func(failure core.StepFailure) bool { return failure.Step == core.SyncStepHarnessLogin }); index >= 0 {
 		return "login sync failed: " + failures[index].Detail
 	}
@@ -2879,23 +2879,20 @@ func (p *ProfileLogin) forTarget(target *core.CredentialSyncTarget) (*CanonicalL
 }
 
 func (p *ProfileLogin) fingerprint(target *core.CredentialSyncTarget) *string {
-	login, err := p.forTarget(target)
-	if err != nil {
+	login, _ := p.forTarget(target)
+	return loginFingerprint(target, login)
+}
+
+func loginFingerprint(target *core.CredentialSyncTarget, login *CanonicalLogin) *string {
+	if login == nil || !login.Credential.Present {
 		return nil
 	}
-	if target.Harness == core.HarnessKindClaude {
-		fingerprint, ok := core.ClaudeAccessTokenFingerprint(login.Bytes)
-		if !ok {
-			return nil
-		}
-		return &fingerprint
-	}
-	if !login.Credential.Present {
+	identity := core.LoginIdentity(target.Harness, login.Bytes)
+	if identity == nil {
 		return nil
 	}
-	// What the session will hold, which is what its worker reports back.
-	fingerprint := core.LoginCopyFingerprint(target.Harness, login.Bytes)
-	return &fingerprint
+	value := identity.Hash()
+	return &value
 }
 
 func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, pass core.PassTarget) {
@@ -2912,7 +2909,12 @@ func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, pass core.Pa
 		p.rejected.Logins.SettleDelivery(pass, notALoginTarget)
 		return
 	}
-	fingerprint := p.fingerprint(target)
+	login, _ := p.forTarget(target)
+	fingerprint := loginFingerprint(target, login)
+	var legacy string
+	if fingerprint != nil && target.Harness == core.HarnessKindCodex {
+		legacy = core.LoginCopyFingerprint(target.Harness, login.Bytes)
+	}
 	p.rejected.Mu.Lock()
 	defer p.rejected.Mu.Unlock()
 	if fingerprint == nil {
@@ -2923,7 +2925,7 @@ func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, pass core.Pa
 		p.rejected.Logins.UnreadableDelivery(pass, "profile has no current readable login")
 		return
 	}
-	p.rejected.Logins.StartDelivery(pass, *fingerprint)
+	p.rejected.Logins.StartDelivery(pass, *fingerprint, legacy)
 }
 
 func (p *ProfileLogin) send(event PassEvent) {
@@ -3235,7 +3237,9 @@ func ReconcileOn(ctx context.Context, relay *RelayClient, target *core.Credentia
 			snapshot, err := reconcileCredentialsObserved(ctx, relay, target, login.Access, &login.Credential, login.Bytes,
 				&sync.Actions, deliveryOwner{profile: canonical.profile, generation: canonical.Generation}, observed["credential_state"])
 			if err == nil {
-				sync.UnchangedLogin = snapshot
+				if snapshot != nil && snapshot.Present {
+					sync.UnchangedLogin = core.LoginIdentity(target.Harness, login.Bytes)
+				}
 				// A pull made the session's copy the profile's, so the login
 				// read above is no longer the profile's: the verdict is
 				// unknown, never "renewed" or "refused".
@@ -3879,16 +3883,8 @@ func loginInstallMismatch(owner *ProfileLogin, target *core.CredentialSyncTarget
 	const reason = "worker did not retain the installed profile login"
 	if owner != nil {
 		if fingerprint := owner.fingerprint(target); fingerprint != nil {
-			var requestedFingerprint *string
-			if target.Harness == core.HarnessKindClaude {
-				if value, ok := core.ClaudeAccessTokenFingerprint(requested); ok {
-					requestedFingerprint = &value
-				}
-			} else {
-				value := core.LoginCopyFingerprint(target.Harness, requested)
-				requestedFingerprint = &value
-			}
-			if requestedFingerprint != nil && *requestedFingerprint == *fingerprint {
+			identity := core.LoginIdentity(target.Harness, requested)
+			if identity != nil && identity.Hash() == *fingerprint {
 				owner.rejected.Mu.Lock()
 				owner.rejected.Logins.ConcludeDelivery(core.PassTarget{Target: target, Generation: generation}, *fingerprint, core.LoginDeliveryStateConcluded{Reason: reason}, &observed)
 				owner.rejected.Mu.Unlock()
