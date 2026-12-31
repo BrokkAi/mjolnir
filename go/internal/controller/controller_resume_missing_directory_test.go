@@ -27,6 +27,14 @@ func TestResumeRepositoryPreflightAsksForAnotherDirectoryOnlyWhenTheAttachedOneI
 	ask := func(r *replacementResume, target string) (core.ResumeRepositorySourcePreflight, error) {
 		return r.ctl.PreflightResumeRepositorySources(t.Context(), r.id, nil, target, core.ProcessExecutor{})
 	}
+	want, _ := core.RefusalOf(noRecoveryCopyRefusal())
+	requireRefused := func(t *testing.T, what string, err error) {
+		t.Helper()
+		got, ok := core.RefusalOf(err)
+		if !ok || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: error = %#v, want the no-recovery-copy refusal %#v", what, err, want)
+		}
+	}
 	requireMissing := func(t *testing.T, r *replacementResume, hasEdits bool, receiptPrefix string) core.ResumeRepositorySourceReceipt {
 		t.Helper()
 		preflight, err := ask(r, "local-bare")
@@ -96,23 +104,60 @@ func TestResumeRepositoryPreflightAsksForAnotherDirectoryOnlyWhenTheAttachedOneI
 		r := newReplacementResume(t, fmt.Sprintf("%032x", 307), true, false, false)
 		r.ctl.State.Sessions.GetMut(r.id).Checkpoint = nil
 		requireNoError(t, store.SaveState(&r.ctl.State))
-		want, _ := core.RefusalOf(noRecoveryCopyRefusal())
-		requireRefused := func(what string, err error) {
-			t.Helper()
-			got, ok := core.RefusalOf(err)
-			if !ok || !reflect.DeepEqual(got, want) {
-				t.Fatalf("%s: error = %#v, want the no-recovery-copy refusal %#v", what, err, want)
-			}
-		}
-		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", core.ProcessExecutor{})
+		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", false, core.ProcessExecutor{})
 		if offer != nil {
 			t.Fatalf("offered %#v for a session with nothing to restore", offer)
 		}
-		requireRefused("PreflightMissingResumeDirectory", err)
+		requireRefused(t, "PreflightMissingResumeDirectory", err)
 		preflight, err := ask(r, "local-bare")
-		requireRefused("PreflightResumeRepositorySources", err)
+		requireRefused(t, "PreflightResumeRepositorySources", err)
 		if _, offered := preflight.(core.ResumeRepositorySourcePreflightMissingDirectory); offered {
 			t.Fatalf("terminal preflight offered %#v", preflight)
+		}
+	})
+
+	// A stopped session that keeps its target holds the only copy of the work
+	// there, so Resume recovers it without a verified copy, as it does for a
+	// retained one (parentRecoverySelection). Cleanup keeps that target unless
+	// a copy covers it or the person confirmed its discard
+	// (StoppedCheckoutKept), and the preflight takes that decision from the
+	// preflight that made it.
+	t.Run("stopped session keeping its target without a recovery copy", func(t *testing.T) {
+		r := newReplacementResume(t, fmt.Sprintf("%032x", 309), true, false, false)
+		session := r.ctl.State.Sessions.GetMut(r.id)
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(r.id)}
+		session.NativeSessionID = nil
+		session.Checkpoint = nil
+		requireNoError(t, store.SaveState(&r.ctl.State))
+
+		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", true, core.ProcessExecutor{})
+		requireNoError(t, err)
+		if offer == nil || offer.OriginalDirectory != r.original || offer.HasSavedUncommittedEdits {
+			t.Fatalf("a kept target's offer = %#v, want another directory than %q without saved edits", offer, r.original)
+		}
+		offer, err = r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", false, core.ProcessExecutor{})
+		if offer != nil {
+			t.Fatalf("offered %#v for a target that is not kept", offer)
+		}
+		requireRefused(t, "a target that is not kept", err)
+
+		// The public preflights decide the kept target themselves: the
+		// checkout is the only copy until the person confirms its discard.
+		requireMissing(t, r, false, "")
+		// The person suspended it, confirming it has no checkpoint.
+		suspended := *r.ctl.State.Sessions.GetShared(r.id)
+		suspended.State = core.SessionStateRunning
+		requireNoError(t, store.SaveSession(&suspended))
+		requireNoError(t, store.SaveSuspensionIntent(&suspended, nil, &core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true}))
+		suspended.State = core.SessionStateStopped
+		requireNoError(t, store.SaveSuspendedSession(&suspended))
+		if kept, err := r.ctl.StoppedCheckoutKept(t.Context(), r.ctl.State.Sessions.GetShared(r.id)); err != nil || kept {
+			t.Fatalf("StoppedCheckoutKept after the confirmed discard = %v, %v; want false", kept, err)
+		}
+		preflight, err := ask(r, "local-bare")
+		requireRefused(t, "PreflightResumeRepositorySources after the discard", err)
+		if _, offered := preflight.(core.ResumeRepositorySourcePreflightMissingDirectory); offered {
+			t.Fatalf("offered %#v after the checkout's discard was confirmed", preflight)
 		}
 	})
 
@@ -128,7 +173,7 @@ func TestResumeRepositoryPreflightAsksForAnotherDirectoryOnlyWhenTheAttachedOneI
 		session.Checkpoint = nil
 		requireNoError(t, store.SaveState(&r.ctl.State))
 		r.publishReplacementMirror(t, "damaged")
-		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", core.ProcessExecutor{})
+		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", false, core.ProcessExecutor{})
 		requireNoError(t, err)
 		if offer == nil || offer.OriginalDirectory != r.original || offer.TargetID != "local-bare" || offer.HasSavedUncommittedEdits {
 			t.Fatalf("offer = %#v, want another directory than %q without saved edits", offer, r.original)

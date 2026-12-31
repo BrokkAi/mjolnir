@@ -2423,8 +2423,9 @@ type MissingResumeDirectoryOffer struct {
 // the answer is advisory, because only deriving the patch against the chosen
 // directory can say whether the edits apply. A copy whose edits cannot be
 // inspected offers none, and Resume reports the cause if the person asks for
-// them.
-func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessionID, targetID string, executor core.CommandExecutor) (*MissingResumeDirectoryOffer, error) {
+// them. keptTarget is the kept-target decision this preflight already made
+// (PreflightResumeRepair, preflightKeptTarget); it is not asked again.
+func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessionID, targetID string, keptTarget bool, executor core.CommandExecutor) (*MissingResumeDirectoryOffer, error) {
 	original := c.MissingResumeDirectory(sessionID, targetID, executor)
 	if original == "" {
 		return nil, nil
@@ -2434,14 +2435,7 @@ func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessio
 	// Admission decides from the same facts: a retained checkout without a
 	// native conversation recovers without a copy (parentRecoverySelection),
 	// and anything else needs a verified one.
-	retained := session.Target != nil
-	if retained && session.State == core.SessionStateStopped {
-		kept, err := c.StoppedCheckoutKept(ctx, &session)
-		if err != nil {
-			return nil, err
-		}
-		retained = kept
-	}
+	retained := session.Target != nil && (session.State != core.SessionStateStopped || keptTarget)
 	selection, err := selectRestoreSourceContext(ctx, &session, &c.Config, restoreScopeNativeHistory, nil)
 	if err != nil {
 		return nil, err

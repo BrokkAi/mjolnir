@@ -315,7 +315,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		}
 	}
 	refusalOnly := &repairProbeExecutor{oldWorker: true, absent: true}
-	if err := c.PreflightResumeRepair(t.Context(), id, &other, "local-bare", refusalOnly); err != nil || refusalOnly.stagingAttempts != 0 || refusalOnly.purposes[probeLive] > 1 || len(refusalOnly.unexpected(bare...)) != 0 {
+	if _, err := c.PreflightResumeRepair(t.Context(), id, &other, "local-bare", refusalOnly); err != nil || refusalOnly.stagingAttempts != 0 || refusalOnly.purposes[probeLive] > 1 || len(refusalOnly.unexpected(bare...)) != 0 {
 		t.Errorf("missing bare checkout, refusal only: %v, staging attempts=%d, commands=%v", err, refusalOnly.stagingAttempts, refusalOnly.purposes)
 	}
 	missing := &repairProbeExecutor{oldWorker: true, absent: true}
