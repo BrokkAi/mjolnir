@@ -151,12 +151,15 @@ func WorkerPlacement(ctx context.Context, config *core.Config, state *core.State
 
 // StagedWorkerProfile carries the settings and credential identities staged
 // together for a worker. Login is nil unless a refresh or candidate copied a
-// login; AwsProfile is nil when no AWS credentials were staged.
+// login; LoginExpiresAtMs is that login's expiry, read from the same bytes
+// (nil when the login names none, and for every harness but Claude).
+// AwsProfile is nil when no AWS credentials were staged.
 type StagedWorkerProfile struct {
-	Site       core.LaunchSite
-	Login      core.LoginFingerprint
-	AwsProfile *string
-	Settings   []byte
+	Site             core.LaunchSite
+	Login            core.LoginFingerprint
+	LoginExpiresAtMs *int64
+	AwsProfile       *string
+	Settings         []byte
 }
 
 // PrepareWorkerFiles installs a new worker's files and returns the staged
@@ -548,7 +551,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		// Only a copied login identifies the credentials staged for this
 		// specific launch.
 		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS())))).HoldsPullableCopy() {
-			stagedProfile.Login, err = core.LoginFingerprintReadFile(
+			stagedProfile.Login, stagedProfile.LoginExpiresAtMs, err = core.LoginReadFile(
 				profile.Kind,
 				core.HarnessAuthenticationMarker(profile.Kind, profileStage),
 			)

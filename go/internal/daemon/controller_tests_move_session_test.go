@@ -2148,10 +2148,17 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 	const refusedToken, destinationToken = "refused-access-token", "destination-access-token"
 	login := core.CredentialFingerprint([]byte(refusedToken))
 	destinationLogin := core.HarnessAuthenticationMarker(core.HarnessKindClaude, fixture.DestinationHome)
-	writeDestinationLogin := func(token string) {
-		moveSessionMust(t, os.WriteFile(destinationLogin, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r"}}`, token)), 0o600))
+	// expiresAt is a JSON fragment: empty writes a login that names no expiry,
+	// which the check allows (the default here).
+	writeDestinationLoginExpiring := func(token, expiresAt string) {
+		moveSessionMust(t, os.WriteFile(destinationLogin, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r"%s}}`, token, expiresAt)), 0o600))
 	}
+	writeDestinationLogin := func(token string) { writeDestinationLoginExpiring(token, "") }
 	writeDestinationLogin(destinationToken)
+	// An expiry already past, as a number and as the numeric string some
+	// stores hold.
+	expiredAt := fmt.Sprintf(`,"expiresAt":%d`, core.EpochMillis()-60_000)
+	expiredAtText := fmt.Sprintf(`,"expiresAt":"%d"`, core.EpochMillis()-60_000)
 	// A Mac keeps the login in the Keychain: stand in for `security` with the
 	// same file, so the destination's login is the test's on every platform.
 	programs := t.TempDir()
@@ -2223,6 +2230,8 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 		}{
 			{"an API key in the profile's environment", func() { setDestinationEnvironment(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-x"}) }, true},
 			{"the refused login", func() { writeDestinationLogin(refusedToken) }, true},
+			{"an expired login", func() { writeDestinationLoginExpiring(destinationToken, expiredAt) }, true},
+			{"an expired login whose expiry is a string", func() { writeDestinationLoginExpiring(destinationToken, expiredAtText) }, true},
 			{"no stored login", func() { moveSessionMust(t, os.Remove(destinationLogin)) }, true},
 			{"a stored login that cannot be read", func() {
 				moveSessionMust(t, os.Remove(destinationLogin))
@@ -2241,14 +2250,17 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 		}
 		// Change the destination after preparation. Neither candidate can
 		// resume the turn. A fresh Move with the restored login must still work.
-		for _, replacement := range []string{"", refusedToken} {
+		for _, replacement := range []struct {
+			name  string
+			write func()
+		}{
+			{"removed", func() { moveSessionMust(t, os.Remove(destinationLogin)) }},
+			{"the refused login", func() { writeDestinationLogin(refusedToken) }},
+			{"an expired login", func() { writeDestinationLoginExpiring("expired-destination-token", expiredAt) }},
+		} {
 			request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
 			moveSessionMust(t, err)
-			if replacement == "" {
-				moveSessionMust(t, os.Remove(destinationLogin))
-			} else {
-				writeDestinationLogin(replacement)
-			}
+			replacement.write()
 			outcome, err := state.startLoginRecoveryMove(ctx, request, "expired login", nil)
 			moveSessionMust(t, err)
 			moved := moveSessionLoadMove(t)
@@ -2259,7 +2271,7 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 			if outcome.Outcome != controller.QuotaMoveDeferred || moved.Phase != core.MovePhaseCancelled || moved.CancellationRequested ||
 				session.LastProfile != controller.InPlaceSourceProfile || session.LastFailureFact() != nil || snapshot.InPlaceMoveHold != nil ||
 				snapshot.AuthenticationRetryIntent == nil || *snapshot.AuthenticationRetryIntent != login {
-				t.Fatalf("replacement %q: outcome %+v, move %+v, profile %q, failure %+v, hold %+v, retry %v", replacement, outcome, moved, session.LastProfile, session.LastFailureFact(), snapshot.InPlaceMoveHold, snapshot.AuthenticationRetryIntent)
+				t.Fatalf("replacement %q: outcome %+v, move %+v, profile %q, failure %+v, hold %+v, retry %v", replacement.name, outcome, moved, session.LastProfile, session.LastFailureFact(), snapshot.InPlaceMoveHold, snapshot.AuthenticationRetryIntent)
 			}
 			if log := string(moveSessionMustRead(t, logPath)); log != "hold_in_place_move_dispatch\nrelease_in_place_move_dispatch\n" {
 				t.Fatalf("worker requests:\n%s", log)

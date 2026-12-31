@@ -733,7 +733,7 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 		return credentialRFC3339Millis(expiry)
 	case HarnessKindClaude:
 		oauth, _ := jvGet(json, "claudeAiOauth")
-		return jvInt64(jvGet(oauth, "expiresAt"))
+		return ClaudeOAuthExpiresAtMs(oauth)
 	case HarnessKindCodex:
 		lastRefresh, ok := jvString(jvGet(json, "last_refresh"))
 		if !ok {
@@ -775,13 +775,26 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
 }
 
+// ClaudeOAuthExpiresAtMs is the `expiresAt` of a Claude login's
+// `claudeAiOauth` object (a jsonvalue value), in epoch milliseconds. It is the
+// one reading of that field: a JSON integer, or a string holding one.
+// Anything else is unknown.
+func ClaudeOAuthExpiresAtMs(oauth any) (int64, bool) {
+	value, ok := jvGet(oauth, "expiresAt")
+	if text, isText := value.(string); isText {
+		number, err := strconv.ParseInt(text, 10, 64)
+		return number, err == nil
+	}
+	return jvInt64(value, ok)
+}
+
 // CredentialExpiryMs reads CredentialExpiry out of this harness's own
 // credential JSON (a jsonvalue value).
 func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 	switch kind {
 	case HarnessKindClaude:
 		oauth, _ := jvGet(json, "claudeAiOauth")
-		return jvInt64(jvGet(oauth, "expiresAt"))
+		return ClaudeOAuthExpiresAtMs(oauth)
 	case HarnessKindCodex:
 		tokens, _ := jvGet(json, "tokens")
 		token, ok := jvString(jvGet(tokens, "access_token"))
@@ -2078,21 +2091,33 @@ func LoginCopyFingerprint(kind HarnessKind, bytes []byte) string {
 // LoginFingerprintReadFile is the identity of the login at marker, or nil
 // when there is none.
 func LoginFingerprintReadFile(kind HarnessKind, marker string) (LoginFingerprint, error) {
+	login, _, err := LoginReadFile(kind, marker)
+	return login, err
+}
+
+// LoginReadFile is LoginFingerprintReadFile with the login's expiry in epoch
+// milliseconds, read from the same bytes. The expiry is nil when the login
+// names none, and for every harness but Claude.
+func LoginReadFile(kind HarnessKind, marker string) (LoginFingerprint, *int64, error) {
 	snapshot, bytes, err := ReadCredentialFile(kind, marker)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !snapshot.Present {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if kind == HarnessKindClaude {
 		token, ok := ClaudeAccessTokenFingerprint(bytes)
 		if !ok {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return LoginFingerprintAccessToken{Value: token}, nil
+		var expiresAt *int64
+		if expiry, ok := CredentialExpiry(kind, bytes); ok {
+			expiresAt = &expiry
+		}
+		return LoginFingerprintAccessToken{Value: token}, expiresAt, nil
 	}
-	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, bytes)}, nil
+	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, bytes)}, nil, nil
 }
 
 // LoginFingerprintReadFileWhole is the identity LoginFingerprintReadFile gave

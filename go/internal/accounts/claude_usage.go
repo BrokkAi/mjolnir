@@ -577,7 +577,7 @@ func RefreshGrantIfDue(ctx context.Context, source LoginSource, environment map[
 	case ClaudeFoundRenewed:
 		var expiresAt *int64
 		if oauth, ok := quotaJSONGet(found.Credentials, "claudeAiOauth"); ok {
-			if expires, ok := oauthExpiresAt(oauth); ok {
+			if expires, ok := core.ClaudeOAuthExpiresAtMs(oauth); ok {
 				expiresAt = &expires
 			}
 		}
@@ -732,7 +732,7 @@ func renewSlot(ctx context.Context, slot *refreshSlot, source LoginSource, reaso
 	facts := func(credentials any, atMs int64) core.GrantFacts {
 		var expiresAt *int64
 		if oauth, ok := quotaJSONGet(credentials, "claudeAiOauth"); ok {
-			if expires, ok := oauthExpiresAt(oauth); ok {
+			if expires, ok := core.ClaudeOAuthExpiresAtMs(oauth); ok {
 				expiresAt = &expires
 			}
 		}
@@ -1459,18 +1459,10 @@ func oauthAccessToken(credentials any, nowMs int64) (string, error) {
 		return "", err
 	}
 	oauth := quotaJSONIndex(credentials, "claudeAiOauth")
-	if expiresAt, ok := oauthExpiresAt(oauth); ok && expiresAt <= nowMs {
+	if expiresAt, ok := core.ClaudeOAuthExpiresAtMs(oauth); ok && expiresAt <= nowMs {
 		return "", ClaudeUsageErrorLoginExpired{}
 	}
 	return token, nil
-}
-
-func oauthExpiresAt(oauth any) (int64, bool) {
-	value, ok := quotaJSONGet(oauth, "expiresAt")
-	if !ok {
-		return 0, false
-	}
-	return valueI64(value)
 }
 
 func oauthHasRefreshToken(credentials any) bool {

@@ -581,14 +581,15 @@ func (r *RuntimeState) checkLoginRecoveryDestination(ctx context.Context, sessio
 		return nil
 	}
 	var fingerprint string
+	var expiresAtMs *int64
 	var signedIn bool
 	if found.storedAuth {
-		fingerprint, signedIn, err = sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
+		fingerprint, expiresAtMs, signedIn, err = sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
 		if err != nil {
 			return fmt.Errorf("read the destination profile's login: %w", err)
 		}
 	}
-	return controller.CheckClaudeRecoveryLogin(found.storedAuth, fingerprint, signedIn, login.RejectedLogin)
+	return controller.CheckClaudeRecoveryLogin(found.storedAuth, fingerprint, signedIn, login.RejectedLogin, expiresAtMs, core.EpochMillis())
 }
 
 func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {

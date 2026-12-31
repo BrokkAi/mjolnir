@@ -954,7 +954,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	if login := operation.LoginRecovery; login != nil && state.destProfile.Kind == core.HarnessKindClaude {
 		storedAuth := accounts.UsesStoredLogin(c.State.Sessions.Index(id).LastProfile, state.destProfile, staged.Site)
 		token, signedIn := staged.Login.(core.LoginFingerprintAccessToken)
-		if err := CheckClaudeRecoveryLogin(storedAuth, token.Value, signedIn, login.RejectedLogin); err != nil {
+		if err := CheckClaudeRecoveryLogin(storedAuth, token.Value, signedIn, login.RejectedLogin, staged.LoginExpiresAtMs, core.EpochMillis()); err != nil {
 			c.State.Sessions.Insert(id, *previousSession)
 			return fmt.Errorf("%w: %w", ErrLoginRecoveryDestinationUnusable, err)
 		}

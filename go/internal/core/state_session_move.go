@@ -1778,6 +1778,11 @@ type MoveLoginRecovery struct {
 // so a Move would take the session away from a login that can continue the
 // turn. A worker that holds no readable login (nil) cannot submit it, so the
 // Move is still owed.
+//
+// Only the worker's serialized reload admission decides that the Move
+// commits, on the login it holds then. Once the Move holds dispatch, credential
+// deliveries to the worker are drained and refused, so a source sign-in not yet
+// delivered is ordered after the Move. Every earlier check is a pre-check.
 func (b *MoveLoginRecovery) OwedBy(operational *RelayOperationalState) bool {
 	return operational.AuthenticationRetryIntent != nil && *operational.AuthenticationRetryIntent == b.RejectedLogin &&
 		operational.TurnCompletion != nil && operational.TurnCompletion.CompletedOrdinal == b.CompletedOrdinal &&

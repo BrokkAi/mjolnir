@@ -908,7 +908,11 @@ func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input
 	}
 	// The user can sign in again while the Move is prepared, and the worker
 	// publishes the retry intent until the new login reaches it: confirm the
-	// facts once more, right before the Move.
+	// facts once more, right before the Move. This is a pre-check: only the
+	// worker's serialized reload admission decides that the Move commits, on
+	// the login it holds; once the Move holds dispatch, credential deliveries
+	// are drained and refused, so a source sign-in not yet delivered is
+	// ordered after the Move.
 	confirmation, err := r.confirmLoginFailover(ctx, id, input)
 	if err != nil {
 		move.reservation.Release()

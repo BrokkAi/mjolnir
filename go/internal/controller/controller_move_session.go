@@ -847,7 +847,11 @@ func ReplaceQueuedImagesWithPlaceholders(queuedCommands []core.MaterializedQueue
 }
 
 // CheckClaudeRecoveryLogin checks both the proposed and the staged Claude login.
-func CheckClaudeRecoveryLogin(storedAuth bool, fingerprint string, signedIn bool, rejected string) error {
+// It guarantees the worker submits the retry with a distinct, unexpired stored
+// login (expiresAtMs nil is an expiry the login does not name, which is
+// allowed). Whether the provider accepts that login is the provider's answer:
+// a refusal is a new failed turn, which the failover handles.
+func CheckClaudeRecoveryLogin(storedAuth bool, fingerprint string, signedIn bool, rejected string, expiresAtMs *int64, nowMs int64) error {
 	refuse := func(reason string) error {
 		return core.RefusalPreconditionf("Cannot switch profiles automatically: %s", reason).
 			WithCode(QuotaMoveSafetyRefusal)
@@ -860,6 +864,10 @@ func CheckClaudeRecoveryLogin(storedAuth bool, fingerprint string, signedIn bool
 		return refuse("the profile is not signed in")
 	case fingerprint == rejected:
 		return refuse("the profile holds the refused login")
+	case expiresAtMs != nil && *expiresAtMs <= nowMs:
+		// The copy has no refresh token and nothing renews it before staging,
+		// so an expired login cannot run the retry.
+		return refuse("the profile's login has expired")
 	}
 	return nil
 }
