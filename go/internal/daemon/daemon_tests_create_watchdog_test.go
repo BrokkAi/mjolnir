@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // watchdogTestBound bounds the waits of these tests that Rust leaves to the
@@ -44,12 +45,35 @@ func bubbleRuntimeState(t *testing.T, loaded controller.Controller) *RuntimeStat
 	return state
 }
 
+// holdBubbleStoreOpen creates the store before the bubble's tasks start and
+// keeps one connection to it until they have ended. Creating a store, and
+// closing its last connection, lock the file. SQLite then retries after a
+// sleep that is Go's time.Sleep on macOS, so in a bubble it waits for the fake
+// clock, which stands still while another task waits for the store's mutex.
+func holdBubbleStoreOpen(t *testing.T) {
+	t.Helper()
+	if _, err := store.LoadState(); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := store.OpenConnectionReadOnly(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	// SQLite joins the database at the first read, not at the open.
+	var tables int
+	if err := connection.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // bubbleRuntimeStateLoading is bubbleRuntimeState over a controller loader,
 // returning the recovery gate and the worker upgrade coordinator the state
 // was built with. A test may shut the coordinator down itself; the cleanup
 // does so too, as shutting it down twice is harmless.
 func bubbleRuntimeStateLoading(t *testing.T, loaded controller.Controller, loader func() (controller.Controller, error)) (*RuntimeState, *core.RecoveryGate, *WorkerUpgradeCoordinator) {
 	t.Helper()
+	holdBubbleStoreOpen(t)
 	t.Cleanup(core.UseShutdownStateForTest(core.NewShutdownState()))
 	spawned := spawnWikiIndexer
 	spawnWikiIndexer = history.InertWikiIndexer
