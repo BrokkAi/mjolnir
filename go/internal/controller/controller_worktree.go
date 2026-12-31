@@ -856,15 +856,11 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, githubToken core.GithubTokenSource) error {
 	// Sessions provision concurrently, and two fetches into one repository
 	// race on its ref locks. One fetch at a time per repository.
-	lock, releaseLock := sourceFetchLock(target, repository)
-	defer releaseLock()
-	for !lock.TryLock() {
-		if executor.CancellationRequested() {
-			return core.OperationCancelled("operation cancelled while waiting to fetch origin")
-		}
-		time.Sleep(100 * time.Millisecond)
+	unlock, acquired := sourceFetchLocks.lock(sourceFetchKey(target, repository), executor.CancellationRequested)
+	if !acquired {
+		return core.OperationCancelled("operation cancelled while waiting to fetch origin")
 	}
-	defer lock.Unlock()
+	defer unlock()
 	purpose := "fetch origin"
 	_, err := originNetworkGitStdout(
 		core.SshTrafficClassBulk,
@@ -1018,47 +1014,72 @@ func originHTTPSRetry(executor core.CommandExecutor, target core.ManagedWorktree
 	return &originTransport{url: retryURL, config: config}, nil
 }
 
-// sourceFetchLockLocks is the `static LOCKS` nested in `source_fetch_lock`
-// in Rust: the lock of each source repository. Rust keeps a weak reference
-// and drops an entry once no one holds or waits for its lock; Go counts the
-// holders instead.
-var sourceFetchLockLocks = struct {
+// keyedMutex is a lock for each key, as the Rust `static LOCKS` of
+// `source_fetch_lock` was. Rust keeps a weak reference and drops an entry once
+// no one holds or waits for its lock; Go counts the holders instead.
+type keyedMutex struct {
 	mu    sync.Mutex
-	slots map[string]*sourceFetchLockSlot
-}{slots: map[string]*sourceFetchLockSlot{}}
+	slots map[string]*keyedMutexSlot
+}
 
-type sourceFetchLockSlot struct {
+type keyedMutexSlot struct {
 	lock    sync.Mutex
 	holders int
 }
 
-// sourceFetchLock is the lock one fetch into `repository` on `target` takes,
-// and the function that gives the lock up as a holder (after Unlock).
-func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) (*sync.Mutex, func()) {
-	var key string
-	switch target := target.(type) {
-	case core.ManagedWorktreeTargetLocal:
-		key = "local|" + repository
-	case core.ManagedWorktreeTargetSsh:
-		key = "ssh|" + target.Destination + "|" + repository
-	default:
-		panic(fmt.Sprintf("unknown managed worktree target %T", target))
-	}
-	sourceFetchLockLocks.mu.Lock()
-	defer sourceFetchLockLocks.mu.Unlock()
-	slot := sourceFetchLockLocks.slots[key]
+// lock takes the lock of key and returns the function that gives it up. While
+// it waits it asks cancelled (when not nil) every 100 ms and stops with
+// acquired false once that is true.
+func (m *keyedMutex) lock(key string, cancelled func() bool) (unlock func(), acquired bool) {
+	m.mu.Lock()
+	slot := m.slots[key]
 	if slot == nil {
-		slot = &sourceFetchLockSlot{}
-		sourceFetchLockLocks.slots[key] = slot
+		slot = &keyedMutexSlot{}
+		if m.slots == nil {
+			m.slots = map[string]*keyedMutexSlot{}
+		}
+		m.slots[key] = slot
 	}
 	slot.holders++
-	return &slot.lock, func() {
-		sourceFetchLockLocks.mu.Lock()
-		defer sourceFetchLockLocks.mu.Unlock()
+	m.mu.Unlock()
+	release := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		slot.holders--
 		if slot.holders == 0 {
-			delete(sourceFetchLockLocks.slots, key)
+			delete(m.slots, key)
 		}
+	}
+	if cancelled == nil {
+		slot.lock.Lock()
+	} else {
+		for !slot.lock.TryLock() {
+			if cancelled() {
+				release()
+				return nil, false
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	return func() {
+		slot.lock.Unlock()
+		release()
+	}, true
+}
+
+// sourceFetchLocks holds the lock of each source repository. Its slots are
+// not shared with other locks: a fetch holds its lock across the network.
+var sourceFetchLocks keyedMutex
+
+// sourceFetchKey names the lock one fetch into `repository` on `target` takes.
+func sourceFetchKey(target core.ManagedWorktreeTarget, repository string) string {
+	switch target := target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		return "local|" + repository
+	case core.ManagedWorktreeTargetSsh:
+		return "ssh|" + target.Destination + "|" + repository
+	default:
+		panic(fmt.Sprintf("unknown managed worktree target %T", target))
 	}
 }
 

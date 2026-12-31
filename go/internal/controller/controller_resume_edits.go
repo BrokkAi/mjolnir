@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -340,6 +341,14 @@ func (e *replacementEdits) apply() error {
 	if e == nil {
 		return nil
 	}
+	// Two Resumes restoring into one checkout would otherwise both pass the
+	// check below before either writes, and the later write would replace the
+	// earlier one. The check and the writes are one critical section.
+	unlock, acquired := replacementEditsLocks.lock(e.lockKey(), e.executor.CancellationRequested)
+	if !acquired {
+		return core.OperationCancelled("operation cancelled while waiting to restore saved edits")
+	}
+	defer unlock()
 	// Recheck for changes during Resume preparation and worker stop. Git
 	// cannot lock the working tree against outside edits during restore.
 	needApply, err := e.verifyState()
@@ -368,6 +377,34 @@ func (e *replacementEdits) apply() error {
 		}
 	}
 	return nil
+}
+
+// replacementEditsLocks serializes the restores into one checkout. It is not
+// sourceFetchLocks: a fetch holds its lock across the network, and apply runs
+// holding daemon upgrade admission.
+var replacementEditsLocks keyedMutex
+
+// lockKey names the checkout e restores into: its target and its top level,
+// spelled so that two spellings of one directory share a key. A Windows
+// directory ignores case. Over SSH the target is the destination with the
+// user and port its arguments state.
+func (e *replacementEdits) lockKey() string {
+	if ssh := targets.ManagedTargetSSH(e.target); ssh != nil {
+		path := strings.Join(core.ComponentsForSSH(ssh.Os, e.directory), "/")
+		if ssh.Os.IsWindows() {
+			path = strings.ToLower(path)
+		}
+		return "ssh|" + ssh.DestinationLabel() + "|" + path
+	}
+	directory, err := core.Canonicalize(e.directory)
+	if err != nil {
+		directory = core.Normalize(e.directory)
+	}
+	key := core.HostPathKey(directory)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	return "local|" + key
 }
 
 // savedEditsReason words a deliberate refusal cause. Anything else is a
