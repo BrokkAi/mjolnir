@@ -2431,9 +2431,9 @@ type MissingResumeDirectoryOffer struct {
 // the answer is advisory, because only deriving the patch against the chosen
 // directory can say whether the edits apply. A copy whose edits cannot be
 // inspected offers none, and Resume reports the cause if the person asks for
-// them. keptTarget is the kept-target decision this preflight already made
-// (PreflightResumeRepair, preflightKeptTarget); it is not asked again.
-func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessionID, targetID string, keptTarget bool, executor core.CommandExecutor) (*MissingResumeDirectoryOffer, error) {
+// them. repair holds the answers this preflight already has about the kept
+// environment (PreflightResumeRepair); they are not asked again.
+func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessionID, targetID string, repair ResumeRepairPreflight, executor core.CommandExecutor) (*MissingResumeDirectoryOffer, error) {
 	original := c.MissingResumeDirectory(sessionID, targetID, executor)
 	if original == "" {
 		return nil, nil
@@ -2442,8 +2442,11 @@ func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessio
 	offer := &MissingResumeDirectoryOffer{OriginalDirectory: original, TargetID: targetID, Receipt: AdvisoryResumeRepositoryReceipt(&session)}
 	// Admission decides from the same facts: a retained checkout without a
 	// native conversation recovers without a copy (parentRecoverySelection),
-	// and anything else needs a verified one.
-	retained := session.Target != nil && (session.State != core.SessionStateStopped || keptTarget)
+	// and anything else needs a verified one. An environment observed absent
+	// retains nothing, as admission's resumeEnvironmentAbsent route finds;
+	// only that positive evidence counts, so an unknown one stays retained.
+	absent := resumeClassifiesEnvironment(&session) && repair.observe != nil && repair.observe() == observationAbsent
+	retained := session.Target != nil && !absent && (session.State != core.SessionStateStopped || repair.keptTarget)
 	selection, err := selectRestoreSourceContext(ctx, &session, &c.Config, restoreScopeNativeHistory, nil)
 	if err != nil {
 		return nil, err
@@ -2457,6 +2460,9 @@ func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessio
 	}
 	if !retained {
 		if _, none := source.(restoreSourceNone); none {
+			if absent {
+				return nil, absentNoCheckpointRefusal(sessionID)
+			}
 			return nil, noRecoveryCopyRefusal()
 		}
 	}

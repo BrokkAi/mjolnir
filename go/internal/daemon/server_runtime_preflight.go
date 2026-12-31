@@ -100,14 +100,14 @@ func runResumePreflightWithExecutor(ctx context.Context, config core.Config, sta
 	}
 	controllerArg := controller.Controller{Config: config, State: state}
 	if plan != client.ResumePlanNeedsDaemonDecision && plan != client.ResumePlanRawToWorkspace {
-		kept, err := controllerArg.PreflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
+		repair, err := controllerArg.PreflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 		if err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
 		// An attached session whose directory is confirmed gone cannot resume
 		// in place; the controller alone decides that, and nil means this
 		// resume is not one. A repair failure above takes precedence.
-		offer, err := controllerArg.PreflightMissingResumeDirectory(ctx, sessionID, targetID, kept, executor)
+		offer, err := controllerArg.PreflightMissingResumeDirectory(ctx, sessionID, targetID, repair, executor)
 		if err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}

@@ -315,27 +315,34 @@ func TestResumePreflightsAgreeWithResumeForAMissingAttachedDirectory(t *testing.
 	archive := controller.WriteCheckpointGateArchive(t.TempDir(), stopped.ID, 7)
 	stopped.Checkpoint = &archive
 	retained := agreementSession("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a2", core.SessionStateError)
+	retainedArchive := controller.WriteCheckpointGateArchive(t.TempDir(), retained.ID, 7)
+	retained.Checkpoint = &retainedArchive
+	// Its environment is confirmed gone too, so nothing but a copy can be restored.
+	retainedUncopied := agreementSession("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a4", core.SessionStateError)
+	retainedUncopied.Checkpoint = nil
 	uncopied := agreementSession("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a3", core.SessionStateStopped)
 	uncopied.Target = nil
 	uncopied.Checkpoint = nil
-	for _, session := range []*core.SessionRecord{&stopped, &retained, &uncopied} {
+	for _, session := range []*core.SessionRecord{&stopped, &retained, &uncopied, &retainedUncopied} {
 		session.ProjectDirectory = &gone
 	}
-	saveAgreementSessions(t, stopped, retained, uncopied)
+	saveAgreementSessions(t, stopped, retained, uncopied, retainedUncopied)
 	f := startAgreementRuntime(t)
-	t.Run("stopped without a recovery copy", func(t *testing.T) {
-		f.t = t
-		profile := uncopied.LastProfile
-		web := f.web(uncopied.ID, &profile, uncopied.TargetTemplateID)
-		tui := f.tui(uncopied.ID, &profile, uncopied.TargetTemplateID)
-		if web.kind != "refused" || tui.kind != "refused" || web.words != tui.words || !tui.final {
-			t.Fatalf("web preflight answered %s and terminal preflight %s (final %t); want the same final refusal", web, tui, tui.final)
-		}
-		// Resume refuses as the preflights do, where its admission decides.
-		if got := f.resume(request(uncopied, profile, uncopied.TargetTemplateID)); got.kind == "refused" && got.words != web.words {
-			t.Errorf("Resume answered %s, want %s", got, web)
-		}
-	})
+	for _, session := range []core.SessionRecord{uncopied, retainedUncopied} {
+		t.Run(string(session.State)+" without a recovery copy", func(t *testing.T) {
+			f.t = t
+			profile := session.LastProfile
+			web := f.web(session.ID, &profile, session.TargetTemplateID)
+			tui := f.tui(session.ID, &profile, session.TargetTemplateID)
+			if web.kind != "refused" || tui.kind != "refused" || web.words != tui.words || !tui.final {
+				t.Fatalf("web preflight answered %s and terminal preflight %s (final %t); want the same final refusal", web, tui, tui.final)
+			}
+			// Resume refuses as the preflights do, where its admission decides.
+			if got := f.resume(request(session, profile, session.TargetTemplateID)); got.kind == "refused" && got.words != web.words {
+				t.Errorf("Resume answered %s, want %s", got, web)
+			}
+		})
+	}
 	for _, session := range []core.SessionRecord{stopped, retained} {
 		t.Run(string(session.State), func(t *testing.T) {
 			f.t = t

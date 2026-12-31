@@ -500,18 +500,26 @@ func RequestedResumeProfile(session *core.SessionRecord, profileID *string) stri
 	return session.LastProfile
 }
 
+// ResumeRepairPreflight is one preflight's answers about the environment a
+// session kept: whether Resume restarts a stopped session's kept target
+// (preflightKeptTarget), and otherwise the read-only observation of that
+// environment, taken at most once. Later checks in the same preflight take
+// these answers instead of asking again.
+type ResumeRepairPreflight struct {
+	keptTarget bool
+	observe    func() resumeObservation
+}
+
 // PreflightResumeRepair answers whether Resume would refuse this profile and
 // target because it repairs the existing environment. It observes the
-// environment read-only when the placement changes. keptTarget is this
-// preflight's one answer to whether Resume restarts a stopped session's kept
-// target (preflightKeptTarget); later checks in the same preflight take it
-// instead of asking again.
-func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (keptTarget bool, err error) {
+// environment read-only when the placement changes, and returns its answers
+// for the checks that follow.
+func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (ResumeRepairPreflight, error) {
 	if kept, err := c.preflightKeptTarget(ctx, sessionID, profileID, targetID); kept || err != nil {
-		return kept, err
+		return ResumeRepairPreflight{keptTarget: kept}, err
 	}
-	_, err = c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
-	return false, err
+	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
+	return ResumeRepairPreflight{observe: observe}, err
 }
 
 // preflightKeptTarget reports whether Resume restarts a stopped session's
@@ -588,7 +596,7 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	// A repair refusal above takes precedence. Otherwise an attached session
 	// whose directory is confirmed gone asks for another one, whatever else
 	// would have made this resume ready.
-	if offer, err := c.PreflightMissingResumeDirectory(ctx, sessionID, targetID, kept, executor); err != nil || offer != nil {
+	if offer, err := c.PreflightMissingResumeDirectory(ctx, sessionID, targetID, ResumeRepairPreflight{keptTarget: kept, observe: observe}, executor); err != nil || offer != nil {
 		if err != nil {
 			return nil, err
 		}

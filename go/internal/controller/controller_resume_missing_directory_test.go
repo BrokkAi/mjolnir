@@ -104,7 +104,7 @@ func TestResumeRepositoryPreflightAsksForAnotherDirectoryOnlyWhenTheAttachedOneI
 		r := newReplacementResume(t, fmt.Sprintf("%032x", 307), true, false, false)
 		r.ctl.State.Sessions.GetMut(r.id).Checkpoint = nil
 		requireNoError(t, store.SaveState(&r.ctl.State))
-		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", false, core.ProcessExecutor{})
+		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", ResumeRepairPreflight{}, core.ProcessExecutor{})
 		if offer != nil {
 			t.Fatalf("offered %#v for a session with nothing to restore", offer)
 		}
@@ -130,12 +130,12 @@ func TestResumeRepositoryPreflightAsksForAnotherDirectoryOnlyWhenTheAttachedOneI
 		session.Checkpoint = nil
 		requireNoError(t, store.SaveState(&r.ctl.State))
 
-		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", true, core.ProcessExecutor{})
+		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", ResumeRepairPreflight{keptTarget: true}, core.ProcessExecutor{})
 		requireNoError(t, err)
 		if offer == nil || offer.OriginalDirectory != r.original || offer.HasSavedUncommittedEdits {
 			t.Fatalf("a kept target's offer = %#v, want another directory than %q without saved edits", offer, r.original)
 		}
-		offer, err = r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", false, core.ProcessExecutor{})
+		offer, err = r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", ResumeRepairPreflight{}, core.ProcessExecutor{})
 		if offer != nil {
 			t.Fatalf("offered %#v for a target that is not kept", offer)
 		}
@@ -173,7 +173,7 @@ func TestResumeRepositoryPreflightAsksForAnotherDirectoryOnlyWhenTheAttachedOneI
 		session.Checkpoint = nil
 		requireNoError(t, store.SaveState(&r.ctl.State))
 		r.publishReplacementMirror(t, "damaged")
-		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", false, core.ProcessExecutor{})
+		offer, err := r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", ResumeRepairPreflight{}, core.ProcessExecutor{})
 		requireNoError(t, err)
 		if offer == nil || offer.OriginalDirectory != r.original || offer.TargetID != "local-bare" || offer.HasSavedUncommittedEdits {
 			t.Fatalf("offer = %#v, want another directory than %q without saved edits", offer, r.original)

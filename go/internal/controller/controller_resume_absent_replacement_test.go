@@ -65,11 +65,11 @@ func (r *replacementResume) resumeProbing(t *testing.T, directory string, receip
 func (r *replacementResume) preflights(t *testing.T) (terminal core.ResumeRepositorySourcePreflight, terminalErr error, web *MissingResumeDirectoryOffer, webErr error) {
 	t.Helper()
 	terminal, terminalErr = r.ctl.PreflightResumeRepositorySources(t.Context(), r.id, nil, "local-bare", core.ProcessExecutor{})
-	kept, err := r.ctl.PreflightResumeRepair(t.Context(), r.id, nil, "local-bare", core.ProcessExecutor{})
+	repair, err := r.ctl.PreflightResumeRepair(t.Context(), r.id, nil, "local-bare", core.ProcessExecutor{})
 	if err != nil {
 		return terminal, terminalErr, nil, err
 	}
-	web, webErr = r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", kept, core.ProcessExecutor{})
+	web, webErr = r.ctl.PreflightMissingResumeDirectory(t.Context(), r.id, "local-bare", repair, core.ProcessExecutor{})
 	return terminal, terminalErr, web, webErr
 }
 
@@ -183,7 +183,8 @@ func TestResumeInAReplacementDirectoryOfAnAbsentBareEnvironment(t *testing.T) {
 }
 
 // Whatever the environment class, a replacement directory the preflights
-// offer is one Resume does not refuse as unusable (directoryReplacementRefusal).
+// offer is one Resume does not refuse as unusable (directoryReplacementRefusal),
+// and where there is no recovery copy to restore they refuse instead of offering.
 func TestAnOfferedReplacementDirectoryIsNeverRefusedAsUnusable(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -211,20 +212,39 @@ func TestAnOfferedReplacementDirectoryIsNeverRefusedAsUnusable(t *testing.T) {
 						requireNoError(t, store.SaveState(&r.ctl.State))
 					}
 					terminal, err, web, webErr := r.preflights(t)
-					_, terminalOffers := terminal.(core.ResumeRepositorySourcePreflightMissingDirectory)
-					terminalOffers = terminalOffers && err == nil
-					webOffers := web != nil && webErr == nil
-					if terminalOffers != webOffers {
-						t.Errorf("terminal offers %v (%v), web offers %v (%v)", terminalOffers, err, webOffers, webErr)
-					}
-					if !terminalOffers && !webOffers {
+					if !copy {
+						// With nothing to restore another directory does not help:
+						// both preflights refuse, as admission does, instead of
+						// offering what Resume would then refuse.
+						want := noRecoveryCopyRefusal()
+						if class != "stopped" {
+							want = absentNoCheckpointRefusal(r.id)
+						}
+						wantRefusal, _ := core.RefusalOf(want)
+						for what, got := range map[string]error{"terminal preflight": err, "web preflight": webErr} {
+							if refusal, ok := core.RefusalOf(got); !ok || !reflect.DeepEqual(refusal, wantRefusal) {
+								t.Errorf("%s: error = %#v, want %#v", what, got, want)
+							}
+						}
+						if _, offered := terminal.(core.ResumeRepositorySourcePreflightMissingDirectory); offered || web != nil {
+							t.Errorf("offered another directory: terminal %#v, web %#v", terminal, web)
+						}
+						if class != "stopped" {
+							accepted := false
+							err = r.resumeProbing(t, r.replacement, nil, func() { accepted = true })
+							if refusal, ok := core.RefusalOf(err); accepted || !ok || !reflect.DeepEqual(refusal, wantRefusal) {
+								t.Errorf("admission: accepted = %v, error = %#v, want the preflights' refusal", accepted, err)
+							}
+						}
 						return
 					}
-					receipt := core.ResumeRepositorySourceReceipt{}
-					if m, ok := terminal.(core.ResumeRepositorySourcePreflightMissingDirectory); ok {
-						receipt = m.Receipt
+					requireNoError(t, err)
+					requireNoError(t, webErr)
+					missing, terminalOffers := terminal.(core.ResumeRepositorySourcePreflightMissingDirectory)
+					if !terminalOffers || web == nil || !reflect.DeepEqual(web.Receipt, missing.Receipt) {
+						t.Fatalf("terminal preflight = %#v, web preflight = %#v; want both to offer, with one receipt", terminal, web)
 					}
-					err = r.resumeProbing(t, r.replacement, &receipt, func() {})
+					err = r.resumeProbing(t, r.replacement, &missing.Receipt, func() {})
 					if refusal, ok := core.RefusalOf(err); ok && reflect.DeepEqual(refusal, directoryReplacementRefusalValue()) {
 						t.Fatalf("offered the directory, then refused it as unusable: %v", err)
 					}
