@@ -1217,11 +1217,15 @@ type automaticMove struct {
 // the candidates could not be read at all; noneOffered says they were read
 // and every profile is unavailable (an answer about the pool, so also
 // available is false); refused says some destination was drawn and its
-// preparation refused.
+// preparation refused. incomplete says a candidate other than the source was
+// left out because its model discovery failed for a reason that may pass: the
+// pool read is not the whole pool, so an empty or fully refused draw is no
+// finding about it.
 type automaticMoveDraw struct {
 	available   bool
 	noneOffered bool
 	refused     bool
+	incomplete  bool
 	move        *automaticMove
 }
 
@@ -1233,16 +1237,24 @@ type automaticMoveDraw struct {
 func planAutomaticMove(ctx context.Context, state *RuntimeState, source automaticMoveSource, preparation automaticMovePreparation) (automaticMoveDraw, error) {
 	id, harness, model, shape, nowMs := source.id, source.harness, source.model, source.shape, source.nowMs
 	var candidates []accounts.SubagentCandidate
-	var haveCandidates bool
+	var haveCandidates, incomplete bool
+	// discoveryFailed says a candidate other than the session's own profile
+	// has no discovery yet; the source is never a destination.
+	discoveryFailed := func(unavailable []accounts.UnavailableProfile) bool {
+		return slices.ContainsFunc(unavailable, func(profile accounts.UnavailableProfile) bool {
+			return profile.DiscoveryFailed && profile.ProfileID != source.profile
+		})
+	}
 	if backend := state.quotaReportBackend(); backend != nil {
 		offered, err := backend.SessionProfileCandidates(ctx, server.CandidateHost{SessionID: id}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{harness}})
 		var none *server.NoAvailableProfilesError
 		switch {
 		case err == nil:
 			candidates, haveCandidates = offered.Offered, true
+			incomplete = discoveryFailed(offered.Unavailable)
 		case errors.As(err, &none):
 			slog.Warn("automatic Move candidates unavailable", "session_id", id, "error", err.Error())
-			return automaticMoveDraw{noneOffered: true}, nil
+			return automaticMoveDraw{noneOffered: true, incomplete: discoveryFailed(none.Unavailable)}, nil
 		default:
 			slog.Warn("automatic Move candidates unavailable", "session_id", id, "error", err.Error())
 		}
@@ -1329,7 +1341,7 @@ func planAutomaticMove(ctx context.Context, state *RuntimeState, source automati
 		category = "primary"
 	}
 	powerRanking := state.powerRanking.Snapshot()
-	draw := automaticMoveDraw{available: true}
+	draw := automaticMoveDraw{available: true, incomplete: incomplete}
 	remaining := wrapDestinations(eligibleDestinations(&config, source.profile, harness, model, candidates, nowMs/1000), model, moveEffort)
 	for len(remaining) > 0 {
 		reservation, err := accounts.DrawAndReserveForSession(state.quotaTelemetry, &remaining, placement, &category, nil, &powerRanking, nowMs/1000, id, reviewerChoice)

@@ -459,6 +459,8 @@ func (p *policy) publishReports(reports accounts.QuotaReportMap, changed ...stri
 // publishReportsWithEvidence is publishReports that tells the expired-login
 // failover its evidence changed only when noteEvidence is set: a change of
 // the blocked sessions alone is the failover's own report, not new evidence.
+// Every accepted quota report must note evidence, changed or not: the
+// failover's change and blocked waits end by it (daemon_continuation_login.go).
 func (p *policy) publishReportsWithEvidence(reports accounts.QuotaReportMap, noteEvidence bool, changed ...string) {
 	// The failover owner is the one writer of the blocked sessions; the
 	// publications carry its last report whatever replaced them since.

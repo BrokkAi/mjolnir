@@ -28,15 +28,25 @@
 // is a backoff that is due. The wait is one of:
 //
 //	change   the facts do not hold yet, or nothing can be done with them (the
-//	         model is unknown, the session works on a view that shows it); only
-//	         a change of the input ends it
+//	         model is unknown, the session works on a view that shows it); a
+//	         change of the input ends it
 //	blocked  a change wait for the facts holding and the candidate pool read
 //	         with no destination that can take the session: none drawn, or every
 //	         one refused for a lasting reason; the only wait the quota
 //	         publications count as blocked
-//	backoff  a failure that no event will end (a store error, a Move that
-//	         failed, a busy refusal on a view that looks runnable); a change of
-//	         the input or the backoff ends it
+//	backoff  a failure that no event will end (a store or login read error, a
+//	         candidate whose discovery failed, a Move that failed, a busy
+//	         refusal on a view that looks runnable); a change of the input or
+//	         the backoff ends it
+//
+// A change wait has no timer of its own, and does not need one: the evidence
+// stamp is part of the input, and every accepted quota report notes evidence
+// whether or not its content changed (policy.publishReportsWithEvidence). The
+// poller reports each profile it does not hold every accounts.QuotaRefreshInterval,
+// so while any profile is polled a change or blocked wait is decided again at
+// least once per report interval. A fact the input does not version (a
+// destination's quota reset passing on the clock, a health mark expiring) is
+// therefore read again within that interval.
 //
 // and a decision ends for good when the Move started, the failed turn needs no
 // failover, or the person cancelled the Move.
@@ -265,13 +275,15 @@ const (
 type loginWait interface{ isLoginWait() }
 
 // loginWaitChange: nothing can be done with the input as it is; a change of
-// it ends the wait.
+// it ends the wait. The evidence stamp is part of the input and advances with
+// every accepted quota report, so the wait ends within one report interval
+// even when nothing else changed (see the file header).
 type loginWaitChange struct{}
 
 // loginWaitBlocked is loginWaitChange for facts that hold with the candidate
 // pool read and no destination able to take the session (none drawn, or every
 // one refused for a lasting reason): the sessions the quota publications count
-// as blocked.
+// as blocked. It ends the same way, within one quota report interval.
 type loginWaitBlocked struct{}
 
 // loginWaitBackoff: a failure with no event to wait for. A change of the
@@ -802,9 +814,11 @@ func (r *RuntimeState) confirmLoginFailover(ctx context.Context, id string, inpu
 	}
 	backend := r.quotaReportBackend()
 	if backend == nil {
-		return notConfirmed("the quota report service is not running")
+		return loginConfirmation{}, errors.New("the quota report service is not running")
 	}
-	current, err := backend.currentChildProfileLogin(ctx, &facts.record, binding.profile)
+	// A login that cannot be read is an error, not "no login": the facts are
+	// not known, and the decision backs off.
+	current, err := backend.currentChildProfileLoginStrict(ctx, &facts.record, binding.profile)
 	if err != nil {
 		return loginConfirmation{}, err
 	}
@@ -870,6 +884,11 @@ func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input
 		// Not an absence of destinations: a failure the next catalog
 		// publication or the backoff retries.
 		return loginMoveResult{kind: loginMoveRetries, reason: "the candidate profiles could not be read", refusals: refusals}, nil
+	}
+	if drawn.move == nil && drawn.incomplete {
+		// A candidate whose discovery failed may be a destination once it
+		// succeeds: the pool is not known to be empty, so it is not blocked.
+		return loginMoveResult{kind: loginMoveRetries, reason: "a candidate profile's discovery failed", refusals: refusals}, nil
 	}
 	if drawn.move == nil {
 		// A destination refused for a reason that may pass is retried with

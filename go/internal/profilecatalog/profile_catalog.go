@@ -308,6 +308,28 @@ type attemptError struct {
 	episode     failureEpisode
 }
 
+// transientDiscoveryError marks the error a reader gets for a failed attempt
+// of the transient kind, which the catalog retries on its own.
+type transientDiscoveryError struct{ error }
+
+func (e transientDiscoveryError) Unwrap() error { return e.error }
+
+// DiscoveryIsTransient reports whether err is a discovery failure the catalog
+// retries on its own, as opposed to a lasting one (a rejected login, an
+// unsupported machine) or an error that is not a failed attempt at all (a
+// cancelled read).
+func DiscoveryIsTransient(err error) bool {
+	return errors.As(err, new(transientDiscoveryError))
+}
+
+// forReader is err, a reader's view of the failure, marked with its kind.
+func (a *attemptError) forReader(err error) error {
+	if a.episode.cause == transientFailure {
+		return transientDiscoveryError{err}
+	}
+	return err
+}
+
 func newAttemptError(err error, homeDigest *[32]byte, login accounts.CredentialObservation) *attemptError {
 	diagnostics, rejected, reason := safeDiscoveryFailure(err)
 	episode := failureEpisode{cause: transientFailure, homeDigest: homeDigest}
@@ -2186,7 +2208,7 @@ func (c *ProfileCatalog) fetch(ctx context.Context, config *core.Config, id stri
 				return core.ProfileConfig{}, ctx.Err()
 			}
 			if failure != nil {
-				return core.ProfileConfig{}, failure.reason
+				return core.ProfileConfig{}, failure.forReader(failure.reason)
 			}
 			defaultModel = outcome.choices.Model
 		default:
@@ -2396,6 +2418,10 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 // or waits for the owner's next attempt. The refusal, when the failure
 // carries one, travels with it.
 func (e entry) failedEntryError(servedFromCache bool) error {
+	return e.attempt.err.forReader(e.failedReason(servedFromCache))
+}
+
+func (e entry) failedReason(servedFromCache bool) error {
 	reason := e.attempt.err.reason
 	if !servedFromCache || e.retryAt == nil {
 		return reason

@@ -191,6 +191,14 @@ func writeClaudeLogin(t *testing.T, home, token string) string {
 // profiles that offer the session's model, and each destination has quota.
 func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
 	t.Helper()
+	return newLoginFixtureWhereDiscoveryFails(t, nil, destinations...)
+}
+
+// newLoginFixtureWhereDiscoveryFails is newLoginFixture whose catalog fails
+// the model discovery of each profile in failing, as a probe that cannot run
+// does: the catalog keeps the failure and retries it on its own.
+func newLoginFixtureWhereDiscoveryFails(t *testing.T, failing []string, destinations ...string) *loginFixture {
+	t.Helper()
 	root := t.TempDir()
 	config := core.DefaultConfig()
 	config.Targets["local"] = controller.ResumeCompatibilityConfig().Targets["ssh-bare"]
@@ -222,8 +230,11 @@ func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
 	}
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: loaded})
 	model := loginFixtureModel
-	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
+			if slices.Contains(failing, id) {
+				return core.ProfileConfig{}, errors.New("the harness could not be started")
+			}
 			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: 1}, nil
 		}
 	})
@@ -1097,16 +1108,22 @@ type fakeLogin struct {
 	blocked []string
 	// stamp is the evidence the decisions read; a test advances it.
 	stamp atomic.Uint64
+	// confirm replaces the confirmation, which confirms, when set.
+	confirm func(ctx context.Context, id string, input loginDecisionInput) (loginConfirmation, error)
 }
 
 func (l *fakeLogin) seams() *loginSeams {
+	confirm := func(context.Context, string, loginDecisionInput) (loginConfirmation, error) {
+		return loginConfirmation{kind: loginConfirmed}, nil
+	}
+	if l.confirm != nil {
+		confirm = l.confirm
+	}
 	return &loginSeams{
 		claim:    func(string) claim { return claimAllowed },
 		evidence: func() loginEvidenceStamp { return loginEvidenceStamp{events: l.stamp.Load()} },
 		harness:  func(string) (core.HarnessKind, bool) { return core.HarnessKindClaude, true },
-		confirm: func(context.Context, string, loginDecisionInput) (loginConfirmation, error) {
-			return loginConfirmation{kind: loginConfirmed}, nil
-		},
+		confirm:  confirm,
 		move: func(_ context.Context, _ string, input loginDecisionInput, _ func() (*core.UpgradeWork, error), _ func() bool) (loginMoveResult, error) {
 			l.mu.Lock()
 			l.moves = append(l.moves, input)
@@ -1712,6 +1729,164 @@ func TestADecisionThatReadAnOutdatedInputIsNotPublishedAsABlock(t *testing.T) {
 		l.mu.Unlock()
 		if want := []string{"alpha:[one]"}; !slices.Equal(reports, want) {
 			t.Fatalf("blocked reports = %v, want %v", reports, want)
+		}
+	})
+}
+
+// A blocked session has no timer: it is decided again because every accepted
+// quota report notes evidence, whether or not its content changed. The poller
+// reports each profile every accounts.QuotaRefreshInterval, so a fact the
+// input does not version (a quota reset passing on the clock) is read again
+// within that interval.
+func TestABlockedFailoverIsDecidedAgainAfterAnAcceptedQuotaReportThatChangedNothing(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.moves.structural["bravo"] = true
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.run(f.view(f.alpha))
+	if got := f.awaitBlocked(); got != "alpha:one" {
+		t.Fatalf("blocked report = %q, want alpha:one", got)
+	}
+	f.requireNoMoveStarted("the only destination is refused")
+	if got := f.preparations(); got != 1 {
+		t.Fatalf("preparations before any report = %d, want 1", got)
+	}
+	// The report of the poller's next check of bravo, with the content it had.
+	reports := f.reports.Lock()
+	publication := (*reports)["bravo"]
+	f.reports.Unlock()
+	tx, rx := async.NewWatch(accounts.QuotaReportMap{})
+	defer rx.Close()
+	p := policy{state: f.state, reports: f.reports, quotasTx: tx, catalogReports: new(profilecatalog.QuotaReports),
+		probing: map[string]struct{}{}, pendingFaultProbes: map[string]struct{ V0, V1 uint64 }{}}
+	p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{CacheIdentity: publication.CacheIdentity, Report: *publication.Report}})
+	deadline := time.Now().Add(3 * time.Second)
+	for f.preparations() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.requireNoMoveStarted("the only destination is refused")
+	if got := f.preparations(); got != 2 {
+		t.Fatalf("preparations after an unchanged report = %d, want exactly 2", got)
+	}
+}
+
+// A candidate whose discovery failed for a reason that may pass is not an
+// absence of destinations: the pool is not known to be empty, so the decision
+// backs off and the session is not blocked. Only a pool read whole and found
+// without a destination blocks.
+func TestACandidateWhoseDiscoveryFailedIsNotAnEmptyPool(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	t.Run("every candidate failed", func(t *testing.T) {
+		f := newLoginFixtureWhereDiscoveryFails(t, []string{"alpha", "bravo"}, "bravo")
+		f.refuse(f.alpha)
+		f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+		_, drawn := f.decider()
+		if got := drawn(); got.kind != loginMoveRetries {
+			t.Fatalf("a pool whose every discovery failed = %+v, want a retry", got)
+		}
+		f.run(f.view(f.alpha))
+		f.requireNoMove("no candidate could be read")
+		if got := f.blockedReports(); len(got) != 0 {
+			t.Fatalf("a failed discovery blocked the session: %v", got)
+		}
+	})
+	t.Run("the others are refused for a lasting reason", func(t *testing.T) {
+		f := newLoginFixtureWhereDiscoveryFails(t, []string{"charlie"}, "bravo", "charlie")
+		f.moves.structural["bravo"] = true
+		f.refuse(f.alpha)
+		f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+		_, drawn := f.decider()
+		if got := drawn(); got.kind != loginMoveRetries || len(got.refusals) != 1 || !got.refusals[0].structural {
+			t.Fatalf("a refused destination beside one whose discovery failed = %+v, want a retry", got)
+		}
+	})
+	t.Run("control: only lasting refusals", func(t *testing.T) {
+		f := newLoginFixture(t, "bravo", "charlie")
+		f.moves.structural["bravo"] = true
+		f.moves.structural["charlie"] = true
+		f.refuse(f.alpha)
+		f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+		_, drawn := f.decider()
+		if got := drawn(); got.kind != loginMoveNoDestination {
+			t.Fatalf("every destination refused for a lasting reason = %+v, want blocked", got)
+		}
+	})
+}
+
+// A login that cannot be read is an error, not "no login": confirming reports
+// the read failure instead of "the credential reconciliation has not refused
+// the login", and confirms once the same login reads again. The read is the
+// real one: the profile's credentials are not a regular file.
+func TestConfirmingAFailoverReportsALoginThatCannotBeRead(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	input, _ := f.decider()
+	login := filepath.Join(f.config.Profiles["alpha"].Home, ".credentials.json")
+	saved, err := os.ReadFile(login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(login); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(login, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if confirmation, err := f.state.confirmLoginFailover(t.Context(), loginFixtureSession, *input); err == nil {
+		t.Fatalf("a login that cannot be read = %+v, want the read error", confirmation)
+	}
+	if err := os.Remove(login); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(login, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	confirmation, err := f.state.confirmLoginFailover(t.Context(), loginFixtureSession, *input)
+	if err != nil || confirmation.kind != loginConfirmed {
+		t.Fatalf("the same login read again = %+v, %v, want confirmed", confirmation, err)
+	}
+}
+
+// A confirmation that fails is a failure no event ends, even when the evidence
+// stays the same: the decision backs off, is not blocked, and decides again
+// when the backoff is due.
+func TestAFailedConfirmationBacksOffAndDecidesAgainWithTheEvidenceUnchanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &fakeLogin{move: func(loginDecisionInput) (loginMoveResult, error) {
+			return loginMoveResult{kind: loginMoved, destination: "bravo"}, nil
+		}}
+		var confirmations atomic.Int32
+		l.confirm = func(context.Context, string, loginDecisionInput) (loginConfirmation, error) {
+			if confirmations.Add(1) == 1 {
+				return loginConfirmation{}, errors.New("the login cannot be read")
+			}
+			return loginConfirmation{kind: loginConfirmed}, nil
+		}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		view := loginViewFor(turn)
+		start := time.Now()
+		publish, finish := runFakeLogin(t, l, view)
+		defer finish()
+		publish(view)
+		sleepUntil(start, 29*time.Second)
+		if got, moves := confirmations.Load(), l.decisions(); got != 1 || moves != 0 {
+			t.Fatalf("confirmations = %d, moves = %d before the backoff ended, want 1 and 0", got, moves)
+		}
+		sleepUntil(start, 35*time.Second)
+		if got, moves := confirmations.Load(), l.decisions(); got != 2 || moves != 1 {
+			t.Fatalf("confirmations = %d, moves = %d after the backoff, want 2 and 1", got, moves)
+		}
+		if len(l.blocked) != 0 {
+			t.Fatalf("a failed confirmation was reported as a block: %v", l.blocked)
 		}
 	})
 }
