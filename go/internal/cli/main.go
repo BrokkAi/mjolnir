@@ -2483,7 +2483,7 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 	}
 	switch outcome.Outcome {
 	case "completed":
-		printReportLine(l10n.F("Moved %s to %s; ready and idle. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
+		printReportLine(l10n.F("Moved %s to %s. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
 	case "unchanged":
 		printReportLine(l10n.F("%s is already on %s; unchanged. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
 	case "interrupted":

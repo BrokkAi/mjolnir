@@ -279,6 +279,9 @@ describe('move session', () => {
     expect(queued.parentElement).not.toHaveTextContent('unsent prompt');
     expect(carried.compareDocumentPosition(queued) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByRole('radio', { name: /queued work/ })).toHaveLength(2);
+    // Discard still sends the carried work, so it promises no idle destination.
+    expect(screen.getByRole('radio', { name: 'Discard queued work' })).toBeInTheDocument();
+    expect(screen.queryByText(/idle/)).not.toBeInTheDocument();
   });
 
   it('keeps the spaces of the session location and shows every character', () => {

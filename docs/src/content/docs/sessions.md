@@ -603,10 +603,13 @@ resume compatibility rules; unsupported host/worktree combinations fail before
 the source is interrupted.
 
 Queued prompts and configuration commands are listed during confirmation.
-**Discard queued work** is the default and leaves the destination idle.
+**Discard queued work** is the default and drops those entries.
 **Run queued work** restores the entries in their original order only after the
-destination is ready. An interrupted active prompt is never replayed
-automatically.
+destination is ready. Either way, work the agent had not received yet is carried
+over and sent first: a prompt accepted before the agent got it, or a settings
+change the agent had not answered. A retry lists it under **Always sent after
+the move**. An active prompt the agent already received is interrupted and is
+never replayed automatically.
 
 Moving a local session into a container shows the same preview and warnings
 that [resuming one](#resume-a-local-session-into-a-container) does: the remote

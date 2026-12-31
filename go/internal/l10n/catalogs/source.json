@@ -13413,12 +13413,12 @@
         "internal/core/state_session_move.go"
       ]
     },
-    "Moved %s to %s; ready and idle (operation %s)": {
+    "Moved %s to %s (operation %s)": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
     },
-    "Moved %s to %s; ready and idle. (operation %s)": {
+    "Moved %s to %s. (operation %s)": {
       "in": [
         "internal/cli/main.go"
       ]

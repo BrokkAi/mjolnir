@@ -1118,7 +1118,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           checked={queueChoice === 'discard'}
                           onChange={() => setQueueChoice('discard')}
                         />
-                        {t('Discard queued work and start idle')}
+                        {t('Discard queued work')}
                       </label>
                       <label className="flex items-center gap-2 text-sm text-fg">
                         <input

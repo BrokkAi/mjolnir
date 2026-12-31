@@ -781,7 +781,7 @@
     "Discard and cancel": "Abandonner la réponse et annuler",
     "Discard and decline": "Abandonner la réponse et décliner",
     "Discard and dismiss": "Abandonner la réponse et fermer",
-    "Discard queued work and start idle": "Abandonner le travail en file d'attente et démarrer inactive",
+    "Discard queued work": "Abandonner le travail en file d'attente",
     "Discard recording": "Abandonner l'enregistrement",
     "Discard them": "Les abandonner",
     "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": "Abandonner les modifications Git de l'espace de travail et n'enregistrer que l'historique de la conversation. La reprise part d'une nouvelle copie de travail.",
