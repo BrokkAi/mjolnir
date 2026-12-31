@@ -1466,6 +1466,76 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 	return nil, fmt.Errorf("unknown project-memory transfer action %T", action)
 }
 
+// turnMemoryMutationKind classifies an automatic turn-memory mutation on a
+// connection before admission so it can serialize against an idle-suspend
+// reservation on the relay writer.
+type turnMemoryMutationKind int
+
+const (
+	turnMemoryMutationNone turnMemoryMutationKind = iota
+	turnMemoryMutationStart
+	turnMemoryMutationDeliver
+)
+
+func classifyTurnMemoryMutation(request core.RelayRequest, transfer *connectionProjectMemoryTransfer) turnMemoryMutationKind {
+	transferRequest, ok := request.(core.RelayRequestProjectMemoryTransfer)
+	if !ok {
+		return turnMemoryMutationNone
+	}
+	switch action := transferRequest.Action.(type) {
+	case core.ProjectMemoryTransferActionBeginTurnSnapshot,
+		core.ProjectMemoryTransferActionBeginTurnManifest:
+		if transfer.active != nil {
+			return turnMemoryMutationNone
+		}
+		return turnMemoryMutationStart
+	case core.ProjectMemoryTransferActionCommitUpload:
+		upload, ok := transfer.active.(*activeProjectMemoryTransferUpload)
+		if !ok || upload.transferID != action.TransferID || uint64(len(upload.bytes)) != upload.totalBytes {
+			return turnMemoryMutationNone
+		}
+		switch kind := upload.kind.(type) {
+		case core.ProjectMemoryUploadKindDeliver:
+			return turnMemoryMutationDeliver
+		case core.ProjectMemoryUploadKindDeliverDelta:
+			if transfer.frozenTurn == nil || transfer.frozenTurn.id != kind.ID {
+				return turnMemoryMutationNone
+			}
+			return turnMemoryMutationDeliver
+		}
+	}
+	return turnMemoryMutationNone
+}
+
+// turnMemoryBusyForSuspend consumes a declined turn-memory delivery upload
+// (and its spent delta snapshot) and returns the protocol's Busy answer
+// without touching disk or spoiling the live idle-suspend reservation.
+func turnMemoryBusyForSuspend(kind turnMemoryMutationKind, transfer *connectionProjectMemoryTransfer) core.RelayResponseBody {
+	switch kind {
+	case turnMemoryMutationStart:
+		return core.RelayResponseBodyOk{
+			Payload: core.RelayResponsePayloadProjectMemoryTransfer{
+				Result: core.ProjectMemoryTransferResultBusy{},
+			},
+		}
+	case turnMemoryMutationDeliver:
+		if upload, ok := transfer.active.(*activeProjectMemoryTransferUpload); ok {
+			transfer.active = nil
+			if _, delta := upload.kind.(core.ProjectMemoryUploadKindDeliverDelta); delta {
+				transfer.frozenTurn = nil
+			}
+		}
+		return core.RelayResponseBodyOk{
+			Payload: core.RelayResponsePayloadProjectMemoryTransfer{
+				Result: core.ProjectMemoryTransferResultDelivered{
+					Outcome: core.ProjectMemoryDeliveryOutcomeBusy,
+				},
+			},
+		}
+	}
+	panic(fmt.Sprintf("unexpected turn-memory mutation kind %d", kind))
+}
+
 func applyProjectMemoryRequest(memory *core.ProjectMemoryLaunchConfig, request core.RelayRequest) (core.RelayResponsePayload, error) {
 	replica := core.NewProjectMemoryStore(memory.Root)
 	baseline := core.NewProjectMemoryStore(memory.BaselineRoot)

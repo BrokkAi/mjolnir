@@ -2752,6 +2752,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 			reply.Send(async.Result[*ManagedSessionLease]{Err: core.InterruptSuspendRefusalf("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
 			return
 		}
+		a.cancelTurnMemorySync()
 		_, busy, err := a.connection.ReserveSuspendIdle(a.controlContext(a.ctx), suspend.CommandID)
 		switch {
 		case err != nil:
@@ -2791,6 +2792,16 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 		closeStandalone(connection)
 	} else {
 		a.connection = connection
+	}
+}
+
+// cancelTurnMemorySync signals a running automatic turn-memory sync to stop
+// before idle suspend reserves the worker so a Busy decline cannot lose the
+// pending trigger if suspend is later cancelled or refused. Live and final
+// syncs own a.liveResult and are left untouched.
+func (a *sessionActor) cancelTurnMemorySync() {
+	if a.memory.task != nil && a.liveResult == nil && a.memory.cancel != nil {
+		a.memory.cancel()
 	}
 }
 

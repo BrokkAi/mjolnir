@@ -708,6 +708,10 @@ type DurableRelay struct {
 	holdEndedFor *string
 	// cutSpoiledFor is the barrier whose cut background work started after.
 	cutSpoiledFor *string
+	// suspendReservationFor is the barrier accepted for an idle-suspend
+	// reservation. Turn-memory sync serializes against it on the relay writer
+	// instead of spoiling the cut.
+	suspendReservationFor *string
 	// checkpointMailboxText is the serialized mailbox read of the ready
 	// barrier's cut. See relay_checkpoint_hold.go.
 	checkpointMailboxText *checkpointMailboxText

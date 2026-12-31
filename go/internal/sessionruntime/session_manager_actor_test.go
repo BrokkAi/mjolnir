@@ -485,6 +485,53 @@ func TestPreemptedSyncsStayOwed(t *testing.T) {
 	}
 }
 
+func TestCancelTurnMemorySyncLeavesLiveSyncAlone(t *testing.T) {
+	target := smTarget("sh")
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+	defer actor.stopStorage()
+
+	// Cancelling a running turn-memory sync marks it preempted so it stays owed
+	// if suspend is later cancelled or refused.
+	target.ProjectMemory = &sessiontypes.ProjectMemorySyncTarget{
+		CanonicalRoot: t.TempDir(),
+		Relay:         recoverySpec("sh", "", "-c", "sleep 60"),
+	}
+	connection := &StandaloneSession{Client: &RelayClient{protocolVersion: core.RelayProjectMemoryTurnSyncProtocol}}
+	actor.memoryPending = true
+	scheduleMemorySync(&target, connection, actor.memorySlot, &actor.memory, &actor.memoryPending)
+	if actor.memory.task == nil || actor.memoryPending {
+		t.Fatal("the project-memory sync did not start")
+	}
+	actor.cancelTurnMemorySync()
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	_, err := actor.memory.task.Join(ctx)
+	actor.handleMemoryDone(err)
+	if !actor.memoryPending {
+		t.Fatal("the cancelled turn-memory sync was lost")
+	}
+
+	// Live/final syncs own a.liveResult and must not be cancelled.
+	cancelled := false
+	_, liveRx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
+	actor.liveResult = liveRx
+	actor.memory.task = core.Spawn(func() struct{} { return struct{}{} })
+	actor.memory.cancel = func() { cancelled = true }
+	actor.cancelTurnMemorySync()
+	if cancelled {
+		t.Fatal("cancelTurnMemorySync cancelled a live sync")
+	}
+	_, _ = actor.memory.task.Join(ctx)
+	actor.liveResult = nil
+	actor.memory.task = nil
+	actor.memory.cancel = nil
+}
+
 func TestFinalLiveSyncSchedulingTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		commands, _ := async.NewMpsc[ManagerCommand](1)
