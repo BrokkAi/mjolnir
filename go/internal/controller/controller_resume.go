@@ -571,14 +571,33 @@ func (c *Controller) PreflightResumeRepositorySourcesWithToken(ctx context.Conte
 }
 
 func (c *Controller) preflightResumeSources(ctx context.Context, sessionID string, profileID *string, targetID string, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	if kept, err := c.preflightKeptTarget(ctx, sessionID, profileID, targetID); err != nil {
-		return nil, err
-	} else if kept {
-		return core.ResumeRepositorySourcePreflightReady{Value: AdvisoryResumeRepositoryReceipt(c.State.Sessions.GetShared(sessionID))}, nil
-	}
-	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
+	kept, err := c.preflightKeptTarget(ctx, sessionID, profileID, targetID)
 	if err != nil {
 		return nil, err
+	}
+	var observe func() resumeObservation
+	if !kept {
+		observe, err = c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A repair refusal above takes precedence. Otherwise an attached session
+	// whose directory is confirmed gone asks for another one, whatever else
+	// would have made this resume ready.
+	if offer, err := c.PreflightMissingResumeDirectory(ctx, sessionID, targetID, executor); err != nil || offer != nil {
+		if err != nil {
+			return nil, err
+		}
+		return core.ResumeRepositorySourcePreflightMissingDirectory{
+			Receipt:                  offer.Receipt,
+			OriginalDirectory:        offer.OriginalDirectory,
+			TargetID:                 offer.TargetID,
+			HasSavedUncommittedEdits: offer.HasSavedUncommittedEdits,
+		}, nil
+	}
+	if kept {
+		return core.ResumeRepositorySourcePreflightReady{Value: AdvisoryResumeRepositoryReceipt(c.State.Sessions.GetShared(sessionID))}, nil
 	}
 	receipt, ready, err := c.repairPreflightReceipt(sessionID, targetID, observe)
 	if err != nil {
@@ -612,14 +631,7 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	if common != nil {
 		return c.preflightRepositorySourcesWithSource(sessionID, targetID, true, githubToken, executor, common)
 	}
-	observation := observe()
-	scope := observation.repositoryScope()
-	// A stopped attachment has no retained environment. If the directory
-	// is gone, pin the same history copy a replacement will use at admission.
-	if observation == observationUnknown && c.MissingResumeDirectory(sessionID, targetID, executor) != "" {
-		scope = observation.restoreScope(true)
-	}
-	return c.preflightRepositorySources(sessionID, targetID, githubToken, scope, nil, executor)
+	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().repositoryScope(), nil, executor)
 }
 
 // An old worker may need a staged control to distinguish Git-only repair

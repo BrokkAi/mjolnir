@@ -204,32 +204,40 @@ func TestLifecycleFailureWordsRefusal(t *testing.T) {
 	}
 }
 
-// The unavailable preflight answer carries the guidance for a missing
-// directory as its detail and reads back as written.
-func TestResumePreflightUnavailableGuidanceWireForm(t *testing.T) {
-	detail := "The working directory /work/gone dir no longer exists. Choose another directory with `" +
-		core.MjCommand("resume --session abc --project-directory <path>") +
-		"`, or recreate the original directory (for a Git worktree, run `git worktree add`)."
-	encoded, err := json.Marshal(PreflightResumeUnavailable{Detail: detail})
-	if err != nil {
-		t.Fatal(err)
+// The missing-directory preflight answer carries the original directory, its
+// target and, when the recovery copy may hold saved edits, that fact; it reads
+// back as written. A kind this wire does not have is refused.
+func TestResumePreflightMissingDirectoryWireForm(t *testing.T) {
+	for _, tc := range []struct {
+		answer PreflightResumeMissingDirectory
+		want   map[string]any
+	}{
+		{
+			PreflightResumeMissingDirectory{OriginalDirectory: "/work/gone dir", TargetID: "local"},
+			map[string]any{"kind": "missing-directory", "original_directory": "/work/gone dir", "target_id": "local"},
+		},
+		{
+			PreflightResumeMissingDirectory{OriginalDirectory: "/work/gone dir", TargetID: "local", HasSavedUncommittedEdits: true},
+			map[string]any{"kind": "missing-directory", "original_directory": "/work/gone dir", "target_id": "local", "has_saved_uncommitted_edits": true},
+		},
+	} {
+		encoded, err := json.Marshal(tc.answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]any
+		if err := json.Unmarshal(encoded, &members); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(members, tc.want) {
+			t.Fatalf("wrote %s, want %v", encoded, tc.want)
+		}
+		decoded, err := DecodePreflightResume(encoded)
+		if err != nil || decoded != PreflightResume(tc.answer) {
+			t.Fatalf("read back %#v (%v), want %#v", decoded, err, tc.answer)
+		}
 	}
-	var members map[string]string
-	if err := json.Unmarshal(encoded, &members); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"kind": "unavailable", "detail": detail}
-	if !reflect.DeepEqual(members, want) {
-		t.Fatalf("wrote %s, want %v", encoded, want)
-	}
-	decoded, err := DecodePreflightResume(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := decoded.(PreflightResumeUnavailable); !ok || got.Detail != detail {
-		t.Fatalf("read back %#v", decoded)
-	}
-	if _, err := DecodePreflightResume([]byte(`{"kind":"missing-directory","original_directory":"/x","target_id":"t"}`)); err == nil {
+	if _, err := DecodePreflightResume([]byte(`{"kind":"somewhere-else"}`)); err == nil {
 		t.Fatal("a kind this wire does not have was accepted")
 	}
 }

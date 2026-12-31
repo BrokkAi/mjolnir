@@ -684,6 +684,13 @@
         ]
       }
     },
+    "replacement directory": {
+      "Directory:": {
+        "in": [
+          "internal/tui/missing_directory_dialog.go"
+        ]
+      }
+    },
     "repository origin": {
       "Source:": {
         "in": [
@@ -6222,6 +6229,7 @@
         "internal/tui/dialogs.go",
         "internal/tui/dialogs_container.go",
         "internal/tui/dialogs_render.go",
+        "internal/tui/missing_directory_dialog.go",
         "internal/tui/resume.go",
         "internal/tui/review_settings.go",
         "internal/tui/wizards_dashboard.go",
@@ -6665,6 +6673,12 @@
     "Checking the Git identity on this host…": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
+      ]
+    },
+    "Checking the directory…": {
+      "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/tui/missing_directory_dialog.go"
       ]
     },
     "Checking what %s can run did not finish within %d second.": {
@@ -9930,6 +9944,11 @@
       "in": [
         "internal/controller/controller_create_project.go",
         "internal/core/path_input.go"
+      ]
+    },
+    "Enter an existing directory to resume in.": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
       ]
     },
     "Enter at least 1 GB, or clear the field to use the default.": {
@@ -15398,6 +15417,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Press Enter to check the directory.": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
+      ]
+    },
     "Press Retry to check the destination again.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -17159,6 +17183,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Restore saved uncommitted edits": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
+      ]
+    },
     "Restore standard panes, or minimize all three for the conversation.": {
       "in": [
         "internal/tui/actions.go"
@@ -17233,6 +17262,7 @@
     "Resume": {
       "in": [
         "internal/tui/dashboard_standby.go",
+        "internal/tui/missing_directory_dialog.go",
         "internal/tui/priority_cards.go",
         "internal/tui/resume.go",
         "internal/tui/wizards_render.go"
@@ -17266,6 +17296,16 @@
     "Resume goal": {
       "in": [
         "internal/worker/acp_goal.go"
+      ]
+    },
+    "Resume in %s": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
+      ]
+    },
+    "Resume in an existing directory on this target instead:": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
       ]
     },
     "Resume keeps the existing container resources and attached directories. Use Move after repair to change them.": {
@@ -18090,6 +18130,11 @@
     "Saved the Mistral API key for profile %s.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Saved tracked edits may be available. Staging is not kept. Resume checks that they apply before writing anything, and refuses without changing the directory if they conflict.": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
       ]
     },
     "Saved — %s": {
@@ -20505,6 +20550,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Target: %s": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
+      ]
+    },
     "Target: %s (%s)": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -22352,6 +22402,11 @@
         "internal/mjimport/project_picker.go"
       ]
     },
+    "This directory is not a Git checkout, so saved uncommitted edits cannot be restored into it.": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
+      ]
+    },
     "This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -22833,6 +22888,11 @@
     "This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists:": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
       ]
     },
     "This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
@@ -24027,6 +24087,11 @@
     "Working directory for the resulting image; defaults to /": {
       "in": [
         "internal/cli/image_commands.go"
+      ]
+    },
+    "Working directory is missing": {
+      "in": [
+        "internal/tui/missing_directory_dialog.go"
       ]
     },
     "Working location unavailable: %s": {

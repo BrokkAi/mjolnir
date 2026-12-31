@@ -368,6 +368,8 @@ func (d *DashboardState) handleComponentEvent(event tea.Msg) DashboardAction {
 		return d.handleConfigIDEvent(event, *mode.ConfigIdEditor)
 	case ModeRepositoryOrigin:
 		return d.handleRepositoryOriginEvent(event, *mode.RepositoryOriginDialog)
+	case ModeMissingDirectory:
+		return d.handleMissingDirectoryEvent(event, *mode.MissingDirectoryDialog)
 	case ModeTargetActions:
 		return d.handleTargetActionsEvent(event, *mode.TargetActionsDialog)
 	case ModeWeb:

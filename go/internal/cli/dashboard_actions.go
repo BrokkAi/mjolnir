@@ -912,42 +912,31 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionValidateProjectDirectory:
 		inputContext := c.dashboard.PathInputContext()
 		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Checking project directory…"))}
-		targetID, directory := action.TargetTemplateID, action.Directory
-		requested := directory
-		type projectValidation struct {
-			resolved     string
-			options      core.ManagedWorktreeOptions
-			reviewNotice *string
-		}
-		cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("validating project directory"), c.dashboardIoTx,
-			func(cancelled *atomic.Bool) (projectValidation, error) {
-				preflight, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.PreflightNew, error) {
-					return api.ValidateProjectDirectory(ctx, targetID, requested)
-				})
-				if err != nil {
-					return projectValidation{}, err
+		directory := action.Directory
+		spawnProjectDirectoryValidation(c, action.TargetTemplateID, directory,
+			func(preflight client.PreflightNew, err error) dashboardIoUpdate {
+				update := dashboardIoUpdateProjectValidation{progressNotice: progress, context: inputContext, directory: directory, err: err}
+				if err == nil {
+					update.resolved = *preflight.ProjectDirectory
+					update.options = preflight.ManagedWorktree
+					update.reviewNotice = preflight.ReviewNotice
 				}
-				if preflight.ProjectDirectory == nil {
-					return projectValidation{}, errors.New("bare preflight returned no directory") //l10n:ignore internal invariant that never reaches a person
-				}
-				return projectValidation{
-					resolved:     *preflight.ProjectDirectory,
-					options:      preflight.ManagedWorktree,
-					reviewNotice: preflight.ReviewNotice,
-				}, nil
-			},
-			func(validation projectValidation, err error) dashboardIoUpdate {
-				return dashboardIoUpdateProjectValidation{
-					progressNotice: progress,
-					context:        inputContext,
-					directory:      directory,
-					resolved:       validation.resolved,
-					options:        validation.options,
-					reviewNotice:   validation.reviewNotice,
-					err:            err,
-				}
+				return update
 			})
-		c.trackPathInput(cancelled)
+	case tui.DashboardActionValidateReplacementDirectory:
+		inputContext := c.dashboard.PathInputContext()
+		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Checking the directory…"))}
+		spawnProjectDirectoryValidation(c, action.TargetTemplateID, action.Directory,
+			func(preflight client.PreflightNew, err error) dashboardIoUpdate {
+				update := dashboardIoUpdateReplacementDirectoryValidation{progressNotice: progress, context: inputContext, err: err}
+				if err == nil {
+					update.resolved = *preflight.ProjectDirectory
+					update.plain = preflight.PlainDirectory
+				}
+				return update
+			})
+	case tui.DashboardActionConfirmMissingDirectoryResume:
+		startPreflightedSessionLaunch(c, action.Launch, action.Receipt)
 	case tui.DashboardActionPreflightCreateSession:
 		startCreateSessionPreflight(c, action.Launch)
 	case tui.DashboardActionRepairRepositoryRemotes:
@@ -1413,6 +1402,27 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 	})
 }
 
+// spawnProjectDirectoryValidation asks the daemon, in the background, to
+// resolve and classify directory on target. A successful answer always names
+// the resolved directory. deliver words the answer for the screen that asked.
+// The screen drops the answer unless it still shows the same draft
+// (tui.DashboardState.PathInputContext), and an edit cancels the request
+// before it finishes (trackPathInput).
+func spawnProjectDirectoryValidation(c *dashboardContext, targetID, directory string, deliver func(client.PreflightNew, error) dashboardIoUpdate) {
+	cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("validating project directory"), c.dashboardIoTx,
+		func(cancelled *atomic.Bool) (client.PreflightNew, error) {
+			preflight, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.PreflightNew, error) {
+				return api.ValidateProjectDirectory(ctx, targetID, directory)
+			})
+			if err == nil && preflight.ProjectDirectory == nil {
+				err = errors.New("bare preflight returned no directory") //l10n:ignore internal invariant that never reaches a person
+			}
+			return preflight, err
+		},
+		deliver)
+	c.trackPathInput(cancelled)
+}
+
 func startResumeRepositoryPreflight(c *dashboardContext, launch tui.DashboardAction) error {
 	generation := c.dashboard.SessionPreflightGeneration()
 	resume, ok := launch.(tui.DashboardActionResumeSession)
@@ -1541,6 +1551,24 @@ func startPreflightedSessionLaunch(c *dashboardContext, action tui.DashboardActi
 	startSessionLaunchWithRepositoryPreflight(c, action, &repositoryPreflight)
 }
 
+// resumeSessionRequest is the daemon request for a Resume the dashboard
+// launched, including the directory and edit restore a person chose when the
+// session's own directory was gone.
+func resumeSessionRequest(launch tui.DashboardActionResumeSession, repositoryPreflight *core.ResumeRepositorySourceReceipt) client.ResumeSessionRequest {
+	return client.ResumeSessionRequest{
+		SessionID:               launch.SessionID,
+		WorkspaceID:             launch.WorkspaceID,
+		ProfileID:               launch.ProfileID,
+		TargetTemplateID:        launch.TargetTemplateID,
+		AdditionalMounts:        launch.AdditionalMounts,
+		ResourceAllocation:      launch.ResourceAllocation,
+		DiscardQueue:            launch.DiscardQueue,
+		RepositoryPreflight:     repositoryPreflight,
+		ProjectDirectory:        launch.ProjectDirectory,
+		RestoreUncommittedEdits: launch.RestoreUncommittedEdits,
+	}
+}
+
 func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.DashboardAction, repositoryPreflight *core.ResumeRepositorySourceReceipt) {
 	var workspaceAvailable bool
 	switch launch := action.(type) {
@@ -1571,16 +1599,7 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 		// request began, even if another tab is selected later.
 		request := c.beginLifecycleOperation(launch.SessionID, tui.SessionOperationKindResuming)
 		c.dashboard.SetResumeDestination(launch.SessionID, launch.ProfileID, launch.TargetTemplateID)
-		resume := client.ResumeSessionRequest{
-			SessionID:           launch.SessionID,
-			WorkspaceID:         launch.WorkspaceID,
-			ProfileID:           launch.ProfileID,
-			TargetTemplateID:    launch.TargetTemplateID,
-			AdditionalMounts:    launch.AdditionalMounts,
-			ResourceAllocation:  launch.ResourceAllocation,
-			DiscardQueue:        launch.DiscardQueue,
-			RepositoryPreflight: repositoryPreflight,
-		}
+		resume := resumeSessionRequest(launch, repositoryPreflight)
 		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestResume{Request: resume}); err != nil {
 				return nil, err

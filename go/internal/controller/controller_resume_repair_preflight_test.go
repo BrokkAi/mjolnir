@@ -234,10 +234,13 @@ func TestRetainedResumeAcceptsNewerMirrorReceiptWithMissingGitBlob(t *testing.T)
 	defer cancel()
 	result, err := c.PreflightResumeRepositorySources(ctx, id, nil, target, probe("absent", "absent"))
 	requireNoError(t, err)
-	ready, ok := result.(core.ResumeRepositorySourcePreflightReady)
-	if !ok || !strings.HasPrefix(ready.Value.CheckpointSha256, "mirror:two:") {
+	// Its probes also find the attached directory gone, so it asks for another
+	// one and carries the receipt a launch there presents.
+	missing, ok := result.(core.ResumeRepositorySourcePreflightMissingDirectory)
+	if !ok || !strings.HasPrefix(missing.Receipt.CheckpointSha256, "mirror:two:") {
 		t.Fatalf("expected the newer mirror receipt, got %#v", result)
 	}
+	receipt := missing.Receipt
 	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
 	requireNoError(t, os.Remove(filepath.Join(root, "fixture-"+HostCheckoutRepository+"-metadata.json")))
 	full, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
@@ -259,7 +262,7 @@ func TestRetainedResumeAcceptsNewerMirrorReceiptWithMissingGitBlob(t *testing.T)
 	reachable, err := ClassifyTargetLoss(c, id, preflightProbe(0))
 	requireNoError(t, err)
 	_, err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
-		materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, profile, target, store.SessionResumeOptions{}, &ready.Value, reachable, executor, func() { admitted.Store(true); cancel() }, nil, LifecycleWorker{}, nil)
+		materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, profile, target, store.SessionResumeOptions{}, &receipt, reachable, executor, func() { admitted.Store(true); cancel() }, nil, LifecycleWorker{}, nil)
 		return preflightResumeOutcome{materialized: materialized, err: err}
 	}).unpack()
 	if !admitted.Load() {

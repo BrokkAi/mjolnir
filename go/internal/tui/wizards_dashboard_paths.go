@@ -149,6 +149,8 @@ func (d *DashboardState) applyPathCompletions(prefix string, completion core.Pat
 		}
 	case ModeRepositoryOrigin:
 		applyFocusedCompletion(screen.RepositoryOriginDialog, d, prefix, completion, err)
+	case ModeMissingDirectory:
+		applyFocusedCompletion(screen.MissingDirectoryDialog, d, prefix, completion, err)
 	default:
 	}
 	d.mode = mode
@@ -435,6 +437,13 @@ func (d *DashboardState) pathInputContext(mode Mode) string {
 			mode.sessionID,
 			mode.repositoryID,
 			mode.replacement.Value(),
+		)
+	case ModeMissingDirectory:
+		draft = fmt.Sprintf(
+			"missing-directory:%s:%s:%q",
+			mode.sessionID,
+			pathContextTarget(config, mode.targetID),
+			mode.directory.Value(),
 		)
 	default:
 	}

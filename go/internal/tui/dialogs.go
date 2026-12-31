@@ -68,6 +68,7 @@ const (
 	DialogControlSessionCpuReportRecent
 	DialogControlSessionCpuReportClose
 	DialogControlKeep
+	DialogControlRestoreEdits
 	// dialogControlConfirmButtonBase is ConfirmButton(0); ConfirmButton(n)
 	// follows it.
 	dialogControlConfirmButtonBase
@@ -762,7 +763,7 @@ func dialogForm(controls []DialogControl, initial DialogControl) chat.Dialog[Dia
 			kind = chat.ControlKindTextField{}
 		case DialogControlTargetList:
 			kind = chat.ControlKindChoiceList{Len: 0, Selected: 0}
-		case DialogControlImportManagedWorktree:
+		case DialogControlImportManagedWorktree, DialogControlRestoreEdits:
 			kind = chat.ControlKindCheckbox{}
 		default:
 			kind = chat.ControlKindButton{}

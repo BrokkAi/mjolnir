@@ -1774,6 +1774,14 @@ export interface PreflightResumeRequest {
 export type PreflightResume =
   | { kind: 'ready' }
   | { kind: 'converting-raw-checkout'; preview: RawConversionPreview }
+  | {
+      /** An attached session whose recorded working directory is confirmed gone on a bare target. */
+      kind: 'missing-directory';
+      original_directory: string;
+      target_id: string;
+      /** Omitted when false. */
+      has_saved_uncommitted_edits?: boolean;
+    }
   | { kind: 'unavailable'; detail: string };
 
 /* -------------------------------------------------------------------------- */
@@ -2000,6 +2008,8 @@ export interface NewSessionPreflightRequest {
 
 export interface PreflightNew {
   project_directory?: string;
+  /** Why a bare-target directory is not a committed Git checkout; omitted or empty when it is one. */
+  plain_directory?: string;
   managed_worktree: ManagedWorktreeOptions;
   remote_repairs: LocalRemoteRepair[];
   dirty_repositories: string[];
@@ -2347,6 +2357,10 @@ export type ControllerAction =
       queue: ResumeQueueDisposition;
       additional_mounts?: AdditionalMountWire[] | null;
       resource_allocation?: SessionResourceAllocation | null;
+      /** A replacement for a confirmed-missing working directory; the validated, canonical path. */
+      project_directory?: string;
+      /** Sent only when the person opted in. */
+      restore_uncommitted_edits?: boolean;
     }
   | { action: 'move'; request: MoveSessionRequest }
   | { action: 'open'; session_id: string }

@@ -62,6 +62,8 @@ func renderModal(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 		renderResumeDialog(frame, area, dashboard, mode.ResumeDialog, &surfaces)
 	case ModeRepositoryOrigin:
 		renderRepositoryOrigin(frame, area, mode.RepositoryOriginDialog, &surfaces)
+	case ModeMissingDirectory:
+		renderMissingDirectory(frame, area, mode.MissingDirectoryDialog, &surfaces)
 	case ModeConfigId:
 		renderConfigIDEditor(frame, area, mode.ConfigIdEditor, &surfaces)
 	case ModeTargetActions:

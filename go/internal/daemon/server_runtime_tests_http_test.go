@@ -299,6 +299,9 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != project {
 		t.Fatalf("preflight project directory = %v, want %q", preflight.ProjectDirectory, project)
 	}
+	if preflight.PlainDirectory != core.PlainDirectoryNoRepository {
+		t.Fatalf("preflight plain directory = %q, want %q", preflight.PlainDirectory, core.PlainDirectoryNoRepository)
+	}
 	t.Run("localized review notices", func(t *testing.T) {
 		previous := l10n.Active()
 		t.Cleanup(func() { l10n.Configure(string(previous)) })

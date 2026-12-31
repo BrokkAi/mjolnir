@@ -1063,6 +1063,17 @@ type PreflightResumeReady struct{}
 type PreflightResumeConvertingRawCheckout struct {
 	Preview *core.RawConversionPreview `json:"preview"`
 }
+
+// PreflightResumeMissingDirectory means an attached session's working
+// directory is confirmed gone. Resume needs another existing directory on the
+// same target (`project_directory`). HasSavedUncommittedEdits says the
+// recovery copy holds tracked edits that `restore_uncommitted_edits` may
+// apply; Resume verifies the directory first and refuses without changing it.
+type PreflightResumeMissingDirectory struct {
+	OriginalDirectory        string `json:"original_directory"`
+	TargetID                 string `json:"target_id"`
+	HasSavedUncommittedEdits bool   `json:"has_saved_uncommitted_edits,omitempty"`
+}
 type PreflightResumeUnavailable struct {
 	Detail string `json:"detail"`
 	// Words is Detail for the reader's language to word where the answer is
@@ -1073,6 +1084,7 @@ type PreflightResumeUnavailable struct {
 func (PreflightResumeReady) isPreflightResume()                 {}
 func (PreflightResumeConvertingRawCheckout) isPreflightResume() {}
 func (PreflightResumeUnavailable) isPreflightResume()           {}
+func (PreflightResumeMissingDirectory) isPreflightResume()      {}
 
 // MarshalJSON writes the serde-tagged form (`{"kind":"ready"}`,
 // `"converting-raw-checkout"`, `"unavailable"`).
@@ -1084,6 +1096,11 @@ func (v PreflightResumeConvertingRawCheckout) MarshalJSON() ([]byte, error) {
 func (v PreflightResumeUnavailable) MarshalJSON() ([]byte, error) {
 	type plain PreflightResumeUnavailable
 	return preflightResumeJSON("unavailable", plain(v))
+}
+
+func (v PreflightResumeMissingDirectory) MarshalJSON() ([]byte, error) {
+	type plain PreflightResumeMissingDirectory
+	return preflightResumeJSON("missing-directory", plain(v))
 }
 
 func preflightResumeJSON(tag string, fields any) ([]byte, error) {
@@ -1118,8 +1135,14 @@ func DecodePreflightResume(data []byte) (PreflightResume, error) {
 			return nil, err
 		}
 		return value, nil
+	case "missing-directory":
+		var value PreflightResumeMissingDirectory
+		if err := core.SerdeDecodeStruct(rest, &value, false); err != nil {
+			return nil, err
+		}
+		return value, nil
 	}
-	return nil, serdeUnknownVariantError(tag, []string{"ready", "converting-raw-checkout", "unavailable"})
+	return nil, serdeUnknownVariantError(tag, []string{"ready", "converting-raw-checkout", "unavailable", "missing-directory"})
 }
 
 // PreflightFailure is why a preflight failed: the requested bare directory is

@@ -545,6 +545,13 @@ type DashboardActionResumeSession struct {
 	AdditionalMounts   *[]core.AdditionalMount
 	ResourceAllocation core.SessionResourceAllocation
 	DiscardQueue       bool
+	// ProjectDirectory is the existing directory a person chose to resume an
+	// attached session in when its recorded directory is gone. Nil for every
+	// other Resume.
+	ProjectDirectory *string
+	// RestoreUncommittedEdits asks Resume to apply the saved tracked edits to
+	// ProjectDirectory. A person opts in; it is never the default.
+	RestoreUncommittedEdits bool
 }
 
 // DashboardActionMoveSession moves a live session through one daemon-owned
@@ -591,6 +598,23 @@ type DashboardActionPreflightResumeRepositories struct {
 type DashboardActionConfirmRawConversion struct {
 	Launch  DashboardAction
 	Receipt core.ResumeRepositorySourceReceipt
+}
+
+// DashboardActionConfirmMissingDirectoryResume reports that a person chose a
+// replacement for a missing working directory. Launch already names the
+// directory and whether to restore saved edits; the receipt travels with it so
+// the launch does not run the preflight again.
+type DashboardActionConfirmMissingDirectoryResume struct {
+	Launch  DashboardActionResumeSession
+	Receipt core.ResumeRepositorySourceReceipt
+}
+
+// DashboardActionValidateReplacementDirectory checks the directory a person
+// typed to replace a missing working directory. The answer goes to the dialog
+// that asked, and only while that dialog still shows the same text.
+type DashboardActionValidateReplacementDirectory struct {
+	TargetTemplateID string
+	Directory        string
 }
 
 type DashboardActionReplaceResumeRepositoryOrigin struct {
@@ -1032,6 +1056,8 @@ func (DashboardActionCancelMove) isDashboardAction()                     {}
 func (DashboardActionPreflightResumeRepositories) isDashboardAction()    {}
 func (DashboardActionConfirmRawConversion) isDashboardAction()           {}
 func (DashboardActionReplaceResumeRepositoryOrigin) isDashboardAction()  {}
+func (DashboardActionConfirmMissingDirectoryResume) isDashboardAction()  {}
+func (DashboardActionValidateReplacementDirectory) isDashboardAction()   {}
 func (DashboardActionCancelOperation) isDashboardAction()                {}
 func (DashboardActionCreateBundle) isDashboardAction()                   {}
 func (DashboardActionCreateProject) isDashboardAction()                  {}
@@ -1289,6 +1315,10 @@ type ModeResumeDialog struct{ *ResumeDialog }
 
 type ModeRepositoryOrigin struct{ *RepositoryOriginDialog }
 
+// ModeMissingDirectory asks for the directory a Resume continues in when the
+// session's own working directory is gone.
+type ModeMissingDirectory struct{ *MissingDirectoryDialog }
+
 type ModeConfigId struct{ *ConfigIdEditor }
 
 type ModeTargetActions struct{ *TargetActionsDialog }
@@ -1335,6 +1365,7 @@ func (ModeNew) isMode()                 {}
 func (ModeResume) isMode()              {}
 func (ModeResumeDialog) isMode()        {}
 func (ModeRepositoryOrigin) isMode()    {}
+func (ModeMissingDirectory) isMode()    {}
 func (ModeConfigId) isMode()            {}
 func (ModeTargetActions) isMode()       {}
 func (ModeWeb) isMode()                 {}

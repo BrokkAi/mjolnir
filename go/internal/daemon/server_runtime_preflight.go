@@ -72,7 +72,7 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // person to change anything.
 //
 // An attached session whose working directory is confirmed gone is
-// `Unavailable` with the command that resumes it in another directory.
+// `MissingDirectory`: the person picks another directory on the same target.
 //
 // Wakes, launch retries and already-running sessions need no repository check.
 func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
@@ -104,10 +104,18 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 			return resumePreflightFailure(sessionID, err)
 		}
 		// An attached session whose directory is confirmed gone cannot resume
-		// in place; the controller alone decides that, and empty means this
+		// in place; the controller alone decides that, and nil means this
 		// resume is not one. A repair failure above takes precedence.
-		if original := controllerArg.MissingResumeDirectory(sessionID, targetID, executor); original != "" {
-			return resumeUnavailable(controller.MissingResumeDirectoryWords(sessionID, original))
+		offer, err := controllerArg.PreflightMissingResumeDirectory(ctx, sessionID, targetID, executor)
+		if err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
+		if offer != nil {
+			return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeMissingDirectory{
+				OriginalDirectory:        offer.OriginalDirectory,
+				TargetID:                 offer.TargetID,
+				HasSavedUncommittedEdits: offer.HasSavedUncommittedEdits,
+			})
 		}
 		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
@@ -236,6 +244,7 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 	}
 	return client.PreflightNew{
 		ProjectDirectory:     result.ProjectDirectory,
+		PlainDirectory:       result.PlainDirectory,
 		ManagedWorktree:      result.ManagedWorktree,
 		RemoteRepairs:        result.RemoteRepairs,
 		DirtyRepositories:    []string{},

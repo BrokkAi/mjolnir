@@ -13,6 +13,7 @@
 === folder without Git commits accepted with review off (1 preflight review) ===
 {
   "project_directory": "<folder>",
+  "plain_directory": "no_repository",
   "managed_worktree": {
     "available": false,
     "default_create": false

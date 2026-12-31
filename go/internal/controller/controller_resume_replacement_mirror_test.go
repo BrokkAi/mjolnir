@@ -83,13 +83,13 @@ func TestResumeInAReplacementDirectoryUsesTheNewestNativeHistory(t *testing.T) {
 			// mirror, and Resume must accept it.
 			preflight, err := r.ctl.PreflightResumeRepositorySources(t.Context(), r.id, nil, "local-bare", core.ProcessExecutor{})
 			requireNoError(t, err)
-			ready, ok := preflight.(core.ResumeRepositorySourcePreflightReady)
-			if !ok || !strings.HasPrefix(ready.Value.CheckpointSha256, "mirror:") {
-				t.Fatalf("preflight = %#v; want Ready with a mirror receipt", preflight)
+			missing, ok := preflight.(core.ResumeRepositorySourcePreflightMissingDirectory)
+			if !ok || !strings.HasPrefix(missing.Receipt.CheckpointSha256, "mirror:") {
+				t.Fatalf("preflight = %#v; want a request for another directory with a mirror receipt", preflight)
 			}
 			// The fixture fails the first non-Git command after acceptance.
 			var accepted bool
-			err = r.resume(t, "local-bare", r.replacement, &ready.Value, func() { accepted = true })
+			err = r.resume(t, "local-bare", r.replacement, &missing.Receipt, func() { accepted = true })
 			if !accepted || err == nil || !strings.Contains(alternateErrorText(err), "stop before the worker starts") {
 				t.Fatalf("accepted = %v, error = %v, want acceptance followed by the injected launch failure", accepted, err)
 			}

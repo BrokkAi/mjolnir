@@ -2403,6 +2403,78 @@ func (c *Controller) MissingResumeDirectory(sessionID, targetID string, executor
 	return attached.Path
 }
 
+// MissingResumeDirectoryOffer is what a client needs to ask for another
+// directory: the confirmed-missing original, the target it belongs to, whether
+// the recovery copy may hold tracked edits Resume can apply, and the receipt
+// that a launch into the replacement carries.
+type MissingResumeDirectoryOffer struct {
+	OriginalDirectory        string
+	TargetID                 string
+	HasSavedUncommittedEdits bool
+	Receipt                  core.ResumeRepositorySourceReceipt
+}
+
+// PreflightMissingResumeDirectory is the only preflight answer for a missing
+// attached directory; both resume preflights and their words come from it. It
+// is nil unless MissingResumeDirectory confirms the absence. It selects the
+// copy a replacement launch would select (restoreScopeNativeHistory), as
+// admission does, and refuses as admission does when no copy verifies, since
+// another directory would not help. Saved edits are read from that selection;
+// the answer is advisory, because only deriving the patch against the chosen
+// directory can say whether the edits apply. A copy whose edits cannot be
+// inspected offers none, and Resume reports the cause if the person asks for
+// them.
+func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessionID, targetID string, executor core.CommandExecutor) (*MissingResumeDirectoryOffer, error) {
+	original := c.MissingResumeDirectory(sessionID, targetID, executor)
+	if original == "" {
+		return nil, nil
+	}
+	session := *c.State.Sessions.GetShared(sessionID)
+	offer := &MissingResumeDirectoryOffer{OriginalDirectory: original, TargetID: targetID, Receipt: AdvisoryResumeRepositoryReceipt(&session)}
+	// Admission decides from the same facts: a retained checkout without a
+	// native conversation recovers without a copy (parentRecoverySelection),
+	// and anything else needs a verified one.
+	retained := session.Target != nil
+	if retained && session.State == core.SessionStateStopped {
+		kept, err := c.StoppedCheckoutKept(ctx, &session)
+		if err != nil {
+			return nil, err
+		}
+		retained = kept
+	}
+	selection, err := selectRestoreSourceContext(ctx, &session, &c.Config, restoreScopeNativeHistory, nil)
+	if err != nil {
+		return nil, err
+	}
+	source := selection.Source
+	if !retained || session.NativeSessionID != nil {
+		source, err = selection.intoSource()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !retained {
+		if _, none := source.(restoreSourceNone); none {
+			return nil, noRecoveryCopyRefusal()
+		}
+	}
+	if id := resumeRestoreSourceId(source); id != nil {
+		offer.Receipt.CheckpointSha256 = restoreSourceIdReceiptKey(id)
+	}
+	_, err = selection.HasSavedUncommittedEdits(ctx, &session, &c.Config)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	_, deliberate := savedEditsReason(err)
+	switch {
+	case err == nil:
+		offer.HasSavedUncommittedEdits = true
+	case !deliberate:
+		slog.Warn("could not inspect saved edits; offering the replacement directory without them", "session_id", sessionID, "error", err)
+	}
+	return offer, nil
+}
+
 // The relay applies the launch prefix once, before it promotes queued work.
 // Installing context on the controller connection would be too late.
 func resumeDirectoryNotice(operationID, original, destination string, edits *replacementEdits) *core.ResumeDirectoryLaunch {

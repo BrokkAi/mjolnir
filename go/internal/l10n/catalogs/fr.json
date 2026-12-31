@@ -202,6 +202,9 @@
       "unreachable": "injoignable",
       "worker events failed verification": "la vérification des événements du worker a échoué"
     },
+    "replacement directory": {
+      "Directory:": "Répertoire :"
+    },
     "repository origin": {
       "Source:": "Source :"
     },
@@ -1640,6 +1643,7 @@
     "Checking reviewer efforts…": "Vérification des efforts des relecteurs…",
     "Checking reviewer models…": "Vérification des modèles de relecture…",
     "Checking the Git identity on this host…": "Vérification de l'identité Git sur cet hôte…",
+    "Checking the directory…": "Vérification du répertoire…",
     "Checking what %s can run did not finish within %d second.": {
       "one": "La vérification de ce que %s peut exécuter n'a pas fini en %d seconde.",
       "other": "La vérification de ce que %s peut exécuter n'a pas fini en %d secondes."
@@ -2304,6 +2308,7 @@
     "Enter a whole number of minutes from 0 to 4294967295.": "Saisissez un nombre entier de minutes de 0 à 4294967295.",
     "Enter a whole number of seconds.": "Saisissez un nombre entier de secondes.",
     "Enter an absolute path or a path starting with ~/.": "Saisissez un chemin absolu ou un chemin commençant par ~/.",
+    "Enter an existing directory to resume in.": "Saisissez un répertoire existant dans lequel reprendre.",
     "Enter at least 1 GB, or clear the field to use the default.": "Saisissez au moins 1 Go, ou videz le champ pour utiliser la valeur par défaut.",
     "Enter attaches/accepts · Space edits · d removes · Tab moves": "Enter attacher/valider · Space modifier · d retirer · Tab changer de champ",
     "Enter confirm · Esc go back": "Enter confirmer · Esc revenir",
@@ -3402,6 +3407,7 @@
     "Press %s to create a session or %s to find one.": "Appuyez sur %s pour créer une session ou sur %s pour en retrouver une.",
     "Press %s to create a session.": "Appuyez sur %s pour créer une session.",
     "Press Enter for recovery, or select another session.": "Appuyez sur Enter pour la récupérer, ou sélectionnez une autre session.",
+    "Press Enter to check the directory.": "Appuyez sur Enter pour vérifier le répertoire.",
     "Press Retry to check the destination again.": "Appuyez sur Réessayer pour vérifier de nouveau la destination.",
     "Press Tab for Sessions, then Enter on the one to open.": "Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.",
     "Preview or explicitly queue a storage-preserving container upgrade": "Prévisualiser ou mettre explicitement en file d'attente une mise à niveau de conteneur qui préserve le stockage",
@@ -3764,6 +3770,7 @@
     "Restore a retained unsent reply without submitting it.": "Restaurer une réponse conservée non envoyée, sans l'envoyer.",
     "Restore already started.": "Restauration déjà lancée.",
     "Restore saved tracked edits in --project-directory without preserving staging. Do not edit the directory during restore. Identical files at saved new-file paths are marked intent-to-add, even if ignored.": "Restaure les modifications enregistrées des fichiers suivis dans --project-directory sans conserver l’indexation. Ne modifiez pas le dossier pendant la restauration. Les fichiers identiques aux emplacements des nouveaux fichiers enregistrés sont marqués intent-to-add, même s’ils sont ignorés.",
+    "Restore saved uncommitted edits": "Restaurer les modifications sans commit enregistrées",
     "Restore standard panes, or minimize all three for the conversation.": "Rétablir les volets standard, ou réduire les trois pour laisser la place à la conversation.",
     "Restore the selected session on another profile and/or target.": "Restaurer la session sélectionnée sur un autre profil et/ou une autre cible.",
     "Restore unsent": "Restaurer le message non envoyé",
@@ -3785,6 +3792,8 @@
     "Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.": "La commande Reprendre ne restaure pas ces modifications Git. Avant de reprendre la session, exportez les modifications sans commit avec `mj export --session %s --kind patch --out edits.patch` et les commits non poussés avec `mj export --session %s --kind bundle --out edits.bundle`.",
     "Resume from a previous next_cursor": "Reprendre à partir d’un next_cursor précédent",
     "Resume goal": "Reprendre l'objectif",
+    "Resume in %s": "Reprendre dans %s",
+    "Resume in an existing directory on this target instead:": "Reprenez plutôt dans un répertoire existant de cette cible :",
     "Resume keeps the existing container resources and attached directories. Use Move after repair to change them.": "La reprise conserve les ressources du conteneur existant et les répertoires montés. Utilisez Déplacer après la réparation pour les modifier.",
     "Resume needs a profile and a target template.": "La reprise nécessite un profil et un modèle de cible.",
     "Resume previous settings": "Reprendre avec les paramètres précédents",
@@ -3947,6 +3956,7 @@
     "Saved edits extend outside the replacement directory.": "Des modifications enregistrées se trouvent hors du dossier de remplacement.",
     "Saved target %s is unavailable. Use Change setup or %s to restore it.": "La cible enregistrée %s est indisponible. Utilisez « Modifier la configuration » ou %s pour la rétablir.",
     "Saved the Mistral API key for profile %s.": "La clé API Mistral du profil %s a été enregistrée.",
+    "Saved tracked edits may be available. Staging is not kept. Resume checks that they apply before writing anything, and refuses without changing the directory if they conflict.": "Des modifications enregistrées de fichiers suivis peuvent être disponibles. L'index n'est pas conservé. Reprendre vérifie qu'elles s'appliquent avant d'écrire quoi que ce soit, et refuse sans modifier le répertoire en cas de conflit.",
     "Saved — %s": "Enregistré — %s",
     "Saved.": "Enregistré.",
     "Saved; waiting for the runtime view…": "Enregistré ; en attente de la vue d'exécution…",
@@ -4461,6 +4471,7 @@
     "Target the worker runs on, as `mj recover scan` lists it": "Cible sur laquelle s'exécute le worker, telle que la liste `mj recover scan`",
     "Target whose base image determines the expected recipe hash": "Cible dont l'image de base détermine le hash attendu de la recette",
     "Target:": "Cible :",
+    "Target: %s": "Cible : %s",
     "Target: %s (%s)": "Cible : %s (%s)",
     "Targets": "Cibles",
     "Targets and quotas refreshed.": "Cibles et quotas actualisés.",
@@ -4830,6 +4841,7 @@
     "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `%s` from this build.": "Ce démon exécute le build %s, et non celui de ce client (%s) ; les commandes fonctionnent, mais le code que vous avez recompilé ne s'exécute pas. Exécutez `%s` depuis ce build.",
     "This daemon runs this build.": "Ce démon exécute ce build.",
     "This directory contains a path that is not valid Unicode and cannot be shown in the picker.": "Ce répertoire contient un chemin qui n'est pas en Unicode valide et ne peut pas être affiché dans le sélecteur.",
+    "This directory is not a Git checkout, so saved uncommitted edits cannot be restored into it.": "Ce répertoire n'est pas un dépôt Git ; les modifications sans commit enregistrées ne peuvent donc pas y être restaurées.",
     "This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.": "Ce dossier ne contient pas de dépôt Git sur l’hôte SSH. Les sessions SSH nécessitent une copie de travail avec un commit et un dépôt distant accessible par le réseau. Exécutez git init, créez un premier commit et ajoutez un dépôt distant réseau nommé origin, ou choisissez une cible locale pour un simple dossier.",
     "This draft has no associated session.": "Ce brouillon n'est associé à aucune session.",
     "This editor cannot reach the Mjolnir daemon; the text remains in Prompt history": "Cet éditeur ne peut pas joindre le démon Mjolnir ; le texte reste dans l'historique des prompts",
@@ -4928,6 +4940,7 @@
     "This session's working directory no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": "Le répertoire de travail de cette session n'existe plus. Recréez-le et reprenez la session ou suspendez la session pour enregistrer la conversation. Si la commande Suspendre ne peut pas conserver les modifications Git précédentes, --history-only les remplace par la seule conversation. Exécutez `%s` sur l'ordinateur qui exécute Mjolnir pour savoir de quel répertoire il s'agit.",
     "This session's working directory no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.": "Le répertoire de travail de cette session n'existe plus. Recréez-le. Tout point de contrôle antérieur a été conservé. Sans origine réseau enregistrée, --history-only ne peut pas recréer la copie de travail. Exécutez `%s` sur l'ordinateur qui exécute Mjolnir pour identifier ce répertoire.",
     "This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": "Le répertoire de travail de cette session n'existe plus. Vos modifications Git précédentes sont toujours enregistrées, mais la commande Suspendre ne peut pas les conserver. Vérifiez que le dépôt source est disponible et complet. Ou lancez la suspension avec --history-only pour remplacer les modifications Git enregistrées par la seule conversation. Exécutez `%s` sur l'ordinateur qui exécute Mjolnir pour savoir de quel répertoire il s'agit.",
+    "This session's working directory no longer exists:": "Le répertoire de travail de cette session n'existe plus :",
     "This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.": "Le répertoire de travail de cette session sur %s est introuvable. Restaurez-le ou suspendez la session avec --history-only pour enregistrer uniquement la conversation. Les modifications Git encore présentes dans l'espace de travail seront alors perdues. Exécutez `%s` sur l'ordinateur qui exécute Mjolnir pour savoir de quel répertoire il s'agit.",
     "This session's working directory on %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.": "Le répertoire de travail de cette session sur %s n'existe plus. Un point de contrôle antérieur de cette session est toujours enregistré et peut contenir des modifications Git que la commande Suspendre ne peut pas conserver. Recréez le répertoire. Ou lancez la suspension avec --history-only pour enregistrer uniquement la conversation. Dans ce cas, la reprise ne restaurera pas ces modifications Git. Exécutez `%s` sur l'ordinateur qui exécute Mjolnir pour savoir de quel répertoire il s'agit.",
     "This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": "Le répertoire de travail de cette session sur %s n'existe plus. Recréez-le et reprenez la session ou suspendez la session pour enregistrer la conversation. Si la commande Suspendre ne peut pas conserver les modifications Git précédentes, --history-only les remplace par la seule conversation. Exécutez `%s` sur l'ordinateur qui exécute Mjolnir pour savoir de quel répertoire il s'agit.",
@@ -5169,6 +5182,7 @@
     "Workers": "Agents exécutants",
     "Working": "Au travail",
     "Working directory for the resulting image; defaults to /": "Répertoire de travail de l'image obtenue ; par défaut, /",
+    "Working directory is missing": "Répertoire de travail manquant",
     "Working location unavailable: %s": "Emplacement de travail indisponible : %s",
     "Working: %s · branch: %s · %s": "Emplacement de travail : %s · branche : %s · %s",
     "Working: Create": "En cours : création",

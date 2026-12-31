@@ -47,7 +47,8 @@ const (
 // preflightAnswer is what one entry point told the person, reduced to what
 // the surfaces must agree on.
 type preflightAnswer struct {
-	// kind is "ready", "refused", "failure" or "converting".
+	// kind is "ready", "refused", "failure", "converting" or
+	// "missing-directory".
 	kind string
 	// words is the refusal's English words, or the failure's message.
 	words string
@@ -78,6 +79,8 @@ func webAnswer(result resumePreflightResult) preflightAnswer {
 		return preflightAnswer{kind: "refused", words: value.Words.English()}
 	case server.PreflightResumeConvertingRawCheckout:
 		return preflightAnswer{kind: "converting"}
+	case server.PreflightResumeMissingDirectory:
+		return preflightAnswer{kind: "missing-directory", words: value.OriginalDirectory}
 	default:
 		return preflightAnswer{kind: "failure", words: fmt.Sprintf("%#v", result.Value)}
 	}
@@ -96,6 +99,9 @@ func tuiAnswer(preflight core.ResumeRepositorySourcePreflight, err error) prefli
 		return preflightAnswer{kind: "ready", receipt: &receipt}
 	case core.ResumeRepositorySourcePreflightConvertingRawCheckout:
 		return preflightAnswer{kind: "converting"}
+	case core.ResumeRepositorySourcePreflightMissingDirectory:
+		receipt := value.Receipt
+		return preflightAnswer{kind: "missing-directory", words: value.OriginalDirectory, receipt: &receipt}
 	default:
 		return preflightAnswer{kind: "failure", words: fmt.Sprintf("%#v", preflight)}
 	}
@@ -291,6 +297,66 @@ func TestResumePreflightsAgreeWithResumeForAParkedTopLevelSession(t *testing.T) 
 		wantReady(t, "terminal preflight", tui)
 		wantAdvisoryReceipt(t, "terminal preflight", tui, parked.ID)
 	})
+}
+
+// An attached session whose directory is confirmed gone (#2429): both
+// preflights ask for another directory, whether the session is stopped with a
+// recovery copy or kept its environment. Resume refuses it in its admitted
+// lifecycle, not at the request, so the refusal itself is checked where that
+// runs. A stopped session without a recovery copy has nothing another
+// directory could restore, so all three surfaces refuse alike.
+func TestResumePreflightsAgreeWithResumeForAMissingAttachedDirectory(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	stopped := agreementSession("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a1", core.SessionStateStopped)
+	stopped.Target = nil
+	archive := controller.WriteCheckpointGateArchive(t.TempDir(), stopped.ID, 7)
+	stopped.Checkpoint = &archive
+	retained := agreementSession("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a2", core.SessionStateError)
+	uncopied := agreementSession("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a3", core.SessionStateStopped)
+	uncopied.Target = nil
+	uncopied.Checkpoint = nil
+	for _, session := range []*core.SessionRecord{&stopped, &retained, &uncopied} {
+		session.ProjectDirectory = &gone
+	}
+	saveAgreementSessions(t, stopped, retained, uncopied)
+	f := startAgreementRuntime(t)
+	t.Run("stopped without a recovery copy", func(t *testing.T) {
+		f.t = t
+		profile := uncopied.LastProfile
+		web := f.web(uncopied.ID, &profile, uncopied.TargetTemplateID)
+		tui := f.tui(uncopied.ID, &profile, uncopied.TargetTemplateID)
+		if web.kind != "refused" || tui.kind != "refused" || web.words != tui.words || !tui.final {
+			t.Fatalf("web preflight answered %s and terminal preflight %s (final %t); want the same final refusal", web, tui, tui.final)
+		}
+		// Resume refuses as the preflights do, where its admission decides.
+		if got := f.resume(request(uncopied, profile, uncopied.TargetTemplateID)); got.kind == "refused" && got.words != web.words {
+			t.Errorf("Resume answered %s, want %s", got, web)
+		}
+	})
+	for _, session := range []core.SessionRecord{stopped, retained} {
+		t.Run(string(session.State), func(t *testing.T) {
+			f.t = t
+			profile := session.LastProfile
+			for surface, got := range map[string]preflightAnswer{
+				"web preflight":      f.web(session.ID, &profile, session.TargetTemplateID),
+				"terminal preflight": f.tui(session.ID, &profile, session.TargetTemplateID),
+			} {
+				if got.kind != "missing-directory" || got.words != gone {
+					t.Errorf("%s answered %s, want a request for another directory than %q", surface, got, gone)
+				}
+			}
+			// Another target is not an in-place resume of the same directory.
+			if got := f.web(session.ID, &profile, agreementChangedTarget); got.kind == "missing-directory" {
+				t.Errorf("web preflight on another target answered %s", got)
+			}
+			if got := f.tui(session.ID, &profile, agreementChangedTarget); got.kind == "missing-directory" {
+				t.Errorf("terminal preflight on another target answered %s", got)
+			}
+		})
+	}
 }
 
 func TestResumePreflightDoesNotRequireWorkerForDisconnectedRemoteInspection(t *testing.T) {

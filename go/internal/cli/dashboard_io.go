@@ -800,6 +800,18 @@ type dashboardIoUpdateProjectValidation struct {
 	err          error
 }
 
+// dashboardIoUpdateReplacementDirectoryValidation is the answer about the
+// directory the missing-directory dialog asked for. The context names the
+// dialog and its text when it asked; the dashboard drops the answer when
+// either has changed.
+type dashboardIoUpdateReplacementDirectoryValidation struct {
+	progressNotice
+	context  string
+	resolved string
+	plain    core.PlainDirectoryReason
+	err      error
+}
+
 // dashboardIoUpdateClipboardText: clipboard providers may use a blocking
 // desktop IPC call. The result is delivered here after that work finishes
 // off the loop.
@@ -829,110 +841,111 @@ type dashboardIoUpdateBrowserOpened struct {
 	err    error
 }
 
-func (dashboardIoUpdateResumeRows) isDashboardIoUpdate()                    {}
-func (dashboardIoUpdateGuardianStats) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
-func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()    {}
-func (dashboardIoUpdateMoveCancellationRequested) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()          {}
-func (dashboardIoUpdateRepositoryRemotesRepaired) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateWorkspaceManagement) isDashboardIoUpdate()           {}
-func (dashboardIoUpdateWorkspaceMutation) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateWorkspaceRefresh) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateMaterializedSessionProjection) isDashboardIoUpdate() {}
-func (dashboardIoUpdateNotificationDismissed) isDashboardIoUpdate()         {}
-func (dashboardIoUpdatePriorityActionFinished) isDashboardIoUpdate()        {}
-func (dashboardIoUpdateTranscriptTailSeed) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateNotificationMessageRead) isDashboardIoUpdate()       {}
-func (dashboardIoUpdateStoredSessionSummary) isDashboardIoUpdate()          {}
-func (dashboardIoUpdateStoppedSubagentTranscript) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateProjectSource) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateChatOpened) isDashboardIoUpdate()                    {}
-func (dashboardIoUpdateNativeAgentHistory) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateNativeAgentStopped) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateInterruptAllFinished) isDashboardIoUpdate()          {}
-func (dashboardIoUpdateReviewRefused) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateCreateSession) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateDaemonRestarted) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateGoSelectionSaved) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateGoContext) isDashboardIoUpdate()                     {}
-func (dashboardIoUpdateGitStatus) isDashboardIoUpdate()                     {}
-func (dashboardIoUpdateGoPrepared) isDashboardIoUpdate()                    {}
-func (dashboardIoUpdateRemotePreflight) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateRenameSession) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateNotificationsIgnored) isDashboardIoUpdate()          {}
-func (dashboardIoUpdateChangeWorkspace) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateMoveOriginPrepared) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateStartupPromptOutcomes) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateStartupPromptQueued) isDashboardIoUpdate()           {}
-func (dashboardIoUpdateStartupPromptWithdrawn) isDashboardIoUpdate()        {}
-func (dashboardIoUpdateContainerSettings) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateProjectDirectory) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
-func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
-func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateContainerSettingsReloaded) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateContainerHistory) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
-func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
-func (dashboardIoUpdateGitIdentityChecked) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateGitIdentitySaved) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateWebAccess) isDashboardIoUpdate()                     {}
-func (dashboardIoUpdateResumeCandidates) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateResumeRecord) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateWikiSync) isDashboardIoUpdate()                      {}
-func (dashboardIoUpdateWikiRows) isDashboardIoUpdate()                      {}
-func (dashboardIoUpdateResumeTextMatches) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateSessionTextMatches) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateWikiBrief) isDashboardIoUpdate()                     {}
-func (dashboardIoUpdateWikiHits) isDashboardIoUpdate()                      {}
-func (dashboardIoUpdateWebListeners) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateWebAccessError) isDashboardIoUpdate()                {}
-func (dashboardIoUpdateFirstRunStarted) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateFirstRunConfigured) isDashboardIoUpdate()            {}
-func (dashboardIoUpdateFirstRunChecked) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateSetupSaved) isDashboardIoUpdate()                    {}
-func (dashboardIoUpdateSetupDiscovered) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateProfileLoginStatuses) isDashboardIoUpdate()          {}
-func (dashboardIoUpdateAvailabilityCheckRequested) isDashboardIoUpdate()    {}
-func (dashboardIoUpdateBuildCachePreviewed) isDashboardIoUpdate()           {}
-func (dashboardIoUpdateMbxInstalled) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateArchiveSpacePreviewed) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateQuotaPreferredSaved) isDashboardIoUpdate()           {}
-func (dashboardIoUpdateSpinnerStyleSaved) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateTerminalDraft) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateReadReceipt) isDashboardIoUpdate()                   {}
-func (dashboardIoUpdateCreatedBundle) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateCreatedProject) isDashboardIoUpdate()                {}
-func (dashboardIoUpdateRemovedBundle) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateImportedSessionApplied) isDashboardIoUpdate()        {}
-func (dashboardIoUpdateLifecycleReloaded) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateLifecycleCancellation) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateContainerUpgradePreview) isDashboardIoUpdate()       {}
-func (dashboardIoUpdateSuspendPreflight) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateSuspendBlockersResolved) isDashboardIoUpdate()       {}
-func (dashboardIoUpdateBlockerPromptSent) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateContainerUpgradeQueued) isDashboardIoUpdate()        {}
-func (dashboardIoUpdateMovePrepared) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateCheckpointArchiveSizes) isDashboardIoUpdate()        {}
-func (dashboardIoUpdateWorkerDiagnosis) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateProjectDiscovery) isDashboardIoUpdate()              {}
-func (dashboardIoUpdatePathCompletions) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateMountValidation) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateSessionMountValidation) isDashboardIoUpdate()        {}
-func (dashboardIoUpdateResumeRepositoryPreflight) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateContainerPathResolved) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateSetupPathResolved) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateProjectValidation) isDashboardIoUpdate()             {}
-func (dashboardIoUpdateClipboardText) isDashboardIoUpdate()                 {}
-func (dashboardIoUpdateClipboardWritten) isDashboardIoUpdate()              {}
-func (dashboardIoUpdateBrowserOpened) isDashboardIoUpdate()                 {}
+func (dashboardIoUpdateResumeRows) isDashboardIoUpdate()                     {}
+func (dashboardIoUpdateGuardianStats) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()       {}
+func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()     {}
+func (dashboardIoUpdateMoveCancellationRequested) isDashboardIoUpdate()      {}
+func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()           {}
+func (dashboardIoUpdateRepositoryRemotesRepaired) isDashboardIoUpdate()      {}
+func (dashboardIoUpdateWorkspaceManagement) isDashboardIoUpdate()            {}
+func (dashboardIoUpdateWorkspaceMutation) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateWorkspaceRefresh) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateMaterializedSessionProjection) isDashboardIoUpdate()  {}
+func (dashboardIoUpdateNotificationDismissed) isDashboardIoUpdate()          {}
+func (dashboardIoUpdatePriorityActionFinished) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateTranscriptTailSeed) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateNotificationMessageRead) isDashboardIoUpdate()        {}
+func (dashboardIoUpdateStoredSessionSummary) isDashboardIoUpdate()           {}
+func (dashboardIoUpdateStoppedSubagentTranscript) isDashboardIoUpdate()      {}
+func (dashboardIoUpdateProjectSource) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateChatOpened) isDashboardIoUpdate()                     {}
+func (dashboardIoUpdateNativeAgentHistory) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateNativeAgentStopped) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateInterruptAllFinished) isDashboardIoUpdate()           {}
+func (dashboardIoUpdateReviewRefused) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateCreateSession) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateDaemonRestarted) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateGoSelectionSaved) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateGoContext) isDashboardIoUpdate()                      {}
+func (dashboardIoUpdateGitStatus) isDashboardIoUpdate()                      {}
+func (dashboardIoUpdateGoPrepared) isDashboardIoUpdate()                     {}
+func (dashboardIoUpdateRemotePreflight) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateRenameSession) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateNotificationsIgnored) isDashboardIoUpdate()           {}
+func (dashboardIoUpdateChangeWorkspace) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateMoveOriginPrepared) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateStartupPromptOutcomes) isDashboardIoUpdate()          {}
+func (dashboardIoUpdateStartupPromptQueued) isDashboardIoUpdate()            {}
+func (dashboardIoUpdateStartupPromptWithdrawn) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateContainerSettings) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateProjectDirectory) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                 {}
+func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                     {}
+func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateContainerSettingsReloaded) isDashboardIoUpdate()      {}
+func (dashboardIoUpdateContainerHistory) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()          {}
+func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()       {}
+func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()            {}
+func (dashboardIoUpdateGitIdentityChecked) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateGitIdentitySaved) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateWebAccess) isDashboardIoUpdate()                      {}
+func (dashboardIoUpdateResumeCandidates) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateResumeRecord) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateWikiSync) isDashboardIoUpdate()                       {}
+func (dashboardIoUpdateWikiRows) isDashboardIoUpdate()                       {}
+func (dashboardIoUpdateResumeTextMatches) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateSessionTextMatches) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateWikiBrief) isDashboardIoUpdate()                      {}
+func (dashboardIoUpdateWikiHits) isDashboardIoUpdate()                       {}
+func (dashboardIoUpdateWebListeners) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateWebAccessError) isDashboardIoUpdate()                 {}
+func (dashboardIoUpdateFirstRunStarted) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateFirstRunConfigured) isDashboardIoUpdate()             {}
+func (dashboardIoUpdateFirstRunChecked) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateSetupSaved) isDashboardIoUpdate()                     {}
+func (dashboardIoUpdateSetupDiscovered) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateProfileLoginStatuses) isDashboardIoUpdate()           {}
+func (dashboardIoUpdateAvailabilityCheckRequested) isDashboardIoUpdate()     {}
+func (dashboardIoUpdateBuildCachePreviewed) isDashboardIoUpdate()            {}
+func (dashboardIoUpdateMbxInstalled) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateArchiveSpacePreviewed) isDashboardIoUpdate()          {}
+func (dashboardIoUpdateQuotaPreferredSaved) isDashboardIoUpdate()            {}
+func (dashboardIoUpdateSpinnerStyleSaved) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateTerminalDraft) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateReadReceipt) isDashboardIoUpdate()                    {}
+func (dashboardIoUpdateCreatedBundle) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateCreatedProject) isDashboardIoUpdate()                 {}
+func (dashboardIoUpdateRemovedBundle) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateImportedSessionApplied) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateLifecycleReloaded) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateLifecycleCancellation) isDashboardIoUpdate()          {}
+func (dashboardIoUpdateContainerUpgradePreview) isDashboardIoUpdate()        {}
+func (dashboardIoUpdateSuspendPreflight) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateSuspendBlockersResolved) isDashboardIoUpdate()        {}
+func (dashboardIoUpdateBlockerPromptSent) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateContainerUpgradeQueued) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateMovePrepared) isDashboardIoUpdate()                   {}
+func (dashboardIoUpdateCheckpointArchiveSizes) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateWorkerDiagnosis) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateProjectDiscovery) isDashboardIoUpdate()               {}
+func (dashboardIoUpdatePathCompletions) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateMountValidation) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateSessionMountValidation) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateResumeRepositoryPreflight) isDashboardIoUpdate()      {}
+func (dashboardIoUpdateContainerPathResolved) isDashboardIoUpdate()          {}
+func (dashboardIoUpdateSetupPathResolved) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateProjectValidation) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateReplacementDirectoryValidation) isDashboardIoUpdate() {}
+func (dashboardIoUpdateClipboardText) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateClipboardWritten) isDashboardIoUpdate()               {}
+func (dashboardIoUpdateBrowserOpened) isDashboardIoUpdate()                  {}
 
 // activeLifecycleOperation is a lifecycle operation this dashboard started
 // and is still waiting on.
@@ -2227,6 +2240,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			startPreflightedSessionLaunch(c, update.launch, preflight.Value)
 		case core.ResumeRepositorySourcePreflightConvertingRawCheckout:
 			c.dashboard.ShowRawConversionConfirmation(update.launch, preflight.Receipt, *preflight.Preview)
+		case core.ResumeRepositorySourcePreflightMissingDirectory:
+			resume, ok := update.launch.(tui.DashboardActionResumeSession)
+			if !ok {
+				failResumeRepositoryPreflight(c, errors.New("missing-directory preflight did not receive a resume launch")) //l10n:ignore internal invariant that never reaches a person
+				return
+			}
+			c.dashboard.ShowMissingDirectoryDialog(resume, preflight)
 		case core.ResumeRepositorySourcePreflightRepositoryMoved:
 			mismatch := preflight.Value
 			if update.submittedRepositoryID != nil && *update.submittedRepositoryID == mismatch.RepositoryID {
@@ -2251,6 +2271,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.SetupPathResolved(update.generation, update.draft, update.path, update.value, update.resolved, update.err)
 	case dashboardIoUpdateProjectValidation:
 		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewNotice, update.err)
+	case dashboardIoUpdateReplacementDirectoryValidation:
+		c.dashboard.ApplyReplacementDirectoryValidation(update.context, update.resolved, update.plain, update.err)
 	}
 }
 

@@ -247,6 +247,22 @@ func (d *RepositoryOriginDialog) prepareDialogState() {
 	d.form.SetDefaultAction(DialogControlPrimary)
 }
 
+// DialogModal for MissingDirectoryDialog.
+
+func (d *MissingDirectoryDialog) dialog() *chat.Dialog[DialogControl] { return &d.form }
+
+func (d *MissingDirectoryDialog) textInputFocused() bool {
+	return d.form.IsFocused(DialogControlField)
+}
+
+func (d *MissingDirectoryDialog) prepareDialogState() {
+	d.form.TrackDraft([]string{d.directory.String()})
+	d.form.SetDismissActions([]DialogControl{DialogControlCancel})
+	// Enter in the field checks the directory. Resume is a separate button
+	// that works only after a check passed, so the field has no submit and
+	// the dialog no default action.
+}
+
 // DialogModal for the dialogs that take every default.
 
 func (d *TargetActionsDialog) dialog() *chat.Dialog[DialogControl]      { return &d.form }
@@ -376,6 +392,8 @@ func modeSurface(mode *Mode) ModalSurface {
 		return asModalSurface[ResumeFocus](payload.ResumeDialog)
 	case ModeRepositoryOrigin:
 		return asModalSurface[DialogControl](payload.RepositoryOriginDialog)
+	case ModeMissingDirectory:
+		return asModalSurface[DialogControl](payload.MissingDirectoryDialog)
 	case ModeConfigId:
 		return asModalSurface[DialogControl](payload.ConfigIdEditor)
 	case ModeTargetActions:

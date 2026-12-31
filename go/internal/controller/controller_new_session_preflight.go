@@ -22,7 +22,9 @@ type NewSessionRepository struct {
 
 // A repair proposal is returned before any remote branch checks are attempted.
 type NewSessionPreflight struct {
-	ProjectDirectory     *string
+	ProjectDirectory *string
+	// PlainDirectory is why a bare directory is not a committed checkout.
+	PlainDirectory       core.PlainDirectoryReason
 	ManagedWorktree      core.ManagedWorktreeOptions
 	RemoteRepairs        []core.LocalRemoteRepair
 	RemoteRepositories   []NewSessionRepository
@@ -70,6 +72,7 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		return NewSessionPreflight{
 			ManagedWorktree:      managedWorktree,
 			ProjectDirectory:     &directory,
+			PlainDirectory:       plainDirectory,
 			RemoteRepairs:        []core.LocalRemoteRepair{},
 			RemoteRepositories:   []NewSessionRepository{},
 			LocalChangesExcluded: false,

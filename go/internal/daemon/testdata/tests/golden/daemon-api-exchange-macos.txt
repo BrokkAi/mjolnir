@@ -235,6 +235,7 @@
     "reply": {
       "Ok": {
         "project_directory": "<server>/server-only-project",
+        "plain_directory": "git_unavailable",
         "managed_worktree": {
           "available": false,
           "default_create": false

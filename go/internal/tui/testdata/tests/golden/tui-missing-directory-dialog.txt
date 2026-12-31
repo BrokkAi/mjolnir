@@ -1,0 +1,195 @@
+=== nothing checked (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
+│                                                                                                  │
+│  Priorit                                                                                         │
+│           ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│hel ─────  │This session's working directory no longer exists:                        │           │
+│› ■ ACP p  │/home/dev/deleted-project                                                 │  ─────────╯
+│  Stopped  │Target: podman                                                            │  ─────────╮
+│  │ No me  │                                                                          │           │
+│  │        │Resume in an existing directory on this target instead:                   │  open.    │
+╰─────────  │Directory:                                                                │  ─────────╯
+╭ Targets   │Press Enter to check the directory.                                       │  ── ▁   ▄ ╮
+│  Host /   │  Cancel     Resume                                                       │   machine │
+╰─────────  ╰──────────────────────────────────────────────────────────────────────────╯  ─────────╯
+╭ Profiles                                                                                ── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== checking (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
+│                                                                                                  │
+│  Priorit                                                                                         │
+│           ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│hel ─────  │This session's working directory no longer exists:                        │           │
+│› ■ ACP p  │/home/dev/deleted-project                                                 │  ─────────╯
+│  Stopped  │Target: podman                                                            │  ─────────╮
+│  │ No me  │                                                                          │           │
+│  │        │Resume in an existing directory on this target instead:                   │  open.    │
+╰─────────  │Directory: /srv/replacement                                               │  ─────────╯
+╭ Targets   │Checking the directory…                                                   │  ── ▁   ▄ ╮
+│  Host /   │  Cancel     Resume                                                       │   machine │
+╰─────────  ╰──────────────────────────────────────────────────────────────────────────╯  ─────────╯
+╭ Profiles                                                                                ── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== refused (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create                                                                                  .        │
+│                                                                                                  │
+│  Priorit  ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│           │/srv/replacement does not exist on podman                                 │           │
+│hel ─────  │                                                                          │           │
+│› ■ ACP p  │This session's working directory no longer exists:                        │  ─────────╯
+│  Stopped  │/home/dev/deleted-project                                                 │  ─────────╮
+│  │ No me  │Target: podman                                                            │           │
+│  │        │                                                                          │  open.    │
+╰─────────  │Resume in an existing directory on this target instead:                   │  ─────────╯
+╭ Targets   │Directory: /srv/replacement                                               │  ── ▁   ▄ ╮
+│  Host /   │  Cancel     Resume                                                       │   machine │
+╰─────────  ╰──────────────────────────────────────────────────────────────────────────╯  ─────────╯
+╭ Profiles                                                                                ── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== git checkout, saved edits offered, unchecked (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions                                                                                         │
+│ Create                                                                                  .        │
+│           ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│  Priorit  │This session's working directory no longer exists:                        │           │
+│           │/home/dev/deleted-project                                                 │           │
+│hel ─────  │Target: podman                                                            │           │
+│› ■ ACP p  │                                                                          │  ─────────╯
+│  Stopped  │Resume in an existing directory on this target instead:                   │  ─────────╮
+│  │ No me  │Directory: /srv/replacement2                                              │           │
+│  │        │Resume in /srv/replacement2                                               │  open.    │
+╰─────────  │☐ Restore saved uncommitted edits                                         │  ─────────╯
+╭ Targets   │Saved tracked edits may be available. Staging is not kept. Resume checks  │  ── ▁   ▄ ╮
+│  Host /   │that they apply before writing anything, and refuses without changing the │   machine │
+╰─────────  │directory if they conflict.                                               │  ─────────╯
+╭ Profiles  │  Cancel     Resume                                                       │  ── ▁   ▄ ╮
+│ANTHROPIC  ╰──────────────────────────────────────────────────────────────────────────╯           │
+│ + refres                                                                                         │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== opt-in ticked (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions                                                                                         │
+│ Create                                                                                  .        │
+│           ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│  Priorit  │This session's working directory no longer exists:                        │           │
+│           │/home/dev/deleted-project                                                 │           │
+│hel ─────  │Target: podman                                                            │           │
+│› ■ ACP p  │                                                                          │  ─────────╯
+│  Stopped  │Resume in an existing directory on this target instead:                   │  ─────────╮
+│  │ No me  │Directory: /srv/replacement2                                              │           │
+│  │        │Resume in /srv/replacement2                                               │  open.    │
+╰─────────  │☒ Restore saved uncommitted edits                                         │  ─────────╯
+╭ Targets   │Saved tracked edits may be available. Staging is not kept. Resume checks  │  ── ▁   ▄ ╮
+│  Host /   │that they apply before writing anything, and refuses without changing the │   machine │
+╰─────────  │directory if they conflict.                                               │  ─────────╯
+╭ Profiles  │  Cancel     Resume                                                       │  ── ▁   ▄ ╮
+│ANTHROPIC  ╰──────────────────────────────────────────────────────────────────────────╯           │
+│ + refres                                                                                         │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== plain folder, saved edits cannot be restored (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create                                                                                  .        │
+│                                                                                                  │
+│  Priorit  ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│           │This session's working directory no longer exists:                        │           │
+│hel ─────  │/home/dev/deleted-project                                                 │           │
+│› ■ ACP p  │Target: podman                                                            │  ─────────╯
+│  Stopped  │                                                                          │  ─────────╮
+│  │ No me  │Resume in an existing directory on this target instead:                   │           │
+│  │        │Directory: /srv/replacement23                                             │  open.    │
+╰─────────  │Resume in /srv/replacement23                                              │  ─────────╯
+╭ Targets   │This directory is not a Git checkout, so saved uncommitted edits cannot be│  ── ▁   ▄ ╮
+│  Host /   │restored into it.                                                         │   machine │
+╰─────────  │  Cancel     Resume                                                       │  ─────────╯
+╭ Profiles  ╰──────────────────────────────────────────────────────────────────────────╯  ── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refres                                                                                         │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== short terminal, field focused (60x12) ===
+
+                                                      ).
+       ╭ × Working directory is missing ───────────╮
+       │Target: podman                             │
+       │                                           │
+       │Resume in an existing directory on this    │
+       │target instead:                            │
+       │Directory:                                 │
+       │  Cancel     Resume                        │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== git checkout, no saved edits (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
+│                                                                                                  │
+│  Priorit                                                                                         │
+│           ╭ × Working directory is missing ──────────────────────────────────────────╮           │
+│hel ─────  │This session's working directory no longer exists:                        │           │
+│› ■ ACP p  │/home/dev/deleted-project                                                 │  ─────────╯
+│  Stopped  │Target: podman                                                            │  ─────────╮
+│  │ No me  │                                                                          │           │
+│  │        │Resume in an existing directory on this target instead:                   │  open.    │
+╰─────────  │Directory: /srv/replacement                                               │  ─────────╯
+╭ Targets   │Resume in /srv/replacement                                                │  ── ▁   ▄ ╮
+│  Host /   │  Cancel     Resume                                                       │   machine │
+╰─────────  ╰──────────────────────────────────────────────────────────────────────────╯  ─────────╯
+╭ Profiles                                                                                ── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
