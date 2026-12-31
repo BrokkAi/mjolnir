@@ -736,8 +736,9 @@ func QuotaMoveFingerprint(sessionID string, base string, operational *core.Relay
 // new login, so it holds only while the worker still owes that retry for the
 // turn the Move was prepared for.
 var (
-	ErrLoginRecoveryMoveSuperseded = errors.New("login recovery Move was superseded: the worker no longer owes an authentication retry for the failed turn")
-	ErrLoginRecoveryMoveBusy       = errors.New("automatic login recovery Move aborted because the session is working")
+	ErrLoginRecoveryMoveSuperseded      = errors.New("login recovery Move was superseded: the worker no longer owes an authentication retry for the failed turn")
+	ErrLoginRecoveryDestinationUnusable = errors.New("login recovery Move destination is unusable")
+	ErrLoginRecoveryMoveBusy            = errors.New("automatic login recovery Move aborted because the session is working")
 )
 
 // checkLoginRecoveryMove compares the binding with what the worker publishes
@@ -843,4 +844,22 @@ func ReplaceQueuedImagesWithPlaceholders(queuedCommands []core.MaterializedQueue
 			content[j] = map[string]any{"type": "text", "text": fmt.Sprintf("[Image attachment: %s]", mime)}
 		}
 	}
+}
+
+// CheckClaudeRecoveryLogin checks both the proposed and the staged Claude login.
+func CheckClaudeRecoveryLogin(storedAuth bool, fingerprint string, signedIn bool, rejected string) error {
+	refuse := func(reason string) error {
+		return core.RefusalPreconditionf("Cannot switch profiles automatically: %s", reason).
+			WithCode(QuotaMoveSafetyRefusal)
+	}
+	if !storedAuth {
+		return refuse("the profile does not sign in with its own Claude login")
+	}
+	switch {
+	case !signedIn:
+		return refuse("the profile is not signed in")
+	case fingerprint == rejected:
+		return refuse("the profile holds the refused login")
+	}
+	return nil
 }

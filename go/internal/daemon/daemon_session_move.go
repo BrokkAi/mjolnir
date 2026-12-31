@@ -580,23 +580,15 @@ func (r *RuntimeState) checkLoginRecoveryDestination(ctx context.Context, sessio
 	if found.profile.Kind != core.HarnessKindClaude {
 		return nil
 	}
-	refuse := func(reason string) error {
-		return core.RefusalPreconditionf("Cannot switch profiles automatically: %s", reason).
-			WithCode(controller.QuotaMoveSafetyRefusal)
+	var fingerprint string
+	var signedIn bool
+	if found.storedAuth {
+		fingerprint, signedIn, err = sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
+		if err != nil {
+			return fmt.Errorf("read the destination profile's login: %w", err)
+		}
 	}
-	if !found.storedAuth {
-		return refuse("the profile does not sign in with its own Claude login")
-	}
-	fingerprint, signedIn, err := sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
-	switch {
-	case err != nil:
-		return fmt.Errorf("read the destination profile's login: %w", err)
-	case !signedIn:
-		return refuse("the profile is not signed in")
-	case fingerprint == login.RejectedLogin:
-		return refuse("the profile holds the refused login")
-	}
-	return nil
+	return controller.CheckClaudeRecoveryLogin(found.storedAuth, fingerprint, signedIn, login.RejectedLogin)
 }
 
 func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {

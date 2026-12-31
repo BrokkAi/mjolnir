@@ -248,7 +248,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		}
 		status = "completed"
 	} else if (errors.Is(resultErr, ErrQuotaMoveBusy) || errors.Is(resultErr, ErrLoginRecoveryMoveBusy) ||
-		errors.Is(resultErr, ErrLoginRecoveryMoveSuperseded)) && !operation.CancellationRequested && !executor.CancellationRequested() {
+		errors.Is(resultErr, ErrLoginRecoveryMoveSuperseded) || errors.Is(resultErr, ErrLoginRecoveryDestinationUnusable)) && !operation.CancellationRequested && !executor.CancellationRequested() {
 		// Dispatch was released before reload. Retire this attempt without
 		// answering the worker's quota stop (a login recovery Move has none),
 		// including across daemon restart. A login recovery the worker no

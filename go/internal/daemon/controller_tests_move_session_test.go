@@ -2239,6 +2239,38 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 			moveSessionMust(t, os.RemoveAll(destinationLogin))
 			writeDestinationLogin(destinationToken)
 		}
+		// Change the destination after preparation. Neither candidate can
+		// resume the turn. A fresh Move with the restored login must still work.
+		for _, replacement := range []string{"", refusedToken} {
+			request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+			moveSessionMust(t, err)
+			if replacement == "" {
+				moveSessionMust(t, os.Remove(destinationLogin))
+			} else {
+				writeDestinationLogin(replacement)
+			}
+			outcome, err := state.startLoginRecoveryMove(ctx, request, "expired login", nil)
+			moveSessionMust(t, err)
+			moved := moveSessionLoadMove(t)
+			session := moveSessionLoadSession(t)
+			// The live worker computes retry intent when publishing its view.
+			moveSessionMust(t, handle.SyncNow(ctx))
+			snapshot := handle.CurrentView().Snapshot.Operational.Get()
+			if outcome.Outcome != controller.QuotaMoveDeferred || moved.Phase != core.MovePhaseCancelled || moved.CancellationRequested ||
+				session.LastProfile != controller.InPlaceSourceProfile || session.LastFailureFact() != nil || snapshot.InPlaceMoveHold != nil ||
+				snapshot.AuthenticationRetryIntent == nil || *snapshot.AuthenticationRetryIntent != login {
+				t.Fatalf("replacement %q: outcome %+v, move %+v, profile %q, failure %+v, hold %+v, retry %v", replacement, outcome, moved, session.LastProfile, session.LastFailureFact(), snapshot.InPlaceMoveHold, snapshot.AuthenticationRetryIntent)
+			}
+			if log := string(moveSessionMustRead(t, logPath)); log != "hold_in_place_move_dispatch\nrelease_in_place_move_dispatch\n" {
+				t.Fatalf("worker requests:\n%s", log)
+			}
+			entries, err := os.ReadDir(filepath.Join(fixture.WorkerRoot, core.ReloadCandidatesDir))
+			if (err != nil && !os.IsNotExist(err)) || len(entries) != 0 {
+				t.Fatalf("reload candidates after deferral: %v, %v", entries, err)
+			}
+			moveSessionMust(t, os.Remove(logPath))
+			writeDestinationLogin(destinationToken)
+		}
 		request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
 		moveSessionMust(t, err)
 	}

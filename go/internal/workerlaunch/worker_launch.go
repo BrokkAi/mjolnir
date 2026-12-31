@@ -150,9 +150,10 @@ func WorkerPlacement(ctx context.Context, config *core.Config, state *core.State
 }
 
 // StagedWorkerProfile carries the settings and credential identities staged
-// together for a worker. Login is nil unless a profile refresh copied a
+// together for a worker. Login is nil unless a refresh or candidate copied a
 // login; AwsProfile is nil when no AWS credentials were staged.
 type StagedWorkerProfile struct {
+	Site       core.LaunchSite
 	Login      core.LoginFingerprint
 	AwsProfile *string
 	Settings   []byte
@@ -426,7 +427,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
 		executor.NotifyNotice(l10n.Msg("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}
-	stagedProfile := StagedWorkerProfile{Settings: settings}
+	stagedProfile := StagedWorkerProfile{Settings: settings, Site: site}
 	if awsSource != nil {
 		credentials, err := targets.Obtain(sessionID, awsSource, executor)
 		if err != nil {
@@ -542,6 +543,20 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err := profile.EnsureStagedInstructionsDeliverable(session.LastProfile, profileStage); err != nil {
 		return fail(err)
 	}
+	refresh := preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile
+	if refresh || candidate {
+		// Only a copied login identifies the credentials staged for this
+		// specific launch.
+		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS())))).HoldsPullableCopy() {
+			stagedProfile.Login, err = core.LoginFingerprintReadFile(
+				profile.Kind,
+				core.HarnessAuthenticationMarker(profile.Kind, profileStage),
+			)
+			if err != nil {
+				return fail(err)
+			}
+		}
+	}
 	if candidate {
 		// In-place Move reuses the running environment's mbx binary/config/shims.
 		// Phase B's link_build_cache_configuration links the destination XDG config after commit.
@@ -587,7 +602,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 		return &launch, stagedProfile, nil
 	}
-	refresh := preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile
 	// The current worker goes in before any live file changes. It reads the
 	// settings an earlier build wrote, but an earlier worker refuses settings
 	// with fields it does not know, so a failure at any point below leaves a
@@ -598,17 +612,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 	}
 	if refresh {
-		// Only a copied login identifies the credentials staged for this
-		// specific launch.
-		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS())))).HoldsPullableCopy() {
-			stagedProfile.Login, err = core.LoginFingerprintReadFile(
-				profile.Kind,
-				core.HarnessAuthenticationMarker(profile.Kind, profileStage),
-			)
-			if err != nil {
-				return fail(err)
-			}
-		}
 		// Keep the previous settings until launch publication can recover
 		// a started parked Move, including from a legacy root with no boot
 		// snapshot. The caller still receives the new settings bytes.

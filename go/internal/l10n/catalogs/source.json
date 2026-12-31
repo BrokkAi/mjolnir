@@ -6413,6 +6413,7 @@
     },
     "Cannot switch profiles automatically: %s": {
       "in": [
+        "internal/controller/controller_move_session.go",
         "internal/daemon/daemon_session_move.go"
       ]
     },

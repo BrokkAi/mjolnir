@@ -640,7 +640,7 @@ func (s *continuationService) handleLoginResult(joined async.JoinResult[loginRes
 			case result.err == nil:
 				slog.Debug("expired-login failover tries again after a change or the backoff", append(attrs, "reason", result.reason, "failures", entry.failures)...)
 			case errors.Is(result.err, controller.ErrLoginRecoveryMoveBusy):
-				slog.Debug("expired-login failover waits for the session's work to end", attrs...)
+				slog.Debug("expired-login failover deferred the Move", attrs...)
 			case errors.Is(result.err, context.Canceled):
 				slog.Debug("expired-login failover was stopped", attrs...)
 			default:
@@ -927,7 +927,7 @@ func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input
 	switch outcome.Outcome {
 	case "completed":
 	case controller.QuotaMoveDeferred:
-		// Work started after the Move was prepared; it is not a failure.
+		// The source or destination became ineligible after preparation.
 		move.reservation.Release()
 		return loginMoveResult{refusals: refusals}, controller.ErrLoginRecoveryMoveBusy
 	case "cancelled":

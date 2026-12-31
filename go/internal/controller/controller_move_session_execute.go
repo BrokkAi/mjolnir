@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -947,6 +948,16 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	if err != nil {
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
+	}
+	// The destination login may have changed since preparation. Check the
+	// copy the worker would install before asking it to commit the reload.
+	if login := operation.LoginRecovery; login != nil && state.destProfile.Kind == core.HarnessKindClaude {
+		storedAuth := accounts.UsesStoredLogin(c.State.Sessions.Index(id).LastProfile, state.destProfile, staged.Site)
+		token, signedIn := staged.Login.(core.LoginFingerprintAccessToken)
+		if err := CheckClaudeRecoveryLogin(storedAuth, token.Value, signedIn, login.RejectedLogin); err != nil {
+			c.State.Sessions.Insert(id, *previousSession)
+			return fmt.Errorf("%w: %w", ErrLoginRecoveryDestinationUnusable, err)
+		}
 	}
 	aws := launchConfig.WorkerAWS(sourceBackend.HostOS())
 	aws.StagedAwsProfile = staged.AwsProfile
