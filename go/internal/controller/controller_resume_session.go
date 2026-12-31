@@ -452,8 +452,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return c.continueCheckoutRepair(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, prep, executor, accountHolds)
 	}
 	if replacement != nil {
+		// A confirmed-absent environment holds nothing to repair, so a
+		// replacement restores from the recovery copy as a stopped session's
+		// does; without a copy it refuses below before writing anything.
 		switch condition.(type) {
-		case nil, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown:
+		case nil, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown, resumeEnvironmentAbsent:
 		default:
 			return none, directoryReplacementRefusal()
 		}
@@ -692,6 +695,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if _, err := selection.intoSource(); err != nil {
 				return none, err
 			}
+			if replacement != nil {
+				if _, noCopy := selectedSource.(restoreSourceNone); noCopy {
+					return none, absentNoCheckpointRefusal(sessionID)
+				}
+			}
 			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
 				// A published mirror is a recovery copy even when no legacy
 				// archive exists; continue into the full restore.
@@ -705,7 +713,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				record.Target = nil
 				record.State = core.SessionStateLost
 				record.UpdatedAt = now()
-				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.", core.MjCommand("destroy --session "+sessionID)).Final()
+				refusal := absentNoCheckpointRefusal(sessionID)
 				reason := refusal.Message()
 				record.LastError = &reason
 				saved, err := store.SaveLostIfNoCheckpoint(record)
@@ -2482,6 +2490,12 @@ func resumeDirectoryNotice(operationID, original, destination string, edits *rep
 		}
 	}
 	return &core.ResumeDirectoryLaunch{OperationID: operationID, PromptContext: note}
+}
+
+// absentNoCheckpointRefusal is the final answer for a session whose target is
+// confirmed absent and that has no recovery copy to restore.
+func absentNoCheckpointRefusal(sessionID string) core.Refusal {
+	return core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.", core.MjCommand("destroy --session "+sessionID)).Final()
 }
 
 func directoryReplacementRefusal() error {
