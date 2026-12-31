@@ -28,10 +28,12 @@
 // is a backoff that is due. The wait is one of:
 //
 //	change   the facts do not hold yet, or nothing can be done with them (the
-//	         model is unknown, the session works on a view that shows it, every
-//	         destination is refused for good); only a change of the input ends it
-//	blocked  a change wait for the facts holding and the candidate pool read and
-//	         empty; the only wait the quota publications count as blocked
+//	         model is unknown, the session works on a view that shows it); only
+//	         a change of the input ends it
+//	blocked  a change wait for the facts holding and the candidate pool read
+//	         with no destination that can take the session: none drawn, or every
+//	         one refused for a lasting reason; the only wait the quota
+//	         publications count as blocked
 //	backoff  a failure that no event will end (a store error, a Move that
 //	         failed, a busy refusal on a view that looks runnable); a change of
 //	         the input or the backoff ends it
@@ -117,10 +119,11 @@ type loginMoveKind int
 
 const (
 	loginMoved loginMoveKind = iota
-	// The candidate pool was read and holds no healthy destination.
+	// The candidate pool was read and no destination can take the session:
+	// none was drawn, or every one was refused for a lasting reason.
 	loginMoveNoDestination
 	// Nothing can be done until the input changes (not confirmed, the model
-	// unknown, every destination refused for a lasting reason).
+	// unknown).
 	loginMoveWaits
 	// A failure no event ends: the candidates could not be read, or a
 	// destination's preparation failed for a reason that may pass.
@@ -266,7 +269,9 @@ type loginWait interface{ isLoginWait() }
 type loginWaitChange struct{}
 
 // loginWaitBlocked is loginWaitChange for facts that hold with the candidate
-// pool read and empty: the sessions the quota publications count as blocked.
+// pool read and no destination able to take the session (none drawn, or every
+// one refused for a lasting reason): the sessions the quota publications count
+// as blocked.
 type loginWaitBlocked struct{}
 
 // loginWaitBackoff: a failure with no event to wait for. A change of the
@@ -294,7 +299,8 @@ type loginEntry struct {
 	failures   uint32
 	retryAfter time.Time
 	// blocked says the last decision found the facts holding, the candidate
-	// pool read and empty, and read the input that is current. The count the
+	// pool read with no destination able to take the session, and read the
+	// input that is current. The count the
 	// quota publications show is the entries with it.
 	blocked bool
 	// refused is the last error text of each destination's refused Move
@@ -866,13 +872,17 @@ func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input
 		return loginMoveResult{kind: loginMoveRetries, reason: "the candidate profiles could not be read", refusals: refusals}, nil
 	}
 	if drawn.move == nil {
-		switch {
-		case len(refusals) == 0:
-			return loginMoveResult{kind: loginMoveNoDestination, reason: "no other enabled profile of this harness can take over this session"}, nil
-		case slices.ContainsFunc(refusals, func(refusal loginRefusal) bool { return !refusal.structural }):
+		// A destination refused for a reason that may pass is retried with
+		// backoff. Otherwise no destination can take the session until the
+		// input changes (a profile's login, a new profile): blocked.
+		if slices.ContainsFunc(refusals, func(refusal loginRefusal) bool { return !refusal.structural }) {
 			return loginMoveResult{kind: loginMoveRetries, reason: "a destination's Move could not be prepared", refusals: refusals}, nil
 		}
-		return loginMoveResult{kind: loginMoveWaits, reason: "no destination can take this session as it is", refusals: refusals}, nil
+		reason := "no destination can take this session as it is"
+		if len(refusals) == 0 {
+			reason = "no other enabled profile of this harness can take over this session"
+		}
+		return loginMoveResult{kind: loginMoveNoDestination, reason: reason, refusals: refusals}, nil
 	}
 	move := drawn.move
 	if err := ctx.Err(); err != nil {

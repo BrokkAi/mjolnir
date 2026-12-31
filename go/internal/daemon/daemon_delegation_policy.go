@@ -863,6 +863,10 @@ func (p *policy) Observe(id string, observation *sessionruntime.DelegationObserv
 }
 
 func (p *policy) credentialsChanged() {
+	// A profile's stored login changed (a renewal, a login adopted from a
+	// session): an expired-login failover that refused it as a destination
+	// reads it again.
+	p.state.noteLoginEvidence()
 	if p.catalog != nil {
 		p.catalog.CredentialsChanged()
 	}

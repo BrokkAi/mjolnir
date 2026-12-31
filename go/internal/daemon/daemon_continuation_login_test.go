@@ -1095,12 +1095,14 @@ type fakeLogin struct {
 	moves   []loginDecisionInput
 	move    func(input loginDecisionInput) (loginMoveResult, error)
 	blocked []string
+	// stamp is the evidence the decisions read; a test advances it.
+	stamp atomic.Uint64
 }
 
 func (l *fakeLogin) seams() *loginSeams {
 	return &loginSeams{
 		claim:    func(string) claim { return claimAllowed },
-		evidence: func() loginEvidenceStamp { return loginEvidenceStamp{} },
+		evidence: func() loginEvidenceStamp { return loginEvidenceStamp{events: l.stamp.Load()} },
 		harness:  func(string) (core.HarnessKind, bool) { return core.HarnessKindClaude, true },
 		confirm: func(context.Context, string, loginDecisionInput) (loginConfirmation, error) {
 			return loginConfirmation{kind: loginConfirmed}, nil
@@ -1175,6 +1177,40 @@ func TestAFailureNothingEndsIsDecidedAgainAfterTheBackoff(t *testing.T) {
 		}
 		if len(l.blocked) != 0 {
 			t.Fatalf("a failure was reported as a block: %v", l.blocked)
+		}
+	})
+}
+
+// A session blocked because every destination was refused for a lasting reason
+// is counted once and not decided again on a timer, however long it waits: only
+// a change of the input ends the wait.
+func TestABlockedFailoverIsDecidedAgainOnlyWhenTheEvidenceChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &fakeLogin{}
+		l.move = func(input loginDecisionInput) (loginMoveResult, error) {
+			if l.stamp.Load() == 0 {
+				return loginMoveResult{kind: loginMoveNoDestination, reason: "no destination can take this session as it is",
+					refusals: []loginRefusal{{destination: "bravo", text: "refused", structural: true}}}, nil
+			}
+			return loginMoveResult{kind: loginMoved, destination: "bravo"}, nil
+		}
+		turn := failedLogin{profile: "alpha", fingerprint: "fp", ordinal: loginFixtureOrdinal}
+		view := loginViewFor(turn)
+		_, finish := runFakeLogin(t, l, view)
+		defer finish()
+		time.Sleep(3 * quotaRetryBackoffCeiling)
+		synctest.Wait()
+		l.mu.Lock()
+		blocked := slices.Clone(l.blocked)
+		l.mu.Unlock()
+		if got := l.decisions(); got != 1 || !slices.Equal(blocked, []string{"alpha:[one]"}) {
+			t.Fatalf("decisions = %d, blocked = %v after the longest backoff, want 1 and one report", got, blocked)
+		}
+		l.stamp.Add(1)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := l.decisions(); got != 2 {
+			t.Fatalf("decisions after the evidence changed = %d, want 2", got)
 		}
 	})
 }
@@ -1433,31 +1469,22 @@ func TestAfterARestartAMoveDeferredForWorkIsDecidedAgain(t *testing.T) {
 	f.requireOneMove("bravo", f.alpha)
 }
 
-// A destination whose preparation is refused is not an empty pool. A pool that
-// was read and holds no destination is blocked; a preparation refused for a
-// reason that may pass is retried (and holds no reservation meanwhile); one
-// refused by the typed safety refusal, which no retry changes, waits for a
-// change. The classification reads the refusal's code, not its words.
-func TestARefusedPreparationIsAnEmptyPoolOnlyWhenNoDestinationWasDrawn(t *testing.T) {
+// A pool that was read and holds no destination that can take the session is
+// blocked: none drawn, or every one refused by the typed safety refusal, which
+// no retry changes. A preparation refused for a reason that may pass is retried
+// instead (and holds no reservation meanwhile). The classification reads the
+// refusal's code, not its words.
+func TestARefusedPreparationBlocksOnlyWhenNoDestinationCanTakeTheSession(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
 	f := newLoginFixture(t, "bravo")
 	f.refuse(f.alpha)
 	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	input := loginDecisionInput{
-		binding:       loginBinding{profile: "alpha", ordinal: f.alpha.ordinal, fingerprint: f.alpha.fingerprint},
-		turnCommandID: fmt.Sprintf("turn-%d", f.alpha.ordinal),
-		connected:     true, model: loginFixtureModel, hasModel: true, safeToMove: true,
-	}
-	admit := func() (*core.UpgradeWork, error) { return core.UpgradeGate().EnterUnlessDraining("test") }
-	begin := func() bool { return true }
+	input, drawn := f.decider()
 	decide := func() loginMoveResult {
 		t.Helper()
-		result, err := f.state.moveForExpiredLogin(t.Context(), loginFixtureSession, input, admit, begin)
-		if err != nil {
-			t.Fatal(err)
-		}
+		result := drawn()
 		if got := f.reservations(); got != 0 {
 			t.Fatalf("reservations held after the decision = %d", got)
 		}
@@ -1473,8 +1500,8 @@ func TestARefusedPreparationIsAnEmptyPoolOnlyWhenNoDestinationWasDrawn(t *testin
 	f.moves.refuse["bravo"] = false
 	f.moves.structural["bravo"] = true
 	f.moves.mu.Unlock()
-	if got := decide(); got.kind != loginMoveWaits || len(got.refusals) != 1 || !got.refusals[0].structural {
-		t.Fatalf("a preparation refused by the safety refusal = %+v, want a wait for a change", got)
+	if got := decide(); got.kind != loginMoveNoDestination || len(got.refusals) != 1 || !got.refusals[0].structural {
+		t.Fatalf("a preparation refused by the safety refusal = %+v, want blocked, with the refusal kept", got)
 	}
 	f.moves.mu.Lock()
 	f.moves.structural["bravo"] = false
@@ -1487,6 +1514,106 @@ func TestARefusedPreparationIsAnEmptyPoolOnlyWhenNoDestinationWasDrawn(t *testin
 	if got := decide(); got.kind != loginMoveWaits {
 		t.Fatalf("an unknown model = %+v, want a wait for a change", got)
 	}
+}
+
+// decider is one decision of the failover for the fixture's failed turn, run
+// directly: it fails the test on an error.
+func (f *loginFixture) decider() (*loginDecisionInput, func() loginMoveResult) {
+	input := &loginDecisionInput{
+		binding:       loginBinding{profile: "alpha", ordinal: f.alpha.ordinal, fingerprint: f.alpha.fingerprint},
+		turnCommandID: fmt.Sprintf("turn-%d", f.alpha.ordinal),
+		connected:     true, model: loginFixtureModel, hasModel: true, safeToMove: true,
+	}
+	admit := func() (*core.UpgradeWork, error) { return core.UpgradeGate().EnterUnlessDraining("test") }
+	begin := func() bool { return true }
+	return input, func() loginMoveResult {
+		f.t.Helper()
+		result, err := f.state.moveForExpiredLogin(f.t.Context(), loginFixtureSession, *input, admit, begin)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return result
+	}
+}
+
+// A destination refused for a lasting reason is skipped: the draw goes on to
+// the next candidate, so a healthy profile is never left unused behind it, and
+// the refused one's reservation is released (the session is not moved to it,
+// nor back to the refused profile). The draw is random, so the decision is run
+// until the refused one has been drawn first.
+func TestAStructurallyRefusedDestinationIsSkippedForAHealthyOne(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo", "charlie")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.started = make(chan string, 128)
+	f.moves.mu.Lock()
+	f.moves.structural["bravo"] = true
+	f.moves.mu.Unlock()
+	_, decide := f.decider()
+	skipped := 0
+	for range 40 {
+		got := decide()
+		if got.kind != loginMoved || got.destination != "charlie" {
+			t.Fatalf("a decision with a healthy destination behind a refused one = %+v, want a Move to charlie", got)
+		}
+		if len(got.refusals) == 1 && got.refusals[0].destination == "bravo" && got.refusals[0].structural {
+			skipped++
+		}
+	}
+	if skipped == 0 {
+		t.Fatal("bravo was never drawn first in 40 decisions")
+	}
+	// One placement per session: charlie's, committed; the refused bravo's
+	// reservation was released each time.
+	if got := f.reservations(); got != 1 {
+		t.Fatalf("reservations = %d, want 1", got)
+	}
+	if moved := f.moves.startedMoves(); slices.Contains(moved, "move-bravo") {
+		t.Fatalf("the session was moved to the refused destination: %v", moved)
+	}
+}
+
+// When every candidate is refused for a lasting reason the session is blocked,
+// like an empty pool: one report, no timer, and it is decided again only when
+// the input changes (here a destination's login, noted as evidence), which a
+// healthy destination turns into a Move. A refusal that may pass among them is
+// a backoff instead: nothing would end it but time.
+func TestEveryDestinationRefusedForALastingReasonBlocksTheSessionUntilAChange(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	f := newLoginFixture(t, "bravo", "charlie")
+	f.refuse(f.alpha)
+	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+	f.moves.mu.Lock()
+	f.moves.structural["bravo"] = true
+	f.moves.refuse["charlie"] = true
+	f.moves.mu.Unlock()
+	_, decide := f.decider()
+	if got := decide(); got.kind != loginMoveRetries || len(got.refusals) != 2 {
+		t.Fatalf("one refusal that may pass among lasting ones = %+v, want a retry", got)
+	}
+	f.moves.mu.Lock()
+	f.moves.refuse["charlie"] = false
+	f.moves.structural["charlie"] = true
+	f.moves.mu.Unlock()
+	f.run(f.view(f.alpha))
+	if got := f.awaitBlocked(); got != "alpha:one" {
+		t.Fatalf("blocked report = %q, want alpha:one", got)
+	}
+	f.requireNoMove("every destination is refused for a lasting reason")
+	if extra := f.blockedReports(); len(extra) != 0 {
+		t.Fatalf("a blocked session reported again: %v", extra)
+	}
+	// Charlie's login is replaced: its preparation now succeeds.
+	f.moves.mu.Lock()
+	f.moves.structural["charlie"] = false
+	f.moves.mu.Unlock()
+	f.state.noteLoginEvidence()
+	f.requireOneMove("charlie", f.alpha)
 }
 
 // A destination's refusal repeats on every decision while it stays the same;

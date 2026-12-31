@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -522,6 +523,11 @@ func (r *RuntimeState) prepareAutomaticMove(ctx context.Context, sessionID strin
 	if login != nil && preparation.Active {
 		return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveBusy
 	}
+	if login != nil {
+		if err := r.checkLoginRecoveryDestination(ctx, sessionID, profileID, &preparation, login); err != nil {
+			return core.MoveSessionRequest{}, err
+		}
+	}
 	queue := core.ResumeQueueDispositionStart
 	return core.MoveSessionRequest{
 		Preparation:             preparation,
@@ -529,6 +535,68 @@ func (r *RuntimeState) prepareAutomaticMove(ctx context.Context, sessionID strin
 		AcknowledgeInterruption: false,
 		LoginRecovery:           login,
 	}, nil
+}
+
+// checkLoginRecoveryDestination refuses a destination that could not run the
+// retry the worker owes: after the in-place Move the worker submits it only
+// once it holds the destination profile's own stored Claude login and that
+// login differs from the refused one (worker recoverAuthentication,
+// core.RetryOwner). A profile that authenticates another way, holds no login,
+// or holds the refused one is a lasting refusal; an unreadable store is a
+// plain error, so the draw tries another destination and, with none left, the
+// failover backs off. The site is the one the Move launches at
+// (Controller.MoveLaunchSite), the same preparation asks for the launch check.
+func (r *RuntimeState) checkLoginRecoveryDestination(ctx context.Context, sessionID, profileID string, preparation *core.MovePreparation, login *core.MoveLoginRecovery) error {
+	if preparation.Selection.TargetTemplateID == nil {
+		return errors.New("login recovery Move has no destination target")
+	}
+	targetID := *preparation.Selection.TargetTemplateID
+	type destination struct {
+		profile    core.HarnessProfile
+		storedAuth bool
+	}
+	found, err := blocking(ctx, func() (destination, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return destination{}, err
+		}
+		source := loaded.State.Sessions.GetShared(sessionID)
+		if source == nil {
+			return destination{}, errors.New("Move session is missing")
+		}
+		profile, err := loaded.Config.NamedProfile(profileID)
+		if err != nil {
+			return destination{}, err
+		}
+		site, err := loaded.MoveLaunchSite(source, targetID, preparation.InPlace)
+		if err != nil {
+			return destination{}, err
+		}
+		return destination{profile: profile, storedAuth: accounts.UsesStoredLogin(profileID, &profile, site)}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if found.profile.Kind != core.HarnessKindClaude {
+		return nil
+	}
+	refuse := func(reason string) error {
+		return core.RefusalPreconditionf("Cannot switch profiles automatically: %s", reason).
+			WithCode(controller.QuotaMoveSafetyRefusal)
+	}
+	if !found.storedAuth {
+		return refuse("the profile does not sign in with its own Claude login")
+	}
+	fingerprint, signedIn, err := sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the destination profile's login: %w", err)
+	case !signedIn:
+		return refuse("the profile is not signed in")
+	case fingerprint == login.RejectedLogin:
+		return refuse("the profile holds the refused login")
+	}
+	return nil
 }
 
 func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {

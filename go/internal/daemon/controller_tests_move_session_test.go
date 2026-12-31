@@ -2144,7 +2144,20 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 	moveSessionRelayOk(t, relay.Handle(core.RelayRequestEnvelope{RequestID: id, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestSubmit{CommandID: id, Command: core.RelayCommandPrompt{Prompt: core.PromptBlocks()}}}))
 	_, err := relay.ClaimPendingCommands(true)
 	moveSessionMust(t, err)
-	login := "F"
+	// The access token the provider refused, and the destination's own login G.
+	const refusedToken, destinationToken = "refused-access-token", "destination-access-token"
+	login := core.CredentialFingerprint([]byte(refusedToken))
+	destinationLogin := core.HarnessAuthenticationMarker(core.HarnessKindClaude, fixture.DestinationHome)
+	writeDestinationLogin := func(token string) {
+		moveSessionMust(t, os.WriteFile(destinationLogin, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r"}}`, token)), 0o600))
+	}
+	writeDestinationLogin(destinationToken)
+	// A Mac keeps the login in the Keychain: stand in for `security` with the
+	// same file, so the destination's login is the test's on every platform.
+	programs := t.TempDir()
+	moveSessionMust(t, os.WriteFile(filepath.Join(programs, "security"), []byte("#!/bin/sh\n[ -d \"$MJ_TEST_KEYCHAIN_FILE\" ] && exit 1\n[ -f \"$MJ_TEST_KEYCHAIN_FILE\" ] || exit 44\ncat \"$MJ_TEST_KEYCHAIN_FILE\"\n"), 0o700))
+	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_KEYCHAIN_FILE", destinationLogin)
 	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
 	diagnostic.LoginFingerprint = &login
 	_, err = relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &diagnostic})
@@ -2189,6 +2202,46 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 		return
 	}
 	moveSessionMust(t, err)
+	if os.Getenv("MJ_LOGIN_MOVE_BUSY") == "" {
+		// The worker owes the retry only if the destination's own stored login
+		// can run it: a destination that signs in another way, holds no login,
+		// or holds the refused one is a lasting refusal, and one whose login
+		// cannot be read is not (the next destination, or a backoff).
+		setDestinationEnvironment := func(environment map[string]string) {
+			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				profile := config.Profiles[controller.InPlaceDestinationProfile]
+				profile.Environment = core.EnvironmentFromMap(environment)
+				config.Profiles[controller.InPlaceDestinationProfile] = profile
+				return struct{}{}, nil
+			})
+			moveSessionMust(t, err)
+		}
+		for _, refused := range []struct {
+			name       string
+			setup      func()
+			structural bool
+		}{
+			{"an API key in the profile's environment", func() { setDestinationEnvironment(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-x"}) }, true},
+			{"the refused login", func() { writeDestinationLogin(refusedToken) }, true},
+			{"no stored login", func() { moveSessionMust(t, os.Remove(destinationLogin)) }, true},
+			{"a stored login that cannot be read", func() {
+				moveSessionMust(t, os.Remove(destinationLogin))
+				moveSessionMust(t, os.Mkdir(destinationLogin, 0o700))
+			}, false},
+		} {
+			refused.setup()
+			_, err := state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+			if err == nil || structuralMoveRefusal(err) != refused.structural || errors.Is(err, controller.ErrLoginRecoveryMoveBusy) ||
+				(!refused.structural && !strings.Contains(err.Error(), "read the destination profile's login")) {
+				t.Fatalf("a destination with %s: prepared with %v, want a structural refusal (%v)", refused.name, err, refused.structural)
+			}
+			setDestinationEnvironment(nil)
+			moveSessionMust(t, os.RemoveAll(destinationLogin))
+			writeDestinationLogin(destinationToken)
+		}
+		request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+		moveSessionMust(t, err)
+	}
 	superseded := os.Getenv("MJ_LOGIN_MOVE_BUSY") == "superseded"
 	if superseded {
 		moveSessionMust(t, os.WriteFile(filepath.Join(root, "supersede-in-place-restart"), []byte("superseded"), 0o666))
