@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ViewerProfile } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
+import { useUiStore } from '../../../stores/useUiStore';
 import { metadata, mockFetch } from '../../../test-utils';
 import QuotaView from '../QuotaView';
 
@@ -131,7 +132,7 @@ describe('QuotaView', () => {
     expect(screen.getByText('No quota windows reported.')).toBeInTheDocument();
   });
 
-  it('shows the exact blocked-session count and the daemon-supplied login command, and drops both once recovered', () => {
+  it('opens the expired profile in Settings and clears the waiting count and sign-in options after recovery', () => {
     const base = { summary: 'login expired, 2 sessions waiting', stale: false, refreshed_at_epoch_seconds: NOW_SECONDS, has_error: true };
     const command = 'mj --instance work login --profile p1';
     useSessionStore.setState({
@@ -142,6 +143,10 @@ describe('QuotaView', () => {
     render(<QuotaView />);
 
     expect(screen.getByText('Login expired. 2 sessions are waiting for this profile.')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in in Settings' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'settings', path: ['profiles', 'p1'] });
+    expect(useUiStore.getState().pendingSettingsAction).toBeNull();
     expect(screen.getByText(command).tagName).toBe('CODE');
     // The panel replaces the English summary, so the count shows once.
     expect(screen.queryByText(base.summary)).not.toBeInTheDocument();
@@ -156,11 +161,13 @@ describe('QuotaView', () => {
     expect(screen.getByText('Login expired. 1 session is waiting for this profile.')).toBeInTheDocument();
 
     act(() => {
-      useSessionStore.setState({ meta: metadata({ profiles: [profile({ quota: { ...base, has_error: false } })] }) });
+      useSessionStore.setState({ meta: metadata({ profiles: [profile({ quota: { ...base, summary: 'Week 82% left', has_error: false } })] }) });
     });
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign in in Settings' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Login expired/)).not.toBeInTheDocument();
     expect(screen.queryByText(command)).not.toBeInTheDocument();
-    expect(screen.getByText(base.summary)).toBeInTheDocument();
+    expect(screen.getByText('Week 82% left')).toBeInTheDocument();
   });
 
   it('shows Mjolnir internal work alongside the profile quota', async () => {

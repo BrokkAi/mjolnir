@@ -469,11 +469,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if next, ok := quota.NextCheckAt(); ok {
 			viewerQuota.NextCheckAtEpochSeconds = &next
 		}
-		// The same precedence as ProfileQuota.errorText: a verification hold
-		// is what the page shows first.
-		if quota.BlockedSessions > 0 && quota.AccountVerificationURL == nil {
+		// ProfileQuota.Problem decides whether the page shows the expired
+		// login, the same as every other surface.
+		if expired, ok := quota.Problem(now).(wiretypes.QuotaProblemExpiredLogin); ok {
 			viewerQuota.ExpiredLogin = &server.ViewerExpiredLogin{
-				BlockedSessions: quota.BlockedSessions,
+				BlockedSessions: expired.BlockedSessions,
 				LoginCommand:    core.MjCommand("login " + core.MjProfileOption(profile.ID)),
 			}
 		}

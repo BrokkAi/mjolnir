@@ -5141,6 +5141,11 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "Or run this command in a terminal to sign in again:": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Oracle": {
       "in": [
         "web/src/features/Delegation.tsx",
@@ -6127,11 +6132,6 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
-    "Run this command in a terminal to sign in again:": {
-      "in": [
-        "web/src/features/quota/QuotaView.tsx"
-      ]
-    },
     "Runtime missing": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -6589,6 +6589,11 @@
     "Sign in for %s": {
       "in": [
         "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
+    "Sign in in Settings": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": {

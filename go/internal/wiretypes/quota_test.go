@@ -4,6 +4,7 @@ package wiretypes
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -84,7 +85,7 @@ func TestARefusedCheckReadsAsMinutesUntilTheNextCheckAndEndsWithIt(t *testing.T)
 		t.Fatal(err)
 	}
 	label := func(now uint64) string {
-		text, ok := quota.RateLimitLabel(now)
+		text, ok := quota.DisplayRateLimitLabel(now)
 		if !ok {
 			return "<none>"
 		}
@@ -120,6 +121,59 @@ func TestARefusedCheckReadsAsMinutesUntilTheNextCheckAndEndsWithIt(t *testing.T)
 	}
 	if strings.Contains(string(encoded), "rate_limited_until_epoch_seconds") {
 		t.Errorf("an absent hold was written: %s", encoded)
+	}
+}
+
+func TestAQuotaProblemFollowsOneOrder(t *testing.T) {
+	failed := func(edit func(*ProfileQuota)) ProfileQuota {
+		message := "usage endpoint failed"
+		quota := ProfileQuota{ProfileID: "claude", Harness: core.HarnessKindClaude, Error: &message}
+		edit(&quota)
+		return quota
+	}
+	const now = 1000
+	hold := func(quota *ProfileQuota) {
+		until := uint64(now + 90)
+		quota.RateLimitedUntilEpochSeconds = &until
+	}
+	verify := func(quota *ProfileQuota) {
+		url := "https://claude.ai/verify"
+		quota.AccountVerificationURL = &url
+	}
+	cases := []struct {
+		name  string
+		quota ProfileQuota
+		want  string
+	}{
+		{"no error", ProfileQuota{}, "<none>"},
+		{"error", failed(func(*ProfileQuota) {}), "error unavailable"},
+		{"refused check", failed(hold), "refused 2 unavailable"},
+		{"expired login beats a refused check", failed(func(q *ProfileQuota) { hold(q); q.BlockedSessions = 2 }), "expired 2"},
+		{"verification beats expired login", failed(func(q *ProfileQuota) { hold(q); verify(q); q.BlockedSessions = 2 }), "verification https://claude.ai/verify"},
+		{"verification beats a refused check", failed(func(q *ProfileQuota) { hold(q); verify(q) }), "verification https://claude.ai/verify"},
+	}
+	for _, c := range cases {
+		var got string
+		switch problem := c.quota.Problem(now).(type) {
+		case nil:
+			got = "<none>"
+		case QuotaProblemVerification:
+			got = "verification " + problem.URL
+		case QuotaProblemExpiredLogin:
+			got = fmt.Sprintf("expired %d", problem.BlockedSessions)
+		case QuotaProblemRefusedCheck:
+			got = fmt.Sprintf("refused %d %s", problem.Minutes, problem.Fallback.English())
+		case QuotaProblemError:
+			got = "error " + problem.Message.English()
+		}
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	// Once the next check is due the countdown is over and the failure shows.
+	held := failed(hold)
+	if elapsed, ok := held.Problem(now + 90).(QuotaProblemError); !ok || elapsed.Message.English() != "unavailable" {
+		t.Errorf("after the next check: %#v", held.Problem(now+90))
 	}
 }
 

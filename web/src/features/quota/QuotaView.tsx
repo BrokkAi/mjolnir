@@ -19,6 +19,7 @@ import type {
   ViewerQuotaWindow,
 } from '../../api/types';
 import { useServerNow, useSessionStore } from '../../stores/useSessionStore';
+import { useUiStore } from '../../stores/useUiStore';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { internalPurposeLabels } from '../usage/usageMath';
 import { quotaBarTone, quotaRemainingPercent } from './quotaReading';
@@ -161,12 +162,15 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
 }
 
 function QuotaSection({
+  profileId,
   quota,
   nowMs,
 }: {
+  profileId: string;
   quota: ViewerQuota;
   nowMs: number;
 }) {
+  const navigate = useUiStore(state => state.navigate);
   const rateLimitedUntil = formatTimestamp(quota.rate_limited_until_epoch_seconds);
   const hasBadges = Boolean(quota.stale || quota.has_error || quota.rate_limited_until_epoch_seconds !== undefined);
   return (
@@ -205,7 +209,14 @@ function QuotaSection({
               quota.expired_login.blocked_sessions,
             )}
           </p>
-          <p>{t('Run this command in a terminal to sign in again:')}</p>
+          <button
+            type="button"
+            className="self-start rounded bg-raised px-3 py-2 font-medium text-fg hover:underline"
+            onClick={() => navigate({ name: 'settings', path: ['profiles', profileId] })}
+          >
+            {t('Sign in in Settings')}
+          </button>
+          <p>{t('Or run this command in a terminal to sign in again:')}</p>
           <code className="select-all break-all rounded bg-raised px-1.5 py-1 font-mono text-fg">
             {quota.expired_login.login_command}
           </code>
@@ -326,7 +337,7 @@ function ProfileCard({
       ) : null}
 
       {profile.quota ? (
-        <QuotaSection quota={profile.quota} nowMs={nowMs} />
+        <QuotaSection profileId={profile.id} quota={profile.quota} nowMs={nowMs} />
       ) : (
         <p className="text-xs text-muted">{t('No quota has been reported for this profile.')}</p>
       )}

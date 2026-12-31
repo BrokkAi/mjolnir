@@ -1558,6 +1558,38 @@ func TestARefusedQuotaCheckReadsTheNextCheckTimeNotUnavailable(t *testing.T) {
 	if !strings.Contains(row, "Anthropic ~63%") || !strings.Contains(row, "codex-1 check refused") {
 		t.Fatalf("%q", row)
 	}
+
+	// The login expires while the hold is still running: the blocked
+	// sessions show, not the countdown, in the open and minimized panes. The
+	// hold stays on the report, so the countdown returns with the plain one.
+	blocked := held
+	expired := "login expired"
+	blocked.Error = &expired
+	blocked.BlockedSessions = 2
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
+		Reports: map[string]wiretypes.ProfileQuota{"claude-1": blocked, "codex-1": onlyLimited},
+	})
+	row = minimizedProfilesRow(t, dashboard)
+	if !strings.Contains(row, "claude-1 login expired, 2 sessions waiting") || !strings.Contains(row, "codex-1 check refused") {
+		t.Fatalf("%q", row)
+	}
+	dashboard.SetPaneSize(SupportPaneQuota, core.PaneSizeMaximized)
+	for _, row := range dashboard.quotaRows() {
+		dashboard.quotaSelection = row
+		dashboard.toggleQuotaPool()
+	}
+	lines = drawn(dashboard, 200, 44)
+	claude = slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "claude-1:") })
+	if claude < 0 || !strings.Contains(lines[claude], "login expired, 2 sessions waiting") || strings.Contains(lines[claude], "quota check refused") {
+		t.Fatalf("%#v", lines)
+	}
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
+		Reports: map[string]wiretypes.ProfileQuota{"claude-1": held, "codex-1": onlyLimited},
+	})
+	minimizeAllPanes(dashboard)
+	if row = minimizedProfilesRow(t, dashboard); strings.Contains(row, "login expired") || !strings.Contains(row, "Anthropic ~63%") {
+		t.Fatalf("%q", row)
+	}
 }
 
 // An exhausted profile reads 0%, the same as the open pane's bar. Showing
