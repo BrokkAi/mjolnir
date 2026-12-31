@@ -247,6 +247,17 @@ jobs:
           PUBLISH_LATEST: ${{ inputs.publish_latest || 'true' }}
         run: |
           set -euo pipefail
+          # GHCR can answer "not found" for a few seconds after a push. Repeat a
+          # command only for that answer; both commands are safe to repeat.
+          until_visible() {
+            for delay in 2 4 8 16 30 30 30 0; do
+              if "$@" 2>"$RUNNER_TEMP/registry-error"; then return 0; fi
+              cat "$RUNNER_TEMP/registry-error" >&2
+              grep -q 'not found' "$RUNNER_TEMP/registry-error" || return 1
+              sleep "$delay"
+            done
+            return 1
+          }
           tags=()
           if [ "$PUBLISH_LATEST" = "true" ]; then
             tags+=(--tag "$IMAGE:latest")
@@ -255,13 +266,8 @@ jobs:
           for tag in $EXTRA_TAGS; do
             tags+=(--tag "$IMAGE:$tag")
           done
-          docker buildx imagetools create "${tags[@]}" $(printf "$IMAGE@sha256:%s " *)
-          digest="$(docker buildx imagetools inspect "$IMAGE:sha-${REVISION:0:7}" \
+          until_visible docker buildx imagetools create "${tags[@]}" $(printf "$IMAGE@sha256:%s " *)
+          digest="$(until_visible docker buildx imagetools inspect "$IMAGE:sha-${REVISION:0:7}" \
             --format '{{.Manifest.Digest}}')"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Inspect published image
-        shell: bash
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-        run: docker buildx imagetools inspect "$IMAGE:sha-${REVISION:0:7}"
+          until_visible docker buildx imagetools inspect "$IMAGE@$digest"
