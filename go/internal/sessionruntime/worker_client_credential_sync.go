@@ -2706,28 +2706,47 @@ type passLoginReader interface {
 
 // CurrentClaudeAccessToken is the hash of the access token in the profile's
 // Claude login as its store holds it now, or nil when a session on target
-// does not sign in with the profile's Claude login or it cannot be read. This is the answer to "is the token that
-// failed still current?" for every consumer that is not itself a sync pass
-// (#1547).
+// does not sign in with the profile's Claude login or the profile holds none.
+// A login that cannot be read (an I/O failure, a locked Keychain) is the
+// error, not nil. This is the answer to "is the token that failed still
+// current?" for every consumer that is not itself a sync pass (#1547).
 //
 // A plain read, without the native login lock: only a sync pass, which reads
 // under the lock, creates a refusal. This only re-checks whether the login has
 // changed since, so during a renewal it can lag but never invent one.
-func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) *string {
+func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) (*string, error) {
 	if profile.Kind != core.HarnessKindClaude ||
 		!core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(target)))).HoldsPullableCopy() {
-		return nil
+		return nil, nil
 	}
+	fingerprint, _, found, err := StoredClaudeAccessToken(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
+	}
+	return &fingerprint, nil
+}
+
+// StoredClaudeAccessToken is the hash of the access token in the profile's
+// stored Claude login as its store holds it now (the same read, without the
+// native login lock, as CurrentClaudeAccessToken). found is false when the
+// profile holds no login or none with an access token; an unreadable store (an
+// I/O failure, a locked Keychain, a stopped task) is the error, so a caller
+// can tell it from absence. expiresAtMs is the login's expiry from the same
+// bytes, nil when it names none.
+func StoredClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile) (fingerprint string, expiresAtMs *int64, found bool, err error) {
 	store := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home)
 	_, bytes, err := boundedLoginAccess(store).readBlocking(ctx, profile.Kind)
 	if err != nil {
-		return nil
+		return "", nil, false, err
 	}
-	fingerprint, ok := core.ClaudeAccessTokenFingerprint(bytes)
-	if !ok {
-		return nil
+	fingerprint, found = core.ClaudeAccessTokenFingerprint(bytes)
+	if expiry, ok := core.CredentialExpiry(core.HarnessKindClaude, bytes); found && ok {
+		expiresAtMs = &expiry
 	}
-	return &fingerprint
+	return fingerprint, expiresAtMs, found, nil
 }
 
 // ProfileLogin serializes reads and adoption of the single profile login.

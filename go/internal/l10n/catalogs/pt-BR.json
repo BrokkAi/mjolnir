@@ -3466,6 +3466,10 @@
     "Profile %s is out of quota. The reset time is unknown.": "O perfil %s está sem cota. O horário de redefinição é desconhecido.",
     "Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.": "O provedor %[2]s do perfil %[1]s não pode iniciar uma sessão agora (%[3]s), então esta sessão usa o perfil %[4]s.",
     "Profile %s: %s": "Perfil %s: %s",
+    "Profile %s: its login expired and %d session is waiting, because no other profile can take it over. Run `%s` to sign in again.": {
+      "one": "Perfil %s: o login expirou e %d sessão está em espera, porque nenhum outro perfil pode assumi-la. Execute `%s` para entrar novamente.",
+      "other": "Perfil %s: o login expirou e %d sessões estão em espera, porque nenhum outro perfil pode assumi-las. Execute `%s` para entrar novamente."
+    },
     "Profile capability hydration failed: %s": "O carregamento das capacidades do perfil falhou: %s",
     "Profile is disabled; home and authentication checks were skipped.": "O perfil está desativado; as verificações do diretório home e da autenticação foram puladas.",
     "Profile login status": "Status de login do perfil",
@@ -4423,6 +4427,7 @@
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.": "Troca de %s / %s para %s / %s no local; o espaço de trabalho e o ambiente foram mantidos. O trabalho na fila foi aceito. O prompt interrompido não foi reenviado.",
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": "Troca de %s / %s para %s / %s no local; o espaço de trabalho e o ambiente foram mantidos. O trabalho na fila foi descartado; sessão pronta e ociosa. O prompt interrompido não foi reenviado.",
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.": "Troca de %s para %s no local porque %s; o espaço de trabalho e o ambiente foram mantidos. O trabalho na fila foi aceito.",
+    "Switched from %s to %s in place because the login for %s expired; the workspace and environment were kept. Queued work was accepted.": "Troca de %s para %s no local porque o login de %s expirou; o espaço de trabalho e o ambiente foram mantidos. O trabalho na fila foi aceito.",
     "Symbols": "Símbolos",
     "Sync keep files to S3": "Sincronizar arquivos keep com S3",
     "Sync session keep files to S3": "Sincronizar arquivos keep da sessão com S3",
@@ -5440,6 +5445,7 @@
     "auto-AFK after %d min": "ausente automaticamente após %d min",
     "automatic Move": "transferência automática",
     "automatic budget": "orçamento automático",
+    "automatic login recovery Move skipped for %s: this session's worker predates the login recovery Move check (relay protocol %d required). Run `%s` first.": "movimentação automática de recuperação de login ignorada para %s: o worker desta sessão é anterior à verificação da movimentação de recuperação de login (protocolo relay %d necessário). Execute `%s` primeiro.",
     "automatic quota Move skipped for %s: this session's worker predates the final activity check for in-place Move (relay protocol %d required). Waiting for quota reset, or run `%s` first.": "movimentação automática por cota ignorada para %s: o worker desta sessão é anterior à verificação final de atividade da movimentação no local (protocolo relay %d necessário). Aguardando a redefinição da cota, ou execute `%s` primeiro.",
     "automatic recovery attempt %d": "tentativa de recuperação automática nº %d",
     "automatic relay worker recovery failed": "falha na recuperação automática do worker do relay",

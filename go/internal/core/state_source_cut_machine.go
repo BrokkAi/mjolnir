@@ -131,9 +131,9 @@ func PostStopError(
 
 // SourceCutMachineRequiredProtocol selects the strongest worker capability needed by
 // this cut; false when none is.
-func SourceCutMachineRequiredProtocol(idleMove, mirrorSuspend, idleSuspend, skipCheckoutHolders bool) (uint32, bool) {
-	if idleMove {
-		return RelayIdleMoveProtocol, true
+func SourceCutMachineRequiredProtocol(idleMove MovePurpose, mirrorSuspend, idleSuspend, skipCheckoutHolders bool) (uint32, bool) {
+	if idleMove != "" {
+		return idleMove.MinimumProtocol(), true
 	}
 	if idleSuspend || skipCheckoutHolders {
 		return RelaySkipCheckoutHoldersProtocol, true

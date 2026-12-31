@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // The leader can exit while its descendant holds both pipes. Stop must
@@ -43,7 +46,7 @@ func TestWindowsTerminalJobSurvivesLeaderExit(t *testing.T) {
 	var leader, child int
 	for {
 		data, _ := os.ReadFile(filepath.Join(dir, name))
-		if n, _ := fmt.Sscan(string(data), &leader, &child); n == 2 && !testProcessExists(leader) {
+		if n, _ := fmt.Sscan(string(data), &leader, &child); n == 2 && processHasEnded(leader) {
 			break
 		}
 		if ctx.Err() != nil {
@@ -56,7 +59,7 @@ func TestWindowsTerminalJobSurvivesLeaderExit(t *testing.T) {
 	}
 	exit, _ := registry.ExitReceiver(id)
 	if status := WaitForExit(ctx, exit); status.ExitCode == nil || *status.ExitCode != 7 {
-		t.Fatalf("expected leader exit 7 after the pipes closed, got %+v", status)
+		t.Fatalf("expected leader exit 7 after the pipes closed, got %s", toValueJSON(t, status))
 	}
 	assertProcessesAreGone(t, []int{child})
 	output, _ := registry.Output(id)
@@ -66,6 +69,19 @@ func TestWindowsTerminalJobSurvivesLeaderExit(t *testing.T) {
 	if other, ok := registry.Output(sibling); !ok || other.Exit != nil {
 		t.Fatalf("sibling also stopped: %+v", other.Exit)
 	}
+}
+
+// processHasEnded says whether the process is signaled as ended. Its exit code
+// can be read a moment earlier, and ending its job in that moment still
+// replaces the code.
+func processHasEnded(pid int) bool {
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_INVALID_PARAMETER) // no such process
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	event, err := windows.WaitForSingleObject(handle, 0)
+	return err == nil && event == windows.WAIT_OBJECT_0
 }
 
 func TestWindowsTerminalCommandArguments(t *testing.T) {

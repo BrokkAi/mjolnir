@@ -103,7 +103,7 @@ func DeriveTrackedEdits(runner GitCommandRunner, snapshot WorkspaceSnapshot, ori
 	if err != nil {
 		return TrackedEdits{}, err
 	}
-	dir, err := core.CreateOwnerOnlyTempDir("", "mj-tracked-*")
+	dir, err := core.CreateOwnerOnlyTempDir("", "mj-tracked-")
 	if err != nil {
 		return TrackedEdits{}, err
 	}

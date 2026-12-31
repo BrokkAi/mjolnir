@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -266,10 +267,10 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 }
 
 func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error) {
-	return r.prepareMoveSessionFor(ctx, selection, nil)
+	return r.prepareMoveSessionFor(ctx, selection, nil, nil)
 }
 
-func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery) (core.MovePreparation, error) {
+func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery, login *core.MoveLoginRecovery) (core.MovePreparation, error) {
 	// Once teardown begins, only Destroy can continue; say so before the Move
 	// looks at the source's host.
 	if _, err := blocking(ctx, func() (struct{}, error) {
@@ -419,7 +420,28 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			}
 		}
 		operational := snapshot.Operational.Get()
-		if controller.CheckMoveActivity(&preparation, operational, facts.harness, quota != nil) == core.MovePurposeQuotaRetry {
+		automatic := core.MovePurpose("")
+		switch {
+		case login != nil:
+			automatic = core.MovePurposeLoginRecovery
+		case quota != nil:
+			automatic = core.MovePurposeQuotaRetry
+		}
+		purpose := controller.CheckMoveActivity(&preparation, operational, facts.harness, automatic)
+		if purpose == core.MovePurposeLoginRecovery {
+			fingerprint, err := controller.LoginRecoveryMoveFingerprint(
+				preparation.Selection.SessionID,
+				preparation.Fingerprint,
+				login,
+				facts.harness,
+				operational,
+			)
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			preparation.Fingerprint = fingerprint
+		}
+		if purpose == core.MovePurposeQuotaRetry {
 			if preparation.SourceProfileID != quota.ProfileID ||
 				!equalOptionalString(operational.Continuation.UserCommandID, quota.UserCommandID) ||
 				!equalOptionalString(operational.Continuation.CompletedCommandID, quota.CompletedCommandID) {
@@ -445,6 +467,13 @@ func equalOptionalString(value *string, expected string) bool {
 }
 
 func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, profileID string, quota *core.QuotaRecovery) (core.MoveSessionRequest, error) {
+	return r.prepareAutomaticMove(ctx, sessionID, profileID, quota, nil)
+}
+
+// prepareAutomaticMove prepares an unattended in-place Move to profileID for
+// a quota switch or a login recovery, refusing unless the Move is safe
+// without interruption.
+func (r *RuntimeState) prepareAutomaticMove(ctx context.Context, sessionID string, profileID string, quota *core.QuotaRecovery, login *core.MoveLoginRecovery) (core.MoveSessionRequest, error) {
 	preparation, err := r.prepareMoveSessionFor(ctx, core.MoveSelection{
 		OracleChoice:            nil,
 		SessionID:               sessionID,
@@ -456,7 +485,7 @@ func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, p
 		AdditionalMounts:        nil,
 		ResourceAllocation:      nil,
 		Subagents:               nil,
-	}, quota)
+	}, quota, login)
 	if err != nil {
 		return core.MoveSessionRequest{}, err
 	}
@@ -473,7 +502,7 @@ func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, p
 			"the Move would remove the session's saved container settings",
 		},
 		{preparation.CrossHarness, "the native conversation cannot be kept"},
-		{preparation.Active, "the session has active work or its worker is unavailable"},
+		{preparation.Active && login == nil, "the session has active work or its worker is unavailable"},
 		{preparation.StopsSubagents, "the Move cannot guarantee that sub-agents stay running"},
 		{preparation.Conversion != nil, "the workspace requires conversion"},
 	} {
@@ -486,20 +515,98 @@ func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, p
 			"Cannot switch profiles automatically: %s", strings.Join(blockers, "; "),
 		).WithCode(controller.QuotaMoveSafetyRefusal)
 	}
+	// A source blocker, whatever its cause (work in flight, a foreign
+	// checkpoint barrier, an unready native session, work the store holds),
+	// is the source's, not the destination's: it ends the draw for every
+	// destination. The failover decides from its own view whether it waits for
+	// a change or backs off.
+	if login != nil && preparation.Active {
+		return core.MoveSessionRequest{}, controller.ErrLoginRecoveryMoveBusy
+	}
+	if login != nil {
+		if err := r.checkLoginRecoveryDestination(ctx, sessionID, profileID, &preparation, login); err != nil {
+			return core.MoveSessionRequest{}, err
+		}
+	}
 	queue := core.ResumeQueueDispositionStart
 	return core.MoveSessionRequest{
 		Preparation:             preparation,
 		Queue:                   &queue,
 		AcknowledgeInterruption: false,
+		LoginRecovery:           login,
 	}, nil
 }
 
+// checkLoginRecoveryDestination refuses a destination that could not run the
+// retry the worker owes: after the in-place Move the worker submits it only
+// once it holds the destination profile's own stored Claude login and that
+// login differs from the refused one (worker recoverAuthentication,
+// core.RetryOwner). A profile that authenticates another way, holds no login,
+// or holds the refused one is a lasting refusal; an unreadable store is a
+// plain error, so the draw tries another destination and, with none left, the
+// failover backs off. The site is the one the Move launches at
+// (Controller.MoveLaunchSite), the same preparation asks for the launch check.
+func (r *RuntimeState) checkLoginRecoveryDestination(ctx context.Context, sessionID, profileID string, preparation *core.MovePreparation, login *core.MoveLoginRecovery) error {
+	if preparation.Selection.TargetTemplateID == nil {
+		return errors.New("login recovery Move has no destination target")
+	}
+	targetID := *preparation.Selection.TargetTemplateID
+	type destination struct {
+		profile    core.HarnessProfile
+		storedAuth bool
+	}
+	found, err := blocking(ctx, func() (destination, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return destination{}, err
+		}
+		source := loaded.State.Sessions.GetShared(sessionID)
+		if source == nil {
+			return destination{}, errors.New("Move session is missing")
+		}
+		profile, err := loaded.Config.NamedProfile(profileID)
+		if err != nil {
+			return destination{}, err
+		}
+		site, err := loaded.MoveLaunchSite(source, targetID, preparation.InPlace)
+		if err != nil {
+			return destination{}, err
+		}
+		return destination{profile: profile, storedAuth: accounts.UsesStoredLogin(profileID, &profile, site)}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if found.profile.Kind != core.HarnessKindClaude {
+		return nil
+	}
+	var fingerprint string
+	var expiresAtMs *int64
+	var signedIn bool
+	if found.storedAuth {
+		fingerprint, expiresAtMs, signedIn, err = sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
+		if err != nil {
+			return fmt.Errorf("read the destination profile's login: %w", err)
+		}
+	}
+	return controller.CheckClaudeRecoveryLogin(found.storedAuth, fingerprint, signedIn, login.RejectedLogin, expiresAtMs, core.EpochMillis())
+}
+
 func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {
-	started, err := r.admitMoveSession(ctx, request, nil, &struct {
+	return r.runAutomaticMove(ctx, request, &struct {
 		V0 string
 		V1 core.QuotaMoveContinuation
-	}{reason, continuation})
-	// The caller's admission ends here, whether or not the Move was admitted.
+	}{reason, continuation}, admission, "quota Move")
+}
+
+// runAutomaticMove admits an unattended Move and waits for its outcome. It
+// ends the caller's admission whether or not the Move was admitted. what
+// names the Move in errors.
+func (r *RuntimeState) runAutomaticMove(ctx context.Context, request core.MoveSessionRequest, quotaMove *struct {
+	V0 string
+	V1 core.QuotaMoveContinuation
+}, admission *core.UpgradeWork, what string) (core.MoveOutcome, error) {
+	started, err := r.admitMoveSession(ctx, request, nil, quotaMove)
 	admission.Release()
 	if err != nil {
 		return core.MoveOutcome{}, err
@@ -518,9 +625,9 @@ func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSess
 	case daemonLifecycleResultMove:
 		return result.value, nil
 	case daemonLifecycleResultDone:
-		return core.MoveOutcome{}, core.OperationCancelled("quota Move was cancelled before it started")
+		return core.MoveOutcome{}, core.OperationCancelled(what + " was cancelled before it started")
 	default:
-		return core.MoveOutcome{}, errors.New("quota Move returned an unrelated lifecycle result")
+		return core.MoveOutcome{}, errors.New(what + " returned an unrelated lifecycle result")
 	}
 }
 
@@ -602,7 +709,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	if request.Preparation.ContainerResize {
 		// The settings save owns admission, capacity and durable reconciliation.
 		// Retain its outcome for receipt waiters without registering a Move.
-		if quotaMove != nil || selection.ProfileID == nil || selection.TargetTemplateID == nil ||
+		if quotaMove != nil || request.LoginRecovery != nil || selection.ProfileID == nil || selection.TargetTemplateID == nil ||
 			selection.AdditionalMounts == nil || selection.ResourceAllocation == nil || request.Queue != nil {
 			return startedLifecycle{}, controller.MoveConfirmationExpired()
 		}
@@ -656,6 +763,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	if quotaMove != nil {
 		quotaKey = []any{quotaMove.V0, quotaMove.V1}
 	}
+	automatic := quotaMove != nil || request.LoginRecovery != nil
 	key, err := moveLifecycleRequestKey(request, quotaKey)
 	if err != nil {
 		return startedLifecycle{}, err
@@ -663,7 +771,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	sessionID := selection.SessionID
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	origin := core.LifecycleOriginPerson
-	if quotaMove != nil {
+	if automatic {
 		origin = core.LifecycleOriginAutomatic
 	}
 	var cleanup lifecycleCleanup
@@ -695,7 +803,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 				return core.MoveOutcome{}, errors.New("Move session is missing")
 			}
 			lost := false
-			if quotaMove == nil &&
+			if !automatic &&
 				(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected || source.State == core.SessionStateError) &&
 				core.LocatorNeedsConnection(source.Target) {
 				_, found, err := state.inspectDisconnectedTarget(ctx, source, &control)
@@ -818,6 +926,9 @@ func moveLifecycleRequestKey(request core.MoveSessionRequest, quotaKey any) (str
 	parts := []any{request.Preparation.Selection, request.Queue, request.AcknowledgeInterruption, quotaKey}
 	if request.ExpectedProvider != nil {
 		parts = append(parts, request.ExpectedProvider)
+	}
+	if request.LoginRecovery != nil {
+		parts = append(parts, request.LoginRecovery)
 	}
 	encoded, err := core.SerdeJSON(parts)
 	return string(encoded), err
@@ -2170,4 +2281,27 @@ func (r *RuntimeState) moveControllerWork(ctx context.Context, sessionID string,
 	outcome, err := work(ctx, loaded, &executor, &manager)
 	store.NotifyMailboxOutboxChanged()
 	return outcome, err
+}
+
+// prepareLoginRecoveryMove prepares the automatic in-place Move of a session
+// whose turn failed on an expired login to profileID. The Move carries the
+// worker's owed authentication retry for recovery: it uses the
+// login_recovery Move purpose and refuses unless the Move is safe without
+// interruption.
+func (r *RuntimeState) prepareLoginRecoveryMove(ctx context.Context, sessionID string, profileID string, recovery core.MoveLoginRecovery) (core.MoveSessionRequest, error) {
+	return r.prepareAutomaticMove(ctx, sessionID, profileID, nil, &recovery)
+}
+
+// startLoginRecoveryMove starts a Move prepareLoginRecoveryMove prepared and
+// takes ownership of the admission it is given, like startQuotaMove. The
+// binding travels in request.LoginRecovery; reason only names the Move in the
+// debug log, because the worker's own retry continues the turn and no
+// continuation is stored.
+func (r *RuntimeState) startLoginRecoveryMove(ctx context.Context, request core.MoveSessionRequest, reason string, admission *core.UpgradeWork) (core.MoveOutcome, error) {
+	if request.LoginRecovery == nil {
+		admission.Release()
+		return core.MoveOutcome{}, errors.New("login recovery Move request has no login recovery binding")
+	}
+	slog.Debug("starting login recovery Move", "session_id", request.Preparation.Selection.SessionID, "reason", reason)
+	return r.runAutomaticMove(ctx, request, nil, admission, "login recovery Move")
 }

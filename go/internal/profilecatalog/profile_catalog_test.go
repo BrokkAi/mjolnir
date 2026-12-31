@@ -2029,3 +2029,28 @@ func TestShellEndpointChangeRecoversRejectedDiscovery(t *testing.T) {
 		expectCalls(t, calls, 3, "one retry after removing the endpoint")
 	})
 }
+
+// A reader that decided on a failed read compares the revision to know when to
+// read again, so two publications must never leave the same revision behind:
+// one of them would be a change the reader never sees.
+func TestConcurrentPublicationsEachAdvanceTheRevision(t *testing.T) {
+	catalog := NewProfileCatalogWithProbe(func(string) ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) { return core.ProfileConfig{}, nil }
+	})
+	const publishers, each = 32, 200
+	before := catalog.Revision()
+	var wait sync.WaitGroup
+	for range publishers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for range each {
+				catalog.publish()
+			}
+		}()
+	}
+	wait.Wait()
+	if got := catalog.Revision() - before; got != publishers*each {
+		t.Fatalf("revision advanced by %d, want %d: publications left the same revision", got, publishers*each)
+	}
+}

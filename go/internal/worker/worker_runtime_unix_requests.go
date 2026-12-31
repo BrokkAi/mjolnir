@@ -1502,7 +1502,17 @@ func classifyTurnMemoryMutation(request core.RelayRequest, transfer *connectionP
 				return turnMemoryMutationNone
 			}
 			return turnMemoryMutationDeliver
+		case core.ProjectMemoryUploadKindInstallSnapshot,
+			core.ProjectMemoryUploadKindReplaceTree:
+			return turnMemoryMutationNone
 		}
+	case core.ProjectMemoryTransferActionBeginSnapshot,
+		core.ProjectMemoryTransferActionReadTurnBlobs,
+		core.ProjectMemoryTransferActionReadSnapshotPage,
+		core.ProjectMemoryTransferActionBeginUpload,
+		core.ProjectMemoryTransferActionAppendUpload,
+		core.ProjectMemoryTransferActionAbort:
+		return turnMemoryMutationNone
 	}
 	return turnMemoryMutationNone
 }
@@ -1512,6 +1522,8 @@ func classifyTurnMemoryMutation(request core.RelayRequest, transfer *connectionP
 // without touching disk or spoiling the live idle-suspend reservation.
 func turnMemoryBusyForSuspend(kind turnMemoryMutationKind, transfer *connectionProjectMemoryTransfer) core.RelayResponseBody {
 	switch kind {
+	case turnMemoryMutationNone:
+		// The caller declines only a turn-memory mutation.
 	case turnMemoryMutationStart:
 		return core.RelayResponseBodyOk{
 			Payload: core.RelayResponsePayloadProjectMemoryTransfer{

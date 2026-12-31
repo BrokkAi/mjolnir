@@ -70,6 +70,9 @@ type policy struct {
 	credentials sessionruntime.CredentialSyncCoordinator
 	signals     CredentialSyncSignalTracker
 	notices     CredentialSyncNotices
+	// The sessions blocked on each profile's expired login, as the failover
+	// owner last reported them.
+	blockedSessions map[string][]string
 	// Sequence of the last named forced probe published in the batch.
 	nextForcedProbe uint64
 	// Profiles named for a one-off probe that the next source scan admits,
@@ -450,11 +453,31 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 // publishReports is `quotas_tx.send_replace(reports.clone())` with the
 // catalog's copy: the caller holds the lock of `p.reports`.
 func (p *policy) publishReports(reports accounts.QuotaReportMap, changed ...string) {
+	p.publishReportsWithEvidence(reports, true, changed...)
+}
+
+// publishReportsWithEvidence is publishReports that tells the expired-login
+// failover its evidence changed only when noteEvidence is set: a change of
+// the blocked sessions alone is the failover's own report, not new evidence.
+// Every accepted quota report must note evidence, changed or not: the
+// failover's change and blocked waits end by it (daemon_continuation_login.go).
+func (p *policy) publishReportsWithEvidence(reports accounts.QuotaReportMap, noteEvidence bool, changed ...string) {
+	// The failover owner is the one writer of the blocked sessions; the
+	// publications carry its last report whatever replaced them since.
+	for id, publication := range reports {
+		if publication.SetBlockedSessions(len(p.blockedSessions[id])) {
+			reports[id] = publication
+		}
+	}
 	p.quotasTx.SendReplace(maps.Clone(reports))
 	p.catalogReports.Lock()
 	previous := p.catalogReports.Reports
 	p.catalogReports.Reports = maps.Clone(reports)
 	p.catalogReports.Unlock()
+	if noteEvidence {
+		// An expired-login failover reads these publications.
+		p.state.noteLoginEvidence()
+	}
 
 	// Sleeping children with queued mail depend on live account holds.
 	// Only a change in verification status invalidates that evidence.
@@ -466,6 +489,31 @@ func (p *policy) publishReports(reports accounts.QuotaReportMap, changed ...stri
 			p.state.mailboxWake.wakeUnchecked()
 			break
 		}
+	}
+}
+
+// LoginBlocked takes in the failover owner's sessions blocked on a profile's
+// expired login, and publishes the count. A profile's first blocked session
+// of a confirmed expired login is told to the user once.
+func (p *policy) LoginBlocked(update loginBlockedUpdate) {
+	was := len(p.blockedSessions[update.profile])
+	if len(update.sessions) == 0 {
+		delete(p.blockedSessions, update.profile)
+	} else {
+		if p.blockedSessions == nil {
+			p.blockedSessions = map[string][]string{}
+		}
+		p.blockedSessions[update.profile] = update.sessions
+	}
+	reports := p.reports.Lock()
+	defer p.reports.Unlock()
+	publication, found := (*reports)[update.profile]
+	p.publishReportsWithEvidence(*reports, false, update.profile)
+	if found && was == 0 && len(update.sessions) > 0 && publication.ExpiredLogin() {
+		p.state.pushNoticeMsg("", l10n.CountMsg(len(update.sessions),
+			"Profile %s: its login expired and %d session is waiting, because no other profile can take it over. Run `%s` to sign in again.",
+			"Profile %s: its login expired and %d sessions are waiting, because no other profile can take them over. Run `%s` to sign in again.",
+			update.profile, len(update.sessions), core.MjCommand("login "+core.MjProfileOption(update.profile))))
 	}
 }
 
@@ -817,6 +865,10 @@ func (p *policy) Observe(id string, observation *sessionruntime.DelegationObserv
 }
 
 func (p *policy) credentialsChanged() {
+	// A profile's stored login changed (a renewal, a login adopted from a
+	// session): an expired-login failover that refused it as a destination
+	// reads it again.
+	p.state.noteLoginEvidence()
 	if p.catalog != nil {
 		p.catalog.CredentialsChanged()
 	}
@@ -852,7 +904,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			reports := p.reports.Lock()
 			defer p.reports.Unlock()
 			publication, found := (*reports)[request.ProfileID]
-			changed := found && publication.ObserveGrant(request.ProfileID, request.Harness, update.Check, len(update.RejectedLogins) > 0)
+			changed := found && publication.ObserveGrant(request.ProfileID, request.Harness, update.Check, update.RejectedLogins)
 			if found {
 				(*reports)[request.ProfileID] = publication
 			}

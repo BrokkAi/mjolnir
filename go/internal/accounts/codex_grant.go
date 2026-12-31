@@ -61,7 +61,7 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 				"profile_id", quotaDisplay(request.ProfileID),
 				"error", quotaDisplay(refusal.Error()),
 			)
-			return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Codex login to change: " + refusal.Error()}
+			return GrantCheckFailed{Cause: GrantCauseRefused, Detail: "renewal waits for the Codex login to change: " + refusal.Error()}
 		}
 		if !codexLoginNeedsRefresh(&early.GrantFacts, time.Now().UnixMilli()) {
 			return GrantCheckWaiting{DueAtMs: dueAfter(&early.GrantFacts)}
@@ -91,7 +91,7 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 			"profile_id", quotaDisplay(request.ProfileID),
 			"error", quotaDisplay(refusal.Error()),
 		)
-		return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Codex login to change: " + refusal.Error()}
+		return GrantCheckFailed{Cause: GrantCauseRefused, Detail: "renewal waits for the Codex login to change: " + refusal.Error()}
 	}
 	if !codexLoginNeedsRefresh(&facts.GrantFacts, time.Now().UnixMilli()) {
 		return GrantCheckWaiting{DueAtMs: dueAfter(&facts.GrantFacts)}
@@ -139,7 +139,7 @@ func refreshCodexGrant(ctx context.Context, request *QuotaRefreshRequest, gate *
 		)
 		cause := "refresh"
 		if failure.refused {
-			cause = "refused"
+			cause = GrantCauseRefused
 		}
 		return GrantCheckFailed{Cause: cause, Detail: "could not refresh the Codex login: " + failure.Reason}
 	}

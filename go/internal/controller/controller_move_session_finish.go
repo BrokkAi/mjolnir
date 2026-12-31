@@ -247,9 +247,13 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			lastError, lastFailure = nil, nil
 		}
 		status = "completed"
-	} else if errors.Is(resultErr, ErrQuotaMoveBusy) && !operation.CancellationRequested && !executor.CancellationRequested() {
+	} else if (errors.Is(resultErr, ErrQuotaMoveBusy) || errors.Is(resultErr, ErrLoginRecoveryMoveBusy) ||
+		errors.Is(resultErr, ErrLoginRecoveryMoveSuperseded) || errors.Is(resultErr, ErrLoginRecoveryDestinationUnusable)) && !operation.CancellationRequested && !executor.CancellationRequested() {
 		// Dispatch was released before reload. Retire this attempt without
-		// answering the worker's quota stop, including across daemon restart.
+		// answering the worker's quota stop (a login recovery Move has none),
+		// including across daemon restart. A login recovery the worker no
+		// longer owes is no failure of the Move either: the session keeps its
+		// profile, and its next view ends the failover.
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindUnfencedCancellationSettled})
 		operation.QuotaCompletedCommandID = nil
 		status = QuotaMoveDeferred

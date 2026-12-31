@@ -619,6 +619,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	return preparation, nil
 }
 
+// automaticMovePurpose is the purpose of an unattended Move, or "" for a
+// person's.
+func automaticMovePurpose(quota bool, login *core.MoveLoginRecovery) core.MovePurpose {
+	switch {
+	case login != nil:
+		return core.MovePurposeLoginRecovery
+	case quota:
+		return core.MovePurposeQuotaRetry
+	}
+	return ""
+}
+
 // Publish acceptance only after the existing Move intent is committed.
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
@@ -693,7 +705,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				checked.SourceUnavailable = !held || !snapshot.Operational.Get().NativeSessionIsReady()
 				checked.Active = confirmed.active || checked.SourceUnavailable
 				if held {
-					CheckMoveActivity(&checked, snapshot.Operational.Get(), sourceHarness, quotaMove != nil)
+					CheckMoveActivity(&checked, snapshot.Operational.Get(), sourceHarness, automaticMovePurpose(quotaMove != nil, request.LoginRecovery))
 					err := func() error {
 						timing := newMovePhaseTimer(id, "preflight destination configuration")
 						defer timing.Drop()
@@ -726,13 +738,22 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 						quotaRelayProtocolVersion = &version
 					}
 					checked.Fingerprint = quotaFingerprint
+				} else if request.LoginRecovery != nil {
+					if !held {
+						return core.MovePreparation{}, errors.New("login recovery Move source unavailable")
+					}
+					loginFingerprint, err := LoginRecoveryMoveFingerprint(id, confirmed.fingerprint, request.LoginRecovery, sourceHarness, snapshot.Operational.Get())
+					if err != nil {
+						return core.MovePreparation{}, err
+					}
+					checked.Fingerprint = loginFingerprint
 				} else {
 					checked.Fingerprint = confirmed.fingerprint
 				}
 			}
 			return checked, nil
 		}()
-		if errors.Is(err, ErrQuotaMoveBusy) {
+		if errors.Is(err, ErrQuotaMoveBusy) || errors.Is(err, ErrLoginRecoveryMoveBusy) {
 			return outcome(prepared.OperationID, &prepared.Selection, QuotaMoveDeferred, nil, nil), nil
 		}
 		if err != nil {
@@ -872,6 +893,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			}
 		}
 		operation.CaptureContainerSettings(&source, c.State.MoveInheritedSettings(&source))
+		// The request decides, so a person's retry of a failed login recovery
+		// Move does not inherit a binding the worker may no longer honor.
+		operation.LoginRecovery = nil
+		if request.LoginRecovery != nil {
+			binding := *request.LoginRecovery
+			operation.LoginRecovery = &binding
+		}
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
 		if err := c.AcceptMoveWithExpectedProvider(&request, func() error {
 			if retry != nil {

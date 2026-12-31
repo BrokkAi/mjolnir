@@ -521,7 +521,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					if (idleSuspend || attempt.skipCheckoutHolders) && manager == nil {
 						return errors.New("suspend requires a session manager to verify worker protocol")
 					}
-					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(idleMove != "", mirrorSuspend, idleSuspend, attempt.skipCheckoutHolders)
+					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(idleMove, mirrorSuspend, idleSuspend, attempt.skipCheckoutHolders)
 					capable, err := attempt.workerCapable(executor)
 					if err != nil {
 						return err
@@ -624,7 +624,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					if hasRequired && *heldRelay != nil &&
 						controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 						message := "upgraded worker does not support final live sync"
-						if requiredProtocol == core.RelayIdleMoveProtocol {
+						if requiredProtocol == core.RelayIdleMoveProtocol || requiredProtocol == core.RelayLoginRecoveryMoveProtocol {
 							message = "upgraded worker does not support the final Move activity check"
 						} else if requiredProtocol == core.RelaySkipCheckoutHoldersProtocol {
 							message = "upgraded worker does not support the required suspend protocol"

@@ -114,16 +114,18 @@ func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credential
 
 // currentProfileLoginBy is the login a session on target copies from profile,
 // as its store holds it now; nil when such a session uses no copied login. A
-// file login is named by nameFile.
+// file login is named by nameFile. A login that cannot be read is the error;
+// one that is not there is nil with a nil error.
 func currentProfileLoginBy(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs, nameFile func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
 	kind := profile.Kind
 	if kind == core.HarnessKindClaude {
 		// A plain read (also for the Keychain): only the sync pass reads under
 		// the native lock and creates a refusal; this re-checks it and may lag.
-		if token := sessionruntime.CurrentClaudeAccessToken(ctx, profile, target); token != nil {
-			return core.LoginFingerprintAccessToken{Value: *token}, nil
+		token, err := sessionruntime.CurrentClaudeAccessToken(ctx, profile, target)
+		if err != nil || token == nil {
+			return nil, err
 		}
-		return nil, nil
+		return core.LoginFingerprintAccessToken{Value: *token}, nil
 	}
 	file, ok := kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreFile)
 	if !ok {

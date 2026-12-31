@@ -1313,6 +1313,7 @@ func MoveMachineAccept(image Acceptance) MoveOperation {
 		QuotaStopReason:              nil,
 		QuotaCompletedCommandID:      nil,
 		QuotaContinuation:            nil,
+		LoginRecovery:                nil,
 		PreparedDestination:          nil,
 		AcceptedPreparation:          nil,
 		AcknowledgeInterruption:      false,

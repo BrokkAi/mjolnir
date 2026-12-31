@@ -672,6 +672,9 @@ type MoveSessionRequest struct {
 	Queue                   *ResumeQueueDisposition `json:"queue"`
 	AcknowledgeInterruption bool                    `json:"acknowledge_interruption"`
 	ExpectedProvider        QuotaProvider           `json:"expected_provider,omitempty"`
+	// LoginRecovery marks an automatic expired-login Move. The daemon sets it
+	// in process; no client sends it.
+	LoginRecovery *MoveLoginRecovery `json:"-"`
 }
 
 func (r *MoveSessionRequest) UnmarshalJSON(data []byte) error {
@@ -1278,9 +1281,13 @@ type MoveOperation struct {
 	AcceptedOrigins map[string]AcceptedOrigin `json:"accepted_origins,omitempty"`
 	// QuotaStopReason is the daemon-owned continuation after an automatic
 	// quota profile switch.
-	QuotaStopReason         *string                  `json:"quota_stop_reason,omitempty"`
-	QuotaCompletedCommandID *string                  `json:"quota_completed_command_id,omitempty"`
-	QuotaContinuation       *QuotaMoveContinuation   `json:"quota_continuation,omitempty"`
+	QuotaStopReason         *string                `json:"quota_stop_reason,omitempty"`
+	QuotaCompletedCommandID *string                `json:"quota_completed_command_id,omitempty"`
+	QuotaContinuation       *QuotaMoveContinuation `json:"quota_continuation,omitempty"`
+	// LoginRecovery binds an automatic expired-login Move to the failed turn
+	// whose authentication retry the worker still owes. Nil for every other
+	// Move, including every Move stored before it existed.
+	LoginRecovery           *MoveLoginRecovery       `json:"login_recovery,omitempty"`
 	PreparedDestination     *PreparedMoveDestination `json:"prepared_destination,omitempty"`
 	AcceptedPreparation     *MovePreparation         `json:"accepted_preparation,omitempty"`
 	AcknowledgeInterruption bool                     `json:"acknowledge_interruption"`
@@ -1572,6 +1579,9 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 			// Discarding the queue also drops a quota switch's continuation.
 			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
 				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		case o.LoginRecovery != nil:
+			words = l10n.Msg("Switched from %s to %s in place because the login for %s expired; the workspace and environment were kept. Queued work was accepted.",
+				o.SourceProfileID, profile, o.SourceProfileID)
 		case o.QuotaStopReason != nil:
 			// It does not say that the interrupted work continues: a child that
 			// handed back has its continuation refused or withdrawn.
@@ -1743,4 +1753,43 @@ func (o *MoveOperation) RetainsStoppedSession(pinned bool) bool {
 // AcceptsStoppedDecisionProposal reports whether the Move is executing.
 func (o *MoveOperation) AcceptsStoppedDecisionProposal() bool {
 	return o.IsActive() || o.QueueAdmissionIncomplete()
+}
+
+// IsAutomaticSwitch reports a Move the daemon starts on its own after a
+// provider refusal, which never has permission to stop sub-agents.
+func (o *MoveOperation) IsAutomaticSwitch() bool {
+	return o.QuotaStopReason != nil || o.LoginRecovery != nil
+}
+
+// MoveLoginRecovery is the failed turn an automatic expired-login Move
+// carries: the turn's completed ordinal and the access-token hash the
+// provider refused. The worker's own authentication retry continues that
+// turn on the destination's login.
+type MoveLoginRecovery struct {
+	CompletedOrdinal uint64 `json:"completed_ordinal"`
+	RejectedLogin    string `json:"rejected_login"`
+}
+
+// OwedBy reports whether the worker publishing operational still owes the
+// authentication retry of this failed turn. AuthenticationRetryIntent is the
+// rejected login hash of the failed turn the worker still owes a retry for;
+// the worker clears it when anything newer is accepted or started, so it alone
+// proves the turn is still the last. TurnCompletion is that turn's completion
+// identity. The daemon checks it at preparation and acceptance and the worker
+// at its reload admission: this is the one predicate.
+//
+// HeldLoginFingerprint is the login the worker holds now. A worker that holds
+// a login other than the rejected one submits the retry itself (RetryOwner),
+// so a Move would take the session away from a login that can continue the
+// turn. A worker that holds no readable login (nil) cannot submit it, so the
+// Move is still owed.
+//
+// Only the worker's serialized reload admission decides that the Move
+// commits, on the login it holds then. Once the Move holds dispatch, credential
+// deliveries to the worker are drained and refused, so a source sign-in not yet
+// delivered is ordered after the Move. Every earlier check is a pre-check.
+func (b *MoveLoginRecovery) OwedBy(operational *RelayOperationalState) bool {
+	return operational.AuthenticationRetryIntent != nil && *operational.AuthenticationRetryIntent == b.RejectedLogin &&
+		operational.TurnCompletion != nil && operational.TurnCompletion.CompletedOrdinal == b.CompletedOrdinal &&
+		(operational.HeldLoginFingerprint == nil || *operational.HeldLoginFingerprint == b.RejectedLogin)
 }

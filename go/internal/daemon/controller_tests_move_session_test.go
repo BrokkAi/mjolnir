@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -2098,5 +2099,222 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 		if got := resultMessage(queue, "native-mutation"); got != "accepted mutation finished" {
 			t.Fatalf("native-mutation result = %v: %v", got, queue)
 		}
+	}
+}
+
+func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const marker = "MJ_LOGIN_MOVE_CHILD"
+	if os.Getenv(marker) == "" {
+		// The last run has work start after preparation: the worker refuses the
+		// restart as busy.
+		for _, run := range []struct {
+			protocol uint32
+			busy     string
+			unready  string
+		}{{core.RelayLoginRecoveryMoveProtocol - 1, "", ""}, {core.RelayProtocolVersion, "", ""}, {core.RelayProtocolVersion, "1", ""}, {core.RelayProtocolVersion, "superseded", ""}, {core.RelayProtocolVersion, "", "1"}, {core.RelayProtocolVersion, "", "gone"}} {
+			protocol := run.protocol
+			runIsolatedChild(t, moveSessionChild(t).
+				Env(marker, "1").
+				Env("MJ_LOGIN_MOVE_BUSY", run.busy).
+				Env("MJ_LOGIN_MOVE_UNREADY", run.unready).
+				Env(core.LatchRelayMaxProtocol, strconv.Itoa(int(protocol))).
+				Env("MJ_TEST_CLAUDE_RELAY", "1").
+				Env("MJ_TEST_FENCED_RELAY", "1").
+				Env("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS", "purpose"))
+		}
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	native := filepath.Join(fixture.WorkerRoot, "profile/projects/fixture/native-session.jsonl")
+	moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
+	moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\"}\n"), 0o666))
+	ctl := &fixture.Controller
+	moveSessionMust(t, ctl.Config.Save())
+	root := worker.SeedSourceRelay(fixture.WorkerRoot)
+	if os.Getenv("MJ_LOGIN_MOVE_UNREADY") != "" {
+		moveSessionMust(t, os.WriteFile(filepath.Join(root, "test-native-not-ready"), []byte("x"), 0o666))
+	}
+	relay := moveSessionOpenRelay(t, root)
+	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	const id = "user-turn"
+	moveSessionRelayOk(t, relay.Handle(core.RelayRequestEnvelope{RequestID: id, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestSubmit{CommandID: id, Command: core.RelayCommandPrompt{Prompt: core.PromptBlocks()}}}))
+	_, err := relay.ClaimPendingCommands(true)
+	moveSessionMust(t, err)
+	// The access token the provider refused, and the destination's own login G.
+	const refusedToken, destinationToken = "refused-access-token", "destination-access-token"
+	login := core.CredentialFingerprint([]byte(refusedToken))
+	destinationLogin := core.HarnessAuthenticationMarker(core.HarnessKindClaude, fixture.DestinationHome)
+	// expiresAt is a JSON fragment: empty writes a login that names no expiry,
+	// which the check allows (the default here).
+	writeDestinationLoginExpiring := func(token, expiresAt string) {
+		moveSessionMust(t, os.WriteFile(destinationLogin, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r"%s}}`, token, expiresAt)), 0o600))
+	}
+	writeDestinationLogin := func(token string) { writeDestinationLoginExpiring(token, "") }
+	writeDestinationLogin(destinationToken)
+	// An expiry already past, as a number and as the numeric string some
+	// stores hold.
+	expiredAt := fmt.Sprintf(`,"expiresAt":%d`, core.EpochMillis()-60_000)
+	expiredAtText := fmt.Sprintf(`,"expiresAt":"%d"`, core.EpochMillis()-60_000)
+	// A Mac keeps the login in the Keychain: stand in for `security` with the
+	// same file, so the destination's login is the test's on every platform.
+	programs := t.TempDir()
+	moveSessionMust(t, os.WriteFile(filepath.Join(programs, "security"), []byte("#!/bin/sh\n[ -d \"$MJ_TEST_KEYCHAIN_FILE\" ] && exit 1\n[ -f \"$MJ_TEST_KEYCHAIN_FILE\" ] || exit 44\ncat \"$MJ_TEST_KEYCHAIN_FILE\"\n"), 0o700))
+	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_KEYCHAIN_FILE", destinationLogin)
+	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
+	diagnostic.LoginFingerprint = &login
+	_, err = relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &diagnostic})
+	moveSessionMust(t, err)
+	binding := core.MoveLoginRecovery{CompletedOrdinal: relay.OperationalState().TurnCompletion.CompletedOrdinal, RejectedLogin: login}
+	relay.Shutdown()
+	channels := controller.StartSourceRelayManager(ctx, root)
+	defer func() { moveSessionMust(t, channels.Shutdown.Shutdown(ctx)) }()
+	handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
+	moveSessionMust(t, err)
+	moveSessionMust(t, handle.SyncNow(ctx))
+	manager := channels.Control
+	if os.Getenv("MJ_LOGIN_MOVE_UNREADY") == "gone" {
+		// A manager that holds no worker for the session: the source is
+		// unavailable, which is the source's blocker too.
+		other := controller.StartSourceRelayManager(ctx, t.TempDir())
+		defer func() { moveSessionMust(t, other.Shutdown.Shutdown(ctx)) }()
+		manager = other.Control
+	}
+	state := moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, manager)
+	request, err := state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+	logPath := filepath.Join(root, "in-place-move-requests.log")
+	if os.Getenv("MJ_LOGIN_MOVE_UNREADY") != "" {
+		// The worker's native session is not ready: not work in flight, but the
+		// Move cannot run, and it is the source's blocker for every
+		// destination.
+		if !errors.Is(err, controller.ErrLoginRecoveryMoveBusy) {
+			t.Fatalf("a source that is not ready was refused as %v, want the busy refusal", err)
+		}
+		if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) {
+			t.Fatalf("the worker received Move work: %v", statErr)
+		}
+		return
+	}
+	if os.Getenv(core.LatchRelayMaxProtocol) == strconv.Itoa(int(core.RelayLoginRecoveryMoveProtocol-1)) {
+		if err == nil || !strings.Contains(err.Error(), "predates the login recovery Move check") {
+			t.Fatalf("old worker preparation: %v", err)
+		}
+		if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) || moveSessionLoadSession(t).LastProfile != controller.InPlaceSourceProfile {
+			t.Fatalf("old worker received Move work or changed profile: %v", statErr)
+		}
+		return
+	}
+	moveSessionMust(t, err)
+	if os.Getenv("MJ_LOGIN_MOVE_BUSY") == "" {
+		// The worker owes the retry only if the destination's own stored login
+		// can run it: a destination that signs in another way, holds no login,
+		// or holds the refused one is a lasting refusal, and one whose login
+		// cannot be read is not (the next destination, or a backoff).
+		setDestinationEnvironment := func(environment map[string]string) {
+			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				profile := config.Profiles[controller.InPlaceDestinationProfile]
+				profile.Environment = core.EnvironmentFromMap(environment)
+				config.Profiles[controller.InPlaceDestinationProfile] = profile
+				return struct{}{}, nil
+			})
+			moveSessionMust(t, err)
+		}
+		for _, refused := range []struct {
+			name       string
+			setup      func()
+			structural bool
+		}{
+			{"an API key in the profile's environment", func() { setDestinationEnvironment(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-x"}) }, true},
+			{"the refused login", func() { writeDestinationLogin(refusedToken) }, true},
+			{"an expired login", func() { writeDestinationLoginExpiring(destinationToken, expiredAt) }, true},
+			{"an expired login whose expiry is a string", func() { writeDestinationLoginExpiring(destinationToken, expiredAtText) }, true},
+			{"no stored login", func() { moveSessionMust(t, os.Remove(destinationLogin)) }, true},
+			{"a stored login that cannot be read", func() {
+				moveSessionMust(t, os.Remove(destinationLogin))
+				moveSessionMust(t, os.Mkdir(destinationLogin, 0o700))
+			}, false},
+		} {
+			refused.setup()
+			_, err := state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+			if err == nil || structuralMoveRefusal(err) != refused.structural || errors.Is(err, controller.ErrLoginRecoveryMoveBusy) ||
+				(!refused.structural && !strings.Contains(err.Error(), "read the destination profile's login")) {
+				t.Fatalf("a destination with %s: prepared with %v, want a structural refusal (%v)", refused.name, err, refused.structural)
+			}
+			setDestinationEnvironment(nil)
+			moveSessionMust(t, os.RemoveAll(destinationLogin))
+			writeDestinationLogin(destinationToken)
+		}
+		// Change the destination after preparation. Neither candidate can
+		// resume the turn. A fresh Move with the restored login must still work.
+		for _, replacement := range []struct {
+			name  string
+			write func()
+		}{
+			{"removed", func() { moveSessionMust(t, os.Remove(destinationLogin)) }},
+			{"the refused login", func() { writeDestinationLogin(refusedToken) }},
+			{"an expired login", func() { writeDestinationLoginExpiring("expired-destination-token", expiredAt) }},
+		} {
+			request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+			moveSessionMust(t, err)
+			replacement.write()
+			outcome, err := state.startLoginRecoveryMove(ctx, request, "expired login", nil)
+			moveSessionMust(t, err)
+			moved := moveSessionLoadMove(t)
+			session := moveSessionLoadSession(t)
+			// The live worker computes retry intent when publishing its view.
+			moveSessionMust(t, handle.SyncNow(ctx))
+			snapshot := handle.CurrentView().Snapshot.Operational.Get()
+			if outcome.Outcome != controller.QuotaMoveDeferred || moved.Phase != core.MovePhaseCancelled || moved.CancellationRequested ||
+				session.LastProfile != controller.InPlaceSourceProfile || session.LastFailureFact() != nil || snapshot.InPlaceMoveHold != nil ||
+				snapshot.AuthenticationRetryIntent == nil || *snapshot.AuthenticationRetryIntent != login {
+				t.Fatalf("replacement %q: outcome %+v, move %+v, profile %q, failure %+v, hold %+v, retry %v", replacement.name, outcome, moved, session.LastProfile, session.LastFailureFact(), snapshot.InPlaceMoveHold, snapshot.AuthenticationRetryIntent)
+			}
+			if log := string(moveSessionMustRead(t, logPath)); log != "hold_in_place_move_dispatch\nrelease_in_place_move_dispatch\n" {
+				t.Fatalf("worker requests:\n%s", log)
+			}
+			entries, err := os.ReadDir(filepath.Join(fixture.WorkerRoot, core.ReloadCandidatesDir))
+			if (err != nil && !os.IsNotExist(err)) || len(entries) != 0 {
+				t.Fatalf("reload candidates after deferral: %v, %v", entries, err)
+			}
+			moveSessionMust(t, os.Remove(logPath))
+			writeDestinationLogin(destinationToken)
+		}
+		request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
+		moveSessionMust(t, err)
+	}
+	superseded := os.Getenv("MJ_LOGIN_MOVE_BUSY") == "superseded"
+	if superseded {
+		moveSessionMust(t, os.WriteFile(filepath.Join(root, "supersede-in-place-restart"), []byte("superseded"), 0o666))
+	} else if os.Getenv("MJ_LOGIN_MOVE_BUSY") != "" {
+		moveSessionMust(t, os.WriteFile(filepath.Join(root, "reject-in-place-restart"), []byte("busy"), 0o666))
+	}
+	outcome, err := state.startLoginRecoveryMove(ctx, request, "expired login", nil)
+	moveSessionMust(t, err)
+	moved := moveSessionLoadMove(t)
+	if os.Getenv("MJ_LOGIN_MOVE_BUSY") != "" {
+		// Work began after preparation, or the worker no longer owed the retry
+		// when the reload arrived: the Move is retired, not failed, and the
+		// session stays where it is with the worker released and no Move
+		// failure recorded.
+		session := moveSessionLoadSession(t)
+		if outcome.Outcome != controller.QuotaMoveDeferred || moved.Phase != core.MovePhaseCancelled || moved.CancellationRequested || moved.InPlaceState.IsFenced() ||
+			session.LastProfile != controller.InPlaceSourceProfile || session.LastFailureFact() != nil || moveSessionSnapshot(t, root).InPlaceMoveHold != nil {
+			t.Fatalf("superseded %v: the login recovery Move was not retired: %+v, move %+v, session failure %+v", superseded, outcome, moved, session.LastFailureFact())
+		}
+		return
+	}
+	if outcome.Outcome != "completed" || !moved.InPlace || !reflect.DeepEqual(moved.LoginRecovery, &binding) || moveSessionLoadSession(t).LastProfile != controller.InPlaceDestinationProfile {
+		t.Fatalf("outcome %+v, move %+v", outcome, moved)
+	}
+	// In-place Moves check idle at restart. RequestQuiesce belongs to checkpoint transfers.
+	log := string(moveSessionMustRead(t, logPath))
+	// The reload carries the failed turn the worker must still owe.
+	want := fmt.Sprintf("hold_in_place_move_dispatch\nrestart_harness_in_place login_recovery %d/%s\nrelease_in_place_move_dispatch\n", binding.CompletedOrdinal, binding.RejectedLogin)
+	if log != want {
+		t.Fatalf("worker requests:\n%s", log)
 	}
 }

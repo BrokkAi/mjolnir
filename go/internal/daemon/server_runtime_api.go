@@ -1295,7 +1295,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 		discovery := discoveries[index]
 		if discovery.err != nil {
 			slog.Warn("profile left out of model selection", "profile_id", profileID, "error", discovery.err)
-			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err)})
+			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err), DiscoveryFailed: profilecatalog.DiscoveryIsTransient(discovery.err)})
 			continue
 		}
 		choices := discovery.choices
@@ -2415,15 +2415,33 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 
 // currentChildProfileLogin is the login profileID's store holds now for the
 // child in record, whose host decides how the profile signs in there. A child
-// without a record is read by this machine's rules.
+// without a record is read by this machine's rules. A login that cannot be
+// read counts as none: the caller wants a best effort (see
+// currentChildProfileLoginStrict).
 func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, record *core.SessionRecord, profileID string) (core.LoginFingerprint, error) {
 	return a.currentChildProfileLoginBy(ctx, record, profileID, core.LoginFingerprintReadFile)
 }
 
 func (a *ApiBackend) currentChildProfileLoginBy(ctx context.Context, record *core.SessionRecord, profileID string, read func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
+	current, err := a.currentChildProfileLoginStrictBy(ctx, record, profileID, read)
+	if err != nil {
+		slog.Warn("failed to read the child's current profile login", "profile_id", profileID, "error", err)
+		return nil, nil
+	}
+	return current, nil
+}
+
+// currentChildProfileLoginStrict is currentChildProfileLogin that reports a
+// catalog or store read failure as the error. An absent login, or a profile
+// that no longer exists, is a nil login with a nil error.
+func (a *ApiBackend) currentChildProfileLoginStrict(ctx context.Context, record *core.SessionRecord, profileID string) (core.LoginFingerprint, error) {
+	return a.currentChildProfileLoginStrictBy(ctx, record, profileID, core.LoginFingerprintReadFile)
+}
+
+func (a *ApiBackend) currentChildProfileLoginStrictBy(ctx context.Context, record *core.SessionRecord, profileID string, read func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	profile, found := config.Profiles[profileID]
 	if !found {
@@ -2433,12 +2451,7 @@ func (a *ApiBackend) currentChildProfileLoginBy(ctx context.Context, record *cor
 	if record != nil {
 		target = record.HostOS(&config)
 	}
-	current, err := currentProfileLoginBy(ctx, &profile, target, read)
-	if err != nil {
-		slog.Warn("failed to read the child's current profile login", "profile_id", profileID, "error", err)
-		return nil, nil
-	}
-	return current, nil
+	return currentProfileLoginBy(ctx, &profile, target, read)
 }
 
 func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string, command string, diagnostic core.TurnDiagnostic) (string, bool, error) {

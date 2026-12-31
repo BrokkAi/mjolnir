@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = carriedCommandsRevision
+const minimumCompatibleVersion int64 = loginRecoveryMoveRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2842,7 +2842,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= resumeIntentRevision && version < carriedCommandsRevision {
+	if version >= carriedCommandsRevision && version < loginRecoveryMoveRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", carriedCommandsRevision)
+	} else if version >= resumeIntentRevision && version < carriedCommandsRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", resumeIntentRevision)
 	} else if version >= sourceStateRevision && version < resumeIntentRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", sourceStateRevision)
@@ -6837,6 +6839,24 @@ func TestSchemaResumeIntentMigration(t *testing.T) {
 	}
 }
 
+// A Move may now record the failed turn a login recovery carries, which
+// older strict Move decoders reject, so the migration raises the floor past
+// every build that cannot read it.
+func TestSchemaLoginRecoveryMoveMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	prev := loginRecoveryMoveRevision - 1
+	stampSchemaVersion(t, path, prev)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), prev, carriedCommandsRevision)
+	dtOK(t, db.Close())
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(prev), minimumCompatibleVersion)
+}
+
 func TestSchemaCarriedCommandsMigrationRaisesTheFloor(t *testing.T) {
 	path := dtDatabase(t, "store.sqlite3")
 	dtOK(t, schemaTestWriter(t, path).Close())
@@ -6848,8 +6868,8 @@ func TestSchemaCarriedCommandsMigrationRaisesTheFloor(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, schemaVersion, carriedCommandsRevision)
-	schemaTestIncompatible(t, state.ensureSupportedBy(prev), carriedCommandsRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(prev), minimumCompatibleVersion)
 }
 
 func TestSchemaConfigResultWordsMigration(t *testing.T) {

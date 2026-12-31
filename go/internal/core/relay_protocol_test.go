@@ -758,6 +758,28 @@ func TestIdleMoveProtocol(t *testing.T) {
 	}
 }
 
+func TestLoginRecoveryMoveProtocol(t *testing.T) {
+	for _, request := range []RelayRequest{
+		RelayRequestRequestQuiesce{IdleFor: MovePurposeLoginRecovery, ChildSessions: []string{}},
+		RelayRequestRestartHarnessInPlace{IdleFor: MovePurposeLoginRecovery, LaunchConfig: workerLaunchMustDecode(t, workerLaunchJSON())},
+	} {
+		if RelayRequestSupportedAt(request, RelayLoginRecoveryMoveProtocol-1) || !RelayRequestSupportedAt(request, RelayLoginRecoveryMoveProtocol) {
+			t.Fatalf("%T must require protocol %d", request, RelayLoginRecoveryMoveProtocol)
+		}
+		wire, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := UnmarshalRelayRequestJSON(wire)
+		if err != nil || RelayRequestMinimumProtocol(decoded) != RelayLoginRecoveryMoveProtocol {
+			t.Fatalf("%T lost its login recovery purpose on the wire: %v", request, err)
+		}
+	}
+	if got, ok := SourceCutMachineRequiredProtocol(MovePurposeLoginRecovery, false, false, false); !ok || got != RelayLoginRecoveryMoveProtocol {
+		t.Fatalf("source cut requires protocol %d, %v", got, ok)
+	}
+}
+
 func TestAtomicSuspendWireAndProtocolVersion(t *testing.T) {
 	stop := RelayRequestRequestQuiesce{IdleSuspend: true, ChildSessions: []string{}}
 	if RelayRequestSupportedAt(stop, 120) || !RelayRequestSupportedAt(stop, 121) {
@@ -1377,8 +1399,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayUnrequestedProcessCheckProtocol || RelayUnrequestedProcessCheckProtocol != 136 || RelayLiveSyncProgressProtocol != 135 || RelayWorkerLogReportsProtocol != 134 || RelayMergeAutostashProtocol != 133 || RelayParkCommitProtocol != 132 || RelayOperationEditsProtocol != 131 || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 136, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelayLoginRecoveryMoveProtocol || RelayLoginRecoveryMoveProtocol != 137 || RelayUnrequestedProcessCheckProtocol != 136 || RelayLiveSyncProgressProtocol != 135 || RelayWorkerLogReportsProtocol != 134 || RelayMergeAutostashProtocol != 133 || RelayParkCommitProtocol != 132 || RelayOperationEditsProtocol != 131 || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 137, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

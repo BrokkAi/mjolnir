@@ -205,6 +205,21 @@ func TestUnreadableAccessTokensReportNoExpiry(t *testing.T) {
 	if _, ok := CredentialExpiry(HarnessKindClaude, []byte("{}")); ok {
 		t.Fatal("an empty login has no expiry")
 	}
+	// Claude's expiresAt is one reading for every caller: a number and the
+	// numeric string of it are the same instant, and nothing else is one.
+	claude := func(expiresAt string) []byte {
+		return []byte(`{"claudeAiOauth":{"accessToken":"a",` + expiresAt + `}}`)
+	}
+	number, ok := CredentialExpiry(HarnessKindClaude, claude(`"expiresAt":1755000000000`))
+	text, textOK := CredentialExpiry(HarnessKindClaude, claude(`"expiresAt":"1755000000000"`))
+	if !ok || !textOK || number != 1_755_000_000_000 || text != number {
+		t.Fatalf("number %d (%v), string %d (%v)", number, ok, text, textOK)
+	}
+	for _, garbage := range []string{`"other":1`, `"expiresAt":null`, `"expiresAt":"soon"`, `"expiresAt":""`, `"expiresAt":1.5`, `"expiresAt":true`} {
+		if expiry, ok := CredentialExpiry(HarnessKindClaude, claude(garbage)); ok {
+			t.Fatalf("%s: expiry %d", garbage, expiry)
+		}
+	}
 }
 
 func TestUnparseableCredentialsReportNoFreshness(t *testing.T) {

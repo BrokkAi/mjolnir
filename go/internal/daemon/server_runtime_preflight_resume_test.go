@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -189,7 +190,9 @@ const (
 // named bare target, with no environment of its own.
 func attachedPreflightFixture(t *testing.T, target, directory string) (core.Config, core.StateState, string) {
 	t.Helper()
+	config := controller.ResumeCompatibilityConfig()
 	session := controller.RawSessionOn(target, directory)
+	recordRuntime(&session, config)
 	// Admission refuses a stopped session that has no copy to restore, so an
 	// offer to choose another directory needs a verified one.
 	archive := controller.WriteCheckpointGateArchive(t.TempDir(), session.ID, 7)
@@ -197,7 +200,15 @@ func attachedPreflightFixture(t *testing.T, target, directory string) (core.Conf
 	state := core.NewStateState()
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
 	state.Sessions.Insert(session.ID, session)
-	return controller.ResumeCompatibilityConfig(), state, session.ID
+	return config, state, session.ID
+}
+
+// recordRuntime records the target's settings on the session, as provisioning
+// does. Without them Resume cannot tell which system the session ran on, and
+// refuses to bring it to a Windows host.
+func recordRuntime(session *core.SessionRecord, config core.Config) {
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets[session.TargetTemplateID])
+	session.TargetRuntime = &settings
 }
 
 // directoryProbeExecutor answers every command with one scripted outcome, as
@@ -343,6 +354,7 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		// attached directory the user can replace.
 		config, state, _ := attachedPreflightFixture(t, "local-bare", filepath.Join(t.TempDir(), "gone"))
 		managed := controller.ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+		recordRuntime(&managed, config)
 		state.EnvironmentOwners.Insert(managed.ID, managed.ID)
 		state.Sessions.Insert(managed.ID, managed)
 		requireReady(t, "a managed worktree", runResumePreflightWithExecutor(t.Context(), config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{}))
@@ -355,6 +367,13 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		result := runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "podman", false, core.ProcessExecutor{})
 		if _, offered := result.Value.(server.PreflightResumeMissingDirectory); offered {
 			t.Fatalf("got %#v, want no request for another directory on a different target", result)
+		}
+		if runtime.GOOS == "windows" {
+			// The container runs Linux, which is refused before anything else.
+			want := "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead."
+			if answer, ok := result.Value.(server.PreflightResumeUnavailable); result.Failed || !ok || answer.Detail != want || answer.Words.English() != want {
+				t.Fatalf("got %#v, want unavailable %q", result, want)
+			}
 		}
 	})
 }
