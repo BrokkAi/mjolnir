@@ -432,6 +432,43 @@ func TestReplacementRestoreEditsMatchesLocalOrigins(t *testing.T) {
 	}
 }
 
+// Older checkpoints record a local origin relative to the saved checkout, such
+// as repos/project, which also reads as GitHub owner/repo shorthand. It is a
+// path: resolved against the deleted checkout, it names the repository the
+// replacement's origin names.
+func TestReplacementRestoreEditsMatchesARelativeLegacyOrigin(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	var local string
+	r := newReplacementResume(t, fmt.Sprintf("%032x", 330), true, false, false)
+	r.restoreEdits = true
+	requireNoError(t, os.RemoveAll(filepath.Join(r.replacement, "src")))
+	publishSavedEdits(t, r.id, savedEditsFixtureFrom(t, r.replacement, false, func(origin string) (string, string) {
+		local = origin
+		return "repos/project", origin
+	}))
+	// Resume accepts a replacement only while the saved checkout is missing, so
+	// the repository its relative origin names appears under that path once the
+	// restore starts reading the replacement.
+	linked := false
+	r.gitFault = func(command *core.CommandSpec) error {
+		if !linked && slices.Contains(command.Args, "--show-prefix") {
+			linked = true
+			requireNoError(t, os.MkdirAll(filepath.Join(r.original, "repos"), 0o777))
+			requireNoError(t, os.Symlink(local, filepath.Join(r.original, "repos", "project")))
+		}
+		return nil
+	}
+	accepted := false
+	err := r.resume(t, "local-bare", r.replacement, nil, func() { accepted = true })
+	if !linked || !accepted || err == nil || !strings.Contains(alternateErrorText(err), "stop before the worker starts") {
+		t.Fatalf("linked = %v, accepted = %v, error = %v; want acceptance, then the injected launch failure", linked, accepted, err)
+	}
+	requireSavedEdits(t, r.replacement)
+}
+
 // Git ends its answer with one line feed. A directory name can end in a
 // carriage return or a line feed of its own.
 func TestReplacementRestoreEditsInADirectoryNamedWithATrailingLineBreak(t *testing.T) {

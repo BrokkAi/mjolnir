@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -192,12 +193,14 @@ func (e *replacementEdits) check(ctx context.Context, session *core.SessionRecor
 
 // requireSameOrigin refuses unless the replacement's origin is the one the
 // saved checkout recorded. A network origin is compared by repository identity,
-// as PrepareDirectoryProject reads the replacement. A local origin has no
-// network identity, so it is compared by the repository Git's local transport
-// opens for it, and by its recorded path when neither side's repository exists.
+// as PrepareDirectoryProject reads the replacement; a recorded origin is a URL
+// Git read from configuration, so owner/repo shorthand is a relative path
+// here. A local origin has no network identity, so it is compared by the
+// repository Git's local transport opens for it, and by its recorded path when
+// neither side's repository exists.
 func (e *replacementEdits) requireSameOrigin(recorded, originBase, root string, b *PreparedDirectoryProject) error {
 	different := savedEditsRefusal{l10n.NewError("The replacement checkout has a different origin.")}
-	if network := core.RepositoryIdentityFromRemote(recorded); network != nil {
+	if network := core.RepositoryIdentityFromRemoteWith(recorded, core.ShorthandRejected); network != nil {
 		if id := b.Project.Identities[b.Project.Bundle.PrimaryRepo]; id != nil && network.Key() == id.Key() {
 			return nil
 		}
@@ -344,11 +347,13 @@ func (e *replacementEdits) apply() error {
 	// Two Resumes restoring into one checkout would otherwise both pass the
 	// check below before either writes, and the later write would replace the
 	// earlier one. The check and the writes are one critical section.
-	unlock, acquired := replacementEditsLocks.lock(e.lockKey(), e.executor.CancellationRequested)
-	if !acquired {
-		return core.OperationCancelled("operation cancelled while waiting to restore saved edits")
+	for !replacementEditsLock.TryLock() {
+		if e.executor.CancellationRequested() {
+			return core.OperationCancelled("operation cancelled while waiting to restore saved edits")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	defer unlock()
+	defer replacementEditsLock.Unlock()
 	// Recheck for changes during Resume preparation and worker stop. Git
 	// cannot lock the working tree against outside edits during restore.
 	needApply, err := e.verifyState()
@@ -379,33 +384,13 @@ func (e *replacementEdits) apply() error {
 	return nil
 }
 
-// replacementEditsLocks serializes the restores into one checkout. It is not
-// sourceFetchLocks: a fetch holds its lock across the network, and apply runs
-// holding daemon upgrade admission.
-var replacementEditsLocks keyedMutex
-
-// lockKey names the checkout e restores into: its target and its top level,
-// spelled so that two spellings of one directory share a key. A Windows
-// directory ignores case. Over SSH the target is the destination with the
-// user and port its arguments state.
-func (e *replacementEdits) lockKey() string {
-	if ssh := targets.ManagedTargetSSH(e.target); ssh != nil {
-		path := strings.Join(core.ComponentsForSSH(ssh.Os, e.directory), "/")
-		if ssh.Os.IsWindows() {
-			path = strings.ToLower(path)
-		}
-		return "ssh|" + ssh.DestinationLabel() + "|" + path
-	}
-	directory, err := core.Canonicalize(e.directory)
-	if err != nil {
-		directory = core.Normalize(e.directory)
-	}
-	key := core.HostPathKey(directory)
-	if runtime.GOOS == "windows" {
-		key = strings.ToLower(key)
-	}
-	return "local|" + key
-}
+// replacementEditsLock serializes every restore of saved edits, whatever
+// checkout or host it writes to. No spelling of a checkout path (symlinks,
+// bind mounts, case) or of an SSH host (alias, hostname, explicit port) can be
+// trusted as the checkout's identity, so a key could split the lock. A restore
+// is a few short Git commands, so unrelated restores wait only seconds. It is
+// not sourceFetchLock: that lock is held across the network.
+var replacementEditsLock sync.Mutex
 
 // savedEditsReason words a deliberate refusal cause. Anything else is a
 // failure the caller reports as it is.
