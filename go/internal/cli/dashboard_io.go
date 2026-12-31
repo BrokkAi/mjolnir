@@ -2579,7 +2579,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		if outcome.Outcome == "unchanged" {
 			c.dashboard.SetNotice(l10n.F("Move of %s unchanged on %s (operation %s)", name, destination, outcome.OperationID))
 		} else {
-			c.dashboard.SetNotice(l10n.F("Moved %s to %s; ready and idle (operation %s)", name, destination, outcome.OperationID))
+			c.dashboard.SetNotice(l10n.F("Moved %s to %s (operation %s)", name, destination, outcome.OperationID))
 		}
 	case daemonfeed.LifecycleSuccessClosed:
 		c.dashboard.SetNotice(l10n.F("Suspended %s", name))

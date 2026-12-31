@@ -1907,9 +1907,9 @@ func TestMoveConfirmationPreservesConversionDestinations(t *testing.T) {
 		PushURLs: []string{"https://github.com/o/r.git?token=x"},
 	}
 	fingerprint := func() string {
-		_, _, value, err := fixture.Controller.moveConfirmation(&operation.Selection, &preview)
+		confirmed, err := fixture.Controller.moveConfirmation(&operation.Selection, &preview)
 		requireNoError(t, err)
-		return value
+		return confirmed.fingerprint
 	}
 	before := fingerprint()
 	_ = preview.SummaryLine()

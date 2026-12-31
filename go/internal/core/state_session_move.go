@@ -562,6 +562,11 @@ type MovePreparation struct {
 	CrossHarness   bool                       `json:"cross_harness"`
 	Active         bool                       `json:"active"`
 	QueuedCommands []MaterializedQueuedPrompt `json:"queued_commands"`
+	// CarriedCommands is work the source started but never finished: a prompt
+	// it never sent to the agent, or a configuration change the agent never
+	// answered. Move sends it at the destination whatever the queue choice,
+	// which governs QueuedCommands only. Known only once the source is captured.
+	CarriedCommands []MaterializedQueuedPrompt `json:"carried_commands,omitempty"`
 	// LockedQueue is the queue choice already locked by an earlier retry
 	// whose queue admission started. Callers may omit `--queue` on retry and
 	// inherit this choice.

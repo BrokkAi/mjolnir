@@ -162,10 +162,13 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 	golden.WriteString("=== bare destination without saved settings ===\n")
 	golden.WriteString(capture(t, &os.Stderr, func() error {
 		bare := "bare"
+		discard := core.ResumeQueueDispositionDiscard
 		_, err := promptMoveConfirmation(t.Context(), &core.MovePreparation{
 			SourceProfileID: "source", SourceTargetTemplateID: "podman",
-			Selection: core.MoveSelection{SessionID: "session-1", TargetTemplateID: &bare, ClearResourceAllocation: true},
-		}, nil)
+			Selection:       core.MoveSelection{SessionID: "session-1", TargetTemplateID: &bare, ClearResourceAllocation: true},
+			CarriedCommands: []core.MaterializedQueuedPrompt{{CommandID: "Continue", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "Continue"}}}},
+			QueuedCommands:  []core.MaterializedQueuedPrompt{{CommandID: "Summarize", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "Summarize"}}}},
+		}, &discard)
 		return err
 	}) + "n\n")
 	core.AssertGolden(t, "testdata", "move-consent", golden.String())

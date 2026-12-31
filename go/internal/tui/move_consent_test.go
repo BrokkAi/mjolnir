@@ -135,10 +135,14 @@ func moveOfARawCheckoutAsksNothing(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	first := openMoveReview(t, dashboard)
 	preparation := losingPreparation(core.SuspendConsent{}, 1)
+	preparation.CarriedCommands = []core.MaterializedQueuedPrompt{{CommandID: "Continue", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "Continue"}}}}
+	preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "Summarize", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "Summarize"}}}}
 	preparation.SuspendPreflight.Raw = true
 	if !dashboard.ApplyMovePreparation(first, preparation) {
 		t.Fatal("the preparation applies")
 	}
+	capturedDrawn(dashboard, 100, 44)
+	readyKey(dashboard, key(tea.KeyPgDown))
 	move, submitted := pressMove(dashboard)
 	if !submitted || move.PreparedMove.Selection.Consent != (core.SuspendConsent{}) {
 		t.Fatalf("a raw checkout must move without an answer: %+v", move)

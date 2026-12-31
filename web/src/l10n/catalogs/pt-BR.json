@@ -479,6 +479,10 @@
     "All suspended sessions": "Todas as sessões suspensas",
     "All workspaces": "Todos os espaços de trabalho",
     "Allocation": "Alocação",
+    "Always sent after the move (%d command):": {
+      "one": "Sempre enviado após a movimentação (%d comando):",
+      "other": "Sempre enviados após a movimentação (%d comandos):"
+    },
     "Answer": "Resposta",
     "Answer sent.": "Resposta enviada.",
     "Answer the highlighted field before continuing.": "Responda ao campo destacado antes de continuar.",
@@ -777,7 +781,7 @@
     "Discard and cancel": "Descartar resposta e cancelar",
     "Discard and decline": "Descartar resposta e recusar",
     "Discard and dismiss": "Descartar resposta e dispensar",
-    "Discard queued work and start idle": "Descartar o trabalho na fila e iniciar ociosa",
+    "Discard queued work": "Descartar o trabalho na fila",
     "Discard recording": "Descartar a gravação",
     "Discard them": "Descartá-los",
     "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": "Descartar as alterações do Git no espaço de trabalho e salvar apenas o histórico da conversa. A retomada começa de uma cópia de trabalho nova.",
