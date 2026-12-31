@@ -168,28 +168,32 @@ function QuotaSection({
   nowMs: number;
 }) {
   const rateLimitedUntil = formatTimestamp(quota.rate_limited_until_epoch_seconds);
+  const hasBadges = Boolean(quota.stale || quota.has_error || quota.rate_limited_until_epoch_seconds !== undefined);
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <p className="text-sm text-fg">{quota.summary}</p>
-        <div className="flex flex-wrap justify-end gap-1">
-          {quota.stale && (
-            <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
-              {tc('reading', 'Stale')}
-            </span>
-          )}
-          {quota.has_error && (
-            <span className="rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-semibold text-danger">
-              {t('Last check failed')}
-            </span>
-          )}
-          {quota.rate_limited_until_epoch_seconds !== undefined && (
-            <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
-              {rateLimitedUntil ? tf('Rate limited until %s', rateLimitedUntil) : t('Rate limited')}
-            </span>
-          )}
+      {(!quota.expired_login || hasBadges) && (
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          {/* The expired-login panel below says the same thing in the viewer's language. */}
+          {!quota.expired_login && <p className="text-sm text-fg">{quota.summary}</p>}
+          <div className="flex flex-wrap justify-end gap-1">
+            {quota.stale && (
+              <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
+                {tc('reading', 'Stale')}
+              </span>
+            )}
+            {quota.has_error && (
+              <span className="rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-semibold text-danger">
+                {t('Last check failed')}
+              </span>
+            )}
+            {quota.rate_limited_until_epoch_seconds !== undefined && (
+              <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
+                {rateLimitedUntil ? tf('Rate limited until %s', rateLimitedUntil) : t('Rate limited')}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {quota.expired_login && (
         <div role="status" className="flex flex-col gap-1 rounded-lg bg-danger/10 p-2 text-xs text-danger">

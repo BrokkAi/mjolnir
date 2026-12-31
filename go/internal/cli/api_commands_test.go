@@ -2265,6 +2265,27 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 	}
 }
 
+// The quota row is a sentence in the person's language, so the blocked-session
+// label inside it is translated too, not left in English.
+func TestQuotaRowWordsTheBlockedSessionLabelInTheInterfaceLanguage(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
+	previous := string(l10n.Active())
+	l10n.Configure("es")
+	t.Cleanup(func() { l10n.Configure(previous) })
+	failure := wiretypes.RefusedLoginMessage("claude2")
+	report := wiretypes.ProfileQuota{ProfileID: "claude2", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{}, Error: &failure, BlockedSessions: 2}
+	snapshot := wiretypes.QuotaSnapshot{Reports: map[string]wiretypes.ProfileQuota{"claude2": report}}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, "/home/agent/.claude2")
+	profile.Enabled = true
+	text, _ := quotaRow("claude2", &profile, &snapshot, 1_800_000_000)
+	spanish := l10n.For("es")
+	label := l10n.CountMsg(2, "login expired, %d session waiting", "login expired, %d sessions waiting", 2).In(spanish)
+	want := l10n.Msg("error: %s; run `%s`", label, "mj login --profile claude2").In(spanish)
+	if !strings.Contains(text, want) || strings.Contains(text, "login expired") {
+		t.Fatalf("quota row = %q, want it to contain %q and no English label", text, want)
+	}
+}
+
 func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 	t.Setenv(core.InstanceEnv, "")
 	now := uint64(1_800_000_000)

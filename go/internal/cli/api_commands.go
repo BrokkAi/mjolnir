@@ -4791,7 +4791,7 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 	case report == nil:
 		status = l10n.T("no quota report yet")
 	default:
-		if label, ok := report.ErrorLabel(); ok {
+		if label, ok := report.DisplayErrorLabel(); ok {
 			if report.AccountVerificationURL != nil {
 				status = l10n.F("error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s", core.MjCommand("quota --refresh"), *report.AccountVerificationURL)
 			} else if report.BlockedSessions > 0 {

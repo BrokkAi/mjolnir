@@ -143,6 +143,8 @@ describe('QuotaView', () => {
 
     expect(screen.getByText('Login expired. 2 sessions are waiting for this profile.')).toBeInTheDocument();
     expect(screen.getByText(command).tagName).toBe('CODE');
+    // The panel replaces the English summary, so the count shows once.
+    expect(screen.queryByText(base.summary)).not.toBeInTheDocument();
 
     act(() => {
       useSessionStore.setState({
@@ -158,6 +160,7 @@ describe('QuotaView', () => {
     });
     expect(screen.queryByText(/Login expired/)).not.toBeInTheDocument();
     expect(screen.queryByText(command)).not.toBeInTheDocument();
+    expect(screen.getByText(base.summary)).toBeInTheDocument();
   });
 
   it('shows Mjolnir internal work alongside the profile quota', async () => {
