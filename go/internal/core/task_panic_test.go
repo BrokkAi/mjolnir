@@ -10,15 +10,19 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
+// panicInATask panics in Go code, not on a memory fault: Windows writes the
+// record of a fault on the goroutine's own stack, where it does not fit a new
+// one on some processors, and the Go runtime then dies (golang/go#81238).
+//
 //go:noinline
 func panicInATask() int {
-	var missing *int
-	return *missing
+	var missing []int
+	return missing[0]
 }
 
 // Hard-won: #2417: a wake panicked and the log did not say where, because the panic had changed goroutines before its stack was read.
 func TestAPanickedTaskLogsTheStackItBeganOn(t *testing.T) {
-	const value = "runtime error: invalid memory address or nil pointer dereference"
+	const value = "runtime error: index out of range [0] with length 0"
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	joined := func(handle *JoinHandle[int]) error {
