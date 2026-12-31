@@ -104,7 +104,31 @@ const editsURL = "https://example.com/repo.git"
 
 func savedEditsFixture(t *testing.T, dir string, gitlink bool) checkpoint.RepositorySnapshot {
 	t.Helper()
+	return savedEditsFixtureFrom(t, dir, gitlink, nil)
+}
+
+// longFileBase is a file long enough that edits at its two ends are separate hunks.
+var longFileBase = "first\n" + strings.Repeat("middle\n", 28) + "last\n"
+
+// savedEditsFixtureFrom clones the origin into dir. origins gives the origin
+// the saved checkout recorded and the one dir's clone has, from the origin's
+// path; nil means a network URL for both.
+func savedEditsFixtureFrom(t *testing.T, dir string, gitlink bool, origins func(local string) (recorded, actual string)) checkpoint.RepositorySnapshot {
+	t.Helper()
 	f := newExportFixture(t, false)
+	exportWriteFile(t, filepath.Join(f.source, "long.txt"), []byte(longFileBase))
+	repairGit(t, f.source, "add", "long.txt")
+	repairGit(t, f.source, "commit", "-m", "long file")
+	repairGit(t, f.source, "push", "origin", "main")
+	repairGit(t, f.work, "fetch", "origin")
+	repairGit(t, f.work, "merge", "--ff-only", "origin/main")
+	f.base = repairGit(t, f.work, "rev-parse", "HEAD")
+	// Trailing whitespace is part of the saved edit.
+	exportWriteFile(t, filepath.Join(f.work, "long.txt"), []byte(strings.Replace(longFileBase, "first\n", "first   \n", 1)))
+	recorded, actual := editsURL, editsURL
+	if origins != nil {
+		recorded, actual = origins(f.originURL)
+	}
 	if gitlink {
 		repairGit(t, f.work, "update-index", "--add", "--cacheinfo", "160000,"+f.base+",sub")
 		requireNoError(t, os.Mkdir(filepath.Join(f.work, "sub"), 0755))
@@ -120,10 +144,10 @@ func savedEditsFixture(t *testing.T, dir string, gitlink bool) checkpoint.Reposi
 	} else {
 		repo = exportOriginDeltaRepository(t, &f, f.base)
 	}
-	repo.Metadata.OriginDelta.OriginURL = ctlStr(editsURL)
-	repo.Metadata.Origin = editsURL
+	repo.Metadata.OriginDelta.OriginURL = ctlStr(recorded)
+	repo.Metadata.Origin = recorded
 	repairGit(t, dir, "clone", f.originURL, ".")
-	repairGit(t, dir, "remote", "set-url", "origin", editsURL)
+	repairGit(t, dir, "remote", "set-url", "origin", actual)
 	exportWriteFile(t, filepath.Join(dir, "mine"), []byte("my work\n"))
 	repairGit(t, dir, "add", "mine")
 	return repo
@@ -146,7 +170,7 @@ func publishSavedEdits(t *testing.T, id string, repo checkpoint.RepositorySnapsh
 
 func requireSavedEdits(t *testing.T, dir string) {
 	t.Helper()
-	for file, want := range map[string]string{"both.txt": "ONE\ntwo\nTHREE\n", "new file": "addition\n", "blob.bin": string([]byte{0, 9, 8, 7, 254, 253})} {
+	for file, want := range map[string]string{"long.txt": strings.Replace(longFileBase, "first\n", "first   \n", 1), "both.txt": "ONE\ntwo\nTHREE\n", "new file": "addition\n", "blob.bin": string([]byte{0, 9, 8, 7, 254, 253})} {
 		if got := string(tbReadFile(t, filepath.Join(dir, file))); got != want {
 			t.Errorf("%s: got %q want %q", file, got, want)
 		}
@@ -256,7 +280,7 @@ func TestReplacementRestoreEdits(t *testing.T) {
 				if kind == "archive" || kind == "staged" {
 					// Now the saved changes are present and clean. Retry must
 					// recognize that the reverse patch would apply.
-					repairGit(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "restored", "--only", "both.txt", "blob.bin", "latin.txt", "eol.txt", "new file")
+					repairGit(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "restored", "--only", "long.txt", "both.txt", "blob.bin", "latin.txt", "eol.txt", "new file")
 				}
 				if kind == "staged" {
 					// Someone staged a deletion of a touched file that is still on
@@ -265,6 +289,166 @@ func TestReplacementRestoreEdits(t *testing.T) {
 					before, binding = r.replacementFiles(t), r.recordedBinding(t)
 				}
 			}
+		})
+	}
+}
+
+// newSavedEditsResume is a stopped session whose saved edits are published, to
+// resume into a clone of the origin that holds the user's staged work.
+func newSavedEditsResume(t *testing.T, n int, origins func(string) (string, string)) *replacementResume {
+	t.Helper()
+	r := newReplacementResume(t, fmt.Sprintf("%032x", n), true, false, false)
+	r.restoreEdits = true
+	requireNoError(t, os.RemoveAll(filepath.Join(r.replacement, "src")))
+	publishSavedEdits(t, r.id, savedEditsFixtureFrom(t, r.replacement, false, origins))
+	return r
+}
+
+// requireRestoredAndRetried resumes twice. Each time the saved edits end up in
+// dir and the injected launch failure follows, so the second pass also shows
+// that the first one's result is recognized as already present.
+func requireRestoredAndRetried(t *testing.T, r *replacementResume, dir string) {
+	t.Helper()
+	var states []string
+	for attempt := range 2 {
+		accepted := false
+		err := r.resume(t, "local-bare", dir, nil, func() { accepted = true })
+		if !accepted || err == nil || !strings.Contains(alternateErrorText(err), "stop before the worker starts") {
+			t.Fatalf("attempt %d: accepted = %v, error = %v; want acceptance, then the injected launch failure", attempt, accepted, err)
+		}
+		requireSavedEdits(t, dir)
+		states = append(states, repairGit(t, dir, "status", "--short"))
+	}
+	if states[0] != states[1] {
+		t.Fatalf("the retry changed the checkout: %q, then %q", states[0], states[1])
+	}
+}
+
+// Between the dry run and the write, an outside writer can change a touched
+// file or stage it. Git still applies a patch whose hunks do not overlap the
+// change, so the write must check the checkout again.
+func TestReplacementRestoreEditsRefusesWhenTheCheckoutChangesBeforeTheWrite(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, kind := range []string{"another hunk edited", "touched path staged"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newSavedEditsResume(t, i+300, nil)
+			dir := r.replacement
+			var changed string
+			statuses := 0
+			r.gitFault = func(command *core.CommandSpec) error {
+				// The dry run reads status first; the second read is the one
+				// made just before the write.
+				if !slices.Contains(command.Args, "-uno") {
+					return nil
+				}
+				if statuses++; statuses == 2 {
+					edited := strings.Replace(longFileBase, "last\n", "last, edited\n", 1)
+					exportWriteFile(t, filepath.Join(dir, "long.txt"), []byte(edited))
+					if kind == "touched path staged" {
+						repairGit(t, dir, "add", "long.txt")
+					}
+					changed = r.replacementFiles(t)
+				}
+				return nil
+			}
+			binding := r.recordedBinding(t)
+			accepted := false
+			err := r.resume(t, "local-bare", dir, nil, func() { accepted = true })
+			if changed == "" {
+				t.Fatalf("the checkout was not changed before the write (status reads: %d)", statuses)
+			}
+			msg := alternateErrorText(err)
+			if _, refused := core.RefusalOf(err); !refused || accepted || !strings.Contains(msg, "conflict") || !strings.Contains(msg, "without --restore-uncommitted-edits") {
+				t.Fatalf("accepted = %v; want a refusal before publishing: %v", accepted, err)
+			}
+			if got := r.replacementFiles(t); got != changed {
+				t.Errorf("the refused write changed the checkout:\n%s\nwas\n%s", got, changed)
+			}
+			if got := r.recordedBinding(t); got != binding {
+				t.Errorf("the record changed to %s, was %s", got, binding)
+			}
+		})
+	}
+}
+
+// The checkout's apply.whitespace=fix would strip the trailing whitespace the
+// saved edit added, in the write and in the checks.
+func TestReplacementRestoreEditsKeepsWhitespaceDespiteApplyConfiguration(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	r := newSavedEditsResume(t, 310, nil)
+	repairGit(t, r.replacement, "config", "apply.whitespace", "fix")
+	repairGit(t, r.replacement, "config", "apply.ignoreWhitespace", "change")
+	requireRestoredAndRetried(t, r, r.replacement)
+}
+
+// A clone of a local origin has no network identity. The saved edits are
+// restored when both checkouts name the same repository, however it is spelled.
+func TestReplacementRestoreEditsMatchesLocalOrigins(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	other := filepath.Join(t.TempDir(), "other.git")
+	requireNoError(t, os.Mkdir(other, 0o777))
+	repairGit(t, other, "init", "--bare", "--quiet")
+	link := filepath.Join(t.TempDir(), "link")
+	for i, tc := range []struct {
+		name   string
+		origin func(local string) (recorded, actual string)
+		same   bool
+	}{
+		{"same path", func(l string) (string, string) { return l, l }, true},
+		{"file URL and path", func(l string) (string, string) { return "file://" + l, l }, true},
+		{"path and file URL", func(l string) (string, string) { return l, "file://" + l }, true},
+		{"trailing slash", func(l string) (string, string) { return l, l + "/" }, true},
+		{"symbolic link", func(l string) (string, string) {
+			requireNoError(t, os.Symlink(l, link))
+			return l, link
+		}, true},
+		{"other repository", func(l string) (string, string) { return l, other }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSavedEditsResume(t, i+320, tc.origin)
+			if tc.same {
+				requireRestoredAndRetried(t, r, r.replacement)
+				return
+			}
+			before, binding := r.replacementFiles(t), r.recordedBinding(t)
+			accepted := false
+			err := r.resume(t, "local-bare", r.replacement, nil, func() { accepted = true })
+			if _, refused := core.RefusalOf(err); !refused || accepted || !strings.Contains(alternateErrorText(err), "different origin") {
+				t.Fatalf("accepted = %v; want a refusal for a different origin: %v", accepted, err)
+			}
+			if got := r.replacementFiles(t); got != before || r.recordedBinding(t) != binding {
+				t.Errorf("a refused resume changed the checkout or the record:\n%s", got)
+			}
+		})
+	}
+}
+
+// Git ends its answer with one line feed. A directory name can end in a
+// carriage return or a line feed of its own.
+func TestReplacementRestoreEditsInADirectoryNamedWithATrailingLineBreak(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, ending := range []string{"\n", "\r"} {
+		t.Run(fmt.Sprintf("%q", ending), func(t *testing.T) {
+			r := newReplacementResume(t, fmt.Sprintf("%032x", i+340), true, false, false)
+			r.restoreEdits = true
+			requireNoError(t, os.RemoveAll(filepath.Join(r.replacement, "src")))
+			named := r.replacement + ending
+			requireNoError(t, os.Rename(r.replacement, named))
+			r.replacement = named
+			publishSavedEdits(t, r.id, savedEditsFixture(t, named, false))
+			requireRestoredAndRetried(t, r, named)
 		})
 	}
 }

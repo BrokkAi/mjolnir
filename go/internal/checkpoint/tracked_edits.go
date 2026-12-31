@@ -121,10 +121,15 @@ func DeriveTrackedEdits(runner GitCommandRunner, snapshot WorkspaceSnapshot, ori
 	if len(alternates) > 0 {
 		var paths strings.Builder
 		for _, path := range alternates {
-			if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n") {
+			if !filepath.IsAbs(path) {
 				return TrackedEdits{}, fmt.Errorf("invalid alternate object directory %q", path)
 			}
-			paths.WriteString(filepath.ToSlash(path))
+			path = filepath.ToSlash(path)
+			if strings.ContainsAny(path, "\r\n") {
+				// The file holds one path per line; Git reads a quoted entry back.
+				path = string(gitQuoteCStyle([]byte(path)))
+			}
+			paths.WriteString(path)
 			paths.WriteByte('\n')
 		}
 		if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(paths.String()), 0600); err != nil {

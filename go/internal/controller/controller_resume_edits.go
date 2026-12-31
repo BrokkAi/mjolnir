@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -20,8 +21,24 @@ type replacementEdits struct {
 	target         core.ManagedWorktreeTarget
 	directory      string
 	patch          []byte
-	added          []byte
+	touched        map[string]bool // paths the patch changes, relative to the repository root
+	added          []byte          // NUL-terminated paths the patch creates
 	stagingDiffers bool
+}
+
+// Options for every git apply. A checkout's apply.* configuration must not
+// change the bytes restored or the verdict of a check.
+var applyOptions = []string{"-c", "apply.whitespace=nowarn", "-c", "apply.ignoreWhitespace=false", "apply"}
+
+// applyPatch runs git apply with the given arguments over the saved patch.
+func (e *replacementEdits) applyPatch(args ...string) (core.CommandOutput, error) {
+	return e.git(e.patch, append(slices.Clone(applyOptions), args...)...)
+}
+
+// savedEditsRefused is the refusal for a deliberate cause, worded for both the
+// dry run and the check made just before writing.
+func savedEditsRefused(reason error) error {
+	return core.RefusalPreconditionf("Cannot restore saved edits. %v The replacement directory and recovery copy are unchanged. Resume without --restore-uncommitted-edits.", reason)
 }
 
 func (e *replacementEdits) git(input []byte, args ...string) (core.CommandOutput, error) {
@@ -39,7 +56,12 @@ func (e *replacementEdits) read(args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return commandStdout(out, "locate replacement checkout")
+	data, err := checkedCommandBytes(out, "locate replacement checkout")
+	if err != nil {
+		return "", err
+	}
+	// A directory name can end in a carriage return or line feed.
+	return core.GitOutputLine(string(data)), nil
 }
 
 func (c *Controller) prepareReplacementEdits(ctx context.Context, session *core.SessionRecord, targetID string, b *PreparedDirectoryProject, s *restoreSelection, executor core.CommandExecutor) (*replacementEdits, error) {
@@ -56,7 +78,7 @@ func (c *Controller) prepareReplacementEdits(ctx context.Context, session *core.
 		if !deliberate {
 			return nil, err
 		}
-		return nil, core.RefusalPreconditionf("Cannot restore saved edits. %v The replacement directory and recovery copy are unchanged. Resume without --restore-uncommitted-edits.", reason)
+		return nil, savedEditsRefused(reason)
 	}
 	return e, nil
 }
@@ -112,11 +134,6 @@ func (e *replacementEdits) check(ctx context.Context, session *core.SessionRecor
 	}
 	defer saved.Close()
 	snapshot := saved.Snapshot()
-	origin := core.RepositoryIdentityFromRemote(*snapshot.Metadata.OriginURL)
-	id := b.Project.Identities[b.Project.Bundle.PrimaryRepo]
-	if origin == nil || id == nil || origin.Key() != id.Key() {
-		return savedEditsRefusal{l10n.NewError("The replacement checkout has a different origin.")}
-	}
 	prefix, err := e.read("rev-parse", "--show-prefix")
 	if err != nil {
 		return err
@@ -126,6 +143,15 @@ func (e *replacementEdits) check(ctx context.Context, session *core.SessionRecor
 		return err
 	}
 	e.directory = root
+	// A relative legacy origin was recorded against the saved checkout, which
+	// is gone; the replacement is not where it points.
+	originBase := root
+	if session.ProjectDirectory != nil && *session.ProjectDirectory != "" {
+		originBase = *session.ProjectDirectory
+	}
+	if err := e.requireSameOrigin(*snapshot.Metadata.OriginURL, originBase, root, b); err != nil {
+		return err
+	}
 	var alternates []string
 	if targets.ManagedTargetSSH(e.target) == nil {
 		objects, err := e.read("rev-parse", "--path-format=absolute", "--git-path", "objects")
@@ -135,7 +161,7 @@ func (e *replacementEdits) check(ctx context.Context, session *core.SessionRecor
 		alternates = []string{objects}
 	}
 	git := executorGitLocal(e.executor)
-	edits, err := checkpoint.DeriveTrackedEdits(&git, snapshot, root, alternates, fetch)
+	edits, err := checkpoint.DeriveTrackedEdits(&git, snapshot, originBase, alternates, fetch)
 	if err != nil {
 		return err
 	}
@@ -145,30 +171,108 @@ func (e *replacementEdits) check(ctx context.Context, session *core.SessionRecor
 	return e.checkPatch(prefix, edits)
 }
 
+// requireSameOrigin refuses unless the replacement's origin is the one the
+// saved checkout recorded. A network origin is compared by repository identity,
+// as PrepareDirectoryProject reads the replacement. A local origin has no
+// network identity, so it is compared by the repository Git's local transport
+// opens for it, and by its recorded path when neither side's repository exists.
+func (e *replacementEdits) requireSameOrigin(recorded, originBase, root string, b *PreparedDirectoryProject) error {
+	different := savedEditsRefusal{l10n.NewError("The replacement checkout has a different origin.")}
+	if network := core.RepositoryIdentityFromRemote(recorded); network != nil {
+		if id := b.Project.Identities[b.Project.Bundle.PrimaryRepo]; id != nil && network.Key() == id.Key() {
+			return nil
+		}
+		return different
+	}
+	saved, err := checkpoint.ResolveRecordedOrigin(recorded, originBase)
+	if err != nil {
+		if _, refused := core.RefusalOf(err); refused {
+			return err
+		}
+		return different
+	}
+	savedLocal, ok := saved.(checkpoint.RecordedOriginLocal)
+	if !ok || targets.ManagedTargetSSH(e.target) != nil {
+		return different
+	}
+	out, err := e.git(nil, "remote", "get-url", "origin")
+	if err != nil {
+		return err
+	}
+	if out.Status != 0 {
+		return different
+	}
+	current, err := checkpoint.ResolveRecordedOrigin(core.GitOutputLine(string(out.Stdout)), root)
+	if err != nil {
+		return different
+	}
+	currentLocal, ok := current.(checkpoint.RecordedOriginLocal)
+	if !ok {
+		return different
+	}
+	git := executorGitLocal(e.executor)
+	var repositories [2]string
+	for i, origin := range []checkpoint.LocalRecordedOrigin{savedLocal.Origin, currentLocal.Origin} {
+		repository, err := checkpoint.LocalTransportRepository(&git, checkpoint.LocalRegularFile, root, origin.Path)
+		if err != nil {
+			return err
+		}
+		if repository != "" {
+			if repository, err = core.Canonicalize(repository); err != nil {
+				return err
+			}
+		}
+		repositories[i] = repository
+	}
+	switch {
+	case repositories[0] != "" && repositories[1] != "":
+		if core.HostPathEqual(repositories[0], repositories[1]) {
+			return nil
+		}
+	case repositories[0] == "" && repositories[1] == "":
+		// Neither repository exists now, so only what was recorded is left.
+		if core.HostPathEqual(core.Normalize(savedLocal.Origin.Path), core.Normalize(currentLocal.Origin.Path)) {
+			return nil
+		}
+	}
+	return different
+}
+
 func (e *replacementEdits) checkPatch(prefix string, edits checkpoint.TrackedEdits) error {
-	touched := make(map[string]bool, len(edits.Paths))
+	e.patch, e.stagingDiffers = edits.Patch, edits.StagingDiffers
+	e.touched = make(map[string]bool, len(edits.Paths))
 	for _, p := range edits.Paths {
 		if !strings.HasPrefix(p.Path, prefix) {
 			return savedEditsRefusal{l10n.NewError("Saved edits extend outside the replacement directory.")}
 		}
-		touched[p.Path] = true
+		e.touched[p.Path] = true
 		if p.Added {
 			e.added = append(append(e.added, p.Path...), 0)
 		}
 	}
+	_, err := e.verifyState()
+	return err
+}
+
+// verifyState reads the replacement checkout and decides whether the saved
+// patch still has to be written (true) or is already there (false). It
+// refuses when a touched path is staged or changed, or when the patch fits
+// neither way. It runs for the dry run and again just before the write, so
+// the verdict is about the state the write meets.
+func (e *replacementEdits) verifyState() (needApply bool, err error) {
 	// Status accepts no pathspec file. Filter its NUL records here and let
 	// apply --check reject existing files (including ignored ones) at additions.
 	out, err := e.git(nil, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "-uno")
 	if err != nil {
-		return err
+		return false, err
 	}
 	data, err := checkedCommandBytes(out, "check replacement checkout")
 	if err != nil {
-		return err
+		return false, err
 	}
 	clean, stagedTouched := true, false
 	for entry := range bytes.SplitSeq(data, []byte{0}) {
-		if len(entry) > 3 && touched[string(entry[3:])] {
+		if len(entry) > 3 && e.touched[string(entry[3:])] {
 			clean = false
 			// Restoring writes only the working tree and intent-to-add, which
 			// show as " A" and the like. A staged entry is someone else's.
@@ -176,29 +280,27 @@ func (e *replacementEdits) checkPatch(prefix string, edits checkpoint.TrackedEdi
 		}
 	}
 	if stagedTouched {
-		return savedEditsRefusal{l10n.NewError("Saved edits conflict with files in the replacement checkout.")}
+		return false, savedEditsRefusal{l10n.NewError("Saved edits conflict with files in the replacement checkout.")}
 	}
-	e.stagingDiffers = edits.StagingDiffers
 	if clean {
-		forward, err := e.git(edits.Patch, "apply", "--check", "-")
+		forward, err := e.applyPatch("--check", "-")
 		if err != nil {
-			return err
+			return false, err
 		}
 		if forward.Status == 0 {
-			e.patch = edits.Patch
-			return nil
+			return true, nil
 		}
 	}
 	// A retry can see the whole change already present, including additions
 	// recorded as intent-to-add. Never apply again over a dirty touched path.
-	reverse, err := e.git(edits.Patch, "apply", "-R", "--check", "-")
+	reverse, err := e.applyPatch("-R", "--check", "-")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if reverse.Status == 0 {
-		return nil
+		return false, nil
 	}
-	return savedEditsRefusal{l10n.NewError("Saved edits conflict with files in the replacement checkout.")}
+	return false, savedEditsRefusal{l10n.NewError("Saved edits conflict with files in the replacement checkout.")}
 }
 
 // Git 2.43 apply --intent-to-add replaced the whole index, dropping even
@@ -210,8 +312,17 @@ func (e *replacementEdits) apply() error {
 	if e == nil {
 		return nil
 	}
-	if len(e.patch) > 0 {
-		out, err := e.git(e.patch, "apply", "-")
+	// The checkout can change between the dry run and now, and the caller has
+	// published nothing yet, so refuse here as the dry run would have.
+	needApply, err := e.verifyState()
+	if err != nil {
+		if reason, deliberate := savedEditsReason(err); deliberate {
+			return savedEditsRefused(reason)
+		}
+		return err
+	}
+	if needApply {
+		out, err := e.applyPatch("-")
 		if err == nil {
 			_, err = checkedCommandBytes(out, "apply saved edits")
 		}
