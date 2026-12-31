@@ -958,6 +958,12 @@ func (r *RuntimeState) moveForExpiredLogin(ctx context.Context, id string, input
 	outcome, err := moves.start(context.WithoutCancel(ctx), move.request, reason, work)
 	if err != nil {
 		move.reservation.Release()
+		if errors.Is(err, core.ErrOperationCancelled) {
+			// The person cancelled the Move before it was accepted
+			// (runAutomaticMove ends that way). It is the same stop as the
+			// accepted Move's "cancelled" outcome below, and is not retried.
+			return loginMoveResult{kind: loginMoveCancelled, refusals: refusals}, nil
+		}
 		return loginMoveResult{refusals: refusals}, err
 	}
 	switch outcome.Outcome {

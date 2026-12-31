@@ -1508,6 +1508,48 @@ func TestAMoveThePersonCancelledIsNotStartedAgainForTheFailedTurn(t *testing.T) 
 	}
 }
 
+// A Move the person cancelled before it was accepted ends with a cancellation
+// error instead of an outcome. It is the same stop: its reservation is
+// released and the failed turn is not tried again, after the backoff or on any
+// change.
+func TestAMoveThePersonCancelledBeforeItWasAcceptedIsNotStartedAgainForTheFailedTurn(t *testing.T) {
+	isolatedStoreInBubble(t, quotaTestsModule, func(t *testing.T) {
+		f := newLoginFixture(t, "bravo")
+		f.refuse(f.alpha)
+		f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+		cancelled := make(chan struct{})
+		close(cancelled)
+		f.moves.mu.Lock()
+		f.moves.hold, f.moves.holdErr = cancelled, core.OperationCancelled("login recovery Move was cancelled before it started")
+		f.moves.mu.Unlock()
+		start := time.Now()
+		publish := f.run(f.view(f.alpha))
+		if operation, ok := f.awaitMove(); !ok || operation != "move-bravo" {
+			t.Fatalf("started Move = %q (%v), want move-bravo", operation, ok)
+		}
+		// Past every backoff the failure could have started, then a change.
+		sleepUntil(start, 2*quotaRetryBackoffCeiling)
+		f.quota("bravo", 70)
+		reconnected := f.view(f.alpha)
+		reconnected.ConnectionGeneration++
+		publish(reconnected)
+		sleepUntil(start, 3*quotaRetryBackoffCeiling)
+		f.requireNoMove("the person cancelled the Move before it was accepted")
+		if got := f.moves.startedMoves(); len(got) != 1 {
+			t.Fatalf("started Moves = %v, want one", got)
+		}
+		if got := f.preparations(); got != 1 {
+			t.Fatalf("preparations = %d, want 1", got)
+		}
+		if got := f.reservations(); got != 0 {
+			t.Fatalf("reservations held after the cancelled Move = %d", got)
+		}
+		if got := f.blockedReports(); len(got) != 0 {
+			t.Fatalf("a cancelled Move was reported blocked: %v", got)
+		}
+	})
+}
+
 // storeLoginMove records the Move the previous daemon left for the session's
 // failed turn.
 func (f *loginFixture) storeLoginMove(phase core.MovePhase, cancellationRequested bool) {
