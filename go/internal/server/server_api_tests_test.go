@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -515,7 +516,10 @@ func TestProfileDiscoveryAuthFailureIsLocalizedFreshAndCached(t *testing.T) {
 
 func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *testing.T) {
 	failure := wiretypes.RefusedLoginMessage("claude")
-	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
+	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]l10n.Message{
+		"claude": wiretypes.RefusedLoginWords("claude"),
+		"codex":  wiretypes.ExpiredLoginWords("codex", 2),
+	}}, func(snapshot *ViewerSnapshot) {
 		ids := slices.Collect(snapshot.Sessions.Rows.Keys())
 		for _, id := range ids {
 			snapshot.Sessions.Rows.GetMut(id).ProfileID = "claude"
@@ -535,6 +539,16 @@ func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *te
 		case strings.HasSuffix(path, "login-errors"):
 			if valueMember(value, "claude") != failure {
 				t.Fatalf("%s = %v", path, value)
+			}
+			// Sessions waiting on the expired login are counted, in the
+			// language of the request.
+			const waiting = "login expired; 2 sessions are waiting for it; run `mj login --profile codex`"
+			if valueMember(value, "codex") != waiting {
+				t.Fatalf("%s = %v", path, value)
+			}
+			french := mustParse(t, getWith(app, path, map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}).Body.String())
+			if got, _ := valueMember(french, "codex").(string); got != "connexion expirée ; 2 sessions l'attendent ; exécutez `mj login --profile codex`" {
+				t.Fatalf("%s in French = %q", path, got)
 			}
 		default:
 			if sessions, ok := valueMember(value, "sessions").([]any); ok {

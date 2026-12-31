@@ -232,6 +232,13 @@ func TestGoldenQuotaCompactRow(t *testing.T) {
 	fmt.Fprintln(&out, "=== expired login (1 profile row) ===")
 	fmt.Fprintln(&out, row(expired))
 
+	// Two sessions wait on the confirmed expired login.
+	var blocked QuotaReportPublication
+	blocked.ObserveGrant("claude2", core.HarnessKindClaude, GrantCheckFailed{Cause: GrantCauseRefused}, map[string]struct{}{"a": {}})
+	blocked.SetBlockedSessions(2)
+	fmt.Fprintln(&out, "=== expired login with sessions waiting (1 profile row) ===")
+	fmt.Fprintln(&out, row(*blocked.EffectiveReport("claude2")))
+
 	unavailable := report("claude2", core.HarnessKindClaude, []wiretypes.QuotaWindow{}, quotaStr("query Claude usage: HTTP 429"))
 	fmt.Fprintln(&out, "=== other provider error (1 profile row) ===")
 	fmt.Fprintln(&out, row(unavailable))
@@ -1359,5 +1366,49 @@ func TestVerificationRefusalNamesInstance(t *testing.T) {
 		if reason, held := publication.VerificationRefusal(id); !held || !strings.Contains(reason, "`mj --instance=-work quota "+flag+"`") {
 			t.Errorf("verification refusal = %q, held = %v", reason, held)
 		}
+	}
+}
+
+// The blocked-session count reaches the wire only while the login is
+// confirmed expired, and a reader that predates it still decodes the report.
+func TestEffectiveReportCarriesBlockedSessionsOnlyWhileTheLoginIsExpired(t *testing.T) {
+	rejected := map[string]struct{}{"a": {}}
+	var publication QuotaReportPublication
+	publication.ObserveGrant("claude2", core.HarnessKindClaude, GrantCheckFailed{Cause: GrantCauseRefused}, rejected)
+	publication.SetBlockedSessions(2)
+	encode := func() string {
+		t.Helper()
+		encoded, err := json.Marshal(publication.EffectiveReport("claude2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	blocked := encode()
+	if !strings.Contains(blocked, `"blocked_sessions":2`) {
+		t.Fatalf("blocked report = %s", blocked)
+	}
+	var decoded wiretypes.ProfileQuota
+	if err := json.Unmarshal([]byte(blocked), &decoded); err != nil || decoded.BlockedSessions != 2 {
+		t.Fatalf("round trip = %+v, %v", decoded, err)
+	}
+	var older struct {
+		ProfileID string `json:"profile_id"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(blocked), &older); err != nil || older.ProfileID != "claude2" {
+		t.Fatalf("older reader = %+v, %v", older, err)
+	}
+
+	publication.SetBlockedSessions(0)
+	if report := encode(); strings.Contains(report, "blocked_sessions") {
+		t.Fatalf("no blocked sessions, but %s", report)
+	}
+	// The failover reports the count after the login recovers; until it does
+	// the stale count must stay off the wire.
+	publication.SetBlockedSessions(2)
+	publication.ObserveGrant("claude2", core.HarnessKindClaude, GrantCheckFailed{Cause: "refresh"}, rejected)
+	if report := encode(); strings.Contains(report, "blocked_sessions") {
+		t.Fatalf("login not confirmed expired, but %s", report)
 	}
 }

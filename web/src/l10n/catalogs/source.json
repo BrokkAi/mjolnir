@@ -4175,6 +4175,12 @@
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
+    "Login expired. %d session is waiting for this profile.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "Login expired. %d sessions are waiting for this profile."
+    },
     "Look on this computer": {
       "in": [
         "desktop/src/app/Connections.tsx"
@@ -6119,6 +6125,11 @@
     "Run them after resuming": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Run this command in a terminal to sign in again:": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Runtime missing": {

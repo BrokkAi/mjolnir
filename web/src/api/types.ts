@@ -900,6 +900,12 @@ export interface ViewerQuota {
   account_verification_url?: string;
   /** Opaque key shared by profiles that read the same account quota. */
   account_identity_hash?: string;
+  /**
+   * Present only while sessions wait on this profile's confirmed expired
+   * login. `login_command` is the full command that signs in again; the daemon
+   * supplies it because it knows the instance the command must name.
+   */
+  expired_login?: { blocked_sessions: number; login_command: string };
 }
 
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };

@@ -26834,6 +26834,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "error: %s; run `%s`": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -27832,6 +27837,23 @@
       ]
     },
     "login expired": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "login expired, %d session waiting": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ],
+      "other": "login expired, %d sessions waiting"
+    },
+    "login expired; %d session is waiting for it; run `%s`": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ],
+      "other": "login expired; %d sessions are waiting for it; run `%s`"
+    },
+    "login refused; automatic renewal failed; run `%s`": {
       "in": [
         "internal/wiretypes/quota.go"
       ]

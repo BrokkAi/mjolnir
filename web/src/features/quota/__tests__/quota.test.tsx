@@ -131,6 +131,35 @@ describe('QuotaView', () => {
     expect(screen.getByText('No quota windows reported.')).toBeInTheDocument();
   });
 
+  it('shows the exact blocked-session count and the daemon-supplied login command, and drops both once recovered', () => {
+    const base = { summary: 'login expired, 2 sessions waiting', stale: false, refreshed_at_epoch_seconds: NOW_SECONDS, has_error: true };
+    const command = 'mj --instance work login --profile p1';
+    useSessionStore.setState({
+      meta: metadata({ profiles: [profile({
+        quota: { ...base, expired_login: { blocked_sessions: 2, login_command: command } },
+      })] }),
+    });
+    render(<QuotaView />);
+
+    expect(screen.getByText('Login expired. 2 sessions are waiting for this profile.')).toBeInTheDocument();
+    expect(screen.getByText(command).tagName).toBe('CODE');
+
+    act(() => {
+      useSessionStore.setState({
+        meta: metadata({ profiles: [profile({
+          quota: { ...base, expired_login: { blocked_sessions: 1, login_command: command } },
+        })] }),
+      });
+    });
+    expect(screen.getByText('Login expired. 1 session is waiting for this profile.')).toBeInTheDocument();
+
+    act(() => {
+      useSessionStore.setState({ meta: metadata({ profiles: [profile({ quota: { ...base, has_error: false } })] }) });
+    });
+    expect(screen.queryByText(/Login expired/)).not.toBeInTheDocument();
+    expect(screen.queryByText(command)).not.toBeInTheDocument();
+  });
+
   it('shows Mjolnir internal work alongside the profile quota', async () => {
     const fetchMock = mockFetch({
       '/api/v1/usage/report': () => new Response(JSON.stringify({

@@ -221,6 +221,11 @@ type ProfileQuota struct {
 	// identifier when exposed, and Muse's two adapters also share one identity
 	// when they read the same home.
 	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
+	// BlockedSessions is how many sessions wait on this profile's confirmed
+	// expired login. Absent (zero) when the login is not confirmed expired.
+	// Only QuotaReportPublication.EffectiveReport sets it; older readers
+	// ignore it.
+	BlockedSessions int `json:"blocked_sessions,omitzero"`
 }
 
 // HashAccountIdentity hashes a provider account identifier into the PII-free
@@ -338,10 +343,25 @@ func (c *PaidCredits) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// RefusedLoginMessage is actionable refusal text shared by profile, doctor,
-// and session views.
+// RefusedLoginWords is the actionable refusal sentence shared by profile,
+// doctor, and session views.
+func RefusedLoginWords(profileID string) l10n.Message {
+	return l10n.Msg("login refused; automatic renewal failed; run `%s`", core.MjCommand("login "+core.MjProfileOption(profileID)))
+}
+
+// RefusedLoginMessage is RefusedLoginWords in English, as stored in
+// publications and carried in reports.
 func RefusedLoginMessage(profileID string) string {
-	return fmt.Sprintf("login refused; automatic renewal failed; run `%s`", core.MjCommand("login --profile "+profileID))
+	return RefusedLoginWords(profileID).English()
+}
+
+// ExpiredLoginWords is what a profile's confirmed expired login says when
+// count sessions wait on it.
+func ExpiredLoginWords(profileID string, count int) l10n.Message {
+	return l10n.CountMsg(count,
+		"login expired; %d session is waiting for it; run `%s`",
+		"login expired; %d sessions are waiting for it; run `%s`",
+		count, core.MjCommand("login "+core.MjProfileOption(profileID)))
 }
 
 // PrimaryWeeklyWindow is the primary seven-day allowance used for weekly
@@ -636,7 +656,7 @@ func (q *ProfileQuota) FiveHourProjectsExhaustion() bool {
 
 func (q *ProfileQuota) Compact() string {
 	if q.Error != nil {
-		return string(q.errorText())
+		return q.errorText().English()
 	}
 	seenResets := map[string]bool{}
 	hasLongWindow := slices.ContainsFunc(q.Windows, func(window QuotaWindow) bool {
@@ -679,7 +699,7 @@ func (q *ProfileQuota) ErrorLabel() (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return string(q.errorText()), true
+	return q.errorText().English(), true
 }
 
 // DisplayErrorLabel is ErrorLabel in the interface's language, for the
@@ -688,7 +708,7 @@ func (q *ProfileQuota) DisplayErrorLabel() (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return q.errorText().T(), true
+	return q.errorText().In(l10n.Current()), true
 }
 
 // QuotaBilling is how a profile is billed.
@@ -714,10 +734,13 @@ func HarnessBilling(harness core.HarnessKind) QuotaBilling {
 }
 
 // errorText is what a failed quota reading shows in place of the reading.
-// As a string it is English, as the API and the logs carry it.
-func (q *ProfileQuota) errorText() l10n.Text {
+// Its English is what the API and the logs carry.
+func (q *ProfileQuota) errorText() l10n.Message {
 	if q.AccountVerificationURL != nil {
-		return "verification required"
+		return l10n.Msg("verification required")
+	}
+	if q.BlockedSessions > 0 {
+		return l10n.CountMsg(q.BlockedSessions, "login expired, %d session waiting", "login expired, %d sessions waiting", q.BlockedSessions)
 	}
 	err := *q.Error
 	// This is the stable user-facing marker emitted by the Claude usage
@@ -725,15 +748,15 @@ func (q *ProfileQuota) errorText() l10n.Text {
 	// package.
 	switch {
 	case strings.HasPrefix(err, "login refused;"):
-		return "login required"
+		return l10n.Msg("login required")
 	case err == "login expired":
-		return "login expired"
+		return l10n.Msg("login expired")
 	case strings.HasPrefix(err, "rate limited"):
 		// The provider is throttling the usage endpoint, which is not the
 		// same as the quota being unknown for good.
-		return "rate limited"
+		return l10n.Msg("rate limited")
 	default:
-		return "unavailable"
+		return l10n.Msg("unavailable")
 	}
 }
 

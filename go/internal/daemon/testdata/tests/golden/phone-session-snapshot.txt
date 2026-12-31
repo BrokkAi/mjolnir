@@ -1803,7 +1803,7 @@
     "session_id": "0123456789abcdef0123456789abcdef"
   }
 }
-=== viewer quota windows (Antigravity, unverified Antigravity, Claude, unknown Claude, and Codex profiles) ===
+=== viewer quota windows (Antigravity, unverified Antigravity, Claude, expired-login Claude, unknown Claude, and Codex profiles) ===
 {
   "profiles": [
     {
@@ -1893,6 +1893,20 @@
         "stale": true,
         "refreshed_at_epoch_seconds": 0,
         "has_error": false
+      }
+    },
+    {
+      "id": "claude-expired",
+      "quota_pools": [],
+      "quota": {
+        "summary": "login expired, 2 sessions waiting",
+        "stale": true,
+        "refreshed_at_epoch_seconds": 0,
+        "has_error": true,
+        "expired_login": {
+          "blocked_sessions": 2,
+          "login_command": "mj login --profile claude-expired"
+        }
       }
     },
     {

@@ -7,3 +7,13 @@ fixable Harness profile claude login: login refused; automatic renewal failed; r
   remediation: Run `mj login --profile claude`. Interrupted authentication-failed work continues when the new login reaches its worker.
 
 Session JSON login status: "login refused; automatic renewal failed; run `mj login --profile claude`"
+
+mj sessions --session s1
+s1  running (login required)  t
+profile claude: login expired; 2 sessions are waiting for it; run `mj login --profile claude`
+
+mj doctor
+fixable Harness profile claude login: login expired; 2 sessions are waiting for it; run `mj login --profile claude`
+  remediation: Run `mj login --profile claude`. Interrupted authentication-failed work continues when the new login reaches its worker.
+
+Session JSON login status: "login expired; 2 sessions are waiting for it; run `mj login --profile claude`"

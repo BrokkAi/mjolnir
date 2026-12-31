@@ -469,6 +469,14 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if next, ok := quota.NextCheckAt(); ok {
 			viewerQuota.NextCheckAtEpochSeconds = &next
 		}
+		// The same precedence as ProfileQuota.errorText: a verification hold
+		// is what the page shows first.
+		if quota.BlockedSessions > 0 && quota.AccountVerificationURL == nil {
+			viewerQuota.ExpiredLogin = &server.ViewerExpiredLogin{
+				BlockedSessions: quota.BlockedSessions,
+				LoginCommand:    core.MjCommand("login " + core.MjProfileOption(profile.ID)),
+			}
+		}
 		for index := range quota.Windows {
 			window := &quota.Windows[index]
 			if viewerQuota.ResetsAt == nil && window.Resets != nil {

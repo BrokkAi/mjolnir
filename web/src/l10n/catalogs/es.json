@@ -1033,6 +1033,10 @@
     "Location": "Ubicación",
     "Logical cores": "Núcleos lógicos",
     "Login exited with code %d.": "El inicio de sesión terminó con el código %d.",
+    "Login expired. %d session is waiting for this profile.": {
+      "one": "Inicio de sesión caducado. %d sesión espera a este perfil.",
+      "other": "Inicio de sesión caducado. %d sesiones esperan a este perfil."
+    },
     "Look on this computer": "Buscar en este equipo",
     "Look on this computer again": "Volver a buscar en este equipo",
     "Looking for Mjolnir on this computer…": "Buscando Mjolnir en este equipo…",
@@ -1401,6 +1405,7 @@
     "Run queued work after the destination is ready": "Ejecutar el trabajo en cola cuando el destino esté listo",
     "Run sessions on another computer you can SSH to": "Ejecutar sesiones en otro equipo al que puedas conectarte por SSH",
     "Run them after resuming": "Ejecutarlos tras reanudar",
+    "Run this command in a terminal to sign in again:": "Ejecuta este comando en un terminal para iniciar sesión de nuevo:",
     "Runtime missing": "Falta el entorno de ejecución",
     "Runtimes": "Entornos de ejecución",
     "Same host — no network transfer": "Mismo host — sin transferencia por red",

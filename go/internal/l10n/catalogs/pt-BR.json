@@ -5738,6 +5738,7 @@
     "error:": "erro:",
     "error: %s": "erro: %s",
     "error: %s (%s)": "erro: %s (%s)",
+    "error: %s; run `%s`": "erro: %s; execute `%s`",
     "error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s": "erro: verificação necessária. Abra este link em um navegador conectado a essa conta e depois execute `%s`: %s",
     "event cursor exceeds the supported range": "o cursor de eventos excede o intervalo compatível",
     "event cursor is ahead of this database": "o cursor de eventos está à frente deste banco de dados",
@@ -5939,6 +5940,15 @@
     "lock setup: %w": "bloqueio da configuração inicial: %w",
     "login connection task failed: %v": "a tarefa de conexão do login falhou: %v",
     "login expired": "login expirado",
+    "login expired, %d session waiting": {
+      "one": "login expirado, %d sessão em espera",
+      "other": "login expirado, %d sessões em espera"
+    },
+    "login expired; %d session is waiting for it; run `%s`": {
+      "one": "login expirado; %d sessão está esperando por ele; execute `%s`",
+      "other": "login expirado; %d sessões estão esperando por ele; execute `%s`"
+    },
+    "login refused; automatic renewal failed; run `%s`": "login recusado; a renovação automática falhou; execute `%s`",
     "login required": "login necessário",
     "login terminal has closed": "o terminal de login foi fechado",
     "lost": "perdida",

@@ -505,15 +505,22 @@ func (p *policy) LoginBlocked(update loginBlockedUpdate) {
 		}
 		p.blockedSessions[update.profile] = update.sessions
 	}
-	reports := p.reports.Lock()
-	defer p.reports.Unlock()
-	publication, found := (*reports)[update.profile]
-	p.publishReportsWithEvidence(*reports, false, update.profile)
-	if found && was == 0 && len(update.sessions) > 0 && publication.ExpiredLogin() {
-		p.state.pushNoticeMsg("", l10n.CountMsg(len(update.sessions),
-			"Profile %s: its login expired and %d session is waiting, because no other profile can take it over. Run `%s` to sign in again.",
-			"Profile %s: its login expired and %d sessions are waiting, because no other profile can take them over. Run `%s` to sign in again.",
-			update.profile, len(update.sessions), core.MjCommand("login "+core.MjProfileOption(update.profile))))
+	func() {
+		reports := p.reports.Lock()
+		defer p.reports.Unlock()
+		publication, found := (*reports)[update.profile]
+		p.publishReportsWithEvidence(*reports, false, update.profile)
+		if found && was == 0 && len(update.sessions) > 0 && publication.ExpiredLogin() {
+			p.state.pushNoticeMsg("", l10n.CountMsg(len(update.sessions),
+				"Profile %s: its login expired and %d session is waiting, because no other profile can take it over. Run `%s` to sign in again.",
+				"Profile %s: its login expired and %d sessions are waiting, because no other profile can take them over. Run `%s` to sign in again.",
+				update.profile, len(update.sessions), core.MjCommand("login "+core.MjProfileOption(update.profile))))
+		}
+	}()
+	// The count is part of the report every surface shows (EffectiveReport),
+	// so the surfaces are told when it changes, not at the next quota cycle.
+	if was != len(update.sessions) {
+		p.publishQuotas()
 	}
 }
 

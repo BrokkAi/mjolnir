@@ -191,6 +191,23 @@ function QuotaSection({
         </div>
       </div>
 
+      {quota.expired_login && (
+        <div role="status" className="flex flex-col gap-1 rounded-lg bg-danger/10 p-2 text-xs text-danger">
+          <p className="font-medium">
+            {tn(
+              quota.expired_login.blocked_sessions,
+              'Login expired. %d session is waiting for this profile.',
+              'Login expired. %d sessions are waiting for this profile.',
+              quota.expired_login.blocked_sessions,
+            )}
+          </p>
+          <p>{t('Run this command in a terminal to sign in again:')}</p>
+          <code className="select-all break-all rounded bg-raised px-1.5 py-1 font-mono text-fg">
+            {quota.expired_login.login_command}
+          </code>
+        </div>
+      )}
+
       {quota.account_verification_url ? (
         <>
           <p className="text-xs text-fg">

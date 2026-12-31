@@ -160,8 +160,8 @@ type SubagentBackend interface {
 	// PushNoticef is PushNotice for a notice each client's language words.
 	PushNoticef(sessionID string, format l10n.Text, args ...any)
 	// ProfileLoginErrors are the current login failures from the daemon's
-	// publication; memory only.
-	ProfileLoginErrors() (map[string]string, error)
+	// publication, worded per request by the handler; memory only.
+	ProfileLoginErrors() (map[string]l10n.Message, error)
 	SubagentConfig(ctx context.Context) (core.SubagentConfig, error)
 	// QuotaTelemetry is the current trailing-60-minute velocity and durable
 	// placement reservations.
@@ -476,8 +476,8 @@ func (SubagentBackendDefaults) PushNotice(sessionID string, message l10n.Message
 
 func (SubagentBackendDefaults) PushNoticef(sessionID string, format l10n.Text, args ...any) {}
 
-func (SubagentBackendDefaults) ProfileLoginErrors() (map[string]string, error) {
-	return map[string]string{}, nil
+func (SubagentBackendDefaults) ProfileLoginErrors() (map[string]l10n.Message, error) {
+	return map[string]l10n.Message{}, nil
 }
 
 func (SubagentBackendDefaults) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
