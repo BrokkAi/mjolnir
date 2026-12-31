@@ -6193,13 +6193,15 @@ func (a *ApiBackend) SubagentWorkLiveness(ctx context.Context, childSessionID st
 }
 
 // Rust: `SubagentBackend::profile_login_errors`.
-func (a *ApiBackend) ProfileLoginErrors() (map[string]string, error) {
+func (a *ApiBackend) ProfileLoginErrors() (map[string]l10n.Message, error) {
 	reports := a.quotaReports.Lock()
 	defer a.quotaReports.Unlock()
-	errorsByProfile := map[string]string{}
+	errorsByProfile := map[string]l10n.Message{}
 	for id, publication := range *reports {
-		if publication.LoginError != nil {
-			errorsByProfile[id] = *publication.LoginError
+		if blocked := publication.ExpiredLoginBlockedSessions(); blocked > 0 {
+			errorsByProfile[id] = wiretypes.ExpiredLoginWords(id, blocked)
+		} else if publication.LoginError != nil {
+			errorsByProfile[id] = wiretypes.RefusedLoginWords(id)
 		}
 	}
 	return errorsByProfile, nil

@@ -1033,6 +1033,10 @@
     "Location": "Ubicación",
     "Logical cores": "Núcleos lógicos",
     "Login exited with code %d.": "El inicio de sesión terminó con el código %d.",
+    "Login expired. %d session is waiting for this profile.": {
+      "one": "Inicio de sesión caducado. %d sesión espera a este perfil.",
+      "other": "Inicio de sesión caducado. %d sesiones esperan a este perfil."
+    },
     "Look on this computer": "Buscar en este equipo",
     "Look on this computer again": "Volver a buscar en este equipo",
     "Looking for Mjolnir on this computer…": "Buscando Mjolnir en este equipo…",
@@ -1218,6 +1222,7 @@
     "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": "El modo Operador ausente está activado. Las preguntas nuevas se omiten una vez para que el agente pueda seguir avanzando; igualmente te esperan aquí.",
     "Options": "Opciones",
     "Or open the address on any device and type the code.": "O abre la dirección en cualquier dispositivo y escribe el código.",
+    "Or run this command in a terminal to sign in again:": "O ejecuta este comando en un terminal para iniciar sesión de nuevo:",
     "Oracle": "Oráculo",
     "Oracles": "Oráculos",
     "Orchestrators": "Orquestadores",
@@ -1492,6 +1497,7 @@
     "Show value": "Mostrar el valor",
     "Showing %s. Show all files": "Mostrando %s. Mostrar todos los archivos",
     "Sign in for %s": "Inicio de sesión para %s",
+    "Sign in in Settings": "Iniciar sesión en Configuración",
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": "Inicia sesión en el daemon. Las devoluciones de llamada de localhost del navegador pueden necesitar el equipo del daemon.",
     "Sign in · %s": "Iniciar sesión · %s",
     "Sign out": "Cerrar sesión",

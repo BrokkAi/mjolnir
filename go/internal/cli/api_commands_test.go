@@ -1341,37 +1341,43 @@ func TestSessionDetailRendersLifecycleAndWorkerRelay(t *testing.T) {
 
 // Hard-won: #1529: refused unexpired logins were absent from session and doctor diagnostics.
 func TestGoldenRefusedProfileLoginDiagnostics(t *testing.T) {
-	failure := wiretypes.RefusedLoginMessage("claude")
-	session := waitResponse(t, "error", map[string]any{
-		"diagnostic": map[string]any{"message": "Authentication required", "code": "-32000"},
-	}).Session
-	session.ProfileID = "claude"
-	session.ProfileLoginError = &failure
-	output := "mj sessions --session s1\n"
-	output += strings.Join(sessionReportLines(&session, 0), "\n")
-	output += "\n\nmj doctor\n"
-	checks := setup.LoginChecks(map[string]string{"claude": failure})
-	var doctor bytes.Buffer
-	if err := setup.RenderHuman(checks, &doctor); err != nil {
-		t.Fatal(err)
+	var output string
+	// The second is what the daemon words once sessions wait on the expired login.
+	for _, failure := range []string{
+		wiretypes.RefusedLoginMessage("claude"),
+		wiretypes.ExpiredLoginWords("claude", 2).English(),
+	} {
+		session := waitResponse(t, "error", map[string]any{
+			"diagnostic": map[string]any{"message": "Authentication required", "code": "-32000"},
+		}).Session
+		session.ProfileID = "claude"
+		session.ProfileLoginError = &failure
+		output += "mj sessions --session s1\n"
+		output += strings.Join(sessionReportLines(&session, 0), "\n")
+		output += "\n\nmj doctor\n"
+		checks := setup.LoginChecks(map[string]string{"claude": failure})
+		var doctor bytes.Buffer
+		if err := setup.RenderHuman(checks, &doctor); err != nil {
+			t.Fatal(err)
+		}
+		output += doctor.String()
+		output += "\nSession JSON login status: "
+		encoded, err := json.Marshal(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		status, ok := fields["profile_login_error"]
+		if !ok {
+			t.Fatal("the session JSON has no profile_login_error")
+		}
+		output += string(status)
+		output += "\n\n"
 	}
-	output += doctor.String()
-	output += "\nSession JSON login status: "
-	encoded, err := json.Marshal(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &fields); err != nil {
-		t.Fatal(err)
-	}
-	status, ok := fields["profile_login_error"]
-	if !ok {
-		t.Fatal("the session JSON has no profile_login_error")
-	}
-	output += string(status)
-	output += "\n"
-	core.AssertGolden(t, "testdata", "profile-login-refused", output)
+	core.AssertGolden(t, "testdata", "profile-login-refused", strings.TrimSuffix(output, "\n"))
 }
 
 // Launch finding R11-3: `mj sessions --session` printed `last turn
@@ -2259,6 +2265,27 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 	}
 }
 
+// The quota row is a sentence in the person's language, so the blocked-session
+// label inside it is translated too, not left in English.
+func TestQuotaRowWordsTheBlockedSessionLabelInTheInterfaceLanguage(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
+	previous := string(l10n.Active())
+	l10n.Configure("es")
+	t.Cleanup(func() { l10n.Configure(previous) })
+	failure := wiretypes.RefusedLoginMessage("claude2")
+	report := wiretypes.ProfileQuota{ProfileID: "claude2", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{}, Error: &failure, BlockedSessions: 2}
+	snapshot := wiretypes.QuotaSnapshot{Reports: map[string]wiretypes.ProfileQuota{"claude2": report}}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, "/home/agent/.claude2")
+	profile.Enabled = true
+	text, _ := quotaRow("claude2", &profile, &snapshot, 1_800_000_000)
+	spanish := l10n.For("es")
+	label := l10n.CountMsg(2, "login expired, %d session waiting", "login expired, %d sessions waiting", 2).In(spanish)
+	want := l10n.Msg("error: %s; run `%s`", label, "mj login --profile claude2").In(spanish)
+	if !strings.Contains(text, want) || strings.Contains(text, "login expired") {
+		t.Fatalf("quota row = %q, want it to contain %q and no English label", text, want)
+	}
+}
+
 func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 	t.Setenv(core.InstanceEnv, "")
 	now := uint64(1_800_000_000)
@@ -2333,11 +2360,22 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 	grokProfile.Enabled = true
 	config.Profiles["grok"] = grokProfile
 	grok := report("grok", core.HarnessKindGrok, []wiretypes.QuotaWindow{}, nil, stringPointer("login expired"), 600)
+	// Two sessions wait on this profile's expired login (EffectiveReport sets it).
+	blocked := report("claude2", core.HarnessKindClaude, []wiretypes.QuotaWindow{}, nil, stringPointer(wiretypes.RefusedLoginMessage("claude2")), 120)
+	blocked.BlockedSessions = 2
+	// A rate limit left from an earlier usage probe must not hide the login
+	// hint: the waiting sessions come first, as in ProfileQuota.errorText.
+	blockedRateLimitedUntil := now + 300
+	blocked.RateLimitedUntilEpochSeconds = &blockedRateLimitedUntil
+	config.Profiles["claude2"] = core.NewHarnessProfile(core.HarnessKindClaude, "/home/agent/.claude2")
+	profile := config.Profiles["claude2"]
+	profile.Enabled = true
+	config.Profiles["claude2"] = profile
 	var snapshot wiretypes.QuotaSnapshot
 	if err := json.Unmarshal([]byte(`{"reports": {}, "probing": ["opencode"], "cycles": 7}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	snapshot.Reports = map[string]wiretypes.ProfileQuota{"agy": agy, "agy-new": agyNew, "claude": claude, "codex": codex, "kimi": kimi, "grok": grok}
+	snapshot.Reports = map[string]wiretypes.ProfileQuota{"agy": agy, "agy-new": agyNew, "claude": claude, "codex": codex, "kimi": kimi, "grok": grok, "claude2": blocked}
 	metadata := wiretypes.RuntimeMetadata{
 		Config: core.NewSharedSnapshot(config),
 		Quotas: core.NewSharedSnapshot(snapshot),

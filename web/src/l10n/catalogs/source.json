@@ -4175,6 +4175,12 @@
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
+    "Login expired. %d session is waiting for this profile.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "Login expired. %d sessions are waiting for this profile."
+    },
     "Look on this computer": {
       "in": [
         "desktop/src/app/Connections.tsx"
@@ -5133,6 +5139,11 @@
     "Or open the address on any device and type the code.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Or run this command in a terminal to sign in again:": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Oracle": {
@@ -6578,6 +6589,11 @@
     "Sign in for %s": {
       "in": [
         "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
+    "Sign in in Settings": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": {

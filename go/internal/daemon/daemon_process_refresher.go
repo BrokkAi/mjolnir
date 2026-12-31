@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"os"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -359,7 +358,7 @@ type refreshFile struct {
 
 // A read failure other than absence must never produce a cache hit.
 func readRefreshFile(path string) (refreshFile, []byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := core.ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return refreshFile{path: path}, nil, err
 	}

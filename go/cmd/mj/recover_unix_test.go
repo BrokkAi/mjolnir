@@ -30,6 +30,13 @@ func TestLatchRelayChildServesStdio(t *testing.T) {
 	worker.ServeLatchRelay()
 }
 
+// withoutReadinessWait is what an adoption wrote to stderr without the wait
+// that can follow it: reattaching says so when it meets the daemon's own
+// readiness observation of the worker, which depends on how fast each runs.
+func withoutReadinessWait(stderr string) string {
+	return strings.TrimSuffix(stderr, "Waiting for worker readiness observation to stop.\n")
+}
+
 // A worker whose target was renamed is listed once and adopted without flags,
 // on either of two targets that reach it (#2362, #2377). The scan says that it
 // chose the target, and names the other. Where a bare SSH
@@ -113,7 +120,7 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 			if want := "adopted worker " + sessionID + "\n"; !ok || stdout != want {
 				t.Errorf("adopt printed %q, want %q", stdout, want)
 			}
-			if want := "adopted worker " + sessionID + "; reattaching\n" + adopting; !strings.HasSuffix(stderr, want) {
+			if want := "adopted worker " + sessionID + "; reattaching\n" + adopting; !strings.HasSuffix(withoutReadinessWait(stderr), want) {
 				t.Errorf("adopt warned %q, want %q", stderr, want)
 			}
 		})
@@ -183,7 +190,7 @@ func TestRecoverAdoptRepeatsAWorkspaceGuessThatNoClientRead(t *testing.T) {
 	want := "adopted worker " + sessionID + "; reattaching\nwarning: worker " + sessionID +
 		" recorded no usable workspace. Mjolnir assumed /srv/" + sessionID +
 		", from the workspace_prefix that target box had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.\n"
-	if !ok || stdout != "adopted worker "+sessionID+"\n" || !strings.HasSuffix(stderr, want) {
+	if !ok || stdout != "adopted worker "+sessionID+"\n" || !strings.HasSuffix(withoutReadinessWait(stderr), want) {
 		t.Errorf("the retry printed %q and warned %q, want %q", stdout, stderr, want)
 	}
 

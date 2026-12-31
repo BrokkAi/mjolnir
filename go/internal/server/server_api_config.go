@@ -23,7 +23,18 @@ func profileLoginErrors(ctx context.Context, state *serverState, r *http.Request
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	return JSONResponse(http.StatusOK, errors), nil
+	return JSONResponse(http.StatusOK, wordedLoginErrors(ctx, errors)), nil
+}
+
+// wordedLoginErrors is the daemon's profile login failures in the language of
+// the request's client.
+func wordedLoginErrors(ctx context.Context, errors map[string]l10n.Message) map[string]string {
+	localizer := requestLocalizer(ctx)
+	worded := make(map[string]string, len(errors))
+	for id, message := range errors {
+		worded[id] = message.In(localizer)
+	}
+	return worded
 }
 
 // profileConfig is `GET /api/v1/profiles/{profile_id}/config`. Extractors:

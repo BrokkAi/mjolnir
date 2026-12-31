@@ -409,7 +409,7 @@ type FakeBackend struct {
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
 	// nativeHistory is the native agent history page's items; nil is none.
 	nativeHistory []*core.TranscriptItem
-	loginErrors   map[string]string
+	loginErrors   map[string]l10n.Message
 	// profileDiscoveryFailure: when set, profile discovery fails with this error.
 	profileDiscoveryFailure func() error
 	// recordGate: when set, a history write announces itself and waits.
@@ -711,9 +711,9 @@ func (b *FakeBackend) NativeAgentToolCallDetail(ctx context.Context, owner, chil
 	return b.toolDetails[fakeToolDetailKey{Session: owner, Child: child, Native: true, StableID: stableID}], nil
 }
 
-func (b *FakeBackend) ProfileLoginErrors() (map[string]string, error) {
+func (b *FakeBackend) ProfileLoginErrors() (map[string]l10n.Message, error) {
 	if b.loginErrors == nil {
-		return map[string]string{}, nil
+		return map[string]l10n.Message{}, nil
 	}
 	return b.loginErrors, nil
 }

@@ -1033,6 +1033,10 @@
     "Location": "Emplacement",
     "Logical cores": "Cœurs logiques",
     "Login exited with code %d.": "La connexion s'est terminée avec le code %d.",
+    "Login expired. %d session is waiting for this profile.": {
+      "one": "Connexion expirée. %d session attend ce profil.",
+      "other": "Connexion expirée. %d sessions attendent ce profil."
+    },
     "Look on this computer": "Chercher sur cet ordinateur",
     "Look on this computer again": "Chercher à nouveau sur cet ordinateur",
     "Looking for Mjolnir on this computer…": "Recherche de Mjolnir sur cet ordinateur…",
@@ -1218,6 +1222,7 @@
     "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": "Le mode Opérateur absent est activé. Les nouvelles questions sont ignorées une fois pour que l'agent puisse avancer ; elles vous attendent toujours ici.",
     "Options": "Options",
     "Or open the address on any device and type the code.": "Ou ouvrez l'adresse sur n'importe quel appareil et saisissez le code.",
+    "Or run this command in a terminal to sign in again:": "Ou exécutez cette commande dans un terminal pour vous reconnecter :",
     "Oracle": "Oracle",
     "Oracles": "Oracles",
     "Orchestrators": "Orchestrateurs",
@@ -1492,6 +1497,7 @@
     "Show value": "Afficher la valeur",
     "Showing %s. Show all files": "Affichage de %s. Afficher tous les fichiers",
     "Sign in for %s": "Connexion pour %s",
+    "Sign in in Settings": "Se connecter dans les Paramètres",
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": "Connectez-vous sur le démon. Les rappels localhost du navigateur peuvent nécessiter l'ordinateur du démon.",
     "Sign in · %s": "Connexion · %s",
     "Sign out": "Se déconnecter",

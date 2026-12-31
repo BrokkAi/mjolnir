@@ -820,12 +820,14 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 		case quota.IsIdleWithoutReading():
 			label = l10n.T("idle; usage shows after the next request")
 		case quota.Error != nil:
-			label, refused = quota.RefusedCheckWithoutReading(now)
-			if !refused {
-				var known bool
-				if label, known = quota.DisplayErrorLabel(); !known {
-					panic("errored report has a label")
-				}
+			words := l10n.Current()
+			switch problem := quota.Problem(now).(type) {
+			case wiretypes.QuotaProblemVerification, wiretypes.QuotaProblemExpiredLogin:
+				label, _ = quota.DisplayErrorLabel()
+			case wiretypes.QuotaProblemRefusedCheck:
+				label, refused = problem.Countdown().In(words), true
+			case wiretypes.QuotaProblemError:
+				label = problem.Message.In(words)
 			}
 		default:
 			hasLabel = false

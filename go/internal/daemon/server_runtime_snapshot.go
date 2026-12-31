@@ -469,6 +469,14 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if next, ok := quota.NextCheckAt(); ok {
 			viewerQuota.NextCheckAtEpochSeconds = &next
 		}
+		// ProfileQuota.Problem decides whether the page shows the expired
+		// login, the same as every other surface.
+		if expired, ok := quota.Problem(now).(wiretypes.QuotaProblemExpiredLogin); ok {
+			viewerQuota.ExpiredLogin = &server.ViewerExpiredLogin{
+				BlockedSessions: expired.BlockedSessions,
+				LoginCommand:    core.MjCommand("login " + core.MjProfileOption(profile.ID)),
+			}
+		}
 		for index := range quota.Windows {
 			window := &quota.Windows[index]
 			if viewerQuota.ResetsAt == nil && window.Resets != nil {

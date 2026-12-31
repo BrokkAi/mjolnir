@@ -215,7 +215,7 @@ func newerVersion(document map[string]any) (uint32, bool) {
 // NewerVersionOnDisk is the config version at path when it is above this
 // build's. Read tolerantly: a missing or unreadable file never blocks a save.
 func NewerVersionOnDisk(path string) (uint32, bool) {
-	contents, err := os.ReadFile(path)
+	contents, err := ReadSharedFile(path)
 	if err != nil {
 		return 0, false
 	}

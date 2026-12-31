@@ -38,6 +38,12 @@ func TestAnExpiredLoginPublishesItsBlockedSessionsAndNoticesOnce(t *testing.T) {
 		}
 		return texts
 	}
+	// What every surface shows: the published quota snapshot's report.
+	published := func() int {
+		board := p.state.quota.Lock()
+		defer p.state.quota.Unlock()
+		return board.snapshot.Get().Reports["x"].BlockedSessions
+	}
 	rejected := map[string]struct{}{"failed-token": {}}
 	p.batch.RejectedLogins = map[string]map[string]struct{}{"x": rejected}
 
@@ -59,6 +65,9 @@ func TestAnExpiredLoginPublishesItsBlockedSessionsAndNoticesOnce(t *testing.T) {
 	p.LoginBlocked(loginBlockedUpdate{profile: "x", sessions: []string{"s1", "s2"}})
 	if got := publication().BlockedSessions; got != 2 {
 		t.Fatalf("blocked sessions = %d, want 2", got)
+	}
+	if got := published(); got != 2 {
+		t.Fatalf("published blocked sessions = %d, want 2", got)
 	}
 	told := notices()[before:]
 	if len(told) != 1 || !strings.Contains(told[0], "2 sessions") || !strings.Contains(told[0], "login --profile x") {
@@ -84,5 +93,8 @@ func TestAnExpiredLoginPublishesItsBlockedSessionsAndNoticesOnce(t *testing.T) {
 	p.LoginBlocked(loginBlockedUpdate{profile: "x"})
 	if got := publication().BlockedSessions; got != 0 {
 		t.Fatalf("blocked sessions = %d, want 0", got)
+	}
+	if got := published(); got != 0 {
+		t.Fatalf("published blocked sessions = %d, want 0", got)
 	}
 }

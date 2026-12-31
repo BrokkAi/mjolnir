@@ -1367,6 +1367,19 @@ type ViewerQuota struct {
 	// reports, so clients show one quota bar for profiles sharing it. It is a
 	// PII-free digest and absent when the harness exposes no account identity.
 	AccountIdentityHash *string `json:"account_identity_hash,omitempty" serde:"default"`
+	// ExpiredLogin is set while sessions wait on this profile's confirmed
+	// expired login, so the Quota page can say how many and give the command
+	// that signs in again.
+	ExpiredLogin *ViewerExpiredLogin `json:"expired_login,omitempty" serde:"default"`
+}
+
+// ViewerExpiredLogin is what the Quota page shows beside a profile whose
+// confirmed expired login blocks sessions.
+type ViewerExpiredLogin struct {
+	BlockedSessions int `json:"blocked_sessions"`
+	// LoginCommand is the command that signs the profile in again, worded for
+	// the daemon's instance, which the web page does not know.
+	LoginCommand string `json:"login_command"`
 }
 
 // ViewerTargetCapacity is what one host or fleet has, and how fresh the

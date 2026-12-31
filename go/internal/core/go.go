@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 	"unicode"
 )
@@ -321,7 +320,7 @@ func GoPreferencesPath() string {
 }
 
 func GoPreferencesLoad(path string) (GoPreferences, error) {
-	body, err := os.ReadFile(path)
+	body, err := ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return GoPreferencesLoadBytes(nil, false)
 	}

@@ -47,7 +47,9 @@ func repairSha256Hex(data []byte) string {
 // Rust: the `git` closure of `mirror_restore_checkout_retry_preserves_parent_state`.
 func repairGit(t *testing.T, directory string, args ...string) string {
 	t.Helper()
-	command := exec.Command("git", args...)
+	// With Git 2.56 a commit can return while its background maintenance still
+	// holds objects/maintenance.lock, which a listing of the checkout would see.
+	command := exec.Command("git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
 	command.Dir = directory
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout

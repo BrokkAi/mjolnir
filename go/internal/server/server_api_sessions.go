@@ -155,10 +155,11 @@ func listSessions(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	loginErrors := map[string]string{}
 	if state.subagent != nil {
-		loginErrors, err = state.subagent.ProfileLoginErrors()
+		messages, err := state.subagent.ProfileLoginErrors()
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
+		loginErrors = wordedLoginErrors(ctx, messages)
 	}
 	// A list has no session to miss, so it reads the daemon's newest view: a
 	// session created a moment ago is listed before the watch catches up.
@@ -221,7 +222,8 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		}
 		session.ProfileLoginError = nil
 		if loginError, found := loginErrors[session.ProfileID]; found {
-			session.ProfileLoginError = &loginError
+			worded := loginError.In(requestLocalizer(ctx))
+			session.ProfileLoginError = &worded
 		}
 		turn, err := backend.TurnState(ctx, sessionID)
 		if err != nil {

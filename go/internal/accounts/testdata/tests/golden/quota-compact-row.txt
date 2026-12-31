@@ -2,6 +2,8 @@
 codex-1 | 5H 70% left, resets 10:00 Jun 17 | error: none
 === expired login (1 profile row) ===
 claude2 | login expired | error: login expired
+=== expired login with sessions waiting (1 profile row) ===
+claude2 | login expired, 2 sessions waiting | error: login expired, 2 sessions waiting
 === other provider error (1 profile row) ===
 claude2 | unavailable | error: unavailable
 === shared reset (1 profile row) ===

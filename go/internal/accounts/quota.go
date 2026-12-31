@@ -442,6 +442,17 @@ func (p *QuotaReportPublication) SetBlockedSessions(count int) bool {
 	return true
 }
 
+// ExpiredLoginBlockedSessions is how many sessions wait on the profile's
+// confirmed expired login; 0 when the login is not confirmed expired, so a
+// count left from before a recovery never shows. It is the one place the
+// count shown to people is decided.
+func (p *QuotaReportPublication) ExpiredLoginBlockedSessions() int {
+	if !p.ExpiredLogin() {
+		return 0
+	}
+	return p.BlockedSessions
+}
+
 func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.ProfileQuota {
 	var report wiretypes.ProfileQuota
 	switch {
@@ -466,6 +477,7 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.Pr
 		message := *p.LoginError
 		report.Error = &message
 	}
+	report.BlockedSessions = p.ExpiredLoginBlockedSessions()
 	return &report
 }
 
