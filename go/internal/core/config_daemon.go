@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"slices"
 	"strings"
 )
@@ -71,7 +70,7 @@ func (d *DaemonConfig) UnmarshalJSON(data []byte) error {
 // are deliberately not deserialized: profiles and credentials belong to the
 // daemon machine.
 func DaemonConfigLoadPlacement(path string) (DaemonConfig, error) {
-	contents, err := os.ReadFile(path)
+	contents, err := ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return DefaultDaemonConfig(), nil
 	}
@@ -112,7 +111,7 @@ func DaemonConfigLoadPlacement(path string) (DaemonConfig, error) {
 // all. A placement written as `runtime = "host"` equals the default once
 // loaded, so only the file can tell an explicit choice from none.
 func DaemonConfigIsSetIn(path string) (bool, error) {
-	contents, err := os.ReadFile(path)
+	contents, err := ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -168,7 +167,7 @@ func (d DaemonConfig) ReplacePlacement(path string, expected *DaemonConfig) erro
 		}
 		return fmt.Errorf("the daemon placement in %s changed while this was running: %s", path, change)
 	}
-	existing, err := os.ReadFile(path)
+	existing, err := ReadSharedFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("read placement %s: %w", path, err)
 	}

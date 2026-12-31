@@ -991,7 +991,7 @@ func resolveActive(key string, value EnvironmentValue) (string, error) {
 
 // LoadSecrets reads a secrets file: a flat table of string values.
 func LoadSecrets(path string) (map[string]string, error) {
-	contents, err := os.ReadFile(path)
+	contents, err := ReadSharedFile(path)
 	return (secretStoreBytes{path: path, data: contents, readErr: err}).load()
 }
 
