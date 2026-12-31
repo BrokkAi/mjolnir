@@ -31,6 +31,7 @@ import (
 // Rust: `From<&SessionMirrorRecord> for SelectedMirror`.
 func newSelectedMirror(mirror *store.SessionMirrorRecord, digest string) selectedMirror {
 	return selectedMirror{
+		Generation:     mirror.Generation,
 		BuildDir:       mirror.BuildDir,
 		ManifestSHA256: digest,
 		PublishedAt:    mirror.PublishedAt,
@@ -1258,4 +1259,59 @@ func verifyResumeCheckpointUnlessOf(sessionID string, checkpointArg *core.Checkp
 		Manifest:         metadata.Manifest,
 		CanonicalSession: &canonicalSession,
 	}, nil
+}
+
+// HasSavedUncommittedEdits inspects only the copy that supplied native
+// history. Archives are verified in full. Pin a mirror to its original
+// generation because history verification deliberately omits its Git files.
+// A positive result supplies a deferred pack reader. Only deriving the patch
+// can detect a submodule change or staged edits undone in the working tree.
+func (s *restoreSelection) HasSavedUncommittedEdits(ctx context.Context, session *core.SessionRecord, config *core.Config) (func() (*checkpoint.SpooledWorkspaceSnapshot, error), error) {
+	var metadata *core.WorkspaceSnapshotMetadata
+	var spool func() (*checkpoint.SpooledWorkspaceSnapshot, error)
+	switch src := s.Source.(type) {
+	case restoreSourceNone:
+		return nil, savedEditsRefusal{l10n.NewError("No recovery copy is available.")}
+	case restoreSourceLegacyArchive:
+		a := s.Archive
+		repo, err := primaryRepository(&a.Manifest)
+		if err != nil {
+			return nil, err
+		}
+		metadata = repo.Metadata.OriginDelta
+		if metadata == nil {
+			return nil, savedEditsRefusal{l10n.NewError("This archive predates support for restoring tracked edits.")}
+		}
+		spool = func() (*checkpoint.SpooledWorkspaceSnapshot, error) {
+			return checkpoint.SpoolOriginDeltaSnapshotUnless(a.ArchivePath, &a.Manifest, repo, func() bool { return ctx.Err() != nil })
+		}
+	case restoreSourceMirror:
+		if s.Mirror.Manifest().HistoryOnly || len(s.Mirror.Manifest().RetainedCheckouts) > 0 {
+			return nil, savedEditsRefusal{l10n.NewError("The mirror contains no portable checkout.")}
+		}
+		verified, err := selectRestoreSourceContext(ctx, session, config, restoreScopeGitOnly, &src.value.Generation)
+		if err != nil {
+			return nil, err
+		}
+		if restoreSourceIdKey(restoreSourceIdOf(verified.Source)) != restoreSourceIdKey(restoreSourceIdOf(s.Source)) {
+			return nil, savedEditsRefusal{l10n.NewError("The selected recovery copy changed.")}
+		}
+		primary := mirrorPrimary(session, verified.Mirror.Manifest(), session.ProjectBundle(config))
+		for _, repo := range verified.mirrorGit {
+			if repo.id == primary {
+				metadata = repo.metadata
+				spool = func() (*checkpoint.SpooledWorkspaceSnapshot, error) {
+					return verified.Mirror.SpoolTrackedSnapshot(ctx, primary, repo.id, metadata)
+				}
+				break
+			}
+		}
+		if metadata == nil {
+			return nil, savedEditsRefusal{l10n.NewError("The mirror contains no portable checkout.")}
+		}
+	}
+	if absence, ok := checkpoint.SavedTrackedEdits(metadata); !ok {
+		return nil, absence
+	}
+	return spool, nil
 }

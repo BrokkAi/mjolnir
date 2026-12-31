@@ -103,7 +103,8 @@ const rollbackReasonRevision int64 = finishReportIndexRevision + 1
 const sourceStateRevision int64 = rollbackReasonRevision + 1
 const resumeIntentRevision int64 = sourceStateRevision + 1
 const configResultWordsRevision int64 = resumeIntentRevision + 1
-const loginRecoveryMoveRevision int64 = configResultWordsRevision + 1
+const carriedCommandsRevision int64 = configResultWordsRevision + 1
+const loginRecoveryMoveRevision int64 = carriedCommandsRevision + 1
 const schemaVersion int64 = loginRecoveryMoveRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind

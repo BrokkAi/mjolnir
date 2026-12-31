@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -704,24 +704,34 @@ func rawMoveInspectionFailure(source *core.SessionRecord, err error) error {
 	return core.RefusalPreconditionf("Could not inspect the checkout on %s. Check access to the host and its Git repository, then retry Move.", remoteRawHost(source))
 }
 
-func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion *core.RawConversionPreview) (bool, []core.MaterializedQueuedPrompt, string, error) {
+// moveConfirmed is what a Move's confirmation shows: the work in flight, the
+// queue the person chooses for, and the started work the Move carries
+// whatever they choose (known once the source is captured).
+type moveConfirmed struct {
+	active      bool
+	carried     []core.MaterializedQueuedPrompt
+	queued      []core.MaterializedQueuedPrompt
+	fingerprint string
+}
+
+func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion *core.RawConversionPreview) (moveConfirmed, error) {
 	source := c.State.Sessions.GetShared(selection.SessionID)
 	if source == nil {
-		return false, nil, "", errors.New("unknown move session")
+		return moveConfirmed{}, errors.New("unknown move session")
 	}
 	active, queued, err := store.MovePendingWork(source.ID)
 	if err != nil {
-		return false, nil, "", err
+		return moveConfirmed{}, err
 	}
 	operation, err := store.LoadMoveOperation(source.ID)
 	if err != nil {
-		return false, nil, "", err
+		return moveConfirmed{}, err
 	}
 	useCapturedQueue := false
 	if operation != nil && operation.QueueAdmissionIncomplete() {
 		generation, err := store.LoadSuspendGeneration(source.ID)
 		if err != nil {
-			return false, nil, "", err
+			return moveConfirmed{}, err
 		}
 		// Without a capture the queue is the live one: the worker of an
 		// in-place Move kept it behind its dispatch hold.
@@ -729,7 +739,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 	} else if operation != nil && !operation.InPlace && !operation.QueueAdmissionFinished {
 		generation, err := store.LoadSuspendGeneration(source.ID)
 		if err != nil {
-			return false, nil, "", err
+			return moveConfirmed{}, err
 		}
 		retrySource := *source
 		if generation != nil {
@@ -746,19 +756,20 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 			}
 		}
 	}
+	var carried []core.MaterializedQueuedPrompt
 	if useCapturedQueue {
-		var capturedPrompts []core.CanonicalQueuedPrompt
+		var capturedCarried, capturedQueued []core.CanonicalQueuedPrompt
 		if snapshot := operation.SourceSnapshot; snapshot != nil {
-			capturedPrompts = snapshot.QueuedPrompts
+			capturedCarried, capturedQueued = splitMoveHead(nil, snapshot.QueuedPrompts, operation.AcceptedPreparation)
 		} else if retained := operation.RestoreArtifact(); retained != nil {
 			verified, err := checkpoint.VerifyArchiveStreaming(retained.ArchivePath)
 			if err != nil {
-				return false, nil, "", err
+				return moveConfirmed{}, err
 			}
 			if !(verified.ArchiveSha256 == retained.Sha256 && verified.Manifest.Session.ID == source.ID) {
-				return false, nil, "", errors.New("retained move checkpoint verification failed")
+				return moveConfirmed{}, errors.New("retained move checkpoint verification failed")
 			}
-			capturedPrompts = verified.CanonicalSession.QueuedPrompts
+			capturedCarried, capturedQueued = splitMoveHead(nil, verified.CanonicalSession.QueuedPrompts, operation.AcceptedPreparation)
 		} else {
 			mirrorOp := operation
 			if mirrorOp.RecoverySession == nil {
@@ -767,35 +778,18 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 				copied.RecoverySession = &recovery
 				mirrorOp = &copied
 			}
-			prompts, _, err := c.moveMirrorQueue(mirrorOp)
+			captured, err := c.moveMirrorQueue(mirrorOp)
 			if err != nil {
-				return false, nil, "", err
+				return moveConfirmed{}, err
 			}
-			capturedPrompts = prompts
+			capturedCarried, capturedQueued = captured.carried, captured.queuedPrompts
 		}
-		queued = make([]core.MaterializedQueuedPrompt, 0, len(capturedPrompts))
-		for _, entry := range capturedPrompts {
-			kind := entry.Kind.Materialized()
-			content := make([]any, 0, len(entry.Content))
-			for _, block := range entry.Content {
-				var value any
-				if err := json.Unmarshal(block, &value); err != nil {
-					return false, nil, "", err
-				}
-				content = append(content, value)
-			}
-			queued = append(queued, core.MaterializedQueuedPrompt{
-				AcceptedOrdinal: nil,
-				CommandID:       entry.CommandID,
-				Kind:            kind,
-				Content:         content,
-				QueuedAtMs:      entry.QueuedAtMs,
-			})
-		}
+		carried = transcript.MaterializedQueuedPromptsFromCanonical(capturedCarried)
+		queued = transcript.MaterializedQueuedPromptsFromCanonical(capturedQueued)
 		active = false
 	}
 	fingerprint, err := c.moveFingerprint(source, selection, queued, conversion)
-	return active, queued, fingerprint, err
+	return moveConfirmed{active: active, carried: carried, queued: queued, fingerprint: fingerprint}, err
 }
 
 // A resize confirms the same source and destination as a Move, but leaves

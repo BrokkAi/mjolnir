@@ -22,6 +22,7 @@ import (
 // resumeRepair is what one Resume decided before it repairs a retained
 // environment, passed down every repair path in place of loose arguments.
 type resumeRepair struct {
+	edits             *replacementEdits
 	discardQueue      bool
 	rebindWorkspaceID *string
 	// durable is nil where no daemon accepted the Resume durably: restart

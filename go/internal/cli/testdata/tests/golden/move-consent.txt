@@ -184,4 +184,9 @@ submitted: discard false, abort false
 
 === bare destination without saved settings ===
 Move session session-1 from source/podman to source/bare.
+Always sent after the move (1 command):
+  1. prompt: Continue
+Queued work (1 command):
+  1. prompt: Summarize
+Queued work will be discarded after destination readiness.
 Continue? [y/N] n

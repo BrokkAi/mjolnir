@@ -1433,6 +1433,8 @@ func TestSuspendFailedRestartLegacyAdviceHandoff(t *testing.T) {
 // deleted after Suspend (#2429), and a directory holding the user's files to
 // resume it in.
 type replacementResume struct {
+	restoreEdits              bool
+	gitFault                  func(*core.CommandSpec) error // fails a Git command as a lost connection would
 	id, original, replacement string
 	replacementProject        string // PrepareDirectoryProject's reading of the replacement, as JSON
 	binding, userFiles        string // what the record and the replacement hold before Resume
@@ -1533,6 +1535,11 @@ func (r *replacementResume) resume(t *testing.T, target, directory string, recei
 	t.Helper()
 	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program == "git" {
+			if r.gitFault != nil {
+				if err := r.gitFault(command); err != nil {
+					return core.CommandOutput{}, err
+				}
+			}
 			return core.ProcessExecutor{}.Execute(command)
 		}
 		r.failed = append(r.failed, command.Program+": "+command.Purpose)
@@ -1540,7 +1547,7 @@ func (r *replacementResume) resume(t *testing.T, target, directory string, recei
 	}}
 	return store.WorkerTestScopeAsync(context.Background(), r.id, func(ctx context.Context) error {
 		_, err := r.ctl.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
-			ctx, r.id, "codex", target, store.SessionResumeOptions{ProjectDirectory: &directory}, receipt, executor, onAccepted)
+			ctx, r.id, "codex", target, store.SessionResumeOptions{ProjectDirectory: &directory, RestoreUncommittedEdits: r.restoreEdits}, receipt, executor, onAccepted)
 		return err
 	})
 }

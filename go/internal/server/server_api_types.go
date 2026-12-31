@@ -317,7 +317,8 @@ type ResumeSessionRequest struct {
 	// to resume an attached session in, when the directory it was attached
 	// to is gone. The daemon accepts it only for a stopped attached session
 	// whose recorded directory is confirmed missing.
-	ProjectDirectory *string `json:"project_directory,omitempty" serde:"default"`
+	ProjectDirectory        *string `json:"project_directory,omitempty" serde:"default"`
+	RestoreUncommittedEdits bool    `json:"restore_uncommitted_edits,omitempty" serde:"default"`
 }
 
 // ResumeSessionResponse is what a resume was accepted as: the settings it

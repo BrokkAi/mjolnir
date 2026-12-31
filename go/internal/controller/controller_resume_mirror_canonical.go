@@ -166,6 +166,70 @@ func (cut *mirrorCut) restoredQueue(fields *core.SyncWorkerFields, mailbox *core
 	return queued
 }
 
+// splitMoveHead splits a Move capture's restored queue into the started work
+// the Move carries to the destination and the queue the person chose for.
+// The capture lists started, unfinished work ahead of the queue: a prompt the
+// source never sent to the agent, then configuration changes the agent never
+// answered. The head is the longest prefix of restored that is not confirmed
+// as queued and is one of:
+//   - named in confirmed.CarriedCommands: an earlier attempt classified it,
+//     and a restore that settled the prompt since leaves the cut unable to
+//     prove it;
+//   - the first entry when the cut proves its prompt was never sent;
+//   - a configuration change the projection accepted and started but has not
+//     seen settle. Unfinished alone is not proof, because it also lists
+//     commands that are still queued.
+//
+// A command the person confirmed as queued stays queued: their choice for it
+// applies. The cut is nil for a capture without a mirror cut, where only
+// confirmed.CarriedCommands applies. confirmed may be nil.
+func splitMoveHead(cut *mirrorCut, restored []core.CanonicalQueuedPrompt, confirmed *core.MovePreparation) (head, rest []core.CanonicalQueuedPrompt) {
+	idsOf := func(commands []core.MaterializedQueuedPrompt) map[string]struct{} {
+		ids := make(map[string]struct{}, len(commands))
+		for i := range commands {
+			ids[commands[i].CommandID] = struct{}{}
+		}
+		return ids
+	}
+	var queued, carried map[string]struct{}
+	if confirmed != nil {
+		queued, carried = idsOf(confirmed.QueuedCommands), idsOf(confirmed.CarriedCommands)
+	}
+	unfinished := map[string]struct{}{}
+	projected := map[string]struct{}{}
+	requeued := ""
+	if cut != nil {
+		for _, command := range cut.unfinished {
+			unfinished[command.CommandID] = struct{}{}
+		}
+		if cut.projection != nil {
+			for i := range cut.projection.QueuedPrompts {
+				projected[cut.projection.QueuedPrompts[i].CommandID] = struct{}{}
+			}
+		}
+		if cut.requeue != nil {
+			requeued = cut.requeue.CommandID
+		}
+	}
+	n := 0
+	for ; n < len(restored); n++ {
+		entry := &restored[n]
+		id := entry.CommandID
+		if _, confirmedQueued := queued[id]; confirmedQueued {
+			break
+		}
+		_, named := carried[id]
+		_, unfinishedID := unfinished[id]
+		_, stillQueued := projected[id]
+		started := !entry.Kind.IsPrompt() && unfinishedID && !stillQueued
+		unsent := n == 0 && requeued != "" && id == requeued
+		if !(named || unsent || started) {
+			break
+		}
+	}
+	return restored[:n:n], restored[n:]
+}
+
 func readMirrorWorkerFields(ctx context.Context, sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
 	var file *checkpoint.ManifestFile
 	for index := range manifest.Files {

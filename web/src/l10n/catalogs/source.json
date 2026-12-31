@@ -1389,6 +1389,12 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Always sent after the move (%d command):": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "Always sent after the move (%d commands):"
+    },
     "Answer": {
       "in": [
         "web/src/features/notifications/notificationsLogic.ts"
@@ -2918,7 +2924,7 @@
         "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
-    "Discard queued work and start idle": {
+    "Discard queued work": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]

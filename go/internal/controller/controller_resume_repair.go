@@ -2925,6 +2925,9 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		// The old boot is dead and the receipt is durable. A fresh Resume
 		// after a failed start now finds a partial parent recovery in B.
 		rebound := staging.State.Sessions.Index(sessionID)
+		if err := resume.edits.apply(); err != nil {
+			return core.MaterializedSession{}, err
+		}
 		if err := store.PublishSessionResumeRebind(rebound, resume.durable.intent.OperationID, *session.ProjectDirectory); err != nil {
 			return core.MaterializedSession{}, resume.durable.refusal(err)
 		}

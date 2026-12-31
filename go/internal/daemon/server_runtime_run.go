@@ -1027,13 +1027,14 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			panic("Resume has a lifecycle control")
 		}
 		request := client.ResumeSessionRequest{
-			SessionID:        action.SessionID,
-			WorkspaceID:      action.WorkspaceID,
-			ProfileID:        action.ProfileID,
-			TargetTemplateID: action.TargetID,
-			AdditionalMounts: action.AdditionalMounts,
-			DiscardQueue:     action.Queue == core.ResumeQueueDispositionDiscard,
-			ProjectDirectory: action.ProjectDirectory,
+			SessionID:               action.SessionID,
+			WorkspaceID:             action.WorkspaceID,
+			ProfileID:               action.ProfileID,
+			TargetTemplateID:        action.TargetID,
+			AdditionalMounts:        action.AdditionalMounts,
+			DiscardQueue:            action.Queue == core.ResumeQueueDispositionDiscard,
+			ProjectDirectory:        action.ProjectDirectory,
+			RestoreUncommittedEdits: action.RestoreUncommittedEdits,
 		}
 		if action.ResourceAllocation != nil {
 			request.ResourceAllocation = *action.ResourceAllocation

@@ -19,6 +19,8 @@ Options:
           Workspace to resume into. Defaults to the session's own
       --project-directory <PROJECT_DIRECTORY>
           Existing directory on the session's target to resume in, when the directory the session was attached to was deleted
+      --restore-uncommitted-edits
+          Restore saved tracked edits in --project-directory without preserving staging. Do not edit the directory during restore. Identical files at saved new-file paths are marked intent-to-add, even if ignored.
       --queue <QUEUE>
           What to do with prompts queued when the session was suspended [possible values: start, discard]
       --json

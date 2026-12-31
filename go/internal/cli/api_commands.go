@@ -1445,6 +1445,7 @@ func notices(ctx context.Context, args noticesArgs) error {
 // resumeArgs are the arguments of `mj resume`. The group "resume-subject"
 // requires one of session and history.
 type resumeArgs struct {
+	restoreUncommittedEdits bool
 	// session is the suspended, lost, or failed session to resume. It keeps
 	// its identity, transcript, and work.
 	session *string
@@ -1481,6 +1482,7 @@ func (args *resumeArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("target", "Target template to provision. Defaults to the session's own", storeOptional(&args.target))
 	meta.option("workspace_id", "Workspace to resume into. Defaults to the session's own", storeOptional(&args.workspaceID))
 	meta.option("project_directory", "Existing directory on the session's target to resume in, when the directory the session was attached to was deleted", storeOptional(&args.projectDirectory), pathValue())
+	meta.flag(&args.restoreUncommittedEdits, "restore_uncommitted_edits", "Restore saved tracked edits in --project-directory without preserving staging. Do not edit the directory during restore. Identical files at saved new-file paths are marked intent-to-add, even if ignored.", requires("project_directory"))
 	meta.option("queue", "What to do with prompts queued when the session was suspended", func(raw string) error {
 		queue := resumeQueueArg(raw)
 		args.queue = &queue
@@ -3561,7 +3563,7 @@ func suspendSessionID(args *suspendArgs) (string, error) {
 // resumeRequest is the request every resume sends with the person's
 // choices.
 func resumeRequest(args *resumeArgs) *server.ResumeSessionRequest {
-	request := &server.ResumeSessionRequest{ProfileID: args.profile, TargetID: args.target, WorkspaceID: args.workspaceID, ProjectDirectory: args.projectDirectory}
+	request := &server.ResumeSessionRequest{ProfileID: args.profile, TargetID: args.target, WorkspaceID: args.workspaceID, ProjectDirectory: args.projectDirectory, RestoreUncommittedEdits: args.restoreUncommittedEdits}
 	if args.queue != nil {
 		disposition := args.queue.disposition()
 		request.Queue = &disposition

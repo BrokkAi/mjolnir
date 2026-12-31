@@ -541,14 +541,16 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			}
 		}
 	}
-	active, queuedCommands, fingerprint, err := c.moveConfirmation(&selection, conversion)
+	confirmed, err := c.moveConfirmation(&selection, conversion)
 	if err != nil {
 		return none, err
 	}
+	queuedCommands := confirmed.queued
 	if queuedCommands == nil {
 		queuedCommands = []core.MaterializedQueuedPrompt{}
 	}
 	ReplaceQueuedImagesWithPlaceholders(queuedCommands)
+	ReplaceQueuedImagesWithPlaceholders(confirmed.carried)
 	// `unwrap_or(new_command_id("move")?)` builds the new id whether or not
 	// a retried Move supplies one.
 	freshOperationID, err := core.NewCommandID("move")
@@ -603,10 +605,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		SourceProfileID:           source.LastProfile,
 		SourceTargetTemplateID:    source.TargetTemplateID,
 		CrossHarness:              crossHarness,
-		Active:                    active,
+		Active:                    confirmed.active,
 		QueuedCommands:            queuedCommands,
+		CarriedCommands:           confirmed.carried,
 		LockedQueue:               lockedQueue,
-		Fingerprint:               fingerprint,
+		Fingerprint:               confirmed.fingerprint,
 		OperationID:               operationID,
 	}
 	if notice, ok := moveDroppedSettings(core.IsBareProjectTarget(target), c.State.MoveInheritedSettings(source)).movePreviewNotice(); ok {
@@ -695,12 +698,12 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				}
 				sourceRelay = leased
 				snapshot, held := sourceRelay.snapshot()
-				active, queue, fingerprint, err := c.moveConfirmation(&checked.Selection, checked.Conversion)
+				confirmed, err := c.moveConfirmation(&checked.Selection, checked.Conversion)
 				if err != nil {
 					return core.MovePreparation{}, err
 				}
 				checked.SourceUnavailable = !held || !snapshot.Operational.Get().NativeSessionIsReady()
-				checked.Active = active || checked.SourceUnavailable
+				checked.Active = confirmed.active || checked.SourceUnavailable
 				if held {
 					CheckMoveActivity(&checked, snapshot.Operational.Get(), sourceHarness, automaticMovePurpose(quotaMove != nil, request.LoginRecovery))
 					err := func() error {
@@ -712,13 +715,16 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 						return core.MovePreparation{}, err
 					}
 				}
-				checked.QueuedCommands = queue
+				ReplaceQueuedImagesWithPlaceholders(confirmed.queued)
+				ReplaceQueuedImagesWithPlaceholders(confirmed.carried)
+				checked.QueuedCommands = confirmed.queued
+				checked.CarriedCommands = confirmed.carried
 				if quotaMove != nil {
 					if !held {
 						return core.MovePreparation{}, errors.New("quota Move source unavailable")
 					}
 					operational := snapshot.Operational.Get()
-					quotaFingerprint, err := QuotaMoveFingerprint(id, fingerprint, operational)
+					quotaFingerprint, err := QuotaMoveFingerprint(id, confirmed.fingerprint, operational)
 					if err != nil {
 						return core.MovePreparation{}, err
 					}
@@ -736,13 +742,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 					if !held {
 						return core.MovePreparation{}, errors.New("login recovery Move source unavailable")
 					}
-					loginFingerprint, err := LoginRecoveryMoveFingerprint(id, fingerprint, request.LoginRecovery, sourceHarness, snapshot.Operational.Get())
+					loginFingerprint, err := LoginRecoveryMoveFingerprint(id, confirmed.fingerprint, request.LoginRecovery, sourceHarness, snapshot.Operational.Get())
 					if err != nil {
 						return core.MovePreparation{}, err
 					}
 					checked.Fingerprint = loginFingerprint
 				} else {
-					checked.Fingerprint = fingerprint
+					checked.Fingerprint = confirmed.fingerprint
 				}
 			}
 			return checked, nil

@@ -43,7 +43,8 @@ type liveRepairExecutor struct {
 	// would no longer report the failure.
 	afterLaunch func()
 	// failStop makes the stop under the worker permit exit non-zero.
-	failStop bool
+	failStop        bool
+	loseAddResponse bool
 	// stops are the stop commands run under the permit, as one line each.
 	stops []string
 	// The directory tests model a retained boot until stopped and fail the
@@ -86,6 +87,14 @@ func (e *liveRepairExecutor) record(purpose string) {
 }
 
 func (e *liveRepairExecutor) ShutdownInterrupted() bool { return e.interrupted.Load() }
+
+func (e *liveRepairExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.idleRecoveryExecutor.ExecuteWithoutDeadline(command)
+	if e.loseAddResponse && command.Program == "git" && slices.Contains(command.Args, "--intent-to-add") && err == nil && out.Status == 0 {
+		return core.CommandOutput{}, errors.New("lost add response")
+	}
+	return out, err
+}
 
 func (e *liveRepairExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	e.record(command.Purpose)
@@ -1155,5 +1164,61 @@ func TestReplayedDirectoryRebindInterruptedIsRetryableWithoutAFailure(t *testing
 				t.Errorf("the retry ended with %v", err)
 			}
 		})
+	}
+}
+
+func TestReplayedDirectoryRebindRestoresEdits(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	f := newLiveRepairFixture(t, liveHealthy)
+	const id = core.LatchRelaySession
+	session := f.c.State.Sessions.GetMut(id)
+	seedRebindJournal(t, f, session)
+	original, dir, env := f.replaceDirectory(t, session)
+	repo := savedEditsFixture(t, dir, false)
+	publishSavedEdits(t, id, repo)
+	f.options.RestoreUncommittedEdits = true
+	mapJSON, marshalErr := json.Marshal(map[string]any{"project_directory": dir, "restore_uncommitted_edits": true})
+	requireNoError(t, marshalErr)
+	f.options.Durable.RequestJSON = mapJSON
+	tracked := filepath.Join(dir, "both.txt")
+	exportWriteFile(t, tracked, []byte("my edits\n"))
+	before := (&replacementResume{replacement: dir}).replacementFiles(t)
+	if passes, err := f.run(t); passes != 1 || err == nil || !strings.Contains(alternateErrorText(err), "conflict") || len(f.executor.stops) != 0 {
+		t.Fatalf("passes %d stops %v: %v", passes, f.executor.stops, err)
+	}
+	requireRebindDirectory(t, original, env)
+	if before != (&replacementResume{replacement: dir}).replacementFiles(t) {
+		t.Fatal("refusal changed the checkout")
+	}
+	row, err := store.LoadSessionResumeIntent(id)
+	requireNoError(t, err)
+	if row != nil {
+		t.Fatal("refusal recorded an intent")
+	}
+	repairGit(t, dir, "restore", "both.txt")
+	f.executor.beforeRestore = func() { requireRebindDirectory(t, original, env); requireStoppedWithThePin(t, f) }
+	f.executor.loseAddResponse = true
+	if _, err := f.run(t); err == nil || !strings.Contains(alternateErrorText(err), "lost add response") {
+		t.Fatalf("expected failure after apply, got %v", err)
+	}
+	requireRebindDirectory(t, original, env)
+	requireSavedEdits(t, dir)
+	f.executor.loseAddResponse = false
+	f.executor.workerDead = true
+	f.before = tbLoadSession(t)
+	f.executor.beforeRestore = func() {}
+	err = f.pass(t, LifecycleWorker{})
+	if err == nil || !strings.Contains(err.Error(), "injected replacement start failure") {
+		t.Fatalf("retry: %v", err)
+	}
+	requireRebindDirectory(t, dir, env)
+	requireSavedEdits(t, dir)
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(f.inner.settings, &launch))
+	notice := requireDirectoryLaunch(t, &launch, dir, f.options.Durable.OperationID)
+	if !strings.Contains(notice.PromptContext, "Saved tracked edits are in the working tree. Staging was not preserved") || !strings.Contains(notice.PromptContext, "intent-to-add") {
+		t.Fatalf("notice: %s", notice.PromptContext)
 	}
 }

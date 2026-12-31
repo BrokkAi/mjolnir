@@ -7175,6 +7175,19 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
 			return err
 		}
 	}
+
+	// Breaking: older daemons strictly decode session_moves.operation_json and
+	// would treat a Move carrying started work as absent.
+	if version < carriedCommandsRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, carriedCommandsRevision)); err != nil {
+			return err
+		}
+	}
 	// Breaking: older daemons strictly decode session_moves.operation_json
 	// and would treat a login recovery Move, which records the failed turn
 	// it carries, as absent. O(1) metadata change only, since older rows

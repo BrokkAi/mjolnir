@@ -258,6 +258,32 @@ describe('move session', () => {
     expect(list).not.toHaveTextContent(/\/mode\b/);
   });
 
+  it('lists carried commands above the queued ones and leaves the queue choice to the queued commands', async () => {
+    const prompt = (id: string, text: string) => ({
+      command_id: id, kind: 'prompt', content: [{ type: 'text', text }], queued_at_ms: 1,
+    }) as MovePreparation['queued_commands'][number];
+    const prepared: MovePreparation = {
+      ...preparation([]),
+      carried_commands: [prompt('k1', 'unsent prompt')],
+      queued_commands: [prompt('q1', 'queued prompt')],
+    };
+    mockFetch({ '/api/v1/moves/prepare': () => jsonResponse(prepared) });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+
+    const carried = await screen.findByText('Always sent after the move (1 command):');
+    const queued = screen.getByText('1 queued command');
+    expect(carried.parentElement).toHaveTextContent('1. unsent prompt');
+    expect(carried.parentElement).not.toHaveTextContent('queued prompt');
+    expect(queued.parentElement).toHaveTextContent('1. queued prompt');
+    expect(queued.parentElement).not.toHaveTextContent('unsent prompt');
+    expect(carried.compareDocumentPosition(queued) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole('radio', { name: /queued work/ })).toHaveLength(2);
+    // Discard still sends the carried work, so it promises no idle destination.
+    expect(screen.getByRole('radio', { name: 'Discard queued work' })).toBeInTheDocument();
+    expect(screen.queryByText(/idle/)).not.toBeInTheDocument();
+  });
+
   it('keeps the spaces of the session location and shows every character', () => {
     const exact = (text: string) => text;
     const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';

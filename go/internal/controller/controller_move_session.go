@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -826,7 +827,11 @@ func ReplaceQueuedImagesWithPlaceholders(queuedCommands []core.MaterializedQueue
 	for i := range queuedCommands {
 		content := queuedCommands[i].Content
 		for j := range content {
+			// A block is a decoded object or, from a capture, still raw JSON.
 			block, ok := content[j].(map[string]any)
+			if raw, isRaw := content[j].(json.RawMessage); isRaw {
+				ok = json.Unmarshal(raw, &block) == nil && block != nil
+			}
 			if !ok {
 				continue
 			}

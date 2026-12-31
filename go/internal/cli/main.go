@@ -2202,6 +2202,20 @@ func printMoveDestinationSize(preparation *core.MovePreparation) {
 	fmt.Fprintln(os.Stderr, l10n.F("Destination container size: %d CPUs, %s GiB.", container.Cpus, core.FloorGibTenths(container.MemoryBytes)))
 }
 
+func printMoveCommands(queued []core.MaterializedQueuedPrompt) {
+	for index, command := range queued {
+		kind, text := l10n.Tc("queued command kind", "prompt"), queuedContentText(command.Content)
+		if config := core.CanonicalQueueKind(command.Kind); !config.IsPrompt() {
+			kind, text = l10n.Tc("queued command kind", "config"), config.ConfigText()
+		}
+		text = strings.ReplaceAll(text, "\n", " ")
+		if runes := []rune(text); len(runes) > 180 {
+			text = string(runes[:179]) + "…"
+		}
+		fmt.Fprintln(os.Stderr, core.VisibleReport(fmt.Sprintf("  %d. %s: %s", index+1, kind, text)))
+	}
+}
+
 // promptMoveConfirmation shows what the move will interrupt and asks to
 // continue.
 func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparation, queue *core.ResumeQueueDisposition) (bool, error) {
@@ -2227,21 +2241,15 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 			fmt.Fprintln(os.Stderr, l10n.T("Active work will be interrupted and restored into a fresh environment."))
 		}
 	}
+	if n := len(preparation.CarriedCommands); n > 0 {
+		fmt.Fprintln(os.Stderr, l10n.Count(n, "Always sent after the move (%d command):", "Always sent after the move (%d commands):", n))
+		printMoveCommands(preparation.CarriedCommands)
+	}
 	if queue != nil {
 		queued := preparation.QueuedCommands
 		if len(queued) > 0 {
 			fmt.Fprintln(os.Stderr, l10n.Count(len(queued), "Queued work (%d command):", "Queued work (%d commands):", len(queued)))
-			for index, command := range queued {
-				kind, text := l10n.Tc("queued command kind", "prompt"), queuedContentText(command.Content)
-				if config := core.CanonicalQueueKind(command.Kind); !config.IsPrompt() {
-					kind, text = l10n.Tc("queued command kind", "config"), config.ConfigText()
-				}
-				text = strings.ReplaceAll(text, "\n", " ")
-				if runes := []rune(text); len(runes) > 180 {
-					text = string(runes[:179]) + "…"
-				}
-				fmt.Fprintln(os.Stderr, core.VisibleReport(fmt.Sprintf("  %d. %s: %s", index+1, kind, text)))
-			}
+			printMoveCommands(queued)
 		}
 		if *queue == core.ResumeQueueDispositionStart {
 			fmt.Fprintln(os.Stderr, l10n.T("Queued work will start after destination readiness."))
@@ -2475,7 +2483,7 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 	}
 	switch outcome.Outcome {
 	case "completed":
-		printReportLine(l10n.F("Moved %s to %s; ready and idle. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
+		printReportLine(l10n.F("Moved %s to %s. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
 	case "unchanged":
 		printReportLine(l10n.F("%s is already on %s; unchanged. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
 	case "interrupted":

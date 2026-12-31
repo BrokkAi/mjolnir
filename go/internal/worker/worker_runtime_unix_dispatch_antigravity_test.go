@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -236,7 +235,7 @@ func antigravityDispatchCredentialEndpoint(harness core.HarnessKind, home string
 // client end of it.
 type antigravityDispatchConnection struct {
 	task   *core.JoinHandle[error]
-	client *net.UnixConn
+	client *testStreamConn
 	lines  *bufio.Reader
 	cancel context.CancelFunc
 }

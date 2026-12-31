@@ -975,7 +975,8 @@ type ResumeSessionRequest struct {
 	// ProjectDirectory is an existing directory on the session's target to
 	// resume an attached session in when its recorded directory is confirmed
 	// missing. Nil for every other Resume.
-	ProjectDirectory *string `json:"project_directory,omitempty"`
+	ProjectDirectory        *string `json:"project_directory,omitempty"`
+	RestoreUncommittedEdits bool    `json:"restore_uncommitted_edits,omitempty"`
 }
 
 func (v ResumeSessionRequest) MarshalJSON() ([]byte, error) {

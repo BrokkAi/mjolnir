@@ -444,6 +444,18 @@ func TestMovePreparationWireOmitsRecoveryFieldForOlderClients(t *testing.T) {
 	if !reflect.DeepEqual(decoded, recovery) {
 		t.Fatalf("%+v != %+v", decoded, recovery)
 	}
+	carried := ordinary
+	carried.CarriedCommands = []core.MaterializedQueuedPrompt{{CommandID: "P", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1}}
+	carriedWire, err := core.SerdeJSON(carried)
+	requireNoError(t, err)
+	if decodeOlderMovePreparation(carriedWire) == nil {
+		t.Fatal("an older client accepted the carried commands")
+	}
+	decoded = core.MovePreparation{}
+	requireNoError(t, json.Unmarshal(carriedWire, &decoded))
+	if !reflect.DeepEqual(decoded, carried) {
+		t.Fatalf("%+v != %+v", decoded, carried)
+	}
 }
 
 func TestRunningMissingContainerIsDistinctFromADisconnectedWorker(t *testing.T) {
