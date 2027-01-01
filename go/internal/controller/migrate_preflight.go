@@ -495,6 +495,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		}
 		deduplicated = append(deduplicated, copy)
 	}
+	if err := checkRiverMigrationSources(config, oldDataRoot, oldConfigRoot, homeCopies); err != nil {
+		return failed(err)
+	}
 	var dataEntries, configEntries []ClassifiedEntry
 	err = layout.visit(func(scope TransferScope, name string) error {
 		if scope == TransferScopeData {
@@ -1081,4 +1084,22 @@ func parseJSONValue(raw []byte) (any, error) {
 		return nil, err
 	}
 	return value, nil
+}
+
+// Migration also copies disabled profiles. A different profile's home can
+// contain River Pilot's database even when River's own staging home is safe.
+func checkRiverMigrationSources(config *core.Config, data, settings string, homes []HomeCopy) error {
+	roots := []string{data, settings}
+	for _, home := range homes {
+		roots = append(roots, home.Source)
+	}
+	for _, id := range sortedKeys(config.Profiles) {
+		profile := config.Profiles[id]
+		if profile.Kind == core.HarnessKindRiver {
+			if err := profile.CheckRiverHomeIsolation(roots...); err != nil {
+				return fmt.Errorf("cannot migrate River Pilot profile %s: %w", id, err)
+			}
+		}
+	}
+	return nil
 }

@@ -258,7 +258,7 @@ func resolveSessionDirectoriesWithHostMbx(config *core.WorkerLaunchConfig, envir
 	// The synchronous fallback after a stalled lookup must do no filesystem I/O.
 	seen := directorySet{lookup: includeHostMbx}
 	additional := acpAdditionalDirectories(config, &seen)
-	if config.Harness == core.HarnessKindMuse {
+	if config.Harness == core.HarnessKindMuse || config.Harness == core.HarnessKindRiver {
 		return resolvedSessionDirectories{
 			additional: additional,
 			toolCache:  []string{},

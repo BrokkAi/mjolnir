@@ -788,7 +788,7 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 			}
 		}
 		return latest, found
-	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode, HarnessKindCopilot, HarnessKindVibe:
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode, HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver:
 		// OpenCode's logins live in its database, which no copy orders, and DSH
 		// has no login. Copilot's `config.json` records a token with no
 		// refresh or expiry to order copies by.
@@ -832,7 +832,7 @@ func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 	case HarnessKindMuse, HarnessKindMuseNative:
 		return museLoginExpiryMs(json)
 	case HarnessKindGrok, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
-		HarnessKindCopilot, HarnessKindVibe:
+		HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver:
 		// None of the others has a proactive-refresh path, so none reports an
 		// expiry Hel would act on: each refreshes its own tokens on demand.
 		return 0, false
@@ -851,7 +851,7 @@ func (kind HarnessKind) NativeLoginCommand() (string, []string) {
 	case HarnessKindClaude, HarnessKindOpenCode:
 		arguments = []string{"auth", "login"}
 	case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
-		HarnessKindCopilot:
+		HarnessKindCopilot, HarnessKindRiver:
 		arguments = []string{"login"}
 	case HarnessKindDsh, HarnessKindMcode, HarnessKindVibe:
 		// dsh-acp has no login; its profiles authenticate with an API key,
@@ -1722,6 +1722,11 @@ func EventsReportAuthFailure(kind HarnessKind, events []RelayEvent) bool {
 // `claude auth login` (there is no bare `claude login`), `kimi login`,
 // `grok login`, and `muse login`.
 func LoginCommand(profile *HarnessProfile, sites []SessionSite) (string, []string, error) {
+	if profile.Kind == HarnessKindRiver {
+		if err := profile.ValidateRiverProfile(); err != nil {
+			return "", nil, err
+		}
+	}
 	scheme, _ := profile.SignInScheme(sites)
 	switch scheme := scheme.(type) {
 	case AuthSchemeApiKey:
@@ -1734,7 +1739,7 @@ func LoginCommand(profile *HarnessProfile, sites []SessionSite) (string, []strin
 		return "", nil, fmt.Errorf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case AuthSchemeNoAuthentication:
 		return "", nil, errors.New("this profile's built-in provider does not require an interactive login")
-	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
+	case AuthSchemeDaemon, AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
 		command, arguments := NativeLoginCommand(profile)
 		return command, arguments, nil
 	}
@@ -3228,7 +3233,7 @@ func credentialsValueEqual(left, right reflect.Value) bool {
 // come from the harness configuration; database exports are push-only.
 func CopiedLoginRelativePath(kind HarnessKind) (string, bool) {
 	switch kind {
-	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindVibe:
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindVibe, HarnessKindRiver:
 		return "", false
 	default:
 		return kind.CredentialFileName(), true

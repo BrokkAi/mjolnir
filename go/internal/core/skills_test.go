@@ -647,7 +647,7 @@ func harnessOwnedSkills(kind HarnessKind) []skillFile {
 			{"skills/.system/skill-creator/SKILL.md", []byte("creator")},
 		}
 	case HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
-		HarnessKindCopilot, HarnessKindVibe:
+		HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver:
 		return nil
 	}
 	panic("unknown harness kind")

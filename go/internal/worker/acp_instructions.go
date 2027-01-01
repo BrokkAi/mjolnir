@@ -20,7 +20,7 @@ import (
 type InstructionRole = core.InstructionRole
 
 func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *RuntimeEventSender) (string, error) {
-	if core.DeliveredByStaging(spec.Harness) {
+	if spec.Harness == core.HarnessKindRiver || core.DeliveredByStaging(spec.Harness) {
 		return "", nil
 	}
 	index := ""
@@ -65,6 +65,9 @@ func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *R
 // staging delivers them or there are none, or when the adapter has no
 // channel for them (which is reported).
 func deliver(ctx context.Context, spec *LaunchSpec, capabilities *schema.AgentCapabilities, adapterVersion *string, text string, events *RuntimeEventSender) (SystemPromptAppend, error) {
+	if spec.Harness == core.HarnessKindRiver {
+		return nil, unsupportedChannel(ctx, spec, events, l10n.Msg("River Pilot uses its own tool permissions and can run shell commands and edit files automatically. This adapter does not receive Mjolnir instructions, project memory or MCP servers."))
+	}
 	if spec.Harness == core.HarnessKindMcode || core.DeliveredByStaging(spec.Harness) || text == "" {
 		return nil, nil
 	}

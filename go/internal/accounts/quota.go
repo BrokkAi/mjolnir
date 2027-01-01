@@ -1121,7 +1121,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	case core.HarnessKindDsh:
 		report = usagePriced()
 	// Copilot CLI's premium-request allowance is not read yet.
-	case core.HarnessKindCopilot, core.HarnessKindVibe:
+	case core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		report = notReported()
 	case core.HarnessKindMcode:
 		var windows []wiretypes.QuotaWindow

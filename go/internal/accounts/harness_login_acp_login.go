@@ -102,7 +102,11 @@ func acpLogin(ctx context.Context, profile *core.HarnessProfile, requestedMethod
 		return acpLoginOutcomeUnavailable{Value: fmt.Sprintf("Mjolnir does not install %s", name)}, nil
 	}
 	entrypoint := *located.Entrypoint
-	fmt.Printf("Using %s %s at %s.\n", sourceLabel(), name, entrypoint)
+	if profile.Kind == core.HarnessKindRiver {
+		fmt.Printf("Using %s at %s.\n", name, entrypoint)
+	} else {
+		fmt.Printf("Using %s %s at %s.\n", sourceLabel(), name, entrypoint)
+	}
 	cancellation := core.PreparationCancellation(ctx)
 	signCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

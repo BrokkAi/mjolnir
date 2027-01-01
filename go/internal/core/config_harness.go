@@ -48,6 +48,7 @@ const (
 	// `copilot --acp`.
 	HarnessKindCopilot HarnessKind = "copilot"
 	HarnessKindVibe    HarnessKind = "vibe"
+	HarnessKindRiver   HarnessKind = "river"
 )
 
 // HarnessKindAll is every harness, in declaration order (Rust's Ord order;
@@ -55,7 +56,7 @@ const (
 var HarnessKindAll = [...]HarnessKind{
 	HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
 	HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindDsh,
-	HarnessKindAntigravity, HarnessKindMcode, HarnessKindCopilot, HarnessKindVibe,
+	HarnessKindAntigravity, HarnessKindMcode, HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver,
 }
 
 // HarnessKindOrdinal is the position of kind in HarnessKindAll, which is the
@@ -143,7 +144,7 @@ func subagentChoiceQuotaPool(choice SubagentChoice) (key, label string, provider
 			return "antigravity/gemini", "Antigravity (Gemini)", provider, true
 		}
 		return "", "", provider, false
-	case HarnessKindOpenCode, HarnessKindCodex:
+	case HarnessKindOpenCode, HarnessKindCodex, HarnessKindRiver:
 		if provider == nil {
 			return "", "", provider, false
 		}
@@ -799,6 +800,9 @@ func (k HarnessKind) ConfigureHomeEnvironmentForTarget(home string, targetOS Ssh
 		configRoot = ParentForSSH(targetOS, home)
 	}
 	SetEnvironmentForTarget(environment, k.HomeEnv(), TextForSSH(targetOS, configRoot), targetOS)
+	if k == HarnessKindRiver {
+		SetEnvironmentForTarget(environment, "RIVER_ACP_DAEMON_MODE", "private", targetOS)
+	}
 	if k == HarnessKindDsh {
 		SetEnvironmentForTarget(environment, "DSH_ACP_DSH_HOME", TextForSSH(targetOS, JoinForSSH(targetOS, home, DshHomeDirectory)), targetOS)
 		SetEnvironmentForTarget(environment, "DSH_ACP_SYSTEM_PROMPT", "", targetOS)
@@ -1056,7 +1060,9 @@ func NativeIdentityKey(harness HarnessKind, id string) NativeIdentity {
 // bridge adapter, so detecting it too would add a second profile for one
 // installation on every Muse machine. A native profile is configured
 // explicitly with `kind = "muse-native"`.
-func (k HarnessKind) DiscoveredBySetup() bool { return k != HarnessKindMuseNative }
+func (k HarnessKind) DiscoveredBySetup() bool {
+	return k != HarnessKindMuseNative && k != HarnessKindRiver
+}
 
 // ProductLeaf is the directory name this kind uses under an XDG config or
 // data base. Both Muse adapters drive the same `muse` installation, so they
@@ -1072,6 +1078,8 @@ func (k HarnessKind) ProductLeaf() string {
 // configuration.
 func (k HarnessKind) HomeEnv() string {
 	switch k {
+	case HarnessKindRiver:
+		return "MJ_RIVER_HOME" // Disposable staging only. RP keeps its own persistent home.
 	case HarnessKindCodex:
 		return "CODEX_HOME"
 	case HarnessKindClaude:
@@ -1107,6 +1115,8 @@ func (k HarnessKind) HomeEnv() string {
 // import.
 func (k HarnessKind) DefaultHomeLeaf() string {
 	switch k {
+	case HarnessKindRiver:
+		return ".local/share/mjolnir-river"
 	case HarnessKindCodex:
 		return ".codex"
 	case HarnessKindClaude:
@@ -1148,6 +1158,9 @@ func (k HarnessKind) DefaultHomeLeaf() string {
 // imports (OpencodeACPScript).
 func (k HarnessKind) CredentialFileName() string {
 	switch k {
+	case HarnessKindRiver:
+		// No file is staged or consulted. River Pilot owns its sign-in.
+		return ".river-login"
 	case HarnessKindCodex, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative:
 		return "auth.json"
 	case HarnessKindClaude:
@@ -1203,7 +1216,7 @@ func (k HarnessKind) GhApproval() GhApproval {
 		// agy's Auto mode answers commands from its project's grant file,
 		// which the launch stages for the servers it registers.
 		return GhApprovalLaunchFile{Value: "config/projects/default-cli-project.json"}
-	case HarnessKindDsh, HarnessKindMcode, HarnessKindOpenCode, HarnessKindCopilot, HarnessKindVibe:
+	case HarnessKindDsh, HarnessKindMcode, HarnessKindOpenCode, HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver:
 		// The worker answers `gh` permission requests over ACP.
 		return GhApprovalAcpRequest{}
 	}
@@ -1229,7 +1242,7 @@ func (k HarnessKind) APIKeyVariable() (string, bool) {
 		return "MISTRAL_API_KEY", true
 	case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
 		HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindAntigravity,
-		HarnessKindCopilot:
+		HarnessKindCopilot, HarnessKindRiver:
 		return "", false
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
@@ -1265,6 +1278,8 @@ type LaunchOwnedVariable struct {
 // would silently replace the value.
 func (k HarnessKind) LaunchOwnedEnvironment() []LaunchOwnedVariable {
 	switch k {
+	case HarnessKindRiver:
+		return []LaunchOwnedVariable{{Name: "RIVER_ACP_DAEMON_MODE", Instead: "River Pilot uses a private daemon for the profile"}}
 	case HarnessKindDsh:
 		return []LaunchOwnedVariable{
 			{Name: "DSH_ACP_DSH_HOME", Instead: "native DSH state lives under the profile home"},
@@ -1309,6 +1324,8 @@ func (k HarnessKind) SharesLocalLogin() bool { return k == HarnessKindCodex }
 // discovered or failed catalog entry.
 func (k HarnessKind) CatalogInputPaths() []string {
 	switch k {
+	case HarnessKindRiver:
+		return nil
 	case HarnessKindCodex:
 		return []string{"config.toml", "models.json"}
 	case HarnessKindClaude:
@@ -1343,6 +1360,8 @@ func (k HarnessKind) CatalogInputPaths() []string {
 // CLIBinaryName is the harness's own command-line program, as found on PATH.
 func (k HarnessKind) CLIBinaryName() string {
 	switch k {
+	case HarnessKindRiver:
+		return "river-acp"
 	case HarnessKindOpenCode:
 		return "opencode"
 	case HarnessKindDsh:
@@ -1470,7 +1489,7 @@ func (k HarnessKind) HarnessOwnedSkillPaths() []string {
 		return []string{"skills/.system"}
 	case HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
 		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
-		HarnessKindCopilot, HarnessKindVibe:
+		HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver:
 		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
@@ -1508,6 +1527,8 @@ func (k HarnessKind) DisplayName() string { //l10n:ignore a product or provider 
 		return "Antigravity"
 	case HarnessKindMcode:
 		return "MiniMax Code"
+	case HarnessKindRiver:
+		return "River Pilot"
 	case HarnessKindVibe:
 		return "Mistral Vibe"
 	case HarnessKindCopilot:
@@ -1521,6 +1542,8 @@ func (k HarnessKind) DisplayName() string { //l10n:ignore a product or provider 
 // newer)". `mj login` and launch preflight say it when the CLI is missing.
 func (k HarnessKind) InstallAdvice() string {
 	switch k {
+	case HarnessKindRiver:
+		return "Install river-acp and River Pilot on this Linux host"
 	case HarnessKindCodex:
 		return "Install it with `npm install -g @openai/codex` (Node.js 22 or newer)"
 	case HarnessKindClaude:
@@ -1690,7 +1713,7 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 			label:         "permission-allow",
 			stagedSetting: &StagedSetting{File: "opencode.json", Path: []string{"permission"}, Value: "allow"},
 		}, true
-	case k == HarnessKindMcode:
+	case k == HarnessKindMcode || k == HarnessKindRiver:
 		return ExecutionEnforcement{}, false
 	// `muse acp` exposes the approval policy as its Mode selector and takes
 	// the sandbox posture at process start. An isolated target selects Allow
@@ -1869,7 +1892,7 @@ func (k HarnessKind) MCPConfigFile() (string, bool) {
 		return "mcp.json", true
 	case HarnessKindCodex, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
 		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
-		HarnessKindCopilot, HarnessKindVibe:
+		HarnessKindCopilot, HarnessKindVibe, HarnessKindRiver:
 		return "", false
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
@@ -1918,6 +1941,8 @@ func (k HarnessKind) HasNativeSubagents() bool {
 // state.
 func (k HarnessKind) NativeSessionDirs() []string {
 	switch k {
+	case HarnessKindRiver:
+		return nil // Threads live in the persistent River Pilot database.
 	case HarnessKindCodex:
 		return []string{"sessions", "archived_sessions"}
 	case HarnessKindClaude:
@@ -1957,7 +1982,9 @@ func (k HarnessKind) NativeSessionDirs() []string {
 // HTTP MCP. muse-acp forwards them to Muse only under the host's session MCP
 // grant, advertises HTTP MCP exactly then, and otherwise drops every server
 // with a log line.
-func (k HarnessKind) MCPServersNeedAdvertisedHTTP() bool { return k == HarnessKindMuse }
+func (k HarnessKind) MCPServersNeedAdvertisedHTTP() bool {
+	return k == HarnessKindMuse || k == HarnessKindRiver
+}
 
 // BridgeArgs is the harness-specific arguments that start its ACP stdio
 // server.
@@ -1965,7 +1992,7 @@ func (k HarnessKind) BridgeArgs(policy ExecutionPolicy) []string {
 	flag, hasFlag := k.LaunchFlagFor(policy)
 	switch k {
 	// dsh-acp is an ACP server and nothing else.
-	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh, HarnessKindVibe:
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh, HarnessKindVibe, HarnessKindRiver:
 		return []string{}
 	case HarnessKindKimi, HarnessKindOpenCode, HarnessKindMcode:
 		return []string{"acp"}
@@ -2647,6 +2674,8 @@ func quotaProviderFor(kind HarnessKind, profile *HarnessProfile) (QuotaProvider,
 		return QuotaProviderGoogle{}, true
 	case HarnessKindMcode:
 		return QuotaProviderOther{Value: "MiniMax"}, true
+	case HarnessKindRiver:
+		return QuotaProviderOther{Value: "River Pilot"}, true
 	case HarnessKindVibe:
 		return QuotaProviderOther{Value: "Mistral"}, true
 	case HarnessKindCopilot:
@@ -2899,6 +2928,9 @@ func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) 
 
 // AuthSchemeAt is AuthScheme for a harness that runs at site.
 func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site LaunchSite) AuthScheme {
+	if h.Kind == HarnessKindRiver {
+		return AuthSchemeDaemon{}
+	}
 	if h.Kind.KeepsLoginsInDatabase() {
 		return AuthSchemeNativeLoginStore{}
 	}
@@ -3035,7 +3067,7 @@ func (h HarnessProfile) AuthenticationMarkerAt(resolver *CodexProviderResolver, 
 		return filepath.Join(h.Home, "config.toml")
 	case AuthSchemeInlineApiKey, AuthSchemeAws, AuthSchemeNoAuthentication:
 		return filepath.Join(h.Home, "config.toml")
-	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore, AuthSchemeCloudProvider:
+	case AuthSchemeDaemon, AuthSchemeNativeLogin, AuthSchemeNativeLoginStore, AuthSchemeCloudProvider:
 		// No file proves a cloud provider's credentials; this names where
 		// the harness's own login would be.
 		return HarnessAuthenticationMarker(h.Kind, h.Home)
@@ -3357,6 +3389,11 @@ var (
 )
 
 func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
+	if h.Kind == HarnessKindRiver {
+		if err := h.ValidateRiverProfile(); err != nil {
+			return RefusalPreconditionf("River Pilot profile %s: %s", id, err), true
+		}
+	}
 	if missing := h.Environment.missingValues(site.OS, h.EnvironmentAt(site)); len(missing) > 0 {
 		return missingValuesRefusal(missing), true
 	}
@@ -3689,6 +3726,15 @@ type AuthSchemeInlineApiKey struct{}
 // Claude login or token. Mjolnir has no check for those credentials, so a
 // reader must not report them as present or missing.
 type AuthSchemeCloudProvider struct{ Provider string }
+
+// AuthSchemeDaemon delegates authentication to a persistent local daemon.
+// Mjolnir can initiate terminal sign-in but never reads or stages its grants.
+type AuthSchemeDaemon struct{}
+
+func (AuthSchemeDaemon) isAuthScheme()             {}
+func (AuthSchemeDaemon) IsAPIKey() bool            { return false }
+func (AuthSchemeDaemon) UsesNativeLoginFile() bool { return false }
+func (AuthSchemeDaemon) SyncsLogin() bool          { return false }
 
 // AuthSchemeNoAuthentication: a built-in local provider does not require
 // credentials.

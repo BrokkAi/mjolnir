@@ -470,6 +470,10 @@ const codexConfigEnv = "CODEX_CONFIG"
 // session the one it was created for, so a new thread also starts on its own
 // model rather than the profile default (issue 1217).
 func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string]string, model *string) error {
+	if harness == core.HarnessKindRiver && model != nil {
+		environment["RIVER_ACP_MODEL"] = *model
+		return nil
+	}
 	if harness != core.HarnessKindCodex || model == nil {
 		return nil
 	}
@@ -668,14 +672,14 @@ func acpAdditionalDirectories(config *core.WorkerLaunchConfig, seen *directorySe
 	for _, path := range directories {
 		seen.add(path)
 	}
-	if config.Harness != core.HarnessKindMuse {
+	if config.Harness != core.HarnessKindMuse && config.Harness != core.HarnessKindRiver {
 		for _, directory := range config.WritableDirectories {
 			if seen.add(directory) {
 				directories = append(directories, directory)
 			}
 		}
 	}
-	if config.Harness != core.HarnessKindClaude && config.Harness != core.HarnessKindMuse &&
+	if config.Harness != core.HarnessKindClaude && config.Harness != core.HarnessKindMuse && config.Harness != core.HarnessKindRiver &&
 		config.ProjectMemory != nil && seen.add(config.ProjectMemory.Root) {
 		directories = append(directories, config.ProjectMemory.Root)
 	}

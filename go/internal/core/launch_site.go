@@ -10,6 +10,8 @@ import "maps"
 // session can change takes one, so a caller must say which environment it
 // means.
 type LaunchSite struct {
+	// OffHost also covers containers on the controller. They cannot use a host daemon profile.
+	OffHost     bool
 	OS          SshHostOs
 	Environment map[string]string
 	// NoGithubCredentials is the session's accepted policy
@@ -98,7 +100,8 @@ func (h HarnessProfile) TargetSelectedClaudeProvider(site LaunchSite) (ClaudeEnv
 // environment its container gives sessions. It is the only owner of that
 // pairing; a session that exists asks its own TargetRuntimeSettings instead.
 func TemplateSite(template TargetTemplate) LaunchSite {
-	return LaunchSite{OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
+	_, local := template.(TargetTemplateLocalBare)
+	return LaunchSite{OffHost: !local, OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
 }
 
 // RefusalAt is why a launch at site would refuse this profile itself, and

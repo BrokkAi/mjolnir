@@ -110,6 +110,8 @@ func ManagedHarnessDescriptionIn(loc l10n.Localizer, kind core.HarnessKind) stri
 		return loc.T("Google OAuth login")
 	case core.HarnessKindMcode:
 		return loc.T("MiniMax API key")
+	case core.HarnessKindRiver:
+		return loc.T("Local River Pilot profile on Linux (requires river-acp)")
 	case core.HarnessKindVibe:
 		return loc.T("Mistral API key")
 	case core.HarnessKindCopilot:

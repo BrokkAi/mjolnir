@@ -245,13 +245,21 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 		if !strings.Contains(text, "apt-get install -y --no-install-recommends jq ripgrep") {
 			t.Fatal(text)
 		}
+		layers := 1 // Node
 		for _, kind := range core.HarnessKindAll {
+			if kind == core.HarnessKindRiver {
+				if strings.Contains(text, "dev.mj.harnesses.river=") {
+					t.Fatal("local River adapter included in image")
+				}
+				continue
+			}
+			layers++
 			if !strings.Contains(text, "dev.mj.harnesses."+kind.ID()+"=") {
 				t.Fatalf("%s lacks a label", kind)
 			}
 		}
 		// Node, then one layer per harness.
-		if strings.Count(text, "COPY --from") != 1+len(core.HarnessKindAll) || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
+		if strings.Count(text, "COPY --from") != layers || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
 			t.Fatal(text)
 		}
 		for _, check := range []struct {

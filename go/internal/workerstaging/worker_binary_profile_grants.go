@@ -159,7 +159,7 @@ func profileGrantFiles(harness core.HarnessKind, hostOS core.SshHostOs) []profil
 		})}}
 	case core.HarnessKindDsh:
 		return []profileGrantFile{{harness.StagedUserPath(core.DshSdkPatchFile), omitDshWritableRoots}}
-	case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindMcode:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindMcode, core.HarnessKindRiver:
 		// No setting of these is known to grant access to a path.
 	}
 	return nil
@@ -204,7 +204,7 @@ func profileTrustFiles(harness core.HarnessKind) []profileGrantFile {
 			{[]string{"trustedWorkspaces"}, anyPath},
 		})}}
 	case core.HarnessKindDsh, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindMcode,
-		core.HarnessKindOpenCode, core.HarnessKindVibe:
+		core.HarnessKindOpenCode, core.HarnessKindVibe, core.HarnessKindRiver:
 	}
 	return nil
 }

@@ -1187,7 +1187,11 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 	environment := func(path string) map[string]string {
 		return map[string]string{"HOME": home, "PATH": path, "MJ_ANTIGRAVITY_HOME": home, "DSH_ACP_DATA_DIR": home}
 	}
-	for _, harness := range core.HarnessKindAll {
+	if _, err := Locate(context.Background(), core.HarnessRuntimePolicyImage, core.HarnessKindRiver, core.ExecutionPolicyUnconstrained, "river-acp", nil, environment(tools)); err == nil || err.Error() != core.RiverTargetError {
+		t.Fatalf("River image launch: %v", err)
+	}
+	imageKinds := slices.DeleteFunc(slices.Clone(core.HarnessKindAll[:]), func(k core.HarnessKind) bool { return k == core.HarnessKindRiver })
+	for _, harness := range imageKinds {
 		command, args := core.FallbackLaunch(harness, core.ExecutionPolicyUnconstrained)
 		_, err := Locate(context.Background(), core.HarnessRuntimePolicyImage, harness, core.ExecutionPolicyUnconstrained, command, args, environment(tools))
 		if err == nil || !strings.Contains(err.Error(), "the daemon's image does not provide") {
@@ -1201,7 +1205,7 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 		"claude-agent-acp": core.ClaudeACPVersion,
 		"dsh-acp":          "dsh-acp " + core.DshACPVersion,
 	}
-	for _, harness := range core.HarnessKindAll {
+	for _, harness := range imageKinds {
 		bridge, entry, cli := imagePrograms(harness)
 		for _, name := range []string{bridge, entry, cli} {
 			// Real files: lookup canonicalizes, which would turn a
@@ -1216,7 +1220,7 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, harness := range core.HarnessKindAll {
+	for _, harness := range imageKinds {
 		command, args := core.FallbackLaunch(harness, core.ExecutionPolicyUnconstrained)
 		located, err := Locate(context.Background(), core.HarnessRuntimePolicyImage, harness, core.ExecutionPolicyUnconstrained, command, args, environment(tools))
 		if err != nil {

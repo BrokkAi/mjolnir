@@ -412,6 +412,16 @@ func LocateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harne
 }
 
 func locateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
+	if harness == core.HarnessKindRiver {
+		if policy == core.HarnessRuntimePolicyImage {
+			return Located{}, errors.New(core.RiverTargetError)
+		}
+		path, err := RiverAdapter(environment)
+		if err != nil {
+			return Located{}, err
+		}
+		return Located{Command: path, Args: args, Environment: map[string]string{}, Entrypoint: &path, CLIEntrypoint: &path}, nil
+	}
 	bridge, hasBridge := core.NpmBridgeFor(harness)
 	builtIn := IsBuiltInHarnessLaunch(harness, executionPolicy, command, args)
 	if !builtIn {
@@ -588,6 +598,8 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 		return "dsh-acp", "dsh-acp", "dsh-acp"
 	case core.HarnessKindMcode:
 		return "mcode", "mcode", "mcode"
+	case core.HarnessKindRiver:
+		return "river-acp", "river-acp", "river-acp"
 	case core.HarnessKindVibe:
 		return "vibe-acp", "vibe-acp", "vibe-acp"
 	case core.HarnessKindCopilot:
@@ -691,7 +703,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 			return Located{}, err
 		}
 	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative,
-		core.HarnessKindCopilot, core.HarnessKindVibe:
+		core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		command = bridge
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
@@ -1025,6 +1037,9 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 }
 
 func resolveAtAsyncUsingNode(ctx context.Context, root string, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string, borrowed *ManagedNodeRuntime) (*ManagedHarness, error) {
+	if harness == core.HarnessKindRiver {
+		return nil, errors.New("River Pilot has no managed installation")
+	}
 	environment = maps2Clone(environment)
 	managedNode := borrowed
 	if managedNode == nil && core.HarnessUsesNodeRuntime(harness) {
@@ -1534,6 +1549,8 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
 		err = installGrok(ctx, staging, environment)
+	case core.HarnessKindRiver:
+		return errors.New("install river-acp separately on the local Linux host")
 	case core.HarnessKindVibe:
 		err = installVibe(ctx, staging, environment)
 	case core.HarnessKindCopilot:

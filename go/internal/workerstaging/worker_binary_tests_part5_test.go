@@ -705,6 +705,8 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"sessions/dsh-0123.json", false},
 			{"sessions/.dsh-0123.4567.tmp", false},
 		}
+	case core.HarnessKindRiver:
+		return []fixtureEntry{{"AGENTS.md", true}, {"skills/review/SKILL.md", true}, {"config/config.toml", false}, {"data/sign-ins/river.json", false}, {"data/river.db", false}, {"acp/thread/binding.json", false}}
 	case core.HarnessKindVibe:
 		return []fixtureEntry{
 			{"config.toml", true},
@@ -833,7 +835,7 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		}
 		// A harness that reads an API key from its environment has no login.
 		_, usesKey := kind.APIKeyVariable()
-		if isFile(core.HarnessAuthenticationMarker(kind, staged)) == usesKey {
+		if isFile(core.HarnessAuthenticationMarker(kind, staged)) == (usesKey || kind == core.HarnessKindRiver) {
 			t.Fatalf("%v is signed in from its staged home", kind)
 		}
 	}

@@ -332,6 +332,14 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
 	sessionID := session.ID
+	if profile.Kind == core.HarnessKindRiver {
+		if backend.Kind != core.TargetsTargetLocatorLocalBare {
+			return fail(errors.New(core.RiverTargetError))
+		}
+		if err := profile.ValidateRiverProfile(); err != nil {
+			return fail(err)
+		}
+	}
 	executionPolicy := target.ExecutionPolicy
 	targetProfileHome := targets.TargetProfileHome(backend, sessionID, profile)
 	primary, additional, err := LaunchWorkspacePaths(checkout, bundle, backend, &workerWorkspace)
@@ -369,9 +377,9 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 			writableDirectories = append(writableDirectories, directory)
 		}
 	}
-	// Muse takes a single root; PrepareWorkerFilesFor says it goes without.
+	// Muse and River Pilot accept a single workspace root.
 	// The worker leaves out one that repeats another directory.
-	if profile.Kind != core.HarnessKindMuse {
+	if profile.Kind != core.HarnessKindMuse && profile.Kind != core.HarnessKindRiver {
 		for _, entry := range ConfiguredWritablePaths(config, session, backend, executionPolicy) {
 			path, err := launchWritablePath(backend, entry)
 			if err != nil {
@@ -380,7 +388,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 			writableDirectories = append(writableDirectories, path)
 		}
 	}
-	if profile.Kind == core.HarnessKindMuse && len(additionalDirectories) != 0 {
+	if (profile.Kind == core.HarnessKindMuse || profile.Kind == core.HarnessKindRiver) && len(additionalDirectories) != 0 {
 		return fail(fmt.Errorf("%s ACP does not support multiple workspace roots; use a single-repository bundle",
 			profile.Kind.DisplayName()))
 	}

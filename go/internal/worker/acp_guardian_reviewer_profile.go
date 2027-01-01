@@ -302,6 +302,8 @@ func reviewerStageHome(directory string, spec *LaunchSpec, environment map[strin
 		// DSH also reads the person's ~/.agents unless this names another
 		// directory; the private one has none.
 		applyEnvOverrides(environment, map[string]string{"DSH_AGENTS_HOME": core.Text(filepath.Join(home, "agents"))})
+	case core.HarnessKindRiver:
+		return fmt.Errorf("River Pilot cannot run as an isolated reviewer")
 	case core.HarnessKindMcode:
 		// Written afresh, because the session can edit its own copy. The key
 		// is in the environment.

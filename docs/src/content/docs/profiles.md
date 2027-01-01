@@ -1,6 +1,6 @@
 ---
 title: Profiles and harnesses
-description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, Copilot CLI, and Mistral Vibe accounts, credentials, skills, runtimes, and quota reporting.
+description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, Copilot CLI, River Pilot, and Mistral Vibe accounts, credentials, skills, runtimes, and quota reporting.
 ---
 
 A profile connects Mjolnir to one installed coding-agent harness and one account.
@@ -171,6 +171,7 @@ the model mix and quota charging stay comparable.
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
 | MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` in the profile environment | yes (Mjolnir guardian) |
 | Copilot CLI (experimental) | `copilot` | `COPILOT_HOME` | `~/.copilot` | a login under `authTokens` in `config.json`, or `COPILOT_GITHUB_TOKEN` | yes (Mjolnir guardian) |
+| [River Pilot](#river-pilot) (experimental) | `river` | `RIVER_PILOT_HOME` | set explicitly | River Pilot daemon | only forwarded requests |
 | Mistral Vibe (experimental) | `vibe` | `VIBE_HOME` | `~/.vibe` | `MISTRAL_API_KEY` | yes (Mjolnir approvals) |
 
 `muse` and `muse-native` both drive the same
@@ -236,6 +237,69 @@ Antigravity's Auto mode uses its own reviewer for commands leaving its terminal
 sandbox; unconstrained targets use its skip-permissions mode. See
 [Security boundaries](/security/). Antigravity offers Mjolnir delegation or
 None, not a Native sub-agent choice.
+
+## River Pilot
+
+Use River Pilot on a **local bare Linux target** with one checkout and no
+attached directories. Install River Pilot and a native build of `river-acp`
+that supports `models --json` on that host. Add the profile manually to
+`config.toml`. Replace the absolute paths below and reuse an existing local
+machine and bare target if you have them.
+
+```toml
+[profiles.river]
+kind = "river"
+home = "/home/me/.local/share/mj-river/staging"
+
+[profiles.river.environment]
+MJ_RIVER_ACP = "/home/me/.cargo/bin/river-acp"
+RIVER_ACP_BINARY = "/home/me/.local/share/river-pilot/daemon/current/river-pilot-daemon"
+RIVER_PILOT_HOME = "/home/me/.local/share/mj-river/pilot"
+RIVER_ACP_MODEL = "river/moonshotai/Kimi-K3.1-Pro"
+RIVER_ACP_PROMOTION_ONLY = "1"
+
+[machines.local]
+kind = "local"
+
+[targets.local]
+kind = "bare"
+machine = "local"
+```
+
+`MJ_RIVER_ACP` is optional if the adapter is on the daemon's and login
+shell's `PATH`. Mjolnir sets private daemon mode. Keep the persistent
+`RIVER_PILOT_HOME` outside the checkout, the staging home and Mjolnir's
+configuration and data directories. River Pilot manages its own sign-in,
+refresh and thread history there. Keep it outside every other profile home
+too. Migration refuses overlapping paths. Never copy a live profile or its
+grant.
+Use one active worker per River home. Suspend it before starting another.
+Resume on the same host with the same profile and checkout path.
+
+From a trusted repository in a configured workspace (here `demo`), run
+
+```sh
+mj login --profile river
+mj models --profile river
+mj new --workspace demo --target local --profile river --project-directory "$PWD" "Summarize this repository"
+```
+
+Read River's trace-sharing disclosure in the terminal before deciding.
+Declining sharing can leave you signed in without promotional access.
+The example requests promotion-only access. You can also select
+`river/deepseek-ai/DeepSeek-V4.1-Flash-1214` if offered. The adapter checks
+eligibility before each turn. Only the service can enforce a spending cap.
+For a different provider configured in this River home, select its qualified
+model and remove `RIVER_ACP_PROMOTION_ONLY`. Keep the profile default
+available, since Mjolnir queries it before offering alternate models. A local provider can work
+without River login. Ordinary routes may charge.
+
+**River Pilot can run shell commands, edit files and delegate work automatically.**
+Mjolnir sees only approval requests that River forwards. This integration
+doesn't deliver Mjolnir instructions, project memory or MCP servers to River.
+It has no managed installer, remote credential staging, quota reporting or
+native history import. A model probe can run alongside a worker without
+creating a conversation.
 
 ## Mistral Vibe
 
@@ -1198,7 +1262,7 @@ unsaved edits; save a new or changed profile first.
 
 When exactly one profile exists, `--profile` may be omitted. With several
 profiles it is required. Mjolnir sets the selected home variable and profile
-environment, installs the exact pinned harness under its own cache, and starts
+environment, installs managed harnesses under its own cache, and starts
 that harness as an ACP agent. It reads the methods the bridge advertises:
 
 | Harness | What `mj login` does |
@@ -1207,6 +1271,7 @@ that harness as an ACP agent. It reads the methods the bridge advertises:
 | Claude Code | No ACP methods; runs `auth login` through the Claude CLI installed in Mjolnir's pinned harness |
 | Kimi Code | Runs its advertised ACP method; falls back to `kimi login` only when the bridge cannot run |
 | Grok Build | Runs `grok login` for its `grok.com` method; falls back to the CLI when the bridge cannot run |
+| River Pilot | Runs the locally installed `river-acp login` through its ACP terminal method |
 | Muse Code | Runs the ACP `terminal` method `muse-acp login` |
 | OpenCode | Runs the pinned `opencode auth login --standalone` |
 | DSH | none; `mj login` refuses the profile, which authenticates with `DEEPSEEK_API_KEY` |

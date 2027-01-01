@@ -872,6 +872,10 @@ func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) 
 	project := filepath.Join(directory, "project")
 	requireNoError(t, os.MkdirAll(project, 0o777))
 	for index, kind := range core.HarnessKindAll {
+		// No grant ever reaches a staged home.
+		if kind == core.HarnessKindRiver {
+			continue
+		}
 		sessionID := fmt.Sprintf("%032x", index+1)
 		base := filepath.Join(directory, kind.ID()+"-home")
 		home := base

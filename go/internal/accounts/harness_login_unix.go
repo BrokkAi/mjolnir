@@ -32,7 +32,7 @@ type loginPlan struct {
 // for. True when it signed the profile in, and nothing is left to run.
 func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions, before *string, stored bool) (*loginPlan, bool, error) {
 	plan := &loginPlan{}
-	if options.CLI && profile.Kind == core.HarnessKindAntigravity {
+	if options.CLI && (profile.Kind == core.HarnessKindAntigravity || profile.Kind == core.HarnessKindRiver) {
 		pinned, err := locatePinnedCLI(ctx, profile)
 		if err != nil {
 			return nil, false, err
@@ -84,6 +84,9 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 			plan.pinned = &pinned
 			plan.deviceAuth = true
 		case acpLoginOutcomeUnavailable:
+			if profile.Kind == core.HarnessKindRiver {
+				return nil, false, errors.New(outcome.Value)
+			}
 			if core.PreparationCancellation(ctx).Err() != nil {
 				plan.release()
 				return nil, false, errors.New("login cancelled")

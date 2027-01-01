@@ -188,6 +188,7 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		// any write to the default home is detected immediately.
 		configTOML := "version = 23\n\n"
 		for _, kind := range core.HarnessKindAll {
+
 			defaultMarker := filepath.Join(loginIsolationDefaultHome(root, kind), kind.CredentialFileName())
 			loginIsolationMkdirAll(t, filepath.Dir(defaultMarker))
 			loginIsolationWrite(t, defaultMarker, []byte("default-account"), 0o644)
@@ -200,6 +201,13 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 			}
 			configTOML += fmt.Sprintf("[profiles.p-%s]\nkind = %s\nhome = %q\n\n", kind.ID(), kindTOML, profileHome)
 		}
+		configTOML += fmt.Sprintf("[profiles.p-river.environment]\nRIVER_PILOT_HOME = %q\n", filepath.Join(root, "pilot"))
+		core.InstallFakeCommand(tools, "river-acp", `#!/bin/sh
+test "$RIVER_ACP_DAEMON_MODE" = private || exit 1
+test "$RIVER_PILOT_HOME" = "$HOME/pilot" || exit 2
+test "$1" = login || exit 3
+printf profile-account > "$MJ_RIVER_HOME/.river-login"
+`)
 		loginIsolationWrite(t, filepath.Join(configDir, "config.toml"), []byte(configTOML), 0o644)
 
 		// Install fake harness executables that write a credential to
@@ -242,6 +250,9 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 	}
 	root := os.Getenv(loginIsolationRoot)
 	for _, kind := range core.HarnessKindAll {
+		if kind == core.HarnessKindRiver && runtime.GOOS != "linux" {
+			continue
+		}
 		// A harness that keeps its login outside its home has no login per
 		// home to isolate: on a Mac every Claude profile signs in to the one
 		// Keychain item, with its home variable unset (#1491).

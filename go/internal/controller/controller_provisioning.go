@@ -1680,6 +1680,8 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		} else {
 			remedy = fmt.Sprintf("Refresh the %s credentials %s", scheme.Provider, used)
 		}
+	case core.AuthSchemeDaemon:
+		return fmt.Sprintf("%s. For River sign-in run %s", detail, core.MjCommand("login --profile "+profileID))
 	case core.AuthSchemeNoAuthentication:
 		return detail
 	default:

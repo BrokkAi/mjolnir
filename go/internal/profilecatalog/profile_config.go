@@ -777,6 +777,9 @@ func probeProfileOn(profileID string, profile *core.HarnessProfile, model *strin
 	if err := profile.EnsureReadyAt(profileID, site); err != nil {
 		return core.ProfileConfig{}, localReadinessError{err}
 	}
+	if profile.Kind == core.HarnessKindRiver {
+		return accounts.RiverModels(profile, model, withDeadline(60*time.Second))
+	}
 	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return core.ProfileConfig{}, fmt.Errorf("create private profile discovery directory: %w", err)

@@ -403,7 +403,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 			return PlanControlSetSessionMode{ModeID: value}, nil
 		}
 		return failure(PlanControlErrorGrokIncompatible)
-	case HarnessKindMcode, HarnessKindMuseNative, HarnessKindVibe:
+	case HarnessKindMcode, HarnessKindMuseNative, HarnessKindVibe, HarnessKindRiver:
 		return failure(PlanControlErrorIncompatible)
 	}
 	return failure(PlanControlErrorIncompatible)

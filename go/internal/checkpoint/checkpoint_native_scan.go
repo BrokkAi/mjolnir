@@ -247,7 +247,7 @@ func collectNativeArtifactsImpl(ctx context.Context, harness core.HarnessKind, h
 		}
 	}
 	checkpointSortArtifacts(output)
-	if !allowEmpty && !NativeArtifactsHoldConversation(harness, nativeArtifactPaths(output)) {
+	if !allowEmpty && !CanLoadNativeConversation(harness, sessionID, nativeArtifactPaths(output)) {
 		return nil, errors.New(NoSessionArtifacts)
 	}
 	return output, nil
@@ -260,6 +260,17 @@ func nativeArtifactPaths(artifacts []core.NativeArtifact) []string {
 		paths[i] = artifacts[i].RelativePath
 	}
 	return paths
+}
+
+// CanLoadNativeConversation decides whether to ask the harness to reopen
+// the saved conversation. River Pilot persists even an empty thread outside
+// the worker. Only its ID travels in the archive. The adapter checks the
+// host, profile and checkout, and must surface a missing thread on load.
+func CanLoadNativeConversation(harness core.HarnessKind, id string, paths []string) bool {
+	if harness == core.HarnessKindRiver {
+		return id != ""
+	}
+	return NativeArtifactsHoldConversation(harness, paths)
 }
 
 // NativeArtifactsHoldConversation is whether native artifacts, named by
@@ -299,6 +310,8 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 			messages = (checkpointPathStartsWith(path, "v2/sessions") && hasName && name == "messages.jsonl") || messages
 		}
 		return database && messages
+	case core.HarnessKindRiver:
+		return false
 	case core.HarnessKindVibe:
 		return slices.ContainsFunc(sessionFiles, func(path string) bool {
 			parts := checkpointComponents(path)
@@ -329,7 +342,7 @@ func ArchiveHoldsNativeConversation(manifest *core.ArchiveManifest) bool {
 			paths = append(paths, role.RelativePath)
 		}
 	}
-	return NativeArtifactsHoldConversation(manifest.Session.HarnessKind, paths)
+	return CanLoadNativeConversation(manifest.Session.HarnessKind, manifest.Session.NativeSessionID, paths)
 }
 
 // isProjectMemoryArtifact: `projects/<slug>/memory/...`: Claude's project
@@ -806,6 +819,8 @@ func collectNativeTree(ctx context.Context, harness core.HarnessKind, home strin
 		selected = isAntigravityNativeArtifact(relative, sessionID)
 	case core.HarnessKindMcode:
 		selected = isMcodeNativeArtifact(relative, sessionID)
+	case core.HarnessKindRiver:
+		return nil
 	case core.HarnessKindVibe:
 		selected = true // The Vibe path was checked before opening it.
 	case core.HarnessKindCopilot:

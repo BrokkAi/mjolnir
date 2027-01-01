@@ -949,7 +949,7 @@ func (c candidateCheck) launchRefusal(harness core.HarnessKind) (core.Refusal, b
 		return core.RefusalUnusableMsg(words).WithCode(core.WorkspaceLaunchRefusedCode), true
 	}
 	if c.placed {
-		if words, refused := core.TargetLaunchRefusal(harness, c.site.OS); refused {
+		if words, refused := c.site.HarnessRefusal(harness); refused {
 			return core.RefusalUnusableMsg(words), true
 		}
 	}

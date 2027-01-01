@@ -167,6 +167,7 @@ func TestEveryHarnessReportsExpiryOnlyWhereHelCanRefreshAheadOfIt(t *testing.T) 
 		{HarnessKindDsh, claudeCredentials(t, 1_755_000_000_000), nil, nil},
 		{HarnessKindMcode, claudeCredentials(t, 1_755_000_000_000), nil, nil},
 		{HarnessKindVibe, claudeCredentials(t, 1_755_000_000_000), nil, nil},
+		{HarnessKindRiver, []byte("{}"), nil, nil},
 		// Copilot's `config.json` holds a token with no expiry or refresh.
 		{HarnessKindCopilot, []byte("// User settings belong in settings.json.\n// This file is managed automatically.\n{\"authTokens\":{\"https://github.com:octocat\":\"gho_a\"}}"), nil, nil},
 	}

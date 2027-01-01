@@ -27,7 +27,7 @@ const modulePrefix = "github.com/BrokkAi/mjolnir/go/"
 
 var fieldValues = map[string][]string{
 	"operation":   {"create", "suspend", "resume", "move", "destroy_stopped", "force_destroy", "stop_subagent", "cleanup"},
-	"harness":     {"codex", "claude", "kimi", "grok", "muse", "muse-native", "open-code", "dsh", "antigravity", "mcode", "copilot", "vibe"},
+	"harness":     {"codex", "claude", "kimi", "grok", "muse", "muse-native", "open-code", "dsh", "antigravity", "mcode", "copilot", "vibe", "river"},
 	"target_kind": {"bare", "podman", "docker", "apple-container", "nitro"},
 }
 

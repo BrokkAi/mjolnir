@@ -6677,6 +6677,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Check the local River Pilot installation and profile. For a River account, run %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -12481,6 +12486,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Local River Pilot profile on Linux (requires river-acp)": {
+      "in": [
+        "internal/client/settings_profiles.go"
+      ]
+    },
     "Local classifier": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17890,6 +17900,37 @@
     "Ring the terminal bell with each notification.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "River Pilot lists the selected model. River Pilot checks provider access when running it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "River Pilot profile %s: %s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "River Pilot requires a local bare Linux target with a persistent profile": {
+      "in": [
+        "internal/core/harness_runtime.go",
+        "internal/core/river.go"
+      ]
+    },
+    "River Pilot uses a private daemon for the profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "River Pilot uses its own local login and does not report quota.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "River Pilot uses its own tool permissions and can run shell commands and edit files automatically. This adapter does not receive Mjolnir instructions, project memory or MCP servers.": {
+      "in": [
+        "internal/worker/acp_instructions.go"
       ]
     },
     "Role changes on timeline": {

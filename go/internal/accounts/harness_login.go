@@ -330,7 +330,7 @@ func discoveryEnvironment(profile *core.HarnessProfile, site core.LaunchSite, en
 		}
 		names = append(names, content)
 		names = append(names, references...)
-	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		return nil, nil
 	}
 	endpoints = make(map[string]string)
@@ -431,7 +431,7 @@ authentication:
 				return "", false, nil
 			}
 		case core.HarnessKindCodex, core.HarnessKindOpenCode, core.HarnessKindMuse, core.HarnessKindMuseNative,
-			core.HarnessKindDsh, core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+			core.HarnessKindDsh, core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 			// Environment tokens can supplement the saved login below.
 		}
 		var stored *string
@@ -452,7 +452,7 @@ authentication:
 			parts = append(parts, *stored)
 		}
 		addVariables(tokens...)
-	case core.AuthSchemeAws, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
+	case core.AuthSchemeDaemon, core.AuthSchemeAws, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
 		return "", false, nil
 	}
 	if len(parts) == 0 {
@@ -465,6 +465,9 @@ authentication:
 // expected to change; nil when the profile holds no login. The login is the
 // harness's own, whatever this machine would read from the profile instead.
 func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
+	if profile.Kind == core.HarnessKindRiver {
+		return nil, nil
+	}
 	if profile.Kind.KeepsLoginsInDatabase() {
 		logins, err := ProfileLogins(profile)
 		if err != nil {
@@ -491,6 +494,10 @@ func credentialFileFingerprint(kind core.HarnessKind, path string) (*string, err
 }
 
 func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool) error {
+	// The River adapter verifies sign-in before exiting.
+	if profile.Kind == core.HarnessKindRiver {
+		return nil
+	}
 	after, err := profileCredentialFingerprint(profile)
 	if err != nil {
 		return err

@@ -15,10 +15,10 @@ const WorkspaceLaunchRefusedCode = "workspace_launch_refused"
 
 // WorkspaceLaunchRefusal is why harness cannot start a session working in
 // bundle (nil for a folder on a bare target) with or without attached
-// directories: Muse Code's ACP bridge opens one workspace root. Registration
+// directories. Muse Code and River Pilot each open one workspace root. Registration
 // and automatic profile selection both decide by it.
 func WorkspaceLaunchRefusal(harness HarnessKind, bundle *ProjectBundle, hasAttached bool) (l10n.Message, bool) {
-	if harness == HarnessKindMuse && !singleWorkspaceRoot(bundle, hasAttached) {
+	if (harness == HarnessKindMuse || harness == HarnessKindRiver) && !singleWorkspaceRoot(bundle, hasAttached) {
 		return l10n.Msg("%s ACP supports one workspace root; use a single-repository bundle without attached directories", harness.DisplayName()), true
 	}
 	return l10n.Message{}, false

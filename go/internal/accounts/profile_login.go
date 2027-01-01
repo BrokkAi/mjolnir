@@ -75,6 +75,8 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, sites []
 		return core.LoginStatusNotRequired{Detail: "AWS credentials"}
 	case core.AuthSchemeCloudProvider:
 		return core.LoginStatusNotRequired{Detail: scheme.Provider + " credentials, not checked"}
+	case core.AuthSchemeDaemon:
+		return riverLoginStatus(profile, executor)
 	case core.AuthSchemeNoAuthentication:
 		return core.LoginStatusNotRequired{Detail: "no login required"}
 	case core.AuthSchemeNativeLoginStore:
@@ -110,7 +112,7 @@ func UsesStoredLogin(profileID string, profile *core.HarnessProfile, site core.L
 	case core.AuthSchemeNativeLoginStore:
 		return len(profile.OpencodeEnvironmentLogins(site)) == 0
 	case core.AuthSchemeApiKey, core.AuthSchemeInlineApiKey, core.AuthSchemeAws,
-		core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
+		core.AuthSchemeDaemon, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
 		return false
 	}
 	panic("unclassified auth scheme")

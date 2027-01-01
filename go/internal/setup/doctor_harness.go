@@ -581,6 +581,12 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 	}
 	// What the target's own environment selects is not the profile's to check.
 	scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
+	if _, daemon := scheme.(core.AuthSchemeDaemon); daemon {
+		if _, err := accounts.RiverModels(profile, nil, executor); err != nil {
+			return DoctorCheckFixable(checkID, title, err.Error(), l10n.F("Check the local River Pilot installation and profile. For a River account, run %s.", core.MjCommand("login --profile "+id)))
+		}
+		return doctorCheckReady(checkID, title, l10n.T("River Pilot lists the selected model. River Pilot checks provider access when running it."))
+	}
 	if check, ok := environmentAuthCheck(checkID, title, profile, site, scheme); ok {
 		return check
 	}
@@ -672,6 +678,9 @@ func awsProfileMFACheck(checkID, title string) DoctorCheck {
 // delegation both depend on these, and none of them shows in the profile's
 // own table in config.toml.
 func profileSummary(profile *core.HarnessProfile) string {
+	if profile.Kind == core.HarnessKindRiver {
+		return l10n.T("River Pilot uses its own local login and does not report quota.")
+	}
 	delegation := l10n.T("disabled, so sub-agents do not use it")
 	if profile.Enabled {
 		delegation = l10n.T("sub-agents may use it")

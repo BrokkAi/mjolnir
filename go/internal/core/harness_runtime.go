@@ -1024,6 +1024,8 @@ func dshACPLaunchScriptForVersion(version string, includeBaked bool) (string, bo
 // launch command.
 func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []string) {
 	switch harness {
+	case HarnessKindRiver:
+		return harness.CLIBinaryName(), harness.BridgeArgs(policy)
 	case HarnessKindMcode:
 		return "mcode", []string{"acp"}
 	case HarnessKindVibe:
@@ -1067,6 +1069,8 @@ func TargetLaunchRefusal(harness HarnessKind, os SshHostOs) (l10n.Message, bool)
 		return l10n.Message{}, false
 	}
 	switch harness {
+	case HarnessKindRiver:
+		return l10n.Msg(RiverTargetError), true
 	case HarnessKindAntigravity:
 		return l10n.Msg("Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory"), true
 	case HarnessKindDsh:
@@ -1287,6 +1291,8 @@ func (kind HarnessKind) LazyHelpers() []LazyHelper {
 
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
+	case HarnessKindRiver:
+		return HarnessPin{DisplayVersion: "river-acp (local)", Entrypoint: kind.CLIBinaryName(), CLIEntrypoint: kind.CLIBinaryName()}
 	case HarnessKindMcode:
 		return HarnessPin{InstallID: "mcode-0.8.8", DisplayVersion: "MiniMax Code 0.8.8", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:

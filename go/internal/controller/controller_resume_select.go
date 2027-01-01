@@ -376,7 +376,7 @@ func (c restoreCandidate) holdsNativeConversation(session *core.SessionRecord) b
 			paths = append(paths, path)
 		}
 	}
-	return checkpoint.NativeArtifactsHoldConversation(captured.HarnessKind, paths)
+	return checkpoint.CanLoadNativeConversation(captured.HarnessKind, captured.NativeSessionID, paths)
 }
 
 func (c restoreCandidate) unsealedHistoryOnly() bool {

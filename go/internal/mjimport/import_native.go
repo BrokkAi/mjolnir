@@ -218,7 +218,7 @@ func LocateNativeSession(
 	switch harness {
 	case core.HarnessKindMcode:
 		return LocatedNativeSession{}, errors.New("MiniMax Code native session import is unsupported")
-	case core.HarnessKindCopilot, core.HarnessKindVibe:
+	case core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		return LocatedNativeSession{}, fmt.Errorf("%s native session import is unsupported", harness.DisplayName())
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		root, err := checkpoint.MuseSessionsRoot(home)
@@ -317,7 +317,7 @@ func ReadNativeTranscript(harness core.HarnessKind, sourcePath string) (ClaudeTr
 	switch harness {
 	case core.HarnessKindMcode:
 		return ClaudeTranscript{}, errors.New("MiniMax Code native session import is unsupported")
-	case core.HarnessKindCopilot, core.HarnessKindVibe:
+	case core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		return ClaudeTranscript{}, fmt.Errorf("%s native session import is unsupported", harness.DisplayName())
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return readMuseTranscript(sourcePath, sourcePath)
@@ -375,7 +375,7 @@ func NativeSourceImportIssue(harness core.HarnessKind, path string) *string {
 // SupportsNativeSessionImport reports whether the native importer can scan
 // this harness's sessions.
 func SupportsNativeSessionImport(harness core.HarnessKind) bool {
-	return harness != core.HarnessKindMcode && harness != core.HarnessKindCopilot && harness != core.HarnessKindVibe
+	return harness != core.HarnessKindMcode && harness != core.HarnessKindCopilot && harness != core.HarnessKindVibe && harness != core.HarnessKindRiver
 }
 
 // ScanNativeSessions scans a harness home newest first, reporting after
@@ -405,7 +405,7 @@ func ScanNativeSessions(
 		}
 	}
 	switch harness {
-	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		return nil
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		root, err := checkpoint.MuseSessionsRoot(home)

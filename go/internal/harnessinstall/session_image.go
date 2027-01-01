@@ -272,7 +272,7 @@ const installScriptsCheck = `const fs = require('fs'); const s = JSON.parse(fs.r
 // harnessStage emits downloads only in the disposable stage, and copies
 // only changed subtrees.
 func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind) (string, string, string, error) {
-	kinds := slices.Clone(harnesses)
+	kinds := slices.DeleteFunc(slices.Clone(harnesses), func(k core.HarnessKind) bool { return k == core.HarnessKindRiver })
 	slices.SortFunc(kinds, func(a, b core.HarnessKind) int { return strings.Compare(a.ID(), b.ID()) })
 	kinds = slices.Compact(kinds)
 	if len(kinds) == 0 {

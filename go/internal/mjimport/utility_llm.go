@@ -982,7 +982,7 @@ func profileUtilityFamily(profile *core.HarnessProfile) (utilityFamily, bool) {
 	// multi-provider aggregator with no inference client of its own, and
 	// neither it nor Antigravity serves Mjolnir's utility work.
 	case core.HarnessKindClaude, core.HarnessKindOpenCode, core.HarnessKindAntigravity, core.HarnessKindMcode,
-		core.HarnessKindCopilot, core.HarnessKindVibe:
+		core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		return 0, false
 	}
 	panic(fmt.Sprintf("unclassified harness kind %v", profile.Kind))
@@ -1175,7 +1175,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 	// Claude exposes no direct utility inference client independent of its
 	// coding-agent session; OpenCode, Antigravity and mcode have none either.
 	case core.HarnessKindClaude, core.HarnessKindOpenCode, core.HarnessKindAntigravity, core.HarnessKindMcode,
-		core.HarnessKindCopilot, core.HarnessKindVibe:
+		core.HarnessKindCopilot, core.HarnessKindVibe, core.HarnessKindRiver:
 		return nil, nil
 	}
 	panic(fmt.Sprintf("unclassified harness kind %v", profile.Kind))

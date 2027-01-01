@@ -708,7 +708,7 @@ func parkToolBlockerForLaunch(spec *LaunchSpec, mcpAvailable bool) string {
 	// These send the call to Mjolnir as a permission request, which a person
 	// may have to answer.
 	case core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindCopilot, core.HarnessKindVibe,
-		core.HarnessKindMcode, core.HarnessKindMuseNative:
+		core.HarnessKindMcode, core.HarnessKindMuseNative, core.HarnessKindRiver:
 		return approval
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(spec.Harness)))
@@ -1007,6 +1007,9 @@ func (p antigravityProject) write(path string) error {
 }
 
 func sessionMCP(spec *LaunchSpec, includeHistoryTools bool) []schema.McpServer {
+	if spec.Harness == core.HarnessKindRiver {
+		return []schema.McpServer{}
+	}
 	servers := extraMCP(spec)
 	if includeHistoryTools {
 		servers = append(servers, projectHistoryMCP(spec)...)

@@ -1043,7 +1043,7 @@ func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string,
 	if err != nil {
 		return err
 	}
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
+	if refusal, refused := site.HarnessRefusal(profile.Kind); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
 	if reason, refused := profile.RefusalAt(profileID, site); refused {

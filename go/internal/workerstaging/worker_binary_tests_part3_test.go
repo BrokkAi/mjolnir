@@ -178,6 +178,12 @@ func TestProjectMemoryReplicaIsSeparateFromControllerAttachmentDirectories(t *te
 		workerRoot := filepath.Join(directory, "workers", sessionID)
 		backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
 		profile := core.NewHarnessProfile(kind, filepath.Join(directory, kind.ID()+"-home"))
+		if kind == core.HarnessKindRiver {
+			if runtime.GOOS != "linux" {
+				continue
+			}
+			profile.Environment = core.EnvironmentFromMap(map[string]string{"RIVER_PILOT_HOME": t.TempDir()})
+		}
 		session := store.CheckpointTestSession(sessionID)
 		session.HarnessKind = kind
 		session.LastProfile = kind.ID()
