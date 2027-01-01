@@ -120,11 +120,12 @@ func TestGrokUsageIsCorrelatedAndDuplicatesAreNotAdded(t *testing.T) {
 	}
 	pending.Begin("s")
 	observe("s", update)
-	conflicting := acpFeaturesSet(t, update, int64(9000), "usage", "apiDurationMs")
-	if _, err := pending.Observe("s", conflicting); err == nil {
-		t.Fatal("a conflicting report was accepted")
+	updated := acpFeaturesSet(t, update, int64(9000), "usage", "apiDurationMs")
+	if !observe("s", updated) {
+		t.Fatal("a newer report for the live prompt was not observed")
 	}
-	if usage := pending.Finish(&id); usage != nil {
-		t.Fatalf("finish after conflict %v", usage)
+	usage := pending.Finish(&id)
+	if usage == nil || usage.ProviderDetails == nil || usage.ProviderDetails.APIDurationMs == nil || *usage.ProviderDetails.APIDurationMs != 9000 {
+		t.Fatalf("finish after replacement %+v", usage)
 	}
 }

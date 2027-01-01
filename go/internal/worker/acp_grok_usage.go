@@ -138,8 +138,8 @@ func grokUsageEqual(a, b *core.TokenUsage) bool {
 // never with a previous prompt.
 type PendingUsage struct {
 	sessionID *string
-	// reports maps a prompt ID to its report; nil marks conflicting reports.
-	reports map[string]*core.TokenUsage
+	// reports maps a prompt ID to the latest turn_completed report observed.
+	reports map[string]core.TokenUsage
 }
 
 func (p *PendingUsage) Begin(sessionID string) {
@@ -172,21 +172,13 @@ func (p *PendingUsage) Observe(sessionID string, update any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	previous, known := p.reports[id]
-	if !known && len(p.reports) >= 64 {
+	if _, known := p.reports[id]; !known && len(p.reports) >= 64 {
 		return false, errors.New("too many unmatched Grok usage reports")
 	}
-	if known {
-		if !grokUsageEqual(previous, &report) {
-			p.reports[id] = nil
-			return false, errors.New("conflicting Grok usage reports for one prompt")
-		}
-	} else {
-		if p.reports == nil {
-			p.reports = map[string]*core.TokenUsage{}
-		}
-		p.reports[id] = &report
+	if p.reports == nil {
+		p.reports = map[string]core.TokenUsage{}
 	}
+	p.reports[id] = report
 	return true, nil
 }
 
@@ -195,13 +187,15 @@ func (p *PendingUsage) Contains(id string) bool {
 	return ok
 }
 
-// Finish ends the prompt and returns the report for id, if one arrived and
-// none conflicted. A nil id is no prompt ID.
+// Finish ends the prompt and returns the report for id, if one arrived. A
+// nil id is no prompt ID.
 func (p *PendingUsage) Finish(id *string) *core.TokenUsage {
 	p.sessionID = nil
 	var result *core.TokenUsage
 	if id != nil {
-		result = p.reports[*id]
+		if report, ok := p.reports[*id]; ok {
+			result = &report
+		}
 	}
 	clear(p.reports)
 	return result

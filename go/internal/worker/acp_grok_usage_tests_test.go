@@ -475,8 +475,9 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 	}
 }
 
-// Grok 2.0 sends identical turn_completed notifications cleanly and refuses
-// conflicting reports for the same prompt_id.
+// Grok 2.0 `_x.ai/session_notification` turn_completed notifications do not
+// mark output on arrival; repeated reports for the same prompt_id retain the
+// latest totals and still match at Collector.Complete.
 func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
 	driver, collector := grokNotifyDriver(t)
 	collector.Begin("grok-test")
@@ -498,8 +499,14 @@ func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
 	if got := driver.agentOutputCount.get(); got != 0 {
 		t.Fatalf("notification arrival must not mark output before response correlation, got %d", got)
 	}
-	id := "p"
-	if usage := collector.pending.Finish(&id); usage != nil {
-		t.Fatalf("conflicting reports must leave no usage, got %+v", usage)
+	usage, matched, err := collector.Complete(context.Background(), schema.Meta{{Key: "promptId", Value: "p"}}, nil)
+	if err != nil {
+		t.Fatalf("complete repeated reports: %v", err)
+	}
+	if !matched {
+		t.Fatal("repeated turn_completed notifications must still match prompt completion")
+	}
+	if usage == nil || usage.OutputTokens != 31 || usage.TotalTokens != 131 {
+		t.Fatalf("expected latest report totals (31/131), got %+v", usage)
 	}
 }
