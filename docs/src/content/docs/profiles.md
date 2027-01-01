@@ -1284,9 +1284,9 @@ earlier releases. A bridge that advertises no usable method falls back to the
 CLI in the same pinned installation. A failure inside a chosen ACP method is
 reported instead of silently trying a different flow.
 
-For harnesses with an ACP login, signing in installs or reuses the pinned
-harness, so the controller does not need a separate installation of that
-harness. Claude agent-acp advertises no login method, so Mjolnir runs
+For managed harnesses with an ACP login, signing in installs or reuses the
+pinned harness. River Pilot uses the locally installed adapter for both ACP
+login and `--cli`. Claude agent-acp advertises no login method, so Mjolnir runs
 `auth login` through the Claude CLI in the pinned installation. A profile
 pointed at your own OpenCode or Muse home signs in through that installed
 harness's CLI instead: Mjolnir never runs the pinned binary against a login
@@ -1305,9 +1305,11 @@ precedence. For a long-running container session, prefer the setup token because
 the copied OAuth grant can rotate while both copies still hold the same refresh
 token.
 
-After login, Mjolnir compares the authentication marker before and after the
-command and reports whether it changed. A successful update is reconciled into
-live sessions while the daemon is running.
+For file-backed logins, Mjolnir compares the authentication marker before
+and after the command and reports whether it changed. A successful update is
+reconciled into live sessions while the daemon is running. For River Pilot,
+the adapter verifies sign-in against the private daemon. Mjolnir never reads
+or copies the River grant.
 
 ### Claude long-lived setup token
 
