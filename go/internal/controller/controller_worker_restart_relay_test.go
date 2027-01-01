@@ -17,14 +17,13 @@ import (
 )
 
 // Observe only the controller's direct proxy. The actor uses target unchanged.
-// When requested, attach the actor during the first hello, before recovery can
-// decide who owns projection sync.
-func checkBootRelayOwner(t *testing.T, ctx context.Context, admission *core.SessionAdmission, program string, target sessiontypes.RelaySessionTarget, attach *sessionruntime.SessionManagerChannels) {
+// When requested, attach the actor while the probe's Status is answered. Only the actor may sync.
+func checkBootRelayOwner(t *testing.T, ctx context.Context, program string, target sessiontypes.RelaySessionTarget, attach *sessionruntime.SessionManagerChannels) {
 	t.Helper()
 	var dials atomic.Int32
-	var synced atomic.Bool
+	var requests atomic.Int32
 	proxy := targets.RegisterInProcessProxy(program, func(_ func(string) (string, bool), stdin io.Reader, stdout, stderr io.Writer, killed <-chan struct{}) {
-		dial := dials.Add(1)
+		dials.Add(1)
 		inner, err := targets.SpawnProxy(&target.Spec)
 		if err != nil {
 			t.Errorf("start stand-in relay: %v", err)
@@ -40,7 +39,38 @@ func checkBootRelayOwner(t *testing.T, ctx context.Context, admission *core.Sess
 			_, err := io.Copy(dst, src)
 			done <- err
 		}
-		go forward(stdout, inner.Stdout)
+		// Each stand-in connection is its own process, and the process that
+		// serves a session request first owns the journal until it exits
+		// (ServeLeasedRelayOn). Status is the probe's first such request, so
+		// once its response exists the probe's process owns the journal and the
+		// actor's process cannot take it first. Attach the actor before the
+		// probe sees that response, so the actor is there when the probe's
+		// startup finishes. The real worker is one process and serves both
+		// connections at once.
+		go func() {
+			responses := bufio.NewReader(inner.Stdout)
+			for answered := 1; answered <= 2; answered++ {
+				line, err := responses.ReadBytes('\n')
+				if err != nil {
+					done <- err
+					return
+				}
+				if answered == 2 && attach != nil {
+					attach.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
+					if _, err := attach.Control.WaitForSession(ctx, target.SessionID, 5*time.Second); err != nil {
+						t.Errorf("attach actor: %v", err)
+						done <- err
+						return
+					}
+				}
+				if _, err := stdout.Write(line); err != nil {
+					done <- err
+					return
+				}
+			}
+			_, err := io.Copy(stdout, responses)
+			done <- err
+		}()
 		go forward(stderr, inner.Stderr)
 		reader := bufio.NewReader(stdin)
 		for {
@@ -53,29 +83,11 @@ func checkBootRelayOwner(t *testing.T, ctx context.Context, admission *core.Sess
 				t.Errorf("read boot request: %v", err)
 				return
 			}
-			if dial == 1 {
-				if _, ok := frame.Request.(core.RelayRequestHello); !ok {
-					t.Errorf("startup probe sent %T before reserving the relay", frame.Request)
-				} else if attach != nil {
-					attach.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
-					if _, err := attach.Control.WaitForSession(ctx, target.SessionID, 5*time.Second); err != nil {
-						t.Errorf("attach actor: %v", err)
-						return
-					}
-				}
-			} else {
-				// Lease attempts acquisition before checking cancellation.
-				// A competing reservation must fail immediately.
-				check, cancel := context.WithCancel(ctx)
-				cancel()
-				lease, err := admission.Lease(check, target.SessionID)
-				lease.Release()
-				if !errors.Is(err, context.Canceled) {
-					t.Errorf("standalone %T without relay reservation: %v", frame.Request, err)
-				}
-				if _, ok := frame.Request.(core.RelayRequestAttach); ok {
-					synced.Store(true)
-				}
+			n := requests.Add(1)
+			_, hello := frame.Request.(core.RelayRequestHello)
+			_, status := frame.Request.(core.RelayRequestStatus)
+			if !(n == 1 && hello || n == 2 && status) {
+				t.Errorf("direct request %d was %T, want only Hello then Status", n, frame.Request)
 			}
 			if _, err := inner.Stdin.Write(line); err != nil {
 				return
@@ -95,12 +107,8 @@ func checkBootRelayOwner(t *testing.T, ctx context.Context, admission *core.Sess
 	})
 	t.Cleanup(proxy.Unregister)
 	t.Cleanup(func() {
-		if attach != nil {
-			if got := dials.Load(); got != 1 {
-				t.Errorf("with an actor, got %d direct connections, want only the startup probe", got)
-			}
-		} else if !synced.Load() {
-			t.Error("no standalone attachment after the startup probe")
+		if dials.Load() != 1 || requests.Load() != 2 {
+			t.Errorf("got %d direct connections and %d requests, want one Hello + Status probe", dials.Load(), requests.Load())
 		}
 	})
 }

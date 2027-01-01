@@ -416,8 +416,8 @@ func (s *teSourceStop) reconcile() {
 	}
 }
 
-// Start with a real open cut. With the actor excluded the startup proxy
-// must inspect that cut itself, including checking a refused release.
+// Only the actor can inspect and release the cut. Without one, even a
+// successful startup probe must leave the open barrier and boot intent intact.
 func (s *teSourceStop) pendingBoot() {
 	t, ctx, id := s.t, s.ctx, s.id
 	reject := s.mode == "pending_reject"
@@ -429,21 +429,20 @@ func (s *teSourceStop) pendingBoot() {
 	requireNoError(t, err)
 	defer witness.Close()
 	unavailable := filepath.Join(s.root, "proxy-not-ready")
-	observe := s.mode == "pending_reserved" || s.mode == "pending_actor_attach"
-	if s.mode == "pending_direct" || reject || observe {
+	absent := s.mode == "pending_no_actor" || s.mode == "pending_late_socket"
+	observe := s.mode == "pending_no_actor" || s.mode == "pending_actor_attach"
+	if absent || observe {
 		if observe {
 			var attach *sessionruntime.SessionManagerChannels
 			if s.mode == "pending_actor_attach" {
 				attach = s.channels
 			}
-			checkBootRelayOwner(t, ctx, &s.admission, s.root+"/hel", target, attach)
+			checkBootRelayOwner(t, ctx, s.root+"/hel", target, attach)
 		}
 		requireNoError(t, s.channels.Targets.Send([]sessiontypes.RelaySessionTarget{}))
 		teWaitForActorGone(t, ctx, s.channels, id)
 		proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
-		if reject {
-			proxy = "MJ_TEST_MOVE_RECOVERY_MODE=reject MJ_TEST_MOVE_RECOVERY_WIRE_ROOT=" + core.PosixQuote(s.root) + " " + proxy
-		} else {
+		if !observe {
 			// The worker is alive before its socket is ready. Fail the
 			// first proxy, so one ordinary connect could never recover it.
 			proxy = fmt.Sprintf("if [ ! -f %s ]; then touch %s; exit 1; fi; %s", core.PosixQuote(unavailable), core.PosixQuote(unavailable), proxy)
@@ -454,21 +453,43 @@ func (s *teSourceStop) pendingBoot() {
 	owner, err := store.WorkerPermitAcquire(ctx, id, &s.admission)
 	requireNoError(t, err)
 	scope := owner.Scope(ctx)
+	bootID := owner.BootID()
 	requireNoError(t, owner.BeginRestart(scope, s.controller.State.Sessions.Index(id).Target, ""))
-	requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseSwapping))
-	requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseAwaitingReadiness))
+	requireNoError(t, store.AdvanceWorkerRestart(scope, id, bootID, store.WorkerRestartPhaseSwapping))
+	requireNoError(t, store.AdvanceWorkerRestart(scope, id, bootID, store.WorkerRestartPhaseAwaitingReadiness))
 	owner.Release()
+	before, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
 	err = s.controller.recoverMoveSourceStop(ctx, &s.admission, &s.operation, core.ProcessExecutor{}, &s.channels.Control)
-	if s.mode == "pending_direct" && !teExists(unavailable) {
+	if absent {
+		after, readErr := store.ReadDurableSessionRecord(id)
+		requireNoError(t, readErr)
+		if after.State != before.State || optionalString(after.NativeSessionID) != optionalString(before.NativeSessionID) {
+			t.Fatal("startup probe changed the durable source without an actor")
+		}
+	}
+	if s.mode == "pending_late_socket" && !teExists(unavailable) {
 		t.Fatalf("did not reach pre-socket worker: %v", err)
 	}
 	latest, syncErr := witness.Sync(ctx)
 	requireNoError(t, syncErr)
-	if open := latest.Operational.Get().CheckpointBarrier != nil; open != reject {
-		t.Fatalf("barrier open = %v after recovery, want %v, recovery error %v", open, reject, err)
+	if open := latest.Operational.Get().CheckpointBarrier != nil; open != (reject || absent) {
+		t.Fatalf("barrier open = %v after recovery, want %v, recovery error %v", open, reject || absent, err)
 	}
 	if teExists(marker) {
 		t.Fatal("probe replaced the live worker")
+	}
+	if absent {
+		requireErrorContains(t, err, "did not become available")
+		pending, loadErr := store.LoadWorkerRestart(id)
+		requireNoError(t, loadErr)
+		if pending == nil || pending.OperationID != bootID {
+			t.Fatal("lost pending restart without an actor")
+		}
+		if s.controller.State.Sessions.Index(id).State != core.SessionStateClosing {
+			t.Fatal("restored source without an actor")
+		}
+		return
 	}
 	if reject {
 		if err == nil || !strings.Contains(alternateErrorText(err), "injected release refusal") {

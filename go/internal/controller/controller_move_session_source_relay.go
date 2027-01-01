@@ -69,11 +69,18 @@ func probeMoveWorkerStatus(ctx context.Context, spec *core.CommandSpec, id strin
 	if err != nil {
 		return nil, err
 	}
+	return relayClientStatusSnapshot(ctx, client)
+}
+
+// A startup probe can overlap actor attachment. Leave the projection and
+// command retention to the actor, even when it has not attached yet.
+func relayClientStatusSnapshot(ctx context.Context, client *sessionruntime.RelayClient) (*core.ManagedSessionSnapshot, error) {
+	defer client.Close()
 	state, err := client.Status(ctx)
-	if detach := client.Detach(ctx); detach != nil {
-		return nil, detach
-	}
 	if err != nil {
+		return nil, err
+	}
+	if err := client.Detach(ctx); err != nil {
 		return nil, err
 	}
 	return &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(state), WorkerBuild: client.WorkerBuild()}, nil

@@ -1303,95 +1303,40 @@ func (c *Controller) pendingSourceBoot(id string) (bool, error) {
 // connectPendingWorker runs inside the caller's resumable interval. Journal
 // recovery precedes the socket. A dead boot still needs the launch fence at
 // replacement, and a live one may answer before its harness is ready.
-func (c *Controller) connectPendingWorker(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (bool, error) {
+func (c *Controller) connectPendingWorker(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (*core.ManagedSessionSnapshot, error) {
 	if _, err := store.Require(ctx, id); err != nil {
-		return false, err
+		return nil, err
 	}
 	dead := func() (bool, error) {
 		output, err := workerstaging.ProbeWorkerLiveness(executor, backend, id, root)
 		return workerLivenessIsDead(output), err
 	}
 	if gone, err := dead(); err != nil || gone {
-		return false, err
+		return nil, err
 	}
 	connection, err := sessionruntime.ConnectStartedWorkerStatusWithTimeout(ctx, reconnect, id, executor, backend, root, workerRestartTimeout)
 	if err == nil {
-		return true, connection.Detach(ctx)
+		var snapshot *core.ManagedSessionSnapshot
+		snapshot, err = relayClientStatusSnapshot(ctx, connection)
+		if err == nil {
+			return snapshot, nil
+		}
 	}
 	if gone, probeErr := dead(); probeErr == nil && gone {
-		return false, nil
+		return nil, nil
 	}
-	return false, fmt.Errorf("wait for the worker that is still booting: %w", err)
+	return nil, fmt.Errorf("wait for the worker that is still booting: %w", err)
 }
 
-// An actor may have attached during journal replay. Reserve the relay before
-// checking: even opening a standalone session updates the durable projection.
-// An actor takes its own reservation in LeaseConnection. Otherwise keep ours
-// until the standalone connection is closed.
-func reservePendingWorkerRelay(ctx context.Context, admission *core.SessionAdmission, id string, manager *sessionruntime.SessionManagerControl) (*core.RelayLeaseAdmission, *sessionruntime.ManagedSessionHandle, error) {
-	reservation, err := admission.Lease(ctx, id)
-	if err != nil || manager == nil {
-		return reservation, nil, err
-	}
-	handle, err := manager.FindSession(ctx, id)
-	if err != nil || handle != nil {
-		reservation.Release()
-		return nil, handle, err
-	}
-	return reservation, nil, nil
-}
-
-func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, admission *core.SessionAdmission, id string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (*core.ManagedSessionSnapshot, error) {
+func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (*core.ManagedSessionSnapshot, error) {
 	if pending, err := c.pendingSourceBoot(id); err != nil || !pending {
 		return nil, err
 	}
 	var snapshot *core.ManagedSessionSnapshot
 	err := suspendResumableWork(executor, "settle the pending worker boot", func() error {
-		ready, err := c.connectPendingWorker(ctx, id, executor, backend, root, reconnect)
-		if err != nil || !ready {
-			return err
-		}
-		if admission == nil {
-			owner, err := store.Require(ctx, id)
-			if err != nil {
-				return err
-			}
-			held := owner.Admission()
-			admission = &held
-		}
-		reservation, handle, err := reservePendingWorkerRelay(ctx, admission, id, manager)
-		if err != nil {
-			return err
-		}
-		if handle != nil {
-			lease, err := handle.LeaseConnection(ctx, admission)
-			if err != nil {
-				if !sessionruntime.RelayTransportDeadMarks(err) {
-					return err
-				}
-				// The actor still owns the projection. A direct Status and
-				// hello build suffice to settle the boot without touching it.
-				snapshot, err = probeMoveWorkerStatus(ctx, reconnect, id)
-				return err
-			}
-			defer lease.Close()
-			observed, err := lease.ConnectionMut().Sync(ctx)
-			if err != nil {
-				return err
-			}
-			lease.Release()
-			snapshot = &observed
-			return nil
-		}
-		defer reservation.Release()
-		connection, err := sessionruntime.ConnectCommand(ctx, reconnect, id)
-		if err != nil {
-			return err
-		}
-		defer connection.Close()
-		observed := connection.Snapshot()
-		snapshot = &observed
-		return nil
+		var err error
+		snapshot, err = c.connectPendingWorker(ctx, id, executor, backend, root, reconnect)
+		return err
 	})
 	if err != nil || snapshot == nil {
 		return nil, err

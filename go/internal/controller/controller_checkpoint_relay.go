@@ -217,7 +217,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			}
 			if !held {
 				// A source worker that is still replaying its journal is not unavailable.
-				observed, err := c.settlePendingCheckpointBoot(ctx, admission, sessionID, executor, manager, &backend, workerRoot, &reconnect)
+				observed, err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect)
 				if err != nil {
 					return struct{}{}, err
 				}

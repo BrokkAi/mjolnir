@@ -739,7 +739,7 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 
 	// The original worker owns an in-flight stop. Never replace it
 	// just because its relay disconnected before stop readback.
-	relay, err := moveSourceStopUntilShutdown(ctx, executor, func(ctx context.Context) (sourceStopRelay, error) {
+	inspectManaged := func(ctx context.Context) (sourceStopRelay, error) {
 		if manager == nil {
 			return sourceStopRelay{err: errors.New("Move source session manager unavailable")}, nil
 		}
@@ -757,7 +757,8 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 			}
 		}
 		return inspectManagedSourceStop(ctx, handle, admission)
-	})
+	}
+	relay, err := moveSourceStopUntilShutdown(ctx, executor, inspectManaged)
 	if err != nil {
 		return nil, err
 	}
@@ -783,27 +784,16 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 		if len(plan.Commands) == 0 {
 			return sourceStopRelay{}, errors.New("reconnect plan is empty")
 		}
-		ready, err := c.connectPendingWorker(ctx, id, executor, &attempt.backend, attempt.root, &plan.Commands[0])
+		snapshot, err := c.connectPendingWorker(ctx, id, executor, &attempt.backend, attempt.root, &plan.Commands[0])
 		if err != nil {
 			return sourceStopRelay{err: err}, nil
 		}
-		if !ready {
+		if snapshot == nil {
 			return sourceStopRelay{err: relay.err}, nil
 		}
-		reservation, handle, err := reservePendingWorkerRelay(ctx, admission, id, manager)
-		if err != nil {
-			return sourceStopRelay{err: err}, nil
-		}
-		if handle != nil {
-			return inspectManagedSourceStop(ctx, handle, admission)
-		}
-		defer reservation.Release()
-		conn, err := sessionruntime.ConnectCommand(ctx, &plan.Commands[0], id)
-		if err != nil {
-			return sourceStopRelay{err: err}, nil
-		}
-		defer conn.Close()
-		return inspectSourceStop(ctx, conn)
+		// Status establishes socket readiness only. The actor owns
+		// journal sync and must confirm the barrier is closed.
+		return inspectManaged(ctx)
 	})
 	if err != nil {
 		return nil, err

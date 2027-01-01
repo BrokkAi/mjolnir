@@ -99,7 +99,7 @@ func TestMoveWaitsForASourceWorkerThatIsStillBooting(t *testing.T) { //nolint:tp
 // its harness. Only a resolved observation may consume the restart.
 func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) { //nolint:tparallel // isolated children use process-global state
 	const child = "MJ_TEST_PENDING_HARNESS_BOOT_CHILD"
-	if !teInChild(t, child, []string{"preparing", "ready", "clear", "failed", "closed", "dead", "handoff", "wrong_build", "prepared", "foreign", "retargeted", "held", "held_ready", "actor", "standalone"}, nil) {
+	if !teInChild(t, child, []string{"preparing", "ready", "clear", "failed", "closed", "dead", "handoff", "wrong_build", "prepared", "foreign", "retargeted", "held", "held_ready", "actor", "no_actor"}, nil) {
 		return
 	}
 	mode := os.Getenv(child)
@@ -212,21 +212,16 @@ func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) { //nolint:tparal
 		case "handoff":
 			probe.endResumable = func(string) error { return handoff }
 		}
-		admission := owner.Admission().Clone()
-		defer admission.Release()
-		var manager *sessionruntime.SessionManagerControl
-		if mode == "actor" || mode == "standalone" {
-			channels := sessionruntime.SpawnSessionManagerForTest(t, ctx, nil, nil)
-			manager = &channels.Control
+		if mode == "actor" || mode == "no_actor" {
 			var attach *sessionruntime.SessionManagerChannels
 			if mode == "actor" {
-				attach = channels
+				attach = sessionruntime.SpawnSessionManagerForTest(t, ctx, nil, nil)
 			}
 			const program = "checkpoint-boot-probe"
-			checkBootRelayOwner(t, ctx, &admission, program, target, attach)
+			checkBootRelayOwner(t, ctx, program, target, attach)
 			target.Spec.Program = program
 		}
-		_, err = controller.settlePendingCheckpointBoot(scope, &admission, id, probe, manager, &backend, root, &target.Spec)
+		_, err = controller.settlePendingCheckpointBoot(scope, id, probe, &backend, root, &target.Spec)
 		switch mode {
 		case "dead":
 			requireNoError(t, err)
@@ -256,7 +251,7 @@ func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) { //nolint:tparal
 	}
 	wantAWS, wantNative := record.WorkerAWS(), "previous"
 	switch mode {
-	case "ready", "clear", "closed", "held_ready", "actor", "standalone":
+	case "ready", "clear", "closed", "held_ready", "actor", "no_actor":
 		wantAWS = core.WorkerAWS{StagedAwsProfile: staged, LaunchedAwsProvider: new(core.LaunchCodexAWS)}
 		wantNative = "replacement"
 	}
