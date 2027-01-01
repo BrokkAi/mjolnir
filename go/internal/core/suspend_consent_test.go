@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *testing.T) {
@@ -137,5 +139,88 @@ func TestDiscardPreviewNamesEachCheckout(t *testing.T) {
 	}
 	if got := FormatDroppedUntracked(p.UntrackedItems()); !strings.Contains(got, "api:.mj/keep/") || !strings.Contains(got, "web:trees/test:notes.txt") {
 		t.Errorf("discard summary = %q", got)
+	}
+}
+
+var blockerRefusals = []struct {
+	name string
+	make func([]SuspendBlocker) Refusal
+	lead l10n.Text
+}{
+	{"suspend", SuspendBlockedRefusal, "Cannot suspend until these blockers are resolved:\n%s"},
+	{"stop", StopBlockedRefusal, "cannot stop the session until these blockers are resolved:\n%s"},
+	{"move", MoveBlockedRefusal, "cannot move until these blockers are resolved:\n%s"},
+}
+
+func TestBlockedRefusalsKeepEnglishLayout(t *testing.T) {
+	stale := l10n.Msg("Hidden tracked edits")
+	blockers := []SuspendBlocker{
+		{Kind: "missing_managed_origin", Remedy: "set an origin", RemedyMessage: &l10n.Message{}},
+		{Kind: "OperationInProgress(Rebase)", Paths: []string{"linked/file"}, Remedy: "edited", RemedyMessage: &stale},
+		{Kind: "custom", Paths: []string{"a\nb", "100% %s"}, Remedy: "check\nfirst\x1b"},
+	}
+	const list = "\n1. Missing Git origin\n  Fix: set an origin\n" +
+		"\n2. Git operation in progress (1 item)\n  - linked/file\n  Fix: edited\n" +
+		"\n3. custom (2 items)\n  - \"a\\nb\"\n  - 100% %s\n  Fix: check\\nfirst\\x1b\n"
+	for _, tc := range blockerRefusals {
+		head := strings.TrimSuffix(string(tc.lead), "%s")
+		if got := tc.make(nil).Message(); got != head {
+			t.Errorf("%s without blockers: got %q, want %q", tc.name, got, head)
+		}
+		if got := tc.make(blockers).Message(); got != head+list {
+			t.Errorf("%s: got %q, want %q", tc.name, got, head+list)
+		}
+	}
+}
+
+func TestBlockedRefusalsTranslateForEachReader(t *testing.T) {
+	remedy := l10n.Msg("%s cannot be read; fix the file's permissions or contents", "a\nb")
+	blockers := []SuspendBlocker{
+		{Kind: "untracked", Paths: []string{"a\nb", "c"}, Remedy: remedy.English(), RemedyMessage: &remedy},
+		{Kind: "untracked", Paths: []string{"d"}, RemedyMessage: &remedy},
+	}
+	for _, tc := range blockerRefusals {
+		refusal := tc.make(blockers)
+		data, err := json.Marshal(refusal.Words())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored l10n.Message
+		if err := json.Unmarshal(data, &stored); err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range []struct {
+			lang                                 l10n.Language
+			title, plural, singular, fix, remedy string
+		}{
+			{l10n.English, "Untracked items", "2 items", "1 item", "Fix:", "cannot be read"},
+			{"es", "Elementos sin seguimiento", "2 elementos", "1 elemento", "Solución:", "no se puede leer"},
+			{"fr", "Éléments non suivis", "2 éléments", "1 élément", "Solution :", "est illisible"},
+			{"pt-BR", "Itens não rastreados", "2 itens", "1 item", "Correção:", "não pode ser lido"},
+			{l10n.Pseudo, "Úñţŕáçķéð íţémš", "2 íţémš", "1 íţém", "Fíx:", "çáññóţ ƀé ŕéáð"},
+		} {
+			loc := l10n.For(client.lang)
+			got := refusal.MessageIn(loc)
+			if back := stored.In(loc); back != got {
+				t.Errorf("%s/%s: JSON changed %q to %q", tc.name, client.lang, got, back)
+			}
+			head, _, _ := strings.Cut(loc.T(tc.lead), "%s")
+			if !strings.HasPrefix(got, head) || strings.Contains(got, "a\nb") {
+				t.Errorf("%s/%s: unexpected heading or unescaped name in %q", tc.name, client.lang, got)
+			}
+			// Check each row in order, ignoring pseudo-language padding.
+			rest := got
+			for _, part := range []string{
+				client.title, client.plural, "  - \"a\\nb\"\n  - c\n", client.fix, "a\\nb", client.remedy,
+				client.title, client.singular, "  - d\n", client.fix, "a\\nb", client.remedy,
+			} {
+				var ok bool
+				_, rest, ok = strings.Cut(rest, part)
+				if !ok {
+					t.Errorf("%s/%s: missing or misplaced %q in %q", tc.name, client.lang, part, got)
+					break
+				}
+			}
+		}
 	}
 }

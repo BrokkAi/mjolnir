@@ -424,46 +424,45 @@ const SuspendBlockerUncopyableKeepFiles = "uncopyable_keep_files"
 // after preflight; it names no paths.
 const SuspendBlockerMissingManagedCheckout = "missing_managed_checkout"
 
-// Title is the blocker's human title; an unknown (or legacy Debug) kind is
-// shown as it is. It is English: it goes into the prompt that asks the agent
-// to clear the blockers and into the daemon's refusal.
-func (b *SuspendBlocker) Title() string { return b.title(l10n.For(l10n.English)) }
+// Title is the English title for the agent's cleanup prompt.
+func (b *SuspendBlocker) Title() string { return b.TitleMessage().English() }
 
-// DisplayTitle is Title in the interface's language, for the terminal.
-func (b *SuspendBlocker) DisplayTitle() string { return b.title(l10n.Current()) }
+// DisplayTitle is the title in the terminal's language.
+func (b *SuspendBlocker) DisplayTitle() string { return b.TitleMessage().In(l10n.Current()) }
 
-func (b *SuspendBlocker) title(l l10n.Localizer) string {
+// TitleMessage keeps the title for each reader, showing unknown kinds as supplied.
+func (b *SuspendBlocker) TitleMessage() l10n.Message {
 	switch kind := b.NormalizedKind(); kind {
 	case "untracked":
-		return l.T("Untracked items")
+		return l10n.Msg("Untracked items")
 	case "operation_in_progress":
-		return l.T("Git operation in progress")
+		return l10n.Msg("Git operation in progress")
 	case "dirty_submodule":
-		return l.T("Dirty submodule")
+		return l10n.Msg("Dirty submodule")
 	case "missing_managed_origin":
-		return l.T("Missing Git origin")
+		return l10n.Msg("Missing Git origin")
 	case SuspendBlockerMissingManagedCheckout:
-		return l.T("Missing working directory")
+		return l10n.Msg("Missing working directory")
 	case "origin_removed_by_teardown":
-		return l.T("Origin depends on clone")
+		return l10n.Msg("Origin depends on clone")
 	case "unrepresented_git_state":
-		return l.T("External worktrees & Git state")
+		return l10n.Msg("External worktrees & Git state")
 	case "unreadable_checkout":
-		return l.T("Folders Git cannot read")
+		return l10n.Msg("Folders Git cannot read")
 	case "hidden_tracked_edits":
-		return l.T("Hidden tracked edits")
+		return l10n.Msg("Hidden tracked edits")
 	case "intent_to_add":
-		return l.T("Intent-to-add files")
+		return l10n.Msg("Intent-to-add files")
 	case "untracked_submodule_registration":
-		return l.T("Untracked submodule registration")
+		return l10n.Msg("Untracked submodule registration")
 	case "tracked_keep_files":
-		return l.T("Tracked .mj/keep files")
+		return l10n.Msg("Tracked .mj/keep files")
 	case SuspendBlockerUncopyableKeepFiles:
-		return l.T(".mj/keep files that cannot be copied")
+		return l10n.Msg(".mj/keep files that cannot be copied")
 	case SuspendBlockerUnsealedMoveSource:
-		return l.T("Cancelled Move without a sealed checkpoint")
+		return l10n.Msg("Cancelled Move without a sealed checkpoint")
 	default:
-		return kind
+		return l10n.Msg("%s", kind)
 	}
 }
 
@@ -523,41 +522,51 @@ func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
 
 // SuspendBlockedRefusal refuses a suspend whose checkout still has blockers.
 func SuspendBlockedRefusal(blockers []SuspendBlocker) Refusal {
-	return RefusalPrecondition("Cannot suspend until these blockers are resolved:\n" + formatBlockers(blockers))
+	return RefusalPreconditionf("Cannot suspend until these blockers are resolved:\n%s", formatBlockersMessage(blockers))
 }
 
 // StopBlockedRefusal reports checkout blockers shared by other ways to stop a session.
 func StopBlockedRefusal(blockers []SuspendBlocker) Refusal {
-	return RefusalPreconditionf("cannot stop the session until these blockers are resolved:\n%s", formatBlockers(blockers))
+	return RefusalPreconditionf("cannot stop the session until these blockers are resolved:\n%s", formatBlockersMessage(blockers))
 }
 
 // MoveBlockedRefusal refuses a Move whose source checkout still has blockers.
 func MoveBlockedRefusal(blockers []SuspendBlocker) Refusal {
-	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockers(blockers))
+	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockersMessage(blockers))
 }
 
-// formatBlockers numbers the blockers, each with its paths and its fix.
-func formatBlockers(blockers []SuspendBlocker) string {
-	var text strings.Builder
-	for index := range blockers {
-		blocker := &blockers[index]
-		text.WriteByte('\n')
-		number := index + 1
-		title := blocker.Title()
-		switch count := len(blocker.Paths); count {
-		case 0:
-			fmt.Fprintf(&text, "%d. %s\n", number, title)
-		case 1:
-			fmt.Fprintf(&text, "%d. %s (1 item)\n", number, title)
-		default:
-			fmt.Fprintf(&text, "%d. %s (%d items)\n", number, title, count)
-		}
-		for _, path := range blocker.Paths {
-			fmt.Fprintf(&text, "  - %s\n", VisiblePath(path))
-		}
-		fmt.Fprintf(&text, "  Fix: %s\n", VisibleText(blocker.Remedy))
+// formatBlockersMessage keeps the numbered headings and fixes translatable.
+// Paths are literal data, so even a long list takes just one message argument.
+func formatBlockersMessage(blockers []SuspendBlocker) l10n.Message {
+	if len(blockers) == 0 {
+		return l10n.Message{}
 	}
-	return text.String()
+	parts := make([]any, len(blockers))
+	for i := range blockers {
+		b := &blockers[i]
+		title := b.TitleMessage()
+		heading := l10n.Msg("%d. %s", i+1, title)
+		if count := len(b.Paths); count > 0 {
+			heading = l10n.CountMsg(count, "%d. %s (%d item)", "%d. %s (%d items)", i+1, title, count)
+		}
+		var paths strings.Builder
+		for _, path := range b.Paths {
+			fmt.Fprintf(&paths, "  - %s\n", VisiblePath(path))
+		}
+		fix := l10n.Msg("  %s", l10n.Msg("Fix: %s", b.visibleRemedy()))
+		parts[i] = l10n.Msg("%s\n%s%s", heading, paths.String(), fix)
+	}
+	return l10n.Msg("\n%s\n", joinReplyParts(parts, func(left, right any) l10n.Message {
+		return l10n.Msg("%s\n\n%s", left, right)
+	}))
+}
+
+// An older worker may supply only plain text, or replace a generated remedy.
+func (b *SuspendBlocker) visibleRemedy() l10n.Message {
+	if msg := b.RemedyMessage; msg != nil && !msg.IsZero() && (b.Remedy == "" || msg.English() == b.Remedy) {
+		return msg.WithQuotes(VisibleText)
+	}
+	return l10n.Msg("%s", VisibleText(b.Remedy))
 }
 
 // FormatBlockerCleanupPrompt is the prompt that asks a session to resolve

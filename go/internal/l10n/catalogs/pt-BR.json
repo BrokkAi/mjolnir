@@ -422,6 +422,7 @@
     "\n\nerror: %s": "\n\nerro: %s",
     "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstderr:\n%s\n[a saída continua; o final será mostrado na conclusão]",
     "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstdout:\n%s\n[a saída continua; o final será mostrado na conclusão]",
+    "\n%s\n": "\n%s\n",
     "\nerror: %s": "\nerro: %s",
     "      (empty)": "      (vazio)",
     "    fix: %s": "    correção: %s",
@@ -439,6 +440,7 @@
       "one": "  %d perfil sem informar",
       "other": "  %d perfis sem informar"
     },
+    "  %s": "  %s",
     "  %s  %d  (%d turns)": "  %s  %d  (%d turnos)",
     "  %s (%s) profile %s; model %s; effort %s": "  %s (%s) perfil %s; modelo %s; esforço %s",
     "  %s since %s": "  %s desde %s",
@@ -796,6 +798,7 @@
     "%d%% left": "%d%% restante",
     "%d%% left (%d%% reserved)": "%d%% restante (%d%% reservado)",
     "%d%% of host memory": "%d%% da memória do host",
+    "%d. %s": "%d. %s",
     "%d. %s (%d item)": {
       "one": "%d. %s (%d item)",
       "other": "%d. %s (%d itens)"
@@ -837,6 +840,7 @@
     "%s\n\n%s": "%s\n\n%s",
     "%s\n    %s": "%s\n    %s",
     "%s\n%s": "%s\n%s",
+    "%s\n%s%s": "%s\n%s%s",
     "%s\nRunning · %s": "%s\nEm execução · %s",
     "%s  %s  %s": "%s  %s  %s",
     "%s  %s  (choices: %s)": "%s  %s  (opções: %s)",
@@ -1599,6 +1603,7 @@
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint.": "Não é possível salvar um ponto de controle porque não foi possível fazer o upgrade do worker para a sincronização ao vivo. Resolva a falha no upgrade do worker ou use --without-checkpoint para pular o ponto de controle.",
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure.": "Não é possível salvar um ponto de controle porque não foi possível fazer o upgrade do worker para a sincronização ao vivo. Resolva a falha no upgrade do worker.",
     "Cannot suspend until these blockers are resolved:": "Não é possível suspender até que estes bloqueios sejam resolvidos:",
+    "Cannot suspend until these blockers are resolved:\n%s": "Não é possível suspender até que estes bloqueios sejam resolvidos:\n%s",
     "Cannot switch profiles automatically: %s": "Não é possível trocar de perfil automaticamente: %s",
     "Caused by:": "Causado por:",
     "Change Workspace": "Alterar espaço de trabalho",
@@ -2419,6 +2424,7 @@
     "Fix the profile's Codex configuration or AWS_PROFILE setting.": "Corrija a configuração do Codex do perfil ou a definição AWS_PROFILE.",
     "Fix the reported error in config.toml, then rerun `%s`.": "Corrija o erro informado no config.toml e execute `%s` de novo.",
     "Fix:": "Correção:",
+    "Fix: %s": "Correção: %s",
     "Fixing safe blockers…": "Corrigindo os bloqueios seguros…",
     "Focus last pane": "Focar o último painel",
     "Focus pane down": "Focar o painel abaixo",

@@ -422,6 +422,7 @@
     "\n\nerror: %s": "\n\nerreur : %s",
     "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstderr:\n%s\n[la sortie continue ; la fin sera affichée une fois la commande terminée]",
     "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstdout:\n%s\n[la sortie continue ; la fin sera affichée une fois la commande terminée]",
+    "\n%s\n": "\n%s\n",
     "\nerror: %s": "\nerreur : %s",
     "      (empty)": "      (vide)",
     "    fix: %s": "    correction : %s",
@@ -439,6 +440,7 @@
       "one": "  %d profil sans relevé",
       "other": "  %d profils sans relevé"
     },
+    "  %s": "  %s",
     "  %s  %d  (%d turns)": "  %s  %d  (%d tours)",
     "  %s (%s) profile %s; model %s; effort %s": "  %s (%s) profil %s ; modèle %s ; effort %s",
     "  %s since %s": "  %s depuis %s",
@@ -796,6 +798,7 @@
     "%d%% left": "%d %% restant",
     "%d%% left (%d%% reserved)": "%d %% restant (%d %% réservé)",
     "%d%% of host memory": "%d %% de la mémoire de l'hôte",
+    "%d. %s": "%d. %s",
     "%d. %s (%d item)": {
       "one": "%d. %s (%d élément)",
       "other": "%d. %s (%d éléments)"
@@ -837,6 +840,7 @@
     "%s\n\n%s": "%s\n\n%s",
     "%s\n    %s": "%s\n    %s",
     "%s\n%s": "%s\n%s",
+    "%s\n%s%s": "%s\n%s%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  %s": "%s  %s  %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
@@ -1599,6 +1603,7 @@
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint.": "Impossible d'enregistrer un point de contrôle, car le worker n'a pas pu être mis à niveau pour la synchronisation en direct. Corrigez l'échec de la mise à niveau du worker, ou utilisez --without-checkpoint pour ne pas enregistrer de point de contrôle.",
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure.": "Impossible d'enregistrer un point de contrôle, car le worker n'a pas pu être mis à niveau pour la synchronisation en direct. Corrigez l'échec de la mise à niveau du worker.",
     "Cannot suspend until these blockers are resolved:": "Suspension impossible tant que ces blocages ne sont pas résolus :",
+    "Cannot suspend until these blockers are resolved:\n%s": "Suspension impossible tant que ces blocages ne sont pas résolus :\n%s",
     "Cannot switch profiles automatically: %s": "Impossible de changer de profil automatiquement : %s",
     "Caused by:": "Causée par :",
     "Change Workspace": "Changer d'espace de travail",
@@ -2419,6 +2424,7 @@
     "Fix the profile's Codex configuration or AWS_PROFILE setting.": "Corrigez la configuration Codex du profil ou son paramètre AWS_PROFILE.",
     "Fix the reported error in config.toml, then rerun `%s`.": "Corrigez l'erreur signalée dans config.toml, puis relancez `%s`.",
     "Fix:": "Correctif :",
+    "Fix: %s": "Solution : %s",
     "Fixing safe blockers…": "Correction des blocages sûrs…",
     "Focus last pane": "Revenir au volet précédent",
     "Focus pane down": "Aller au volet du dessous",

@@ -1500,6 +1500,11 @@
         "internal/transcript/projection_observation.go"
       ]
     },
+    "\n%s\n": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "\nerror: %s": {
       "in": [
         "internal/transcript/projection_observation.go"
@@ -1571,6 +1576,11 @@
         "internal/tui/render_quotas.go"
       ],
       "other": "  %d profiles not reporting"
+    },
+    "  %s": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
     },
     "  %s  %d  (%d turns)": {
       "in": [
@@ -2454,8 +2464,14 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "%d. %s": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "%d. %s (%d item)": {
       "in": [
+        "internal/core/suspend_consent.go",
         "internal/tui/dialogs_render.go"
       ],
       "other": "%d. %s (%d items)"
@@ -2599,6 +2615,7 @@
         "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
+        "internal/core/suspend_consent.go",
         "internal/core/transcript.go",
         "internal/daemon/daemon_continuation_quota.go",
         "internal/daemon/daemon_create.go",
@@ -2637,6 +2654,7 @@
       "in": [
         "internal/core/decision.go",
         "internal/core/elicitation.go",
+        "internal/core/suspend_consent.go",
         "internal/review/driver.go"
       ]
     },
@@ -2655,6 +2673,11 @@
         "internal/l10n/message.go",
         "internal/review/driver.go",
         "internal/review/review.go"
+      ]
+    },
+    "%s\n%s%s": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -6449,6 +6472,11 @@
     "Cannot suspend until these blockers are resolved:": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Cannot suspend until these blockers are resolved:\n%s": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Cannot switch profiles automatically: %s": {
@@ -10507,6 +10535,11 @@
     "Fix:": {
       "in": [
         "internal/tui/setup_report.go"
+      ]
+    },
+    "Fix: %s": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Fixing safe blockers…": {
