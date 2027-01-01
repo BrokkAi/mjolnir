@@ -1344,9 +1344,8 @@ func applyMoveSourceSnapshot(canonical *core.CanonicalSessionSnapshot, snapshot 
 // daemon disk.
 type moveDirectTransfer struct {
 	Operation          *core.MoveOperation
-	SourceBackend      core.TargetsTargetLocator
-	SourceWorkerRoot   string
-	SourceKeepDir      *string
+	Source             *directMoveSource
+	DestMachineID      *core.MachineID
 	DestKeepDir        *string
 	AlreadyTransferred bool
 }

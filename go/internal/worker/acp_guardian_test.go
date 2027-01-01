@@ -437,6 +437,9 @@ func TestKimiPermissionRequestsAreReviewedByTheMjolnirGuardian(t *testing.T) {
 	if terminal, _ := acpFeaturesPointer(initialize, "clientCapabilities", "terminal"); terminal != false {
 		t.Fatalf("terminal %v", terminal)
 	}
+	if authTerminal, _ := acpFeaturesPointer(initialize, "clientCapabilities", "auth", "terminal"); authTerminal == true {
+		t.Fatalf("auth terminal %v", authTerminal)
+	}
 	if write, _ := acpFeaturesPointer(initialize, "clientCapabilities", "fs", "writeTextFile"); write != false {
 		t.Fatalf("write %v", write)
 	}

@@ -1285,42 +1285,73 @@ func RecordLaunch(runner GitCommandRunner, checkout string, sessionID string) er
 	return nil
 }
 
-// RecordLaunchIfAbsent writes the checkout's launch record for sessionID
-// unless one already exists.
-func RecordLaunchIfAbsent(runner GitCommandRunner, checkout string, sessionID string) error {
+// PreparedLaunchRecord is a launch record read from a checkout and not yet
+// written. WriteIfAbsent stores what was read, whatever the checkout has
+// become since.
+type PreparedLaunchRecord struct {
+	path   string
+	record LaunchRecord
+}
+
+// PrepareLaunchRecord reads the checkout's state for sessionID's launch record
+// without writing anything. It returns nil when the session already has one.
+func PrepareLaunchRecord(runner GitCommandRunner, checkout string, sessionID string) (*PreparedLaunchRecord, error) {
 	location, err := locateCheckout(runner, checkout)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	topLevel := location.topLevel
 	path, err := launchPath(runner, topLevel, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if checkpointExists(path) {
-		return nil
+		return nil, nil
 	}
 	record, err := buildLaunchRecord(runner, topLevel)
 	if err != nil {
+		return nil, err
+	}
+	return &PreparedLaunchRecord{path: path, record: record}, nil
+}
+
+// WriteIfAbsent persists the record without replacing one that a concurrent
+// launch wrote first. It does not read Git. It checks for cancellation before
+// creating the temporary file and before linking it. Cancellation cannot
+// interrupt a link already in progress.
+func (prepared *PreparedLaunchRecord) WriteIfAbsent(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	parent, ok := checkpointParent(path)
+	parent, ok := checkpointParent(prepared.path)
 	if !ok {
 		return errors.New("launch path has no parent")
 	}
-	temporary, err := writeLaunchRecordTemp(parent, record)
+	temporary, err := writeLaunchRecordTemp(parent, prepared.record)
 	if err != nil {
 		return err
 	}
 	defer core.RemoveLeftover(temporary, core.LeftoverScratch)
-	// Persist without replacing a record a concurrent launch wrote first.
-	if err := os.Link(temporary, path); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Link(temporary, prepared.path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return nil
 		}
-		return fmt.Errorf("write %s: %w", path, err)
+		return fmt.Errorf("write %s: %w", prepared.path, err)
 	}
 	return nil
+}
+
+// RecordLaunchIfAbsent writes the checkout's launch record for sessionID
+// unless one already exists.
+func RecordLaunchIfAbsent(runner GitCommandRunner, checkout string, sessionID string) error {
+	prepared, err := PrepareLaunchRecord(runner, checkout, sessionID)
+	if err != nil || prepared == nil {
+		return err
+	}
+	return prepared.WriteIfAbsent(context.Background())
 }
 
 // RemoveLaunchRecord deletes the session's launch record and, when empty,

@@ -2,12 +2,10 @@
 
 // Host-side snapshot archive cache (`host_snapshot_cache`).
 //
-// After a successful suspend, the verified archive is published atomically into
-// host-owned storage (`<cache_dir>/<sha256>.hel.zip`) that outlives the
-// session's environment. Resume on the same host verifies the cached file's
-// SHA-256 and stages it locally instead of uploading from the daemon. Destroy
-// removes all copies belonging to the session (including superseded copies),
-// and a 48-hour expiry sweep removes overdue copies.
+// A cached archive outlives its session's environment. Resume on the same
+// host verifies the cached file and can avoid another upload. Destroy and
+// the 48-hour expiry sweep clean up copies. Live checkpoints no longer
+// publish archives on Suspend, but older copies can still be present.
 
 package controller
 
@@ -211,7 +209,7 @@ func PublishHostSnapshotCache(sessionID string, locator *core.TargetsTargetLocat
 	copyDir := filepath.Join(root, copyID)
 	finalPath := filepath.Join(copyDir, cacheFilename(sha256Arg))
 	// Record the DB row BEFORE writing the file.
-	rowID, err := store.RecordHostSnapshotCacheEntry(sessionID, hostKey, sha256Arg, finalPath, writtenAt)
+	rowID, err := store.RecordHostSnapshotCacheEntry(sessionID, hostKey, sha256Arg, finalPath, writtenAt, new(core.MachineID(core.LocalMachineID)))
 	if err != nil {
 		return "", err
 	}
@@ -269,9 +267,9 @@ func PublishHostSnapshotCache(sessionID string, locator *core.TargetsTargetLocat
 // on an SSH container host, so Destroy and the expiry sweep remove it if the
 // daemon stops before the suspend releases or promotes it. The row carries a
 // placeholder digest that no lookup by a real digest matches.
-func RecordHostStagingEntry(sessionID string, locator *core.TargetsTargetLocator, operationID string, stagingPath string) (int64, error) {
+func RecordHostStagingEntry(sessionID string, locator *core.TargetsTargetLocator, operationID string, stagingPath string, machineID *core.MachineID) (int64, error) {
 	rowID, err := store.RecordHostSnapshotCacheEntry(sessionID, HostCacheKey(locator), hostStagingSHA256Prefix+operationID, stagingPath,
-		core.FormatChronoRFC3339(time.Now()))
+		core.FormatChronoRFC3339(time.Now()), machineID)
 	if err != nil {
 		return 0, err
 	}
@@ -308,6 +306,7 @@ func ReleaseHostStaging(locator *core.TargetsTargetLocator, stagingPath string, 
 
 // A verified archive that already sits on the cache host.
 type HostCachePromotion struct {
+	MachineID *core.MachineID
 	SessionID string
 	Locator   *core.TargetsTargetLocator
 	// The archive's path on the SSH host.
@@ -394,7 +393,7 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 		return "", err
 	}
 	tempPath := fmt.Sprintf("%s/%s%s-%s", remoteCopyDir, snapshotCacheTempPrefix, sha256Arg, nonce)
-	rowID, err := store.RecordHostSnapshotCacheEntry(promotion.SessionID, hostKey, sha256Arg, finalPath, core.FormatChronoRFC3339(time.Now()))
+	rowID, err := store.RecordHostSnapshotCacheEntry(promotion.SessionID, hostKey, sha256Arg, finalPath, core.FormatChronoRFC3339(time.Now()), promotion.MachineID)
 	if err != nil {
 		return "", err
 	}
@@ -772,7 +771,7 @@ func RetireHostSnapshotCacheForSSHIdentity(identityFile string) (int, error) {
 // Deletes each DB row ONLY after its file is confirmed removed or already
 // absent. If a host is unreachable, retains the DB row and returns a visible
 // warning for `DestroyOutcome.warnings`.
-func CleanupSessionHostSnapshotCache(sessionID string, executor core.CommandExecutor) ([]string, error) {
+func CleanupSessionHostSnapshotCache(sessionID string, executor core.CommandExecutor, config *core.Config) ([]string, error) {
 	entries, err := store.ListHostSnapshotCacheEntriesForSession(sessionID)
 	if err != nil {
 		return nil, err
@@ -783,6 +782,10 @@ func CleanupSessionHostSnapshotCache(sessionID string, executor core.CommandExec
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("Could not remove host snapshot cache entry %s for session %s: %s",
 				entry.Path, sessionID, alternateErrorText(err)))
+			continue
+		}
+		if ssh, ok := host.(hostCacheTargetSsh); ok && removedSSHMachine(&ssh.value, entry.MachineID, config) {
+			// The expiry sweep reports and forgets removed machines.
 			continue
 		}
 		if _, err := removeHostCacheFile(host, entry.Path, executor); err != nil {

@@ -3933,6 +3933,11 @@
     "SSH host": "Hôte SSH",
     "SSH host %s is unreachable and not confirmed gone. Restore access to it": "L'hôte SSH %s est injoignable et sa disparition n'est pas confirmée. Rétablissez l'accès à cet hôte",
     "SSH key file": "Fichier de clé SSH",
+    "SSH machine %s was removed. %d expired snapshot copy may remain on it.": {
+      "one": "La machine SSH %s a été retirée. Il peut y rester %d copie de snapshot expirée.",
+      "other": "La machine SSH %s a été retirée. Il peut y rester %d copies de snapshot expirées."
+    },
+    "SSH machine %s was removed. The Move key %s may still be in authorized_keys.": "La machine SSH %s a été retirée. La clé de déplacement %s peut encore être dans authorized_keys.",
     "SSH server limits for target %s": "Limites du serveur SSH pour la cible %s",
     "SSH to %s failed": "La connexion SSH à %s a échoué",
     "SSH username": "Nom d'utilisateur SSH",
@@ -7159,6 +7164,7 @@
     "write the installer: %w": "écrire le programme d'installation: %w",
     "write the session diff: %w": "écrire le diff de la session: %w",
     "writing a relation brief for the reviewers…": "rédaction d'une note de relations pour les relecteurs…",
+    "writing the session launch baseline made no progress for %ds": "l’écriture du point de départ de la session n’a pas progressé pendant %d s",
     "wrote %d bytes to %s": "%d octets écrits dans %s",
     "z zoom · v browser": "z zoom · v navigateur",
     "zone %s is outside the requested regions": "la zone %s est en dehors des régions demandées",

@@ -1119,11 +1119,45 @@ func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, ru
 	if !hasHost {
 		return true
 	}
+	return !configuredSSHMayBeRenamed(host, recorded, config)
+}
+
+// SSHMachineNoLongerConfigured is the configuration's evidence that the SSH
+// machine an execution plan ran on was removed: machineID is no longer
+// configured and no configured SSH machine may be it renamed. Like
+// PlacementNoLongerConfigured it is read from the configuration each time. A
+// missing, empty or local machine identity, or a missing target, cannot prove
+// removal. The target's destination may hold the user (`bob@box`).
+func SSHMachineNoLongerConfigured(ssh *SshTarget, machineID *MachineID, config *Config) bool {
+	if ssh == nil || machineID == nil || *machineID == "" || machineID.IsLocal() {
+		return false
+	}
+	if _, configured := config.Machines[*machineID]; configured {
+		return false
+	}
+	recorded := sshConnectionTo(ssh.Destination, ssh.SSHArgs)
+	return !configuredSSHMayBeRenamed(recorded.Host, &recorded, config)
+}
+
+// configuredSSHMayBeRenamed reports whether a configured SSH machine may be
+// the removed one under another name: one on the same host, unless recorded
+// (nil when the placement kept no SSH settings) certainly logs in as another
+// user or on another port (compareSSHPlaces). Without recorded settings only
+// the host is known, so a matching host decides. With them, compareSSHPlaces
+// also reads a host that holds a user (`bob@box`).
+func configuredSSHMayBeRenamed(host string, recorded *SshConnection, config *Config) bool {
 	for _, candidate := range config.Machines {
 		ssh, ok := candidate.(MachineSsh)
-		if ok && ssh.SSH.Host == host && (recorded == nil || compareSSHPlaces(*recorded, ssh.SSH) != sshPlaceDifferent) {
-			return false
+		if !ok {
+			continue
+		}
+		if recorded == nil {
+			if ssh.SSH.Host == host {
+				return true
+			}
+		} else if compareSSHPlaces(*recorded, ssh.SSH) != sshPlaceDifferent {
+			return true
 		}
 	}
-	return true
+	return false
 }

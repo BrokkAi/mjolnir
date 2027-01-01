@@ -1495,7 +1495,27 @@ func TestCleanupPreparedMoveDestinationKeepsRevokedGrantRemoved(t *testing.T) {
 	if stale == nil || len(stale.GrantedKeys) != 2 {
 		t.Fatal("expected both grants before revocation")
 	}
-	requireNoError(t, store.RemoveRevokedMoveGrantedKeys(owner.ID, op.GrantedKeys[:1], now()))
+	removed, err := store.RemoveRevokedMoveGrantedKeys(owner.ID, op.GrantedKeys[:1], now(), false)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(removed, op.GrantedKeys[:1]) {
+		t.Fatalf("removed grants = %+v, want only the revoked grant", removed)
+	}
+	// A stale duplicate of the same revocation, a grant the Move never held,
+	// and a session without a Move each remove nothing.
+	for name, call := range map[string]struct {
+		session string
+		keys    []core.GrantedMoveKey
+	}{
+		"stale duplicate": {owner.ID, append(slices.Clone(op.GrantedKeys[:1]), op.GrantedKeys[:1]...)},
+		"unheld grant":    {owner.ID, []core.GrantedMoveKey{tdKey("unheld")}},
+		"no Move":         {"no-such-session", op.GrantedKeys[:1]},
+	} {
+		got, err := store.RemoveRevokedMoveGrantedKeys(call.session, call.keys, now(), false)
+		requireNoError(t, err)
+		if got != nil {
+			t.Errorf("%s removed %+v, want nil", name, got)
+		}
+	}
 	permit, err := store.WorkerTestPermit(t.Context(), owner.ID, "Move rollback")
 	requireNoError(t, err)
 	defer permit.Release()

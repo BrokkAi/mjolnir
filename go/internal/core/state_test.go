@@ -3189,6 +3189,66 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 	}
 }
 
+// An execution plan's SSH target proves its machine was removed only by the
+// same evidence a session placement uses: the machine id is gone and no
+// configured SSH machine may be it renamed. A login or port that certainly
+// differs proves removal, one that is merely unstated on a side does not, and
+// a missing, empty or local machine identity never does. The destination may
+// hold the user, and so may a configured machine's host.
+func TestSSHMachineNoLongerConfiguredSeparatesUncertainFromCertainlyDifferentPlaces(t *testing.T) {
+	t.Setenv("MJOLNIR_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	removedID, err := NewMachineID("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := NewMachineID("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyID, localID := MachineID(""), MachineID(LocalMachineID)
+	const host = "box.example.test"
+	alice, bob := "alice", "bob"
+	ptr := func(connection SshConnection) *SshConnection { return &connection }
+	machine := func(host string, user *string, args ...string) SshConnection {
+		return SshConnection{Host: host, User: user, ExtraArgs: args}
+	}
+	for _, c := range []struct {
+		name    string
+		target  *SshTarget
+		id      *MachineID
+		other   *SshConnection
+		removed bool
+	}{
+		{"no machine configured on the host", &SshTarget{Destination: host}, &removedID, nil, true},
+		{"another host", &SshTarget{Destination: host}, &removedID, ptr(machine("else.example.test", nil)), true},
+		{"another user in the destination", &SshTarget{Destination: "alice@" + host}, &removedID, ptr(machine(host, &bob)), true},
+		{"another port", &SshTarget{Destination: host, SSHArgs: []string{"-p", "2222"}}, &removedID, ptr(machine(host, nil, "-p", "22")), true},
+		{"a host that holds another user", &SshTarget{Destination: "alice@" + host}, &removedID, ptr(machine("bob@"+host, nil)), true},
+		{"the same place", &SshTarget{Destination: host}, &removedID, ptr(machine(host, nil)), false},
+		{"renamed with the user written out", &SshTarget{Destination: host}, &removedID, ptr(machine(host, &alice)), false},
+		{"renamed with the user in the destination", &SshTarget{Destination: "alice@" + host}, &removedID, ptr(machine(host, nil)), false},
+		{"renamed with the user in the machine's host", &SshTarget{Destination: "alice@" + host}, &removedID, ptr(machine("alice@"+host, nil)), false},
+		{"renamed with the port only the machine states", &SshTarget{Destination: host}, &removedID, ptr(machine(host, nil, "-p2222")), false},
+		{"a missing machine id", &SshTarget{Destination: host}, nil, nil, false},
+		{"an empty machine id", &SshTarget{Destination: host}, &emptyID, nil, false},
+		{"the local machine", &SshTarget{Destination: host}, &localID, nil, false},
+		{"a missing target", nil, &removedID, nil, false},
+	} {
+		config := DefaultConfig()
+		if c.other != nil {
+			config.Machines[otherID] = MachineSsh{SSH: *c.other}
+		}
+		if got := SSHMachineNoLongerConfigured(c.target, c.id, &config); got != c.removed {
+			t.Errorf("%s: SSHMachineNoLongerConfigured = %v, want %v", c.name, got, c.removed)
+		}
+	}
+	config := DefaultConfig()
+	config.Machines[removedID] = MachineSsh{SSH: machine("else.example.test", nil)}
+	if SSHMachineNoLongerConfigured(&SshTarget{Destination: host}, &removedID, &config) {
+		t.Error("a machine still configured under its id was reported removed")
+	}
+}
+
 func TestSSHDestinationLabelUsesOnlyExplicitUserAndPort(t *testing.T) {
 	for _, test := range []struct {
 		target SshTarget

@@ -4,6 +4,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -4141,6 +4142,79 @@ func TestRecordLaunchIfAbsentFromSubdirectoryIsIdempotentAndRemovable(t *testing
 	}
 	if snapMust(ReadLaunchRecord(SystemGit{}, r.checkout, "session-b")) == nil {
 		t.Fatal("session-b removed")
+	}
+}
+
+func TestPrepareLaunchRecordWritesNothingAndKeepsTheStateItRead(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("stashed\n"), 0o644))
+	snapGit(r.checkout, "stash", "push", "-m", "before launch")
+	head := snapGit(r.checkout, "rev-parse", "HEAD")
+	common := filepath.Join(r.checkout, ".git")
+
+	prepared := snapMust(PrepareLaunchRecord(SystemGit{}, r.checkout, "session-a"))
+	if prepared == nil {
+		t.Fatal("no prepared record")
+	}
+	if _, err := os.Lstat(filepath.Join(common, "mj")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("preparing created %s: %v", filepath.Join(common, "mj"), err)
+	}
+
+	snapGit(r.checkout, "branch", "post-launch")
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "later"), []byte("later\n"), 0o644))
+	snapGit(r.checkout, "stash", "push", "--include-untracked", "-m", "after launch")
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("moved\n"), 0o644))
+	snapGit(r.checkout, "commit", "-am", "moved head")
+	snapMustDo(prepared.WriteIfAbsent(context.Background()))
+
+	record := snapMust(ReadLaunchRecord(SystemGit{}, r.checkout, "session-a"))
+	if record == nil {
+		t.Fatal("session-a launch record")
+	}
+	if record.Base != head {
+		t.Fatalf("base %s, want the HEAD read while preparing %s", record.Base, head)
+	}
+	if _, ok := record.Refs["refs/heads/post-launch"]; ok {
+		t.Fatal("record holds a ref created after preparing")
+	}
+	if len(record.Stash) != 1 || !strings.Contains(record.Stash[0].Message, "before launch") {
+		t.Fatalf("stash %+v", record.Stash)
+	}
+	entries := snapMust(os.ReadDir(filepath.Join(common, "mj/sessions/session-a")))
+	if len(entries) != 1 || entries[0].Name() != "launch" {
+		t.Fatalf("leftover files beside the record: %v", entries)
+	}
+}
+
+func TestPreparedLaunchRecordDoesNotReplaceAnExistingRecord(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	first := snapMust(PrepareLaunchRecord(SystemGit{}, r.checkout, "session-a"))
+	snapGit(r.checkout, "branch", "winner")
+	winner := snapMust(PrepareLaunchRecord(SystemGit{}, r.checkout, "session-a"))
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := winner.WriteIfAbsent(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled write returned %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.checkout, ".git/mj")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("canceled write created files: %v", err)
+	}
+	snapMustDo(winner.WriteIfAbsent(context.Background()))
+
+	// The first record was prepared before the winner landed.
+	snapMustDo(first.WriteIfAbsent(context.Background()))
+	record := snapMust(ReadLaunchRecord(SystemGit{}, r.checkout, "session-a"))
+	if _, ok := record.Refs["refs/heads/winner"]; !ok {
+		t.Fatalf("the first writer replaced the winner: %+v", record.Refs)
+	}
+	if again := snapMust(PrepareLaunchRecord(SystemGit{}, r.checkout, "session-a")); again != nil {
+		t.Fatal("prepared a record for a session that has one")
+	}
+	entries := snapMust(os.ReadDir(filepath.Join(r.checkout, ".git/mj/sessions/session-a")))
+	if len(entries) != 1 {
+		t.Fatalf("leftover files beside the record: %v", entries)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BurntSushi/toml"
@@ -22,7 +21,7 @@ func stageVibeProfile(spec *LaunchSpec) error {
 	if home == "" {
 		return nil // A standalone bridge can manage its own home.
 	}
-	trusted, err := vibeWorkspaceRoots(spec)
+	trusted, err := spec.resolvedSessionRoots(nil)
 	if err != nil {
 		return err
 	}
@@ -67,37 +66,4 @@ func stageVibeProfile(spec *LaunchSpec) error {
 		}
 	}
 	return nil
-}
-
-// vibeWorkspaceRoots are the session's workspace directories as Vibe resolves
-// them, the working directory first.
-func vibeWorkspaceRoots(spec *LaunchSpec) ([]string, error) {
-	resolve := func(directory string) (string, error) {
-		absolute, err := core.AbsolutePath(directory)
-		if err != nil {
-			return "", err
-		}
-		return core.EvalSymlinks(absolute)
-	}
-	cwd, err := resolve(spec.Cwd)
-	if err != nil {
-		return nil, fmt.Errorf("resolve Mistral Vibe workspace %q: %w", spec.Cwd, err)
-	}
-	roots := []string{cwd}
-	for _, directory := range spec.AdditionalDirectories {
-		path := directory
-		if !filepath.IsAbs(path) {
-			path = core.Join(spec.Cwd, path)
-		}
-		resolved, err := resolve(path)
-		if err != nil {
-			slog.Warn("Mistral Vibe will not read instructions in an unresolved additional workspace directory",
-				"directory", directory, "error", err)
-			continue
-		}
-		if !slices.Contains(roots, resolved) {
-			roots = append(roots, resolved)
-		}
-	}
-	return roots, nil
 }
