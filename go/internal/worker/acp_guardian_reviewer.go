@@ -556,6 +556,9 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 		return ReviewerLaunch{}, err
 	}
 	supervisor.DecisionHarness = ""
+	if supervisor.Environment, err = reviewerEnvironment(spec.Harness, supervisor.Environment); err != nil {
+		return ReviewerLaunch{}, err
+	}
 	switch spec.Harness {
 	case core.HarnessKindMcode:
 		// mcode's session instructions ride on the supervisor's arguments;
@@ -563,12 +566,18 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 		if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
 			supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
 		}
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		// Muse can write in its cwd without asking. Remove both tools
+		// from the reviewer, leaving read_file and search available.
+		flags := []string{"--disable-write", "--disable-shell"}
+		if spec.Harness == core.HarnessKindMuseNative {
+			supervisor.Args = bridgeFlags(supervisor.Args, "--trust-workspace", flags...)
+		} else {
+			applyEnvOverrides(supervisor.Environment, map[string]string{"MUSE_SERVE_ARGS": strings.Join(flags, " ")})
+		}
 	case core.HarnessKindCopilot:
 		supervisor.Args = reviewerCopilotArgs(supervisor.Args)
 	default:
-	}
-	if supervisor.Environment, err = reviewerEnvironment(spec.Harness, supervisor.Environment); err != nil {
-		return ReviewerLaunch{}, err
 	}
 	supervisor.ExcludedEnvironment = append(supervisor.ExcludedEnvironment, reviewerSessionEnvironment...)
 	directory, cwd, err := reviewerDirectoryCreate(root)
@@ -1032,18 +1041,6 @@ func reviewerHostUntilExit[T any](ctx context.Context, host *ReviewerHost, work 
 	return result.value, result.err
 }
 
-// reviewerEnforcement is the execution policy a reviewer session runs under:
-// the reviewed session's, so whatever would ask there asks here and is
-// refused. DSH's `ask` lets writes and commands change its working directory
-// without asking, so its reviewer takes the read-only preset instead.
-func reviewerEnforcement(spec *LaunchSpec) *core.ExecutionEnforcement {
-	if spec.Harness == core.HarnessKindDsh {
-		enforcement := core.DshReadOnlyEnforcement()
-		return &enforcement
-	}
-	return sessionEnforcement(spec)
-}
-
 // openSession opens a reviewer session configured like the reviewed one.
 func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*ReviewerSession, error) {
 	// The workspace is deliberately not one of AdditionalDirectories. A harness
@@ -1075,14 +1072,14 @@ func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*Revi
 	}
 	modes := created.Modes
 	refusal, err := reassertExecutionPolicy(ctx, h.connection, session.id, spec.Harness,
-		reviewerEnforcement(spec), &options, modes, PolicySyncAlways)
+		spec.Harness.GuardianReviewerEnforcement(spec.ApprovalChoices), &options, modes, PolicySyncAlways)
 	if err != nil {
 		session.Close()
 		return nil, err
 	}
 	if refusal != nil {
 		session.Close()
-		return nil, fmt.Errorf("the reviewer session refused the session's execution policy: %w", refusal.error)
+		return nil, fmt.Errorf("the reviewer refused its execution policy: %w", refusal.error)
 	}
 	// The session's model reviews, never silently another one: a session
 	// whose harness accepted a model selection must find that model here.

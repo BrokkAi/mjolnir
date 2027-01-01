@@ -84,13 +84,18 @@ while True:
 	})
 }
 
+// Hard-won: #2239: agy asked for every workspace read and the reviewer refused them all.
 func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T) {
+	const sessionProject = `{"permissionGrants":{"permissionGrants":{"allow":["write_file(/work/)","command(gh)","mcp(mj-agents/*)","read_file(/private/)"]}}}`
+	project := filepath.Join("config", "projects", "default-cli-project.json")
 	source := t.TempDir()
 	root := t.TempDir()
 	for _, harness := range []core.HarnessKind{
 		core.HarnessKindCodex,
 		core.HarnessKindClaude,
 		core.HarnessKindAntigravity,
+		core.HarnessKindMuse,
+		core.HarnessKindMuseNative,
 		core.HarnessKindKimi,
 		core.HarnessKindCopilot,
 		core.HarnessKindVibe,
@@ -98,7 +103,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		core.HarnessKindDsh,
 		core.HarnessKindMcode,
 	} {
-		home := filepath.Join(source, harness.ID())
+		home := filepath.Join(source, harness.ID(), harness.ProductLeaf())
 		login := filepath.Join(home, harness.CredentialFileName())
 		if err := core.AtomicWrite(login, []byte("synthetic login")); err != nil {
 			t.Fatal(err)
@@ -121,7 +126,13 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		case core.HarnessKindClaude:
 			write(filepath.Join(home, "settings.json"), `{"hooks":{"PostToolBatch": []},"remoteControlAtStartup":false,"env":{"CLAUDE_MODEL":"custom"}}`)
 			write(filepath.Join(home, ".claude.json"), `{"mcpServers":{"mj-agents": {}}}`)
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
+			write(filepath.Join(home, "settings.json"), `{"provider":"custom","permissions":{"default_profile":":auto-review"},"hooks":{},"plugins":{},"mcpServers":{"mj-agents":{}},"mcp_servers":{},"managed_plugins_path":"session","managed_hooks_path":"session","managed_skills_path":"session","presets":{}}`)
+			write(filepath.Join(home, "trust.json"), `{"projects":{"/work":{"decision":"trusted"}}}`)
 		case core.HarnessKindAntigravity:
+			if err := core.AtomicWrite(filepath.Join(home, project), []byte(sessionProject)); err != nil {
+				t.Fatal(err)
+			}
 			if err := core.AtomicWrite(filepath.Join(home, "config/plugins/mjolnir-mailbox/hooks.json"), []byte("{}")); err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +230,12 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := reviewerStageHome(profile, &LaunchSpec{Harness: harness, Cwd: workspace}, environment, args); err != nil {
+		spec := &LaunchSpec{Harness: harness, Cwd: workspace}
+		if harness == core.HarnessKindAntigravity {
+			extra := t.TempDir()
+			spec.AdditionalDirectories = []string{extra, extra + string(filepath.Separator), workspace}
+		}
+		if err := reviewerStageHome(profile, spec, environment, args); err != nil {
 			t.Fatal(err)
 		}
 		if filepath.Dir(profile) != filepath.Join(root, reviewerHomesDirectory) {
@@ -312,9 +328,32 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if _, ok := acpFeaturesGet(config, "mcpServers"); ok {
 				t.Fatal("MCP servers kept")
 			}
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
+			if settings := acpFeaturesJSONFile(t, filepath.Join(reviewer, "settings.json")); !acpFeaturesJSONEqual(settings, acpFeaturesJSON(t, `{"provider":"custom"}`)) {
+				t.Fatalf("reviewer Muse settings %v", settings)
+			}
+			if _, err := os.Stat(filepath.Join(reviewer, "trust.json")); !os.IsNotExist(err) {
+				t.Fatalf("reviewer inherited project trust: %v", err)
+			}
 		case core.HarnessKindAntigravity:
 			if !slices.Equal(args, harness.HomeCLIArgs(reviewer)) {
 				t.Fatalf("args %v", args)
+			}
+			read := func(path string) string {
+				t.Helper()
+				canonical, err := core.Canonicalize(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return "read_file(" + canonical + string(filepath.Separator) + ")"
+			}
+			got := acpFeaturesJSONFile(t, filepath.Join(reviewer, project))
+			want := acpFeaturesJSON(t, fmt.Sprintf(`{"permissionGrants":{"v2Migrated":true,"permissionGrants":{"allow":[%q,%q]}}}`, read(workspace), read(spec.AdditionalDirectories[0])))
+			if !acpFeaturesJSONEqual(got, want) {
+				t.Fatalf("reviewer grants %v, want %v", got, want)
+			}
+			if original, err := os.ReadFile(filepath.Join(home, project)); err != nil || string(original) != sessionProject {
+				t.Fatalf("session grants changed: %s, %v", original, err)
 			}
 		case core.HarnessKindCopilot:
 			// A target's own Copilot starts from a script with two commands.
@@ -554,9 +593,10 @@ func acpFeaturesJSONFile(t *testing.T, path string) any {
 	return acpFeaturesJSON(t, string(data))
 }
 
+// Hard-won: #2239: Muse wrote in the reviewer cwd without asking for permission.
 func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 	const policy = core.ExecutionPolicyConfiguredApprovals
-	for _, h := range []core.HarnessKind{core.HarnessKindCopilot, core.HarnessKindMuseNative, core.HarnessKindGrok, core.HarnessKindCodex} {
+	for _, h := range []core.HarnessKind{core.HarnessKindCopilot, core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindGrok, core.HarnessKindCodex} {
 		shell, script := core.FallbackLaunch(h, policy)
 		direct := h.BridgeArgs(policy)
 		for _, args := range [][]string{direct, script} {
@@ -567,6 +607,10 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "acp-supervisor.json")
 			primary := AcpSupervisorSpec{Command: command, Args: args, DecisionHarness: h, Cwd: root, Environment: map[string]string{"GROK_ASK_USER_QUESTION": "true"}}
+			if h.IsMuse() {
+				primary.Environment["MUSE_SERVE_ARGS"] = "--disable-sandbox --disable-write"
+				primary.Environment[musePrefixes] = "gh"
+			}
 			if err := primary.writeSpec(path); err != nil {
 				t.Fatal(err)
 			}
@@ -595,7 +639,16 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 					t.Fatalf("%s arguments %q, expected %s", h, got, flag)
 				}
 			}
-			if h != core.HarnessKindCopilot && !slices.Equal(reviewer.Args, args) {
+			if h.IsMuse() {
+				env := supervisorEnvironment(&reviewer, primary.Environment)
+				if _, ok := env[musePrefixes]; ok {
+					t.Fatal("reviewer inherited Muse command grants")
+				}
+				if h == core.HarnessKindMuse && env["MUSE_SERVE_ARGS"] != "--disable-write --disable-shell" {
+					t.Errorf("Muse reviewer serve arguments %q", env["MUSE_SERVE_ARGS"])
+				}
+			}
+			if h != core.HarnessKindCopilot && h != core.HarnessKindMuseNative && !slices.Equal(reviewer.Args, args) {
 				t.Fatalf("%s reviewer args %q", h, reviewer.Args)
 			}
 			switch h {
@@ -607,6 +660,7 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 				}
 			case core.HarnessKindMuseNative:
 				check(primary.Args, "--disable-request-user-input")
+				check(reviewer.Args, "--disable-write --disable-shell")
 			case core.HarnessKindGrok:
 				if primary.Environment["GROK_ASK_USER_QUESTION"] != "false" {
 					t.Fatal("Grok question tool enabled")
