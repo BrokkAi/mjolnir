@@ -2437,6 +2437,12 @@
       ],
       "other": "%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again."
     },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ],
+      "other": "%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again."
+    },
     "%d update": {
       "in": [
         "internal/tui/render_sessions.go"

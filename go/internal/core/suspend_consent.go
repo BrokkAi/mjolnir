@@ -956,10 +956,14 @@ func (p *SuspendPreflight) untrackedNames(yield func(l10n.Message) bool) {
 		}
 	}
 	for _, entry := range p.UntrackedStashes {
-		if !yield(l10n.Msg("%sstash %s (%s)", entry.Checkout.DisplayLabel(""), suspendShortCommit(entry.Commit), VisibleText(entry.Message))) {
+		if !yield(entry.displayName()) {
 			return
 		}
 	}
+}
+
+func (s SuspendUntrackedStash) displayName() l10n.Message {
+	return l10n.Msg("%sstash %s (%s)", s.Checkout.DisplayLabel(""), suspendShortCommit(s.Commit), VisibleText(s.Message))
 }
 
 // FormatDroppedUntracked reports a sample of what the final checkpoint
@@ -980,9 +984,13 @@ func FormatDroppedUntracked(items []UntrackedItem) string {
 	return fmt.Sprintf("%d (%s)", len(items), strings.Join(sample, ", "))
 }
 
-// untrackedRefusalPreview includes one .mj/keep/ entry per checkout, without
-// exposing the names inside it. The count covers the entire list.
 func (p *SuspendPreflight) untrackedRefusalPreview() (int, any) {
+	return p.untrackedPreview(nil)
+}
+
+// untrackedPreview includes one .mj/keep/ entry per checkout, without
+// exposing the names inside it. The count covers the entire list.
+func (p *SuspendPreflight) untrackedPreview(stash *SuspendUntrackedStash) (int, any) {
 	const limit = 5
 	sample := make([]any, 0, limit)
 	for name := range p.untrackedNames {
@@ -990,6 +998,11 @@ func (p *SuspendPreflight) untrackedRefusalPreview() (int, any) {
 		if len(sample) == limit {
 			break
 		}
+	}
+	// Stashes follow all paths. A repair-only stop needs to identify one
+	// even when the paths alone fill the preview.
+	if stash != nil && len(p.Untracked)+len(p.NestedRepositories) >= limit {
+		sample[limit-1] = stash.displayName()
 	}
 	seen := make(map[CheckoutKey]bool)
 	for _, dir := range p.KeepDirs {
@@ -1027,6 +1040,13 @@ func (p *SuspendPreflight) SuspendUntrackedRefusal() l10n.Message {
 
 // StopUntrackedRefusal is for callers that cannot grant discard consent.
 func (p *SuspendPreflight) StopUntrackedRefusal() l10n.Message {
+	if len(p.UntrackedStashes) > 0 {
+		count, preview := p.untrackedPreview(&p.UntrackedStashes[0])
+		return l10n.CountMsg(count,
+			"%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.",
+			"%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.",
+			count, preview)
+	}
 	count, preview := p.untrackedRefusalPreview()
 	return l10n.CountMsg(count,
 		"%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.",

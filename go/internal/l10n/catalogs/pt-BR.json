@@ -790,6 +790,10 @@
       "one": "%d item não rastreado não será mantido: %s\nFaça commit dos arquivos que quiser manter ou mova-os para fora do espaço de trabalho. Salve qualquer outro trabalho de que precisar, depois remova os itens não rastreados restantes e tente novamente.",
       "other": "%d itens não rastreados não serão mantidos: %s\nFaça commit dos arquivos que quiser manter ou mova-os para fora do espaço de trabalho. Salve qualquer outro trabalho de que precisar, depois remova os itens não rastreados restantes e tente novamente."
     },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.": {
+      "one": "%d item não rastreado não será mantido: %s\nFaça commit dos arquivos que quiser manter ou mova-os para fora do espaço de trabalho. Salve o conteúdo dos stashes do Git que contêm arquivos não rastreados e depois remova esses stashes. Remova os itens não rastreados restantes e tente novamente.",
+      "other": "%d itens não rastreados não serão mantidos: %s\nFaça commit dos arquivos que quiser manter ou mova-os para fora do espaço de trabalho. Salve o conteúdo dos stashes do Git que contêm arquivos não rastreados e depois remova esses stashes. Remova os itens não rastreados restantes e tente novamente."
+    },
     "%d update": {
       "one": "%d novidade",
       "other": "%d novidades"

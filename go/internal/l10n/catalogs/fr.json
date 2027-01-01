@@ -790,6 +790,10 @@
       "one": "%d élément non suivi ne sera pas conservé : %s\nCommitez les fichiers que vous voulez conserver ou déplacez-les hors de l'espace de travail. Enregistrez tout autre travail dont vous avez besoin, puis supprimez les éléments non suivis restants et réessayez.",
       "other": "%d éléments non suivis ne seront pas conservés : %s\nCommitez les fichiers que vous voulez conserver ou déplacez-les hors de l'espace de travail. Enregistrez tout autre travail dont vous avez besoin, puis supprimez les éléments non suivis restants et réessayez."
     },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.": {
+      "one": "%d élément non suivi ne sera pas conservé : %s\nCommitez les fichiers que vous voulez conserver ou déplacez-les hors de l'espace de travail. Sauvegardez le contenu des stashes Git qui contiennent des fichiers non suivis, puis supprimez ces stashes. Supprimez les éléments non suivis restants et réessayez.",
+      "other": "%d éléments non suivis ne seront pas conservés : %s\nCommitez les fichiers que vous voulez conserver ou déplacez-les hors de l'espace de travail. Sauvegardez le contenu des stashes Git qui contiennent des fichiers non suivis, puis supprimez ces stashes. Supprimez les éléments non suivis restants et réessayez."
+    },
     "%d update": {
       "one": "%d nouveauté",
       "other": "%d nouveautés"

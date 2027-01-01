@@ -523,6 +523,43 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	requireNoError(t, os.Rename(keepRoot, outside))
 	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, nil, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
 	requireNoError(t, err)
+
+	// The stash must stay visible even when ordinary files fill the preview.
+	const stashMessage = "save my draft"
+	draft := filepath.Join(repo, "draft.txt")
+	requireNoError(t, os.WriteFile(draft, []byte("wanted"), 0o600))
+	lifecycleCGit(repo, "stash", "push", "-u", "-m", stashMessage)
+	var files [6]string
+	for i := range files {
+		files[i] = fmt.Sprintf("note-%d.txt", i)
+		requireNoError(t, os.WriteFile(filepath.Join(repo, files[i]), []byte("note"), 0o600))
+	}
+	checkStash := func(prefix string) {
+		t.Helper()
+		_, err := controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, nil, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
+		stated, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatalf("expected stash refusal, got %v", err)
+		}
+		got := stated.Message()
+		if !strings.HasPrefix(got, prefix) || !strings.Contains(got, stashMessage) || strings.Contains(got, "--discard-untracked") ||
+			!strings.Contains(got, "Save the contents of any Git stashes with untracked files, then drop those stashes.") {
+			t.Fatalf("unexpected stash refusal: %q", got)
+		}
+	}
+	checkStash("7 untracked items")
+	for _, file := range files {
+		requireNoError(t, os.Rename(filepath.Join(repo, file), filepath.Join(directory, file)))
+	}
+	checkStash("1 untracked item")
+	lifecycleCGit(repo, "stash", "apply")
+	requireNoError(t, os.Rename(draft, filepath.Join(directory, "draft.txt")))
+	lifecycleCGit(repo, "stash", "drop")
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, nil, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
+	requireNoError(t, err)
+
+	// Git stash -u can remove the empty .mj directory.
+	requireNoError(t, os.MkdirAll(filepath.Dir(keepRoot), 0o777))
 	requireNoError(t, os.Rename(outside, keepRoot))
 	requireNoError(t, os.Rename(saved, scratch))
 

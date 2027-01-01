@@ -249,6 +249,57 @@ func TestUntrackedRefusalsKeepEnglishWording(t *testing.T) {
 	}
 }
 
+func TestStopUntrackedRefusalKeepsRoomForStashes(t *testing.T) {
+	stash := SuspendUntrackedStash{Checkout: CheckoutKey{RepositoryID: "api"}, Commit: "123456789", Message: "draft"}
+	files := []UntrackedPath{{Path: "f1"}, {Path: "f2"}, {Path: "f3"}, {Path: "f4"}, {Path: "f5"}, {Path: "f6"}}
+	const stashName = "api: stash 12345678 (draft)"
+	for _, tc := range []struct {
+		name    string
+		files   []UntrackedPath
+		preview string
+		many    bool
+	}{
+		{"stash alone", nil, stashName, false},
+		// Six files fill the preview, so the stash replaces the fifth name.
+		{"six files and a stash", files, "f1, f2, f3, f4, " + stashName + "…", true},
+	} {
+		p := SuspendPreflight{Untracked: tc.files, UntrackedStashes: []SuspendUntrackedStash{stash}}
+		stop := p.StopUntrackedRefusal()
+		for _, client := range []struct {
+			lang            l10n.Language
+			one, many, save string
+		}{
+			{l10n.English, "1 untracked item will not be kept: ", "7 untracked items will not be kept: ",
+				"Save the contents of any Git stashes with untracked files, then drop those stashes."},
+			{"es", "1 elemento sin seguimiento no se conservará: ", "7 elementos sin seguimiento no se conservarán: ",
+				"Guarda el contenido de los stashes de Git que contengan archivos sin seguimiento y luego elimina esos stashes."},
+			{"fr", "1 élément non suivi ne sera pas conservé : ", "7 éléments non suivis ne seront pas conservés : ",
+				"Sauvegardez le contenu des stashes Git qui contiennent des fichiers non suivis, puis supprimez ces stashes."},
+			{"pt-BR", "1 item não rastreado não será mantido: ", "7 itens não rastreados não serão mantidos: ",
+				"Salve o conteúdo dos stashes do Git que contêm arquivos não rastreados e depois remova esses stashes."},
+		} {
+			heading := client.one
+			if tc.many {
+				heading = client.many
+			}
+			got := stop.In(l10n.For(client.lang))
+			if !strings.HasPrefix(got, heading+tc.preview+"\n") || !strings.Contains(got, client.save) {
+				t.Errorf("%s/%s: got %q, want heading %q, preview %q and %q", tc.name, client.lang, got, heading, tc.preview, client.save)
+			}
+		}
+		if !tc.many {
+			continue
+		}
+		// Move and Suspend keep the first five names; the stash is the seventh item.
+		const moveHead = "7 untracked files will not be kept: f1, f2, f3, f4, f5… `git add`"
+		for name, got := range map[string]string{"Move": p.MoveUntrackedRefusal().English(), "Suspend": p.SuspendUntrackedRefusal().English()} {
+			if !strings.HasPrefix(got, moveHead) || strings.Contains(got, "stash") {
+				t.Errorf("%s/%s: got %q, want prefix %q", tc.name, name, got, moveHead)
+			}
+		}
+	}
+}
+
 func TestUntrackedRefusalsTranslateForEachReader(t *testing.T) {
 	p := SuspendPreflight{NestedRepositories: []UntrackedPath{{Path: "vendor"}}}
 	for _, words := range []l10n.Message{p.MoveUntrackedRefusal(), p.SuspendUntrackedRefusal(), p.StopUntrackedRefusal()} {
