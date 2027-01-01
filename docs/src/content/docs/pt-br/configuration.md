@@ -1113,9 +1113,10 @@ flags explícitas de linha de comando têm precedência, e
 
 O Nx 23.2 ou mais recente gerencia o compartilhamento coordenado de artefatos e
 do banco de dados em `~/.nx` do host. O Mjolnir monta esse diretório real em
-`HOME/.nx` do contêiner; o estado específico da cópia de trabalho continua
-privado. A imagem padrão usa `HOME=/home/hel`; as imagens Docker personalizadas
-com outro diretório home precisam declarar `HOME` no ambiente do destino delas.
+`/root/.nx` no contêiner. O estado específico da cópia de trabalho continua
+privado. Um contêiner cujo diretório home não seja `/root` (por exemplo, uma
+imagem Docker personalizada) precisa declarar `HOME` no ambiente do destino, e o
+Mjolnir então monta o diretório em `$HOME/.nx`.
 As substituições de cache do Nx existentes continuam intactas e podem recusar o
 compartilhamento automático do Nx. As versões mais antigas do Nx precisam de um
 upgrade para compartilhar entre clones independentes. O Mjolnir nunca desativa

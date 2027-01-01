@@ -1368,8 +1368,8 @@ func TestDockerPullPolicyUsesSupportedDigestAwareRunModes(t *testing.T) {
 }
 
 // New rootless Podman containers store uid 0 as their configured user and
-// pin HOME to the image's reference home. Podman exec then uses the recorded
-// identity, including the original image user in legacy containers.
+// leave HOME to the image. Podman exec then uses the recorded identity,
+// including the original image user in legacy containers.
 func TestPodmanContainersUseRootInTheDefaultNamespace(t *testing.T) {
 	template := containerTemplate("ghcr.io/example/dev:1.2.3", core.ImagePullPolicyMissing, nil, core.TargetsPodmanWorkspaceStorage{})
 	podman := mustContainerRunArgs(t, "podman", template)
@@ -1382,8 +1382,8 @@ func TestPodmanContainersUseRootInTheDefaultNamespace(t *testing.T) {
 	if !containsWindow(podman, "--security-opt", "label=disable") {
 		t.Fatalf("SELinux would deny the unlabeled host cache and workspace mounts: %q", podman)
 	}
-	if !containsWindow(podman, "--env", "HOME=/home/hel") {
-		t.Fatalf("%q", podman)
+	if slices.ContainsFunc(podman, func(argument string) bool { return strings.HasPrefix(argument, "HOME=") }) {
+		t.Fatalf("HOME must come from the image: %q", podman)
 	}
 	if slices.ContainsFunc(podman, func(argument string) bool { return strings.HasPrefix(argument, "--userns") }) {
 		t.Fatalf("%q", podman)

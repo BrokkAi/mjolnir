@@ -281,7 +281,7 @@ func TestInstallingTheBuildCachePlacesMarkedSessionMbxShimsOnTheSessionPath(t *t
 	executor := lineRecorder(&commands, &mu, core.CommandOutput{})
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "hel-session"}
 
-	if err := InstallMbxShims(executor, &locator, "/home/hel/.hel/worker", "/home/hel/.hel/worker/mbx"); err != nil {
+	if err := InstallMbxShims(executor, &locator, "/var/lib/hel/workers/session", "/var/lib/hel/workers/session/mbx"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -293,7 +293,7 @@ func TestInstallingTheBuildCachePlacesMarkedSessionMbxShimsOnTheSessionPath(t *t
 	if !strings.Contains(shim, "MBX_CARGO_SHIM_PATH=$(command -v \"$0\")") || !strings.Contains(shim, "# mjolnir-mbx-shim") {
 		t.Fatal(shim)
 	}
-	if strings.Count(shim, "exec '/home/hel/.hel/worker/mbx' \"$@\"") != 2 {
+	if strings.Count(shim, "exec '/var/lib/hel/workers/session/mbx' \"$@\"") != 2 {
 		t.Fatalf("both wrappers execute the session's private mbx: %s", shim)
 	}
 	if slices.ContainsFunc(commands, func(line string) bool { return strings.Contains(line, " cp ") }) {
@@ -432,9 +432,6 @@ func TestPodmanHarnessesInheritContainerHomeAndClaudeGetsTheSandboxMarker(t *tes
 			if _, ok := launch.Environment["HOME"]; ok {
 				t.Fatal("localhost set HOME")
 			}
-			if _, ok := launch.Environment[core.SessionGitConfigIncludePath]; ok {
-				t.Fatal("localhost set the git config include")
-			}
 			continue
 		}
 		if _, ok := launch.TargetEnvironment["HOME"]; ok {
@@ -442,10 +439,6 @@ func TestPodmanHarnessesInheritContainerHomeAndClaudeGetsTheSandboxMarker(t *tes
 		}
 		if _, ok := launch.Environment["HOME"]; ok {
 			t.Fatalf("%s set HOME", entry.target)
-		}
-		if launch.TargetEnvironment[core.SessionGitConfigIncludePath] != "/home/hel/.gitconfig" ||
-			launch.Environment[core.SessionGitConfigIncludePath] != "/home/hel/.gitconfig" {
-			t.Fatalf("%s: git config include", entry.target)
 		}
 		if _, ok := launch.Environment["IS_SANDBOX"]; ok {
 			t.Fatalf("%s: Codex got the sandbox marker", entry.target)
@@ -463,9 +456,6 @@ func TestPodmanHarnessesInheritContainerHomeAndClaudeGetsTheSandboxMarker(t *tes
 		}
 		if _, ok := launch.Environment["HOME"]; ok {
 			t.Fatalf("%s set HOME", entry.target)
-		}
-		if launch.Environment[core.SessionGitConfigIncludePath] != "/home/hel/.gitconfig" {
-			t.Fatalf("%s: git config include", entry.target)
 		}
 		if launch.Environment["IS_SANDBOX"] != "1" {
 			t.Fatalf("%s: no sandbox marker", entry.target)
@@ -670,8 +660,8 @@ func TestABedrockCodexLaunchPassesAWSSettingsToEveryTarget(t *testing.T) {
 		"AWS_REGION":                  "us-east-1",
 		"AWS_DEFAULT_REGION":          "us-east-1",
 		"AWS_PROFILE":                 "bedrock",
-		"AWS_CONFIG_FILE":             "/home/hel/.aws/config",
-		"AWS_SHARED_CREDENTIALS_FILE": "/home/hel/.aws/credentials",
+		"AWS_CONFIG_FILE":             "/root/.aws/config",
+		"AWS_SHARED_CREDENTIALS_FILE": "/root/.aws/credentials",
 		"AWS_EC2_METADATA_DISABLED":   "false",
 	}
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
@@ -817,9 +807,6 @@ func TestAChildInARemoteContainerTakesItsLoginInItsOwnStagedHome(t *testing.T) {
 
 	if launch.HarnessHome != targetHome {
 		t.Fatalf("%s %s", launch.HarnessHome, targetHome)
-	}
-	if launch.Environment[core.SessionGitConfigIncludePath] != "/home/hel/.gitconfig" {
-		t.Fatal("no git config include")
 	}
 	if launch.HarnessHome != "/var/lib/hel/profiles/"+childID {
 		t.Fatalf("the child's staged home is its own, not its parent's: %s", launch.HarnessHome)

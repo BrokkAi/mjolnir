@@ -207,8 +207,10 @@ destination = "fixture"
             else:
                 assert not at_ready and not mailbox_messages(cid, worker_root), at_ready
             (args.artifacts / f"{recipe}-journal.jsonl").write_text("".join(json.dumps(event) + "\n" for event in journal(cid, worker_root)))
-            # Hard-won: #1493: generic images have no /home/hel before bootstrap writes Git config.
-            run(["podman", "exec", cid, "sh", "-c", 'test -d "$HOME" && test "$(stat -c %u:%g "$HOME")" = "$(id -u):$(id -g)"'])
+            # Hard-won: #1493: bootstrap needs a writable home for Git configuration.
+            run(["podman", "exec", cid, "sh", "-c",
+                 'test "$(id -u):$(id -g)" = 0:0 && test "$HOME" = /root && '
+                 'test -d "$HOME" && test "$(stat -c %u:%g "$HOME")" = 0:0'])
             run(["podman", "exec", cid, "python3", "-c",
                  "import json,sys; s=json.load(open(sys.argv[1])); assert 'MJ_SESSION_PROJECT_TOOLS_ROOTS' not in s['environment']",
                  worker_root + "/acp-supervisor.json"])
@@ -235,7 +237,7 @@ destination = "fixture"
                 node = supervisor["command"]
                 version = run(["podman", "exec", cid, node, "--version"]).strip()
                 assert int(version.lstrip("v").split(".")[0]) >= 22, (node, version)
-                assert supervisor["environment"]["PATH"].split(":")[0].endswith("/shims"), supervisor
+                assert supervisor["environment"]["PATH"].split(":")[0] == "/opt/mise/shims", supervisor
                 run(["podman", "exec", "-i", cid, "python3", "-", session, "node --version"], input=WORKER_QUERY)
                 transcript = wait(lambda: (value if "v18." in (value := cli("transcript", "--session", session, "--json")) else None), "Node18 tool transcript")
                 (args.artifacts / "old-node-transcript.json").write_text(transcript)

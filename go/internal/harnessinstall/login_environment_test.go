@@ -17,7 +17,7 @@ import (
 // Hard-won: af22566c: rebuilding the environment from login exports dropped required container image variables
 func TestImageOverlayCarriesAbsentImageVariablesOnly(t *testing.T) {
 	discovered := LoginEnvironmentEnvironment{
-		"HOME": "/home/hel",
+		"HOME": "/home/fixture",
 	}
 	ambient := [][2]string{
 		// Image ENV a profile script never re-exported: carried.
@@ -42,7 +42,7 @@ func TestImageOverlayCarriesAbsentImageVariablesOnly(t *testing.T) {
 	want := map[string]string{
 		"RUSTUP_HOME":              "/usr/local/rustup",
 		"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
-		"HOME":                     "/home/hel",
+		"HOME":                     "/home/fixture",
 	}
 	for key, value := range want {
 		if discovered[key] != value {

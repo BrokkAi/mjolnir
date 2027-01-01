@@ -331,7 +331,7 @@ exec "$@"
 			runtimeRelayMust(t, writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}))
 		} else {
 			env := map[string]string{"PATH": path, "HOME": f.setup}
-			runtimeRelayMust(t, ConfigureGithubCLI(f.setup, env, &f.setup, nil, false))
+			runtimeRelayMust(t, ConfigureGithubCLI(f.setup, env, &f.setup, false))
 		}
 		out, stderr, status := f.run(f.environment(f.bin, path), project, launcherGh, "", args...)
 		if status != 0 || (out != "\n" && out != "\r\n") {
@@ -491,7 +491,7 @@ func TestCredentialFreeGhRunsNoGh(t *testing.T) {
 	ran := filepath.Join(directory, "ran")
 	core.InstallFakeCommand(fakes, "gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+core.PosixQuote(filepath.ToSlash(ran))+"\n")
 	environment := map[string]string{"PATH": fakes + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME": directory}
-	if err := ConfigureGithubCLI(worker, environment, &directory, nil, true); err != nil {
+	if err := ConfigureGithubCLI(worker, environment, &directory, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
@@ -543,7 +543,7 @@ if [ "${1-}" = auth ] && [ "${2-}" = git-credential ]; then
 fi
 `)
 	environment := map[string]string{"PATH": fakes + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME": directory}
-	if err := ConfigureGithubCLI(worker, environment, &directory, nil, false); err != nil {
+	if err := ConfigureGithubCLI(worker, environment, &directory, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := core.WriteGithubToken(filepath.Join(worker, "github-token"), []byte("synchronized-test-token")); err != nil {

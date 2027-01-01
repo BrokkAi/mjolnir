@@ -28,7 +28,7 @@ func TestPowerShellAndCmdRunTheSessionLaunchers(t *testing.T) {
 		}
 	}
 	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": directory}
-	if err := ConfigureGithubCLI(worker, environment, &directory, nil, true); err != nil {
+	if err := ConfigureGithubCLI(worker, environment, &directory, true); err != nil {
 		t.Fatal(err)
 	}
 	testSupportGit(project, "init", "-q")

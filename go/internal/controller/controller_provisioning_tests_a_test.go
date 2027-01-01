@@ -332,11 +332,8 @@ func TestPodmanSessionRunsAsRootWithoutImageUserProbingOrKeepId(t *testing.T) {
 	if !provAArgsContainPair(runArgs, "--user", "0:0") {
 		t.Fatalf("%v", runArgs)
 	}
-	if !provAArgsContainPair(runArgs, "--env", "HOME=/home/hel") {
-		t.Fatalf("%v", runArgs)
-	}
 	for _, argument := range runArgs {
-		if strings.HasPrefix(argument, "--userns") {
+		if strings.HasPrefix(argument, "HOME=") || strings.HasPrefix(argument, "--userns") {
 			t.Fatalf("%v", runArgs)
 		}
 	}

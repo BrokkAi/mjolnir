@@ -26,24 +26,14 @@ container.
 
 Los contenedores de las sesiones nuevas se ejecutan con el uid y el gid `0:0` en la asignación sin root
 predeterminada de Podman. El uid 0 del contenedor corresponde a la cuenta que ejecuta Mjolnir, así que los archivos escritos
-en los montajes bind del host pertenecen a esa cuenta. Mjolnir establece `HOME=/home/hel` al
-crear estos contenedores, en coincidencia con el directorio personal configurado en la imagen de referencia.
+en los montajes bind del host pertenecen a esa cuenta. De forma predeterminada, el contenedor usa el
+directorio personal de la cuenta root, `/root`, salvo que la imagen o el entorno del destino establezcan otro.
+El aprovisionamiento guarda la configuración de Git heredada en la configuración global de Git de ese directorio personal.
 Las credenciales y los perfiles de los harness siguen preparados en
-`/var/lib/hel/profiles/<session>`. No reasigna ni hace chown de las capas de la imagen.
-El shell de inicio de sesión de root de Claude puede resolver `HOME=/root` a partir de la entrada de root en passwd.
-El aprovisionamiento guarda la configuración de Git heredada en `/home/hel/.gitconfig`. El
-archivo `GIT_CONFIG_GLOBAL` global de la sesión del worker incluye esa ruta de forma absoluta,
-así que Git ve la configuración en ambos contextos de shell, sea cual sea HOME. Mjolnir
-guarda la ruta incluida con la configuración de inicio del worker, de modo que se vuelve a aplicar
-cuando un worker se reinicia, se reanuda o se actualiza.
+`/var/lib/hel/profiles/<session>`. Mjolnir no reasigna ni hace chown de las capas de la imagen.
 
-Los contenedores detenidos creados por versiones anteriores conservan su espacio de nombres de usuario
-original, el usuario configurado en la imagen y HOME. Mjolnir omite `--user` en los comandos
-`podman exec` normales para que Podman use ese usuario guardado del contenedor al reanudarlos.
-Su configuración de Git heredada permanece en la configuración global de Git del usuario configurado.
-La configuración de su worker incluye `/home/hel/.gitconfig` por ruta absoluta,
-así que el shell de inicio de sesión de root de Claude puede seguir leyendo esa configuración. Solo los contenedores nuevos
-usan la identidad root de la asignación predeterminada.
+Al iniciar un contenedor, Mjolnir crea `/opt/mise`, propiedad del usuario configurado del contenedor, si no existe.
+Un `/opt/mise` existente se deja tal cual.
 
 ## Windows nativo
 

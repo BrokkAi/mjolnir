@@ -3158,7 +3158,7 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	config.Environment = maps.Clone(config.Environment)
 	ConsumeWorkerTelemetry(config)
 	environment := launchOverrides(config)
-	for _, directive := range append([]string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath}, core.JevPrivateEnvironment...) {
+	for _, directive := range append([]string{core.SessionNitroMbxEnv}, core.JevPrivateEnvironment...) {
 		removeEnvKey(environment, directive)
 	}
 	config.Environment = environment
@@ -3805,9 +3805,8 @@ func prepareHarnessPrivateWith(
 	if err != nil {
 		return nil, err
 	}
-	// Keep non-Podman Git includes pinned to the worker's original home.
-	// Podman supplies its provisioned config path separately because root
-	// worker processes can have HOME=/root.
+	// Keep Git includes pinned to the worker's original home, so a harness
+	// that changes HOME cannot redirect them.
 	var workerHome *string
 	if home, ok := homeFromProcess(); ok {
 		workerHome = &home
@@ -3839,7 +3838,7 @@ func prepareHarnessPrivateWith(
 	rawLaunch, _ := core.LookupEnvironment(config.Environment, core.SessionRawLaunchRecordEnv)
 	recordRawLaunch := rawLaunch == "1"
 	applyEnvOverrides(sessionEnvironment, config.Environment)
-	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
+	for _, name := range []string{core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
 		removeEnvKey(sessionEnvironment, name)
 	}
 	if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
@@ -3849,10 +3848,6 @@ func prepareHarnessPrivateWith(
 	config.ExcludedEnvironment = gitConfigExclusions(config.ExcludedEnvironment, sessionEnvironment)
 	if noGithubCredentials {
 		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment)
-	}
-	var gitConfigInclude *string
-	if include, ok := core.LookupEnvironment(config.TargetEnvironment, core.SessionGitConfigIncludePath); ok {
-		gitConfigInclude = &include
 	}
 	explicitEnvironment := maps.Clone(config.Environment)
 	removeEnvKey(explicitEnvironment, core.SessionManagedSubagentEnv)
@@ -3902,7 +3897,7 @@ func prepareHarnessPrivateWith(
 			}
 		}
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
+		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, noGithubCredentials, install); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {

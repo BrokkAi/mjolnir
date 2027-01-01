@@ -1891,12 +1891,14 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	if runtime.GOOS == "windows" {
 		launch.TargetEnvironment["PATH"] = os.Getenv("PATH")
 	}
-	gitInclude := filepath.Join(root, "image-gitconfig")
-	quotedInclude, err := quoteGitConfigValue(gitInclude)
+	// The worker pins the session's Git includes to its own saved HOME.
+	savedHome := t.TempDir()
+	t.Setenv("HOME", savedHome)
+	t.Setenv("USERPROFILE", savedHome)
+	quotedInclude, err := quoteGitConfigValue(filepath.Join(savedHome, ".gitconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
 	durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
@@ -1941,7 +1943,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	}
 	sourceConfigBefore := readFile(sourceConfig)
 	if !strings.Contains(string(sourceConfigBefore), quotedInclude) {
-		t.Fatal("the session gitconfig does not include the image's")
+		t.Fatal("the session gitconfig does not include the saved home's")
 	}
 	sourceWrapperBefore := readFile(sourceWrapper)
 	if err := publishGitSetup(root, startup.gitSetup); err != nil {
@@ -2056,7 +2058,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			}
 		}
 		if !strings.Contains(string(readFile(candidateConfig)), quotedInclude) {
-			t.Fatal("the candidate gitconfig does not include the image's")
+			t.Fatal("the candidate gitconfig does not include the saved home's")
 		}
 		if exportEnvironment["GIT_CONFIG_GLOBAL"] != candidateConfig {
 			t.Fatalf("export GIT_CONFIG_GLOBAL = %q, want %q", exportEnvironment["GIT_CONFIG_GLOBAL"], candidateConfig)

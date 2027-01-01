@@ -18,7 +18,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"iter"
 	"log/slog"
 	"os"
@@ -48,23 +47,6 @@ var loginEnvironmentCache struct {
 	mu    sync.Mutex
 	value LoginEnvironmentEnvironment
 	set   bool
-	// containerHome is the HOME the session's container was created with, or
-	// "" outside a container (ContainerHomeEnvironment).
-	containerHome string
-}
-
-// ContainerHomeEnvironment carries the HOME a container was created with
-// across the worker's re-exec, which replaces HOME with the login account's.
-// InitializeFromParent takes it out of the environment, so no process the
-// worker starts sees it.
-const ContainerHomeEnvironment = "MJ_CONTAINER_HOME"
-
-// ContainerHome is the HOME the session's container was created with, or ""
-// outside a container.
-func ContainerHome() string {
-	loginEnvironmentCache.mu.Lock()
-	defer loginEnvironmentCache.mu.Unlock()
-	return loginEnvironmentCache.containerHome
 }
 
 // InitializeFromParent: the worker's internal re-exec passes a resolved
@@ -91,18 +73,7 @@ func InitializeFromParent() error {
 		}
 		environment[name] = value
 	}
-	containerHome := environment[ContainerHomeEnvironment]
-	delete(environment, ContainerHomeEnvironment)
-	if err := os.Unsetenv(ContainerHomeEnvironment); err != nil {
-		return fmt.Errorf("remove %s from the worker's environment: %w", ContainerHomeEnvironment, err)
-	}
-	if err := Initialize(environment); err != nil {
-		return err
-	}
-	loginEnvironmentCache.mu.Lock()
-	defer loginEnvironmentCache.mu.Unlock()
-	loginEnvironmentCache.containerHome = containerHome
-	return nil
+	return Initialize(environment)
 }
 
 // Initialize makes environment the one Resolve returns in this process.
@@ -237,9 +208,8 @@ func carriesImageVariable(name string) bool {
 // (pinMiseConfigDirectory). A harness's staged home is not in either, so what
 // the result says about XDG_CONFIG_HOME and XDG_DATA_HOME is the account's.
 //
-// host is the system the worker runs on. containerHome is the HOME the
-// container was created with, or "" outside a container.
-func ApplyTargetSettings(host core.SshHostOs, environment, settings LoginEnvironmentEnvironment, containerHome string) {
+// host is the system the worker runs on.
+func ApplyTargetSettings(host core.SshHostOs, environment, settings LoginEnvironmentEnvironment) {
 	// mise takes its home from HOME on Unix. On Windows it asks the system
 	// for the account's profile directory, so a USERPROFILE among the target
 	// settings does not move it.
@@ -248,33 +218,25 @@ func ApplyTargetSettings(host core.SshHostOs, environment, settings LoginEnviron
 	if !host.IsWindows() {
 		home = environment["HOME"]
 	}
-	pinMiseConfigDirectory(host, environment, home, containerHome)
+	pinMiseConfigDirectory(host, environment, home)
 }
 
 // pinMiseConfigDirectory exports MISE_CONFIG_DIR, so that every program a
 // session starts reads and writes the same global mise configuration. mise
-// otherwise finds it through XDG_CONFIG_HOME and HOME, and both vary inside a
-// session: some harnesses get a staged XDG_CONFIG_HOME, and a container's own
-// HOME can differ from the login account's (Podman sessions run as root with
-// HOME=/home/hel). Tools pinned only in the directory mise misses are then
-// reported as having no version (#1907).
+// otherwise finds it through XDG_CONFIG_HOME and HOME, and XDG_CONFIG_HOME
+// varies inside a session: some harnesses get a staged one. Tools pinned only
+// in the directory mise misses are then reported as having no version (#1907).
 //
 // environment is the login environment with the target settings applied, and
-// home is the directory mise takes as the account's home. The directory is
-// the login account's, unless that is missing or empty and the container's is
-// not. An explicit choice is kept.
+// home is the directory mise takes as the account's home. The directory is the
+// account's XDG_CONFIG_HOME/mise, or ~/.config/mise without one. An explicit
+// choice is kept.
 //
-// A leading "~" is expanded here as mise expands it, because this function
-// reads the directory. The rest of the path is not cleaned: ".." after a
-// symbolic link would name another directory. A path mise would read relative
-// to its working directory, such as "~user", is not exported.
-//
-// Any entry in the login account's directory keeps it, whether or not mise
-// would read it. Which files mise reads depends on its version, MISE_ENV and
-// the project, and a rule here that missed one would take a working session's
-// pins away. Counting one too many leaves the session as it was before the
-// container's directory was considered, and the log names both.
-func pinMiseConfigDirectory(host core.SshHostOs, environment LoginEnvironmentEnvironment, home, containerHome string) {
+// A leading "~" is expanded here as mise expands it, so the exported path is
+// absolute. The rest of the path is not cleaned: ".." after a symbolic link
+// would name another directory. A path mise would read relative to its working
+// directory, such as "~user", is not exported.
+func pinMiseConfigDirectory(host core.SshHostOs, environment LoginEnvironmentEnvironment, home string) {
 	for _, name := range []string{"MISE_CONFIG_DIR", "MISE_GLOBAL_CONFIG_FILE"} {
 		if value, _ := core.LookupEnvironmentForTarget(environment, name, host); value != "" {
 			return
@@ -288,20 +250,7 @@ func pinMiseConfigDirectory(host core.SshHostOs, environment LoginEnvironmentEnv
 	if err != nil || !core.IsAbsoluteForSSH(host, configHome) {
 		return
 	}
-	directory := core.PathPushForSSH(host, configHome, "mise")
-	container := filepath.Join(containerHome, ".config", "mise")
-	if filepath.IsAbs(container) && container != directory {
-		if entries, _ := os.ReadDir(container); len(entries) > 0 {
-			entries, err := os.ReadDir(directory)
-			if len(entries) == 0 && (err == nil || errors.Is(err, fs.ErrNotExist)) {
-				directory = container
-			} else {
-				slog.Info("using the login account's mise configuration instead of the container's",
-					"login_config", directory, "container_config", container)
-			}
-		}
-	}
-	core.SetEnvironmentForTarget(environment, "MISE_CONFIG_DIR", directory, host)
+	core.SetEnvironmentForTarget(environment, "MISE_CONFIG_DIR", core.PathPushForSSH(host, configHome, "mise"), host)
 }
 
 // MiseDataDirectory is the MISE_DATA_DIR that makes mise keep an account's
@@ -332,44 +281,6 @@ func MiseDataDirectory(host core.SshHostOs, account LoginEnvironmentEnvironment)
 		dataHome = core.PathPushForSSH(host, home, leaf)
 	}
 	return core.PathPushForSSH(host, dataHome, "mise")
-}
-
-// ContainerMiseInstalls is the directory of the tools mise installed under
-// containerHome, for MISE_SHARED_INSTALL_DIRS. An image that ran
-// `mise use --global` as the container's user has its tools there, while mise
-// looks under the login account's home (#2254). "" when there are none, or
-// when account's own data directory is the same one.
-//
-// mise only reads a shared directory, after its own, so tools a session
-// installed under the login account's home stay in use and later installs
-// still go there. Moving MISE_DATA_DIR instead would hide those tools. mise
-// older than 2026.3.9 ignores the variable.
-func ContainerMiseInstalls(account LoginEnvironmentEnvironment, containerHome string) string {
-	if !filepath.IsAbs(containerHome) {
-		return ""
-	}
-	data := filepath.Join(containerHome, ".local", "share", "mise")
-	installs := filepath.Join(data, "installs")
-	entries, err := os.ReadDir(installs)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		slog.Warn("could not read the container's mise tools; the session does not use them",
-			"path", installs, "error", err)
-	}
-	// mise keeps an index beside the tools, in a file whose name starts with
-	// a dot.
-	if !slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return !strings.HasPrefix(entry.Name(), ".") }) {
-		return ""
-	}
-	home := account["HOME"]
-	own, err := core.ExpandHome(MiseDataDirectory(core.SshHostOsPosix, account), &home)
-	if err == nil {
-		ownInfo, ownErr := os.Stat(own)
-		dataInfo, dataErr := os.Stat(data)
-		if ownErr == nil && dataErr == nil && os.SameFile(ownInfo, dataInfo) {
-			return ""
-		}
-	}
-	return installs
 }
 
 // Bootstrap is the minimal account identity for recovery that must not

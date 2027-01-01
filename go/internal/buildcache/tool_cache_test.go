@@ -280,6 +280,9 @@ func TestAnSSHHostPreparesBothNativeCachesInThreeRoundTrips(t *testing.T) {
 	if len(mounts) != 2 {
 		t.Fatalf("%v", mounts)
 	}
+	if placement.NxHome != "/root/.nx" || mounts[1].Source != "/home/builder/.nx" || mounts[1].Destination != placement.NxHome {
+		t.Fatalf("Nx home %q, mount %+v", placement.NxHome, mounts[1])
+	}
 	// Platform and home together, one `mkdir` for both directories, and one
 	// filesystem probe for both, where each used to be a call of its own.
 	if got := host.purposes(); !slices.Equal(got, []string{
@@ -318,7 +321,7 @@ func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBefore
 
 	// A mount over the second cache is refused before the host is changed.
 	host = &remoteHost{filesystems: [2]string{"ext4", "ext4"}}
-	original := []core.AdditionalMount{{Source: "/data", Destination: "/home/hel/.nx/shared", Access: core.MountAccessRo}}
+	original := []core.AdditionalMount{{Source: "/data", Destination: "/root/.nx/shared", Access: core.MountAccessRo}}
 	mounts = slices.Clone(original)
 	if ToolCachePrepare(&config, "remote", &mounts, host.executor(t)) != nil {
 		t.Fatal("an overlapping mount is refused")

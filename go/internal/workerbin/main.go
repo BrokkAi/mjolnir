@@ -814,8 +814,8 @@ func keepTestHookEnvironment(environment harnessinstall.LoginEnvironmentEnvironm
 
 // applyLaunchSettings puts what launch says about its target onto the
 // account's environment.
-func applyLaunchSettings(environment harnessinstall.LoginEnvironmentEnvironment, launch *core.WorkerLaunchConfig, containerHome string) {
-	harnessinstall.ApplyTargetSettings(core.ThisMachineOS(), environment, launch.TargetEnvironment, containerHome)
+func applyLaunchSettings(environment harnessinstall.LoginEnvironmentEnvironment, launch *core.WorkerLaunchConfig) {
+	harnessinstall.ApplyTargetSettings(core.ThisMachineOS(), environment, launch.TargetEnvironment)
 	if launch.NoGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
 	}
@@ -833,7 +833,7 @@ func initializeWindowsEnvironment(ctx context.Context, launch *core.WorkerLaunch
 	}
 	environment, err := harnessinstall.Discover(ctx)
 	if err == nil {
-		applyLaunchSettings(environment, launch, "")
+		applyLaunchSettings(environment, launch)
 		worker.RemovePrivateLaunchSettings(environment)
 		err = harnessinstall.Initialize(environment)
 	}
