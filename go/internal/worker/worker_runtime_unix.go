@@ -2212,6 +2212,21 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// mid-outage.
 	presence := openDaemonPresence(root)
 	projectMemory.history.setPresence(presence)
+	// Only harnesses that owe no authentication retry read the staged login in
+	// the background; Codex reads it in preparation and Claude has its own reader.
+	if credentials.err == nil && !credentials.endpoint.Harness.CopiesOmitRefreshToken() {
+		endpoint := credentials.endpoint
+		writers.run(func(ctx context.Context) {
+			identity := RelayReadValue(relay, func(observer *DurableRelay) *ClaudeLoginIdentity {
+				return observer.loginIdentity
+			})
+			if err := observeInitialLogin(ctx, &endpoint, identity); err != nil {
+				slog.Warn("could not read the session's staged login", "error", err)
+			}
+			// Make the new observation visible to a relay change waiter.
+			relay.Write(func(*DurableRelay) {})
+		})
+	}
 	// Client tasks are detached, so a durable failure they cannot recover
 	// from has to travel back here to stop the daemon.
 	fatal := make(chan error, 1)
@@ -4389,6 +4404,13 @@ func boundedACPSetup(ctx context.Context, budget *preparationStepBudget, build f
 	return setup, nil
 }
 
+// observesLoginInPreparation reports whether the harness owes authentication
+// retries that need the staged login observed before the first prompt: Codex.
+// Claude has its own reader, and other harnesses observe in the background.
+func observesLoginInPreparation(credentials credentialEndpointResult, harness core.HarnessKind) bool {
+	return credentials.err == nil && harness.CopiesOmitRefreshToken() && harness != core.HarnessKindClaude
+}
+
 // Observe before the first prompt, without holding the installation lock:
 // a stalled read must leave credential requests free to advance the revision.
 func prepareLogin(ctx context.Context, root string, status *async.WatchCell[preparationSnapshot], relay *RelayCell, endpoint CredentialEndpoint, read func(core.HarnessKind, string) (core.CredentialSnapshot, []byte, error)) error {
@@ -4457,7 +4479,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			heldGitSetup.remove()
 		}
 	}()
-	if setup.credentials.err == nil && config.Harness != core.HarnessKindClaude {
+	if observesLoginInPreparation(setup.credentials, config.Harness) {
 		if err := prepareLogin(ctx, root, status, relay, setup.credentials.endpoint, core.ReadCredentialFile); err != nil {
 			return nil, err
 		}

@@ -755,6 +755,23 @@ func TestLoginObservationDuringPreparation(t *testing.T) {
 	}
 }
 
+// Only a harness that owes authentication retries (Codex) observes the staged
+// login before serving, so a stalled read cannot fail startup for the others.
+func TestLoginObservationInPreparationIsForCodexOnly(t *testing.T) {
+	ok := credentialEndpointResult{}
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindClaude} {
+		if observesLoginInPreparation(ok, harness) {
+			t.Errorf("%s runs login-observe in preparation", harness)
+		}
+	}
+	if !observesLoginInPreparation(ok, core.HarnessKindCodex) {
+		t.Error("codex skips login-observe")
+	}
+	if observesLoginInPreparation(credentialEndpointResult{err: errors.New("no endpoint")}, core.HarnessKindCodex) {
+		t.Error("codex without a credential endpoint runs login-observe")
+	}
+}
+
 func testLoginObservationDuringPreparation(t *testing.T, mode string) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
