@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -20,7 +19,8 @@ import (
 //
 // Provider outages return core.CodexCatalogUnavailableExitCode with only
 // the safe reason on stdout. Invalid URLs return core.CodexCatalogInvalidURLExitCode
-// silently. Other failures return 1 with a safe diagnostic on stderr.
+// silently. Relative CA paths report the variable on stdout and exit 78.
+// Other failures return 1 with a safe diagnostic on stderr.
 func runFetchCodexCatalog(stdin io.Reader, stdout, stderr io.Writer) int {
 	var request core.CodexCatalogRequest
 	decoder := json.NewDecoder(stdin)
@@ -29,10 +29,18 @@ func runFetchCodexCatalog(stdin io.Reader, stdout, stderr io.Writer) int {
 		// The decoder's text can quote the input.
 		return reportFetchError(stderr, errors.New("the model catalog request is not the expected JSON"))
 	}
-	if err := applyCatalogTrustEnvironment(request); err != nil {
-		return reportFetchError(stderr, err)
+	var body []byte
+	err := applyCatalogTrustEnvironment(request)
+	if err == nil {
+		body, err = request.Fetch()
 	}
-	body, err := request.Fetch()
+	var relErr *core.CodexCatalogRelativeCAPathError
+	if errors.As(err, &relErr) {
+		if _, err := io.WriteString(stdout, relErr.Error()); err != nil {
+			return reportFetchError(stderr, errors.New("write to standard output"))
+		}
+		return core.CodexCatalogInvalidConfigExitCode
+	}
 	if errors.Is(err, core.ErrCodexCatalogInvalidURL) {
 		return core.CodexCatalogInvalidURLExitCode
 	}
@@ -61,30 +69,17 @@ func reportFetchError(stderr io.Writer, err error) int {
 // SSL_CERT_DIR the ones this process's system certificate pool reads. Go reads
 // them once, on first use, so this runs before anything builds a pool. Only
 // this short-lived helper may do it. A name set empty, by the session or the
-// inherited environment, is unset. Relative paths, inherited ones included,
-// resolve against the session's checkout; an empty entry of
-// SSL_CERT_DIR is dropped rather than read as the current directory.
+// inherited environment, is unset.
 func applyCatalogTrustEnvironment(request core.CodexCatalogRequest) error {
 	target := core.ThisMachineOS()
-	layered := core.LayerEnvironmentForTarget(os.Environ(), target, request.Environment)
+	layered, err := request.NetworkEnvironment(target)
+	if err != nil {
+		return err
+	}
 	for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		value, set := core.LookupEnvironmentForTarget(layered, name, target)
 		if !set {
 			continue
-		}
-		if name == "SSL_CERT_FILE" {
-			value = request.ResolvePath(value)
-		} else {
-			var entries []string
-			for _, entry := range filepath.SplitList(value) {
-				if entry != "" {
-					entries = append(entries, request.ResolvePath(entry))
-				}
-			}
-			var err error
-			if value, err = core.JoinPathListForTarget(entries, target); err != nil {
-				return errors.New("the model catalog " + name + " cannot be used")
-			}
 		}
 		if value == "" {
 			if err := os.Unsetenv(name); err != nil {

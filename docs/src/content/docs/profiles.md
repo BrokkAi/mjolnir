@@ -536,15 +536,15 @@ What changes for such a profile:
   a running session.
 - **Models come from the provider.** Before launching Codex, Mjolnir requests
   `{base_url}/models` from the session's computer or container and stages
-  `models.json` beside `config.toml`. Relative CA certificate paths resolve
-  from the session's working directory. During an outage the daemon can reuse
-  a catalog fetched on that same target with the same profile, provider URL,
-  API key and explicit proxy and CA settings. A new container starts without
-  a cached catalog. Model and effort
-  selection before launch still uses local discovery on the daemon host. If
-  `config.toml` sets `model_catalog_json`, Mjolnir ignores the file it names and
-  points the staged configuration at its own catalog; your file is never
-  modified. Use `models.json` to shape the catalog.
+  `models.json` beside `config.toml`. Custom CA certificate paths
+  (`CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE`, and `SSL_CERT_DIR`) must be
+  absolute paths. During an outage the daemon can reuse a catalog fetched on
+  that same target with the same profile, provider URL, API key and explicit
+  proxy and CA settings. A new container starts without a cached catalog.
+  Model and effort selection before launch still uses local discovery on the
+  daemon host. If `config.toml` sets `model_catalog_json`, Mjolnir ignores the
+  file it names and points the staged configuration at its own catalog. Your
+  file is never modified. Use `models.json` to shape the catalog.
 - **Guardian reviews run on the newest flash model** the catalog lists. Mjolnir
   stamps that choice on every catalog entry, so a heavyweight session model is
   not also its own reviewer. When the catalog lists no flash model, Codex reviews

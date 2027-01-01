@@ -308,25 +308,23 @@ func TestFetchCodexCatalogHelperTrustSources(t *testing.T) {
 	}
 	type env = map[string]string
 	for _, tc := range []struct {
-		name, url, workingDir, cwd string
-		settings                   env
-		ambient                    []string
-		trusted                    bool
+		name, url, cwd string
+		settings       env
+		ambient        []string
+		trusted        bool
 	}{
-		{"SSL file and Codex bundle combine, SSL side", aURL, "", "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": b}, nil, true},
-		{"SSL file and Codex bundle combine, Codex side", bURL, "", "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": b}, nil, true},
-		{"relative paths use the working directory", aURL, checkout, elsewhere, env{"SSL_CERT_FILE": "a.pem"}, nil, true},
-		{"relative Codex bundle uses the working directory", bURL, checkout, elsewhere, env{"CODEX_CA_CERTIFICATE": "b.pem"}, nil, true},
-		{"relative directory uses the working directory", aURL, checkout, elsewhere, env{"SSL_CERT_DIR": "."}, nil, true},
-		{"relative inherited file uses the working directory", aURL, checkout, elsewhere, nil, []string{"SSL_CERT_FILE=a.pem"}, true},
-		{"empty directory entries do not trust the current directory", aURL, checkout, checkout, env{"SSL_CERT_DIR": string(os.PathListSeparator)}, nil, false},
-		{"explicit empty clears the inherited file", aURL, "", "", env{"SSL_CERT_FILE": ""}, []string{"SSL_CERT_FILE=" + a}, false},
-		{"explicit empty clears the inherited directory", aURL, "", "", env{"SSL_CERT_DIR": ""}, []string{"SSL_CERT_DIR=" + checkout}, false},
-		{"file override keeps inherited directory", aURL, "", "", env{"SSL_CERT_FILE": b}, []string{"SSL_CERT_DIR=" + checkout}, true},
-		{"directory override keeps inherited file", aURL, "", "", env{"SSL_CERT_DIR": elsewhere}, []string{"SSL_CERT_FILE=" + a}, true},
+		{"SSL file and Codex bundle combine, SSL side", aURL, "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": b}, nil, true},
+		{"SSL file and Codex bundle combine, Codex side", bURL, "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": b}, nil, true},
+		{"absolute masks inherited relative", aURL, "", env{"SSL_CERT_FILE": a}, []string{"SSL_CERT_FILE=relative"}, true},
+		{"empty masks inherited relative", aURL, "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": ""}, []string{"CODEX_CA_CERTIFICATE=relative"}, true},
+		{"empty directory entries do not trust the current directory", aURL, checkout, env{"SSL_CERT_DIR": string(os.PathListSeparator)}, nil, false},
+		{"explicit empty clears the inherited file", aURL, "", env{"SSL_CERT_FILE": ""}, []string{"SSL_CERT_FILE=" + a}, false},
+		{"explicit empty clears the inherited directory", aURL, "", env{"SSL_CERT_DIR": ""}, []string{"SSL_CERT_DIR=" + checkout}, false},
+		{"file override keeps inherited directory", aURL, "", env{"SSL_CERT_FILE": b}, []string{"SSL_CERT_DIR=" + checkout}, true},
+		{"directory override keeps inherited file", aURL, "", env{"SSL_CERT_DIR": elsewhere}, []string{"SSL_CERT_FILE=" + a}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := core.CodexCatalogRequest{URL: tc.url, APIKey: fetchCatalogTestKey, Environment: tc.settings, WorkingDir: tc.workingDir}
+			req := core.CodexCatalogRequest{URL: tc.url, APIKey: fetchCatalogTestKey, Environment: tc.settings}
 			status, output := runCatalogHelperProcess(t, req, tc.cwd, tc.ambient...)
 			if tc.trusted && (status != 0 || output != "catalog") {
 				t.Fatalf("status=%d output=%q, want the catalog", status, output)
@@ -335,5 +333,23 @@ func TestFetchCodexCatalogHelperTrustSources(t *testing.T) {
 				t.Fatalf("status=%d output=%q, want unavailable", status, output)
 			}
 		})
+	}
+}
+
+func TestFetchCodexCatalogRelativeCAPaths(t *testing.T) {
+	for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"} {
+		t.Setenv(name, "")
+	}
+	for name, value := range map[string]string{"SSL_CERT_FILE": "private.pem", "SSL_CERT_DIR": t.TempDir() + string(os.PathListSeparator) + "private", "CODEX_CA_CERTIFICATE": "private.pem"} {
+		req := core.CodexCatalogRequest{URL: "https://127.0.0.1:0", APIKey: fetchCatalogTestKey}
+		for _, ambient := range [][]string{{name + "=" + value}, nil} {
+			if ambient == nil {
+				req.Environment = map[string]string{name: value}
+			}
+			status, out := runCatalogHelperProcess(t, req, "", ambient...)
+			if status != 78 || out != name+" must be an absolute path for model catalog requests" {
+				t.Fatalf("%s inherited=%v status=%d output=%q", name, ambient != nil, status, out)
+			}
+		}
 	}
 }

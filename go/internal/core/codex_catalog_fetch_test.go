@@ -169,3 +169,40 @@ func TestCodexCatalogProxySelection(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexCatalogFetchRelativeCAPaths(t *testing.T) {
+	names := []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"}
+	for _, name := range names {
+		t.Setenv(name, "")
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			check := func(settings map[string]string) {
+				t.Helper()
+				req := CodexCatalogRequest{URL: "https://127.0.0.1:0", Environment: settings}
+				_, err := req.Fetch()
+				var rel *CodexCatalogRelativeCAPathError
+				if !errors.As(err, &rel) || rel.Variable != name {
+					t.Fatalf("error=%v", err)
+				}
+			}
+			check(map[string]string{name: "private"})
+			t.Setenv(name, "private")
+			check(nil)
+		})
+	}
+}
+
+func TestCodexCatalogWindowsTrustPaths(t *testing.T) {
+	req := CodexCatalogRequest{Environment: map[string]string{"ssl_cert_file": `C:\ca.pem`, "Codex_CA_certificate": "", "Ssl_cert_DIR": `;C:\one;;D:\two;`}}
+	env, err := req.NetworkEnvironment(SshHostOsWindows)
+	if err != nil || env["SSL_CERT_DIR"] != `C:\one;D:\two` {
+		t.Fatalf("directories=%q err=%v", env["SSL_CERT_DIR"], err)
+	}
+	req.Environment["Ssl_cert_DIR"] += `relative`
+	_, err = req.NetworkEnvironment(SshHostOsWindows)
+	var rel *CodexCatalogRelativeCAPathError
+	if !errors.As(err, &rel) || rel.Variable != "SSL_CERT_DIR" {
+		t.Fatalf("error=%v", err)
+	}
+}

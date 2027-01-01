@@ -27,29 +27,13 @@ type CatalogFetch func(core.CodexCatalogRequest) ([]byte, error)
 // CatalogNetwork supplies the session's network settings to its helper.
 // The zero value is for discovery, which uses the daemon's environment.
 type CatalogNetwork struct {
-	workingDir  string
 	environment map[string]string
 }
 
-func CatalogNetworkFor(profile *core.HarnessProfile, site core.LaunchSite, workingDir string) CatalogNetwork {
+func CatalogNetworkFor(profile *core.HarnessProfile, site core.LaunchSite) CatalogNetwork {
 	return CatalogNetwork{
-		workingDir:  workingDir,
 		environment: core.CodexCatalogEnvironment(profile.EnvironmentAt(site), site.OS),
 	}
-}
-
-// A relative CA path can identify a different trust store in each checkout.
-func (n CatalogNetwork) cacheEnvironment(os core.SshHostOs) map[string]string {
-	paths := core.SplitPathListForTarget(n.environment["SSL_CERT_DIR"], os)
-	paths = append(paths, n.environment["SSL_CERT_FILE"], n.environment["CODEX_CA_CERTIFICATE"])
-	for _, path := range paths {
-		if path != "" && !core.IsAbsoluteForSSH(os, path) {
-			settings := maps.Clone(n.environment)
-			settings["working_dir"] = n.workingDir
-			return settings
-		}
-	}
-	return n.environment
 }
 
 // StagedCatalogFile is the catalog file Mjolnir writes into a staged Codex
@@ -203,12 +187,12 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 		URL:         url,
 		APIKey:      apiKey,
 		Environment: network.environment,
-		WorkingDir:  network.workingDir,
 	}
-	key := CatalogCacheKey(custom.BaseURL, apiKey, network.cacheEnvironment(site.OS))
+	key := CatalogCacheKey(custom.BaseURL, apiKey, network.environment)
 	body, fetchErr := fetch(request)
 	if fetchErr != nil {
-		if errors.Is(fetchErr, errCatalogHelper) || errors.Is(fetchErr, core.ErrCodexCatalogInvalidURL) || core.CancellationOnlyError(fetchErr) {
+		if _, relativeCA := errors.AsType[*core.CodexCatalogRelativeCAPathError](fetchErr); relativeCA ||
+			errors.Is(fetchErr, errCatalogHelper) || errors.Is(fetchErr, core.ErrCodexCatalogInvalidURL) || core.CancellationOnlyError(fetchErr) {
 			return fmt.Errorf("profile %s: %w", core.RustDebugString(profileID), fetchErr)
 		}
 		cached, ok := cache.Load(profileID, key)
@@ -382,8 +366,12 @@ func (p WorkerFilePreparation) CatalogFetcher(executor core.CommandExecutor, bac
 			return output.Stdout, nil
 		case core.CodexCatalogInvalidURLExitCode:
 			return nil, core.ErrCodexCatalogInvalidURL
+		case core.CodexCatalogInvalidConfigExitCode:
+			if invalid := core.ParseCodexCatalogConfigError(strings.TrimSpace(string(output.Stdout))); invalid != nil {
+				return nil, invalid
+			}
+			return nil, fmt.Errorf("%w: invalid model catalog configuration", errCatalogHelper)
 		case core.CodexCatalogUnavailableExitCode:
-			// Only this exit carries a safe provider diagnostic on stdout.
 			return nil, errors.New(strings.TrimSpace(string(output.Stdout)))
 		default:
 			return nil, fmt.Errorf("%w (status %d)", errCatalogHelper, output.Status)

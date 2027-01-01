@@ -107,7 +107,6 @@ wire_api = "responses"
 				prep.Kind = workerstaging.WorkerFilePreparationRefreshProfile
 			}
 			var commands, fetchAt int
-			var helperDir string
 			host := &windowsLaunchHost{reply: func(cmd *core.CommandSpec) (core.CommandOutput, bool) {
 				commands++
 				line := strings.Join(cmd.Args, " ")
@@ -124,21 +123,13 @@ wire_api = "responses"
 					t.Errorf("unexpected helper order, previous fetch %d, command %d", fetchAt, commands)
 				}
 				fetchAt = commands
-				helperDir = req.WorkingDir
 				if tc.refuse {
 					return core.CommandOutput{Status: core.CodexCatalogUnavailableExitCode, Stdout: []byte("HTTP status 401 Unauthorized")}, true
 				}
 				return core.CommandOutput{Stdout: []byte(`{"models":[{"slug":"target-only-model"}]}`)}, true
 			}}
 			err := store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
-				_, staged, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, host, prep, workerstaging.LaunchHistoryStored{}, nil)
-				if err == nil && !tc.builtIn {
-					var launch core.WorkerLaunchConfig
-					workerLaunchMust(t, json.Unmarshal(staged.Settings, &launch))
-					if helperDir == "" || helperDir != launch.Cwd {
-						t.Errorf("catalog working directory = %q, want %q", helperDir, launch.Cwd)
-					}
-				}
+				_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, host, prep, workerstaging.LaunchHistoryStored{}, nil)
 				return err
 			})
 			if local.Load() != 0 || (fetchAt == 0) != (tc.builtIn || tc.withheld) {

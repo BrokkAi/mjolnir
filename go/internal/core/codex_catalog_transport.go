@@ -3,10 +3,10 @@ package core
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,12 +16,15 @@ import (
 // Each fetch owns its connections, proxy choice and trust pool. The default
 // transport caches ambient proxy settings across unrelated sessions.
 func (r CodexCatalogRequest) transport(destination *url.URL) (*http.Transport, error) {
-	env := LayerEnvironmentForTarget(os.Environ(), ThisMachineOS(), r.Environment)
+	env, err := r.NetworkEnvironment(ThisMachineOS())
+	if err != nil {
+		return nil, err
+	}
 	proxy, err := catalogProxy(destination, env)
 	if err != nil {
 		return nil, err
 	}
-	roots, err := r.catalogRoots(env)
+	roots, err := catalogRoots(env)
 	if err != nil {
 		return nil, err
 	}
@@ -89,13 +92,13 @@ func catalogProxy(destination *url.URL, env map[string]string) (*url.URL, error)
 // CODEX_CA_CERTIFICATE to the trusted roots. The system pool already honors
 // SSL_CERT_FILE and SSL_CERT_DIR from the executing process's environment
 // (`worker fetch-codex-catalog` applies the session's values first), so both
-// sources can apply. A relative bundle path resolves against WorkingDir.
-func (r CodexCatalogRequest) catalogRoots(env map[string]string) (*x509.CertPool, error) {
+// sources can apply.
+func catalogRoots(env map[string]string) (*x509.CertPool, error) {
 	file, _ := LookupEnvironment(env, "CODEX_CA_CERTIFICATE")
 	if file == "" {
 		return nil, nil
 	}
-	file = r.ResolvePath(file)
+
 	roots, err := x509.SystemCertPool()
 	if err != nil {
 		return nil, &CodexCatalogUnavailableError{"cannot load system certificate authorities"}
@@ -111,12 +114,36 @@ func (r CodexCatalogRequest) catalogRoots(env map[string]string) (*x509.CertPool
 	return roots, nil
 }
 
-// ResolvePath is path made absolute against WorkingDir, which names the
-// session's checkout on the executing host. An absolute or empty path, or an
-// empty WorkingDir, leaves it unchanged.
-func (r CodexCatalogRequest) ResolvePath(path string) string {
-	if path == "" || r.WorkingDir == "" || filepath.IsAbs(path) {
-		return path
+// NetworkEnvironment validates the effective trust settings before either
+// discovery or the helper uses them. Empty directory entries would trust cwd.
+func (r CodexCatalogRequest) NetworkEnvironment(target SshHostOs) (map[string]string, error) {
+	env := LayerEnvironmentForTarget(os.Environ(), target, r.Environment)
+	for _, name := range catalogCAVariables {
+		value, ok := LookupEnvironmentForTarget(env, name, target)
+		if !ok {
+			continue
+		}
+		paths := []string{value}
+		if name == "SSL_CERT_DIR" {
+			paths = SplitPathListForTarget(value, target)
+		}
+		entries := paths[:0]
+		for _, path := range paths {
+			if path == "" {
+				continue
+			}
+			if !IsAbsoluteForSSH(target, path) {
+				return nil, &CodexCatalogRelativeCAPathError{Variable: name}
+			}
+			entries = append(entries, path)
+		}
+		if name == "SSL_CERT_DIR" {
+			normalized, err := JoinPathListForTarget(entries, target)
+			if err != nil {
+				return nil, errors.New("the model catalog SSL_CERT_DIR cannot be used")
+			}
+			SetEnvironmentForTarget(env, name, normalized, target)
+		}
 	}
-	return filepath.Join(r.WorkingDir, path)
+	return env, nil
 }

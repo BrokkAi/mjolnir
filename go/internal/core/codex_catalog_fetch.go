@@ -26,6 +26,30 @@ const CodexCatalogUnavailableExitCode = 69
 // CodexCatalogInvalidURLExitCode reports ErrCodexCatalogInvalidURL without output (EX_DATAERR).
 const CodexCatalogInvalidURLExitCode = 65
 
+// CodexCatalogInvalidConfigExitCode reports relative CA paths (EX_CONFIG).
+const CodexCatalogInvalidConfigExitCode = 78
+
+// CodexCatalogRelativeCAPathError identifies the setting without exposing its value.
+type CodexCatalogRelativeCAPathError struct{ Variable string }
+
+func (e *CodexCatalogRelativeCAPathError) Error() string {
+	return fmt.Sprintf("%s must be an absolute path for model catalog requests", e.Variable)
+}
+
+var catalogCAVariables = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"}
+
+// ParseCodexCatalogConfigError accepts only diagnostics the helper can emit
+// for exit 78. Unexpected output may contain secrets.
+func ParseCodexCatalogConfigError(message string) *CodexCatalogRelativeCAPathError {
+	for _, name := range catalogCAVariables {
+		invalid := &CodexCatalogRelativeCAPathError{Variable: name}
+		if message == invalid.Error() {
+			return invalid
+		}
+	}
+	return nil
+}
+
 // ErrCodexCatalogInvalidURL omits the URL, which may contain credentials.
 var ErrCodexCatalogInvalidURL = errors.New("the model catalog URL is not valid")
 
@@ -34,24 +58,21 @@ const codexCatalogFetchTimeout = 8 * time.Second
 
 // CodexCatalogRequest is private helper stdin. Environment holds only the
 // session's explicit network settings. The executing host supplies the rest.
-// WorkingDir is the session's checkout on the executing host; relative
-// certificate paths in Environment resolve against it.
 type CodexCatalogRequest struct {
 	URL         string            `json:"url"`
 	APIKey      string            `json:"api_key"`
 	Environment map[string]string `json:"environment,omitempty"`
-	WorkingDir  string            `json:"working_dir,omitempty"`
 }
 
 // CodexCatalogEnvironment keeps unrelated launch secrets out of the helper.
 // Preserve explicit clears and use a single spelling for Windows cache keys.
 func CodexCatalogEnvironment(environment map[string]string, target SshHostOs) map[string]string {
 	var settings map[string]string
-	for _, name := range []string{
+	proxies := []string{
 		"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
 		"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
-		"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE",
-	} {
+	}
+	for _, name := range append(proxies, catalogCAVariables...) {
 		if target.IsWindows() && name != strings.ToUpper(name) {
 			continue
 		}
