@@ -1746,58 +1746,78 @@ func TestRawLaunchBaseOfARetryFollowsTheCheckoutAndIsWrittenOnce(t *testing.T) {
 	}
 }
 
-// A stalled write costs the session at most the step's allowance and leaves
-// it ready, whether the write honors cancellation or not. The worker's own
-// cancellation ends the wait at once, even when the write cannot end.
-func TestRawLaunchBaseStallIsBoundedAndDoesNotFailTheSession(t *testing.T) {
-	for name, test := range map[string]struct {
-		ignoresCancel bool
-		cancel, want  time.Duration
-	}{
-		"honors cancellation":                      {want: localPreparationStepTimeout},
-		"ignores cancellation":                     {ignoresCancel: true, want: localPreparationStepTimeout},
-		"worker cancelled":                         {cancel: time.Minute, want: time.Minute},
-		"worker cancelled, write ignores the stop": {ignoresCancel: true, cancel: time.Minute, want: time.Minute},
-	} {
+// A stalled link can still publish the record. Readiness and the checkpoint
+// must wait for its outcome even after both startup deadlines have passed.
+func TestRawLaunchBaseStallHoldsReadinessAndCheckpointUntilTheWriteEnds(t *testing.T) {
+	for name, fail := range map[string]bool{"write succeeds": false, "write fails": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				launch := rawReviewLaunch(t, t.TempDir())
+				write := prepareRawLaunch(t, launch)
+				release := make(chan struct{})
+				finish := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(finish)
+				var cancelled atomic.Bool
+				relay := rawLaunchRelay(t, func(ctx context.Context) error {
+					// Like a link already in the kernel, ignore cancellation.
+					<-release
+					cancelled.Store(ctx.Err() != nil)
+					if fail {
+						return &os.PathError{Op: "write", Path: launch.Cwd, Err: errors.New("read-only file system")}
+					}
+					return write(ctx)
+				})
+				startup := newHarnessStartupOn(systemCoordinatorClock{})
+				run := startRawLaunchCoordinator(t, relay, &startup)
+				run.settle(rawLaunchOpened, rawLaunchConfigured)
+				relay.Write(func(guard *DurableRelay) { submitRelay(guard, "launch-cut", core.RelayCommandBeginCheckpoint{}) })
+				if err := run.wakes.trySend(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(localPreparationStepTimeout + core.NativeSessionStartupTimeout)
+				synctest.Wait()
+				checkpointed := func() bool {
+					return RelayReadValue(relay, func(guard *DurableRelay) bool {
+						return guard.OperationalState().CheckpointReady != nil
+					})
+				}
+				if rawLaunchVisible(relay) || checkpointed() || run.stopped() {
+					t.Fatalf("while stalled: visible %v, checkpointed %v, stopped %v", rawLaunchVisible(relay), checkpointed(), run.stopped())
+				}
+				finish()
+				synctest.Wait()
+				if !rawLaunchVisible(relay) || !checkpointed() || run.stopped() || cancelled.Load() {
+					t.Fatalf("after the write: visible %v, checkpointed %v, stopped %v, cancelled %v", rawLaunchVisible(relay), checkpointed(), run.stopped(), cancelled.Load())
+				}
+				record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+				if (record != nil) == fail || err != nil {
+					t.Fatalf("write failed=%v, launch record=%v, read error=%v", fail, record, err)
+				}
+			})
+		})
+	}
+}
+
+// The worker's own cancellation ends the wait at once, even when the write
+// cannot end, and leaves the session unready.
+func TestRawLaunchBaseWorkerCancellationEndsTheWait(t *testing.T) {
+	for name, ignoresCancel := range map[string]bool{"write honors cancellation": false, "write ignores cancellation": true} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// A write that ignores cancellation ends with the bubble.
 				unblock := make(chan struct{})
 				t.Cleanup(func() { close(unblock) })
 				relay := rawLaunchRelay(t, func(ctx context.Context) error {
-					if test.ignoresCancel {
+					if ignoresCancel {
 						<-unblock
 					}
 					<-ctx.Done()
 					return ctx.Err()
 				})
-				startup := newHarnessStartupOn(systemCoordinatorClock{})
-				run := startRawLaunchCoordinator(t, relay, &startup)
-				if test.cancel > 0 {
-					time.AfterFunc(test.cancel, run.abort)
-				}
+				run := startRawLaunchCoordinator(t, relay, nil)
 				run.settle(rawLaunchOpened, rawLaunchConfigured)
-				time.Sleep(test.want - time.Second)
-				synctest.Wait()
-				if run.stopped() || rawLaunchVisible(relay) {
-					t.Fatalf("a second early: stopped %v, visible %v", run.stopped(), rawLaunchVisible(relay))
-				}
-				time.Sleep(time.Second)
-				synctest.Wait()
-				if test.cancel > 0 {
-					if err := run.end(); !errors.Is(err, context.Canceled) || rawLaunchVisible(relay) {
-						t.Fatalf("after the worker was cancelled: %v, visible %v", err, rawLaunchVisible(relay))
-					}
-					return
-				}
-				if run.stopped() || !rawLaunchVisible(relay) {
-					t.Fatalf("after the allowance: stopped %v, visible %v", run.stopped(), rawLaunchVisible(relay))
-				}
-				// The startup deadline ended with the configuration, not with the write.
-				time.Sleep(core.NativeSessionStartupTimeout)
-				synctest.Wait()
-				if run.stopped() || !rawLaunchVisible(relay) {
-					t.Fatalf("after the startup deadline: stopped %v, visible %v", run.stopped(), rawLaunchVisible(relay))
+				if err := run.end(); !errors.Is(err, context.Canceled) || rawLaunchVisible(relay) {
+					t.Fatalf("after the worker was cancelled: %v, visible %v", err, rawLaunchVisible(relay))
 				}
 			})
 		})

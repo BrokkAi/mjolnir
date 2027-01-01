@@ -1706,15 +1706,12 @@ type rawLaunchPublication struct {
 }
 
 func beginRawLaunchPublication(ctx context.Context, write func(context.Context) error) rawLaunchPublication {
-	writeCtx, cancel := context.WithTimeout(ctx, localPreparationStepTimeout)
+	writeCtx, cancel := context.WithCancel(ctx)
+	// Only the actual write result can release readiness and checkpoints.
+	// Buffer it so a worker shutting down need not wait for a stalled link.
 	done := make(chan error, 1)
 	go func() {
-		// A stalled syscall may outlive the worker. It owns only the
-		// immutable record and its scratch, never the relay or its writer.
-		_, err := fileReadOffRuntime(writeCtx, "publish raw launch baseline", func() (struct{}, error) {
-			return struct{}{}, write(writeCtx)
-		})
-		done <- err
+		done <- write(writeCtx)
 	}()
 	return rawLaunchPublication{done: done, cancel: cancel}
 }
@@ -2111,8 +2108,8 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 		ready := false
 		if sessionConfiguration.isReady() {
 			state := relay.OperationalState()
-			// Configuration ends the harness deadline. Publication has
-			// its own budget and withholds externally visible readiness.
+			// Configuration ends the harness deadline even while publication
+			// still withholds externally visible readiness.
 			ready = state.NativeSessionIsReady() || relay.deferReadyForRawLaunch()
 		}
 		startup.observeEvent(restarting, milestone, ready)

@@ -1316,8 +1316,9 @@ func PrepareLaunchRecord(runner GitCommandRunner, checkout string, sessionID str
 }
 
 // WriteIfAbsent persists the record without replacing one that a concurrent
-// launch wrote first. It does not read Git. A canceled ctx stops it before the
-// temporary file is created and again before the record is published.
+// launch wrote first. It does not read Git. It checks for cancellation before
+// creating the temporary file and before linking it. Cancellation cannot
+// interrupt a link already in progress.
 func (prepared *PreparedLaunchRecord) WriteIfAbsent(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
