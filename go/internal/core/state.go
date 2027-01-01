@@ -5744,17 +5744,6 @@ func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
 	return owner, nil
 }
 
-// SessionNoticeName is how a notice names a session: the title the session
-// list shows (ListedTitle, which includes the title it was created with),
-// or its short id when it has no title or its record is gone (launch
-// findings B-3, R5-5 and R8-3).
-func (s *StateState) SessionNoticeName(sessionID string) string {
-	if session := s.Sessions.GetShared(sessionID); session != nil {
-		return session.NoticeName()
-	}
-	return ShortID(sessionID)
-}
-
 // NoticeName is how a notice names the session: its title, or its short ID
 // while it is named by its ID.
 func (session *SessionRecord) NoticeName() string {

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { isSummaryRow, type SessionRow } from '../../api/types';
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { OverlaySheet } from './OverlaySheet';
 import { formatBytes, formatNumber } from './format';
@@ -28,7 +29,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
   return (
-    <OverlaySheet title={t('Session info')} subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
+    <OverlaySheet title={t('Session info')} subtitle={<ClippedSessionTitle row={session} />} onClose={onClose} testId="session-info-sheet">
       <SessionInfoBody session={session} />
     </OverlaySheet>
   );

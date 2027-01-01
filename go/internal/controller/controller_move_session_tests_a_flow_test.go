@@ -1884,13 +1884,13 @@ func TestMoveRefusesLateUntrackedBeforeAcceptance(t *testing.T) {
 	// Capture still checks for files arriving after acceptance, but one yes
 	// covers even those files the refreshed preview didn't name.
 	keep := &core.MoveKeepSpec{}
-	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{}, keep, nil, executor)
+	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{}, keep, nil, CheckpointRetryAfterRepair, executor)
 	refusal, ok = core.RefusalOf(err)
 	if _, coded := refusal.Code(); !ok || coded || !strings.Contains(refusal.Error(), "late.txt") {
 		t.Fatalf("unexpected capture refusal: %v", err)
 	}
 	executor.inventory.Untracked = append(executor.inventory.Untracked, core.UntrackedPath{Checkout: core.CheckoutKey{RepositoryID: "project"}, Path: "later.txt"})
-	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{DiscardUntracked: true}, keep, nil, executor)
+	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{DiscardUntracked: true}, keep, nil, CheckpointRetryAfterRepair, executor)
 	requireNoError(t, err)
 }
 

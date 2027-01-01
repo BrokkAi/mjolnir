@@ -52,6 +52,8 @@ type policy struct {
 	RefreshRx      *async.Unbounded[quotaRefreshIntent]
 	batch          QuotaRefreshBatch
 	quotaSources   quotaSourceScan
+	// The one login watcher waits for an applied scan before sending again.
+	loginScanDone chan struct{}
 	// The first wait before a failed quota source scan runs again.
 	sourceRetryBase time.Duration
 	catalogConfig   *core.Config
@@ -409,17 +411,7 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 	// A surface's Refresh reaches this poller through the daemon.
 	state.attachQuotaRefresh(refresh)
 	// The stored report is a rebuildable cache: a failed read only costs a probe.
-	profilesTx, quotaRx, quotaRefresherStopped := SpawnQuotaRefresher(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
-		cached, err := store.LoadQuotaCache(request.CacheIdentity())
-		if err != nil {
-			slog.Warn("could not read the stored quota report", "error", err)
-			return wiretypes.ProfileQuota{}, false
-		}
-		if cached == nil {
-			return wiretypes.ProfileQuota{}, false
-		}
-		return *cached, true
-	})
+	profilesTx, quotaRx, quotaRefresherStopped := SpawnQuotaRefresher(loadQuotaPublication)
 	credentials := sessionruntime.SpawnGuardedCredentialSyncCoordinator(stop, *manager, state, rejected)
 	built := policy{
 		Services:           services{Backend: backend, quotaRefresherStopped: quotaRefresherStopped},
@@ -687,6 +679,10 @@ func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[quotaSour
 		return
 	}
 	p.applySourceScan(intent, result.Value, asks)
+	if p.loginScanDone != nil {
+		close(p.loginScanDone)
+		p.loginScanDone = nil
+	}
 	if len(p.probeAsks) > 0 {
 		quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
 	}
@@ -729,6 +725,13 @@ func (p *policy) refreshAll() {
 // so the poller reads the current identity even when it once answered it;
 // a held or scheduled one gets a sequence only when the asker forced it.
 func (p *policy) applySourceScan(intent quotaRefreshIntent, sources quotaSources, asks map[string]bool) {
+	// A scan that could not read a login has no evidence of a switch.
+	// Preserve the last identity even across enabled/extra transitions.
+	for _, requests := range [][]accounts.QuotaRefreshRequest{sources.profiles, sources.extra, sources.grants} {
+		for i := range requests {
+			requests[i].KeepLoginOnReadError(p.batch.Profiles, p.batch.Extra, p.grantSources)
+		}
+	}
 	stamped := false
 	for _, request := range sources.extra {
 		held := slices.ContainsFunc(p.batch.Extra, func(current accounts.QuotaRefreshRequest) bool {
@@ -884,6 +887,14 @@ func (p *policy) credentialsChanged() {
 func (p *policy) Quota(update QuotaUpdate) {
 	var checkPreferredExpiry *string
 	switch update := update.(type) {
+	case QuotaUpdateLocalLoginChanged:
+		if p.batch.checksIdentity(update.ProfileID, update.CacheIdentity) {
+			p.loginScanDone = update.reconciled
+			quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
+		} else if update.reconciled != nil {
+			close(update.reconciled)
+		}
+		return
 	case QuotaUpdateGrant:
 		request := update.Request
 		// A result belongs to the exact configured request and refusal
@@ -955,6 +966,19 @@ func (p *policy) Quota(update QuotaUpdate) {
 			p.state.mailboxWake.wakeUnchecked()
 			p.credentialsChanged()
 			p.credentials.Handle.SyncProfileNow(profileID, nil)
+		}
+		if outcome.SourceChanged {
+			// The poller records an unsuccessful attempt for its cadence.
+			// Force the named probe after a fresh scan even if the file
+			// reverts to its original login before the scan runs.
+			if p.batch.checksIdentity(profileID, outcome.CacheIdentity) {
+				// Supersede any scan already reading the old batch. Otherwise
+				// it could admit the replacement and start its probe before
+				// the following scan delivers this same retry.
+				p.probeAsks[profileID] = true
+				quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
+			}
+			break
 		}
 		accepted := func() bool {
 			reports := p.reports.Lock()
@@ -1153,7 +1177,7 @@ func replaceSourceRequests(batch *QuotaRefreshBatch, publisher *async.WatchSende
 // identity: the last good reading, or the refusal of an account that still
 // waits for verification.
 func restoreQuotaPublication(publication *accounts.QuotaReportPublication) error {
-	cached, err := store.LoadQuotaCache(publication.CacheIdentity)
+	cached, err := store.LoadQuotaPublication(publication.CacheIdentity)
 	switch {
 	case err != nil:
 		return err
@@ -1177,8 +1201,15 @@ func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.Quo
 	report := cloneProfileQuota(outcome.Report)
 	// Only a successful check shows that the account was verified. One that
 	// failed for another reason, such as a timeout, does not.
-	if report.Error != nil && report.AccountVerificationURL == nil && publication.Report != nil {
+	if report.ConflictsWithAccount(publication.Report) || report.ConflictsWithAccount(publication.LastGood) {
+		publication.LastGood = nil
+	} else if report.Error != nil && report.AccountVerificationURL == nil && publication.Report != nil {
 		report.AccountVerificationURL = publication.Report.AccountVerificationURL
+		// Keep the refusal's owner through an anonymous failure.
+		if report.AccountVerificationURL != nil && (report.AccountIdentityHash == nil || *report.AccountIdentityHash == "") {
+			report.AccountIdentityHash = publication.Report.AccountIdentityHash
+			report.BorrowedAccountIdentityHash = publication.Report.BorrowedAccountIdentityHash
+		}
 	}
 	publication.Report = &report
 	if outcome.Report.Error == nil {

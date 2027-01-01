@@ -184,12 +184,13 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 // decisionEntry wraps a Decision Card for the inline conversation pane.
 func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntry {
 	session := d.state.Get().Sessions.GetShared(card.SessionID)
-	var title, project string
+	var title chat.SessionName
+	var project string
 	if session != nil {
-		title = session.ListedTitle()
+		title = d.sessionName(session)
 		project = d.sessionProjectName(session.ID)
 	} else {
-		title = card.SessionID
+		title.Title = card.SessionID
 	}
 	return NotificationEntry{
 		item: core.PriorityItem{

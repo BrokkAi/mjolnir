@@ -181,9 +181,12 @@ func TestHistoryOnlyEligibilityBeforeSuspendPin(t *testing.T) {
 		_, err = ctl.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{}, &manager.Control, consent, nil, SuspendSettlementSuspend)
 		requireNoError(t, manager.Shutdown.Shutdown(ctx))
 	}
-	const want = "This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy."
+	want := "This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --session " + id + " --without-checkpoint --yes or mj destroy --session " + id + "."
+	if executor.interrupt {
+		want = "This checkout has no recorded network origin, so Mjolnir cannot rebuild it from the conversation alone. Restore the checkout and try again."
+	}
 	refusal, ok := core.RefusalOf(err)
-	if !errors.Is(err, errHistoryOnlyOrigin) || !ok || refusal.Message() != want || strings.Contains(err.Error(), "final suspend live sync failed") {
+	if !errors.Is(err, errHistoryOnlyOrigin) || !ok || refusal.Message() != want || strings.Contains(err.Error(), "final live sync failed") {
 		t.Errorf("want missing origin refusal, got %v", err)
 	}
 	record, readErr := store.ReadDurableSessionRecord(id)

@@ -4,7 +4,6 @@
 package tui
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -444,6 +443,33 @@ func (l *cardLayout) command(command CommandId, label string, enabled bool) stre
 	return streamButton{SurfaceControlNotification{Command: command, ItemID: string(l.inputs.key)}, label, enabled}
 }
 
+// Keep the ordinary header and its clipping behavior unless the short ID
+// would be lost. Give up trailing metadata, then the workspace, then badge cells.
+func (e *NotificationEntry) headerParts(width int, badge, before, after string) (string, string) {
+	name := e.title
+	if name.Suffix == "" {
+		return badge, before + name.String() + after
+	}
+	room := width - cellWidth(badge) - cellWidth(before)
+	if available := room - cellWidth(after); available > cellWidth(name.Suffix) {
+		return badge, before + name.Fit(available, TruncatePlain) + after
+	}
+	if room < cellWidth(name.Suffix) {
+		before = " "
+		badge = truncateToCells(badge, max(0, width-cellWidth(name.Suffix)), TruncatePlain)
+		if badge == "" {
+			before = ""
+		}
+		room = width - cellWidth(badge) - cellWidth(before)
+	}
+	return badge, before + name.Fit(max(0, room), TruncatePlain)
+}
+
+func (e *NotificationEntry) badgedHeader(width int, badge string, style chat.Style, where, age string) chat.Line {
+	badge, text := e.headerParts(width, badge, " "+where+" · ", " · "+age)
+	return chat.LineFrom(chat.StyledSpan(badge, style), chat.StyledSpan(text, chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
+}
+
 // drawDecisionHeader draws the badge, origin, age and live state.
 func (c *streamContext) drawDecisionHeader(entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 	dashboard, card := c.dashboard, entry.decision
@@ -473,9 +499,7 @@ func (c *streamContext) drawDecisionHeader(entry *NotificationEntry, frame *chat
 		}
 	}
 	leftWidth := max(row.Dx()-statusWidth, 0)
-	left := chat.LineFrom(chat.StyledSpan(badge, chat.FocusControl()),
-		chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, decisionAge(c.now.UnixMilli(), card.CreatedAtMs)),
-			chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)))
+	left := entry.badgedHeader(leftWidth, badge, chat.FocusControl(), where, decisionAge(c.now.UnixMilli(), card.CreatedAtMs))
 	area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
 	if !c.conversation {
 		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
@@ -494,7 +518,6 @@ func (c *streamContext) drawDecisionHeader(entry *NotificationEntry, frame *chat
 func (l *cardLayout) buildLoadingDecision() {
 	l.add(func(c *streamContext, entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 		dashboard := c.dashboard
-		palette := chat.ThemePalette()
 		workspace := entry.project
 		if session := dashboard.state.Get().Sessions.GetShared(entry.item.SessionID); session != nil {
 			workspace = dashboard.workspaceDisplayName(session.WorkspaceID)
@@ -504,11 +527,7 @@ func (l *cardLayout) buildLoadingDecision() {
 			badge = " " + l10n.T("Review check-in") + " "
 		}
 		age := decisionAge(c.now.UnixMilli(), entry.item.CreatedAtMs)
-		textStyle := chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)
-		left := chat.LineFrom(
-			chat.StyledSpan(badge, chat.FocusControl()),
-			chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", workspace, entry.title, age), textStyle),
-		)
+		left := entry.badgedHeader(row.Dx(), badge, chat.FocusControl(), workspace, age)
 		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, row, true)
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, row.Dx()))), row)
 	})
@@ -706,10 +725,11 @@ func (c *streamContext) drawNotificationHeader(entry *NotificationEntry, frame *
 	age := decisionAge(c.now.UnixMilli(), entry.item.CreatedAtMs)
 	prefix := entry.marker()
 	baseStyle := chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)
-	suffix := fmt.Sprintf(" %s · %s · %s", entry.title, entry.project, age)
-	if entry.project == "" {
-		suffix = fmt.Sprintf(" %s · %s", entry.title, age)
+	tail := " · " + age
+	if entry.project != "" {
+		tail = " · " + entry.project + tail
 	}
+	prefix, suffix := entry.headerParts(row.Dx(), prefix, " ", tail)
 	var header chat.Line
 	if entry.item.Kind == core.PriorityKindFailure && !entry.item.Historical {
 		prefixStyle := chat.Style{}.Foreground(attentionColor(entry.failureAttentionLevel())).Add(chat.ModifierBold)
@@ -874,7 +894,7 @@ func (c *streamContext) drawElicitationHeader(entry *NotificationEntry, permissi
 	}
 	leftWidth := max(row.Dx()-statusWidth, 0)
 	age := decisionAge(c.now.UnixMilli(), entry.item.CreatedAtMs)
-	left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
+	left := entry.badgedHeader(leftWidth, badge, badgeStyle, entry.project, age)
 	area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
 	control := c.cardControl(entry)
 	dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, area, true)

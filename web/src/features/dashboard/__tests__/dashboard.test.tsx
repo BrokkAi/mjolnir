@@ -47,6 +47,17 @@ afterEach(() => {
 });
 
 describe('Workspaces dashboard', () => {
+  it('shows the server display title until the peer is removed', () => {
+    const first = liveRow('s1', { title: 'Task' });
+    hydrate([{ ...first, display_title: 'Task · abcdef01' }, liveRow('s2', { title: 'Task', display_title: 'Task · abcdef02' })]);
+    render(<DashboardView />);
+    expect(screen.getByText('Task · abcdef01')).toBeInTheDocument();
+    expect(screen.getByText('Task · abcdef02')).toBeInTheDocument();
+    act(() => useSessionStore.setState({ sessionsById: { s1: first } }));
+    expect(screen.getByText('Task')).toBeInTheDocument();
+    expect(screen.queryByText('Task · abcdef01')).toBeNull();
+  });
+
   it('refreshes both loaded child pages when a live child parks', async () => {
     const parent = liveRow('parent', { subagent_session_ids: ['c1', 'c2'] });
     hydrate([parent, liveRow('c1', { title: 'Live child', subagent_parent_id: 'parent' })]);

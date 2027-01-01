@@ -1220,7 +1220,7 @@ type lifecycleOperationRequest struct {
 	sessionID string
 	// sessionName is the session's name as notices give it, for the
 	// operation's label.
-	sessionName string
+	sessionName chat.SessionName
 	kind        tui.SessionOperationKind
 	cancelled   *atomic.Bool
 	updates     *async.Unbounded[dashboardLifecycleUpdate]
@@ -1269,7 +1269,7 @@ func spawnLifecycleOperation(
 	work func(cancelled *atomic.Bool, submission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error),
 ) {
 	sessionID, sessionName, kind, cancelled, updates := request.sessionID, request.sessionName, request.kind, request.cancelled, request.updates
-	submission := lifecycleSubmission{guard: tracker.Begin(
+	submission := lifecycleSubmission{guard: trackSession(tracker, sessionName).Begin(
 		l10n.F("submitting %s for session %s", strings.ToLower(kind.Label()), sessionName),
 	)}
 	// Rust returns no handle, so nothing can abort this task.
@@ -1489,13 +1489,13 @@ func (c *dashboardContext) spawnLifecycleReload(reload lifecycleReload) {
 
 func spawnDashboardRename(
 	sessionID string,
-	sessionName string,
+	sessionName chat.SessionName,
 	title string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
-		tracker,
+		trackSession(tracker, sessionName),
 		l10n.F("renaming session %s", sessionName),
 		updates,
 		saveAckTimeout,
@@ -1505,20 +1505,23 @@ func spawnDashboardRename(
 			})
 		},
 		func(saved string, err error) dashboardIoUpdate {
-			return dashboardIoUpdateRenameSession{title: title, saved: saved, err: err}
+			if err != nil {
+				saved = title
+			}
+			return dashboardIoUpdateRenameSession{sessionID: sessionID, title: saved, err: err}
 		},
 	)
 }
 
 func spawnDashboardNotificationsIgnored(
 	sessionID string,
-	sessionName string,
+	sessionName chat.SessionName,
 	change core.NotificationIgnoreChange,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
-		tracker,
+		trackSession(tracker, sessionName),
 		l10n.F("changing notification setting for %s", sessionName),
 		updates,
 		saveAckTimeout,
@@ -1535,14 +1538,14 @@ func spawnDashboardNotificationsIgnored(
 
 func spawnDashboardChangeWorkspace(
 	sessionID string,
-	sessionName string,
+	sessionName chat.SessionName,
 	workspaceID string,
 	workspaceName string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
-		tracker,
+		trackSession(tracker, sessionName),
 		l10n.F("moving session %s to a workspace", sessionName),
 		updates,
 		saveAckTimeout,
@@ -1708,7 +1711,7 @@ type containerSettingsRequest struct {
 func spawnDashboardContainerSettings(
 	progress progressNotice,
 	request containerSettingsRequest,
-	sessionName string,
+	sessionName chat.SessionName,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
@@ -1717,8 +1720,8 @@ func spawnDashboardContainerSettings(
 		notice  string
 	}
 	spawnCriticalAsync(
-		tracker,
-		l10n.F("saving container settings for %s", sessionName),
+		trackSession(tracker, sessionName),
+		l10n.F("saving container settings for %s", sessionName.String()),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (result, error) {
@@ -1732,7 +1735,7 @@ func spawnDashboardContainerSettings(
 					if err != nil {
 						return result{}, err
 					}
-					notice, err := resizeNotice(outcome, sessionName)
+					notice, err := resizeNotice(outcome, sessionName.String())
 					return result{notice: notice}, err
 				}
 				preview, err := api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
@@ -1745,6 +1748,7 @@ func spawnDashboardContainerSettings(
 				saveID:         request.saveID,
 				sessionID:      request.sessionID,
 				resizeNotice:   saved.notice,
+				resizeName:     sessionName,
 				upgradePreview: saved.preview,
 				err:            err,
 			}
@@ -1756,7 +1760,13 @@ func spawnDashboardContainerSettings(
 // background jobs whose label names the session they work on.
 type namedSession struct {
 	id   string
-	name string
+	name chat.SessionName
+}
+
+// trackSession lets a quit notice keep the short ID of the one session a
+// job names, should it have to shorten the job's label.
+func trackSession(tracker client.CriticalOperationTracker, name chat.SessionName) client.CriticalOperationTracker {
+	return tracker.WithSession(name.Title, name.Suffix)
 }
 
 // spawnTerminalDraftPersist is one revisioned owner write; the cache
@@ -1771,7 +1781,7 @@ func spawnTerminalDraftPersist(
 ) *dashboardTask {
 	sessionID, sessionName := session.id, session.name
 	return spawnCriticalAsync(
-		tracker,
+		trackSession(tracker, sessionName),
 		l10n.F("saving draft for %s", sessionName),
 		updates,
 		saveAckTimeout,
@@ -1797,7 +1807,7 @@ func spawnReadReceiptPersist(
 ) {
 	sessionID, sessionName := session.id, session.name
 	spawnCriticalAsync(
-		tracker,
+		trackSession(tracker, sessionName),
 		l10n.F("saving read status for %s", sessionName),
 		updates,
 		saveAckTimeout,

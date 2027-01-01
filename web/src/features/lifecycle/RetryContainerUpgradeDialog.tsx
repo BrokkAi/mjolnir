@@ -1,6 +1,7 @@
 import { LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getContainerUpgradePreview } from '../../api/client';
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 import type { ContainerUpgradePreview, ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -67,7 +68,7 @@ export function RetryContainerUpgradeDialog({
   return (
     <ModalFrame
       title={t('Retry container upgrade')}
-      subtitle={session.title}
+      subtitle={<ClippedSessionTitle row={session} />}
       onClose={onClose}
       wide
       footer={

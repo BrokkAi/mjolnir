@@ -46,6 +46,14 @@ type QuotaRefreshBatch struct {
 //sumtype:decl
 type QuotaUpdate interface{ isQuotaUpdate() }
 
+// One source scan checks all logins. The watcher waits for that scan to
+// apply before reporting another change, even if the batch stays the same.
+type QuotaUpdateLocalLoginChanged struct {
+	ProfileID     string
+	CacheIdentity string
+	reconciled    chan struct{}
+}
+
 type QuotaUpdateGrant struct {
 	Request        accounts.QuotaRefreshRequest
 	Check          accounts.GrantCheck
@@ -65,10 +73,11 @@ type QuotaUpdateFinished struct {
 	Generation uint64
 }
 
-func (QuotaUpdateGrant) isQuotaUpdate()      {}
-func (QuotaUpdateRefreshing) isQuotaUpdate() {}
-func (QuotaUpdateReport) isQuotaUpdate()     {}
-func (QuotaUpdateFinished) isQuotaUpdate()   {}
+func (QuotaUpdateLocalLoginChanged) isQuotaUpdate() {}
+func (QuotaUpdateGrant) isQuotaUpdate()             {}
+func (QuotaUpdateRefreshing) isQuotaUpdate()        {}
+func (QuotaUpdateReport) isQuotaUpdate()            {}
+func (QuotaUpdateFinished) isQuotaUpdate()          {}
 
 type WorkerPollTarget = sessiontypes.RelaySessionTarget
 

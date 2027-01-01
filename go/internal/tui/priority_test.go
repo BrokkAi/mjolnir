@@ -2657,7 +2657,7 @@ func TestPriorityBandPreviewTie(t *testing.T) {
 	if newest := deck[len(deck)-1]; newest.decision == nil || newest.decision.DecisionID != tie.DecisionID {
 		t.Fatalf("deck put %+v first", newest)
 	}
-	if title, _, ok := dashboard.newestDecisionPreview(); !ok || title != tie.Headline {
+	if title, _, ok := dashboard.newestDecisionPreview(); !ok || title.String() != tie.Headline {
 		t.Fatalf("preview %q, want the Decision Card's headline %q", title, tie.Headline)
 	}
 }
@@ -5195,7 +5195,7 @@ func TestPriorityBandPreviewPrefersDecisionOverNewerWorkComplete(t *testing.T) {
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	workCompleteForTest(d, "d2", "ep-new", now-1_000)
 	title, recency, ok := d.newestDecisionPreview()
-	if !ok || title != card.Headline || recency != card.CreatedAtMs {
+	if !ok || title.String() != card.Headline || recency != card.CreatedAtMs {
 		t.Fatalf("preview = (%q, %d, %v), want open decision (%q, %d, true)", title, recency, ok, card.Headline, card.CreatedAtMs)
 	}
 	deck := d.priorityEntries(PriorityTabNotifications)
@@ -5205,7 +5205,7 @@ func TestPriorityBandPreviewPrefersDecisionOverNewerWorkComplete(t *testing.T) {
 	// Once the Decision Card clears, an older waiting question still precedes Work Complete.
 	setDecisionCardsForTest(d, nil)
 	title, _, ok = d.newestDecisionPreview()
-	if !ok || title == "Agent has finished its work" {
+	if !ok || title.String() == "Agent has finished its work" {
 		t.Fatalf("preview after decision cleared = (%q, %v), want waiting question ahead of Work Complete", title, ok)
 	}
 	deck = d.priorityEntries(PriorityTabNotifications)
@@ -5216,7 +5216,7 @@ func TestPriorityBandPreviewPrefersDecisionOverNewerWorkComplete(t *testing.T) {
 	onlyWork := decisionCardOnlyDashboard()
 	workCompleteForTest(onlyWork, "d1", "ep-only", now-1_000)
 	title, recency, ok = onlyWork.newestDecisionPreview()
-	if !ok || title != "Agent has finished its work" || recency != now-1_000 {
+	if !ok || title.String() != "Agent has finished its work" || recency != now-1_000 {
 		t.Fatalf("work-complete-only preview = (%q, %d, %v)", title, recency, ok)
 	}
 }

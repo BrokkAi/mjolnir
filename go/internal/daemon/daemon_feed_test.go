@@ -2462,6 +2462,80 @@ func publishMessageTails(history *runtimeHistory, raw wiretypes.RuntimeProjectio
 	history.lastInputs.capture.full = raw
 }
 
+func TestMessageNamesPreserveShortIDsWithinRecipientLimits(t *testing.T) {
+	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const second = "cccccccccccccccccccccccccccccccc"
+	var raw wiretypes.RuntimeProjection
+	for _, id := range []string{first, second} {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = strings.Repeat("界", 90)
+		raw.Records.Insert(id, record)
+	}
+	raw.Transcripts.Insert("single", messageTailForTest("single", `{"session_id":"bbbbbbbb"}`))
+	raw.Transcripts.Insert("batch", messageTailForTest("batch", `{"session_ids":["bbbbbbbb","cccccccc"]}`))
+	var history runtimeHistory
+	publishMessageTails(&history, raw)
+	check := func(sender, want string) {
+		t.Helper()
+		item := history.full.Transcripts.Index(sender).Materialized().Transcript[0]
+		if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message "+want {
+			t.Errorf("%s summary = %q, want recipient %q", sender, got, want)
+		}
+	}
+	check("single", strings.Repeat("界", 52)+"… · bbbbbbbb")
+	short := strings.Repeat("界", 36) + "… · "
+	check("batch", short+"bbbbbbbb, "+short+"cccccccc")
+
+	// A batch cut would leave only part of the token, defeating detection.
+	for _, id := range []string{first, second} {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = "Review ghp_123456789012345678901234567890123456"
+		raw.Records.Insert(id, record)
+	}
+	publishMessageTails(&history, raw)
+	check("batch", "recorded")
+}
+
+func TestMessageNamesScreenTitlesBeforeReservingShortIDs(t *testing.T) {
+	// This synthetic JWT's third segment starts at character 75. The
+	// 80-character screen sees it only before reserving the 11-character ID.
+	const recipient = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const peer = "cccccccccccccccccccccccccccccccc"
+	secret := "eyJ.eyJ" + strings.Repeat("A", 66) + ".test"
+	var raw wiretypes.RuntimeProjection
+	add := func(id, title string) {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = title
+		raw.Records.Insert(id, record)
+	}
+	add(recipient, secret)
+	add("dddddddddddddddddddddddddddddddd", "東京")
+	raw.Transcripts.Insert("single", messageTailForTest("single", `{"session_id":"bbbbbbbb"}`))
+	raw.Transcripts.Insert("batch", messageTailForTest("batch", `{"session_ids":["bbbbbbbb","cccccccc"]}`))
+	raw.Transcripts.Insert("mixed", messageTailForTest("mixed", `{"session_ids":["bbbbbbbb","dddddddd"]}`))
+
+	var history runtimeHistory
+	check := func() {
+		t.Helper()
+		publishMessageTails(&history, raw)
+		for sender, want := range map[string]string{
+			"single": "recorded",
+			"batch":  "recorded",
+			"mixed":  "bbbbbbbb, 東京",
+		} {
+			item := history.full.Transcripts.Index(sender).Materialized().Transcript[0]
+			if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message "+want {
+				t.Errorf("%s summary = %q, want recipient %q", sender, got, want)
+			}
+		}
+	}
+	check()
+	add(peer, secret)
+	check()
+	raw.Records.Remove(peer)
+	check()
+}
+
 func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const second = "cccccccccccccccccccccccccccccccc"
@@ -2503,6 +2577,21 @@ func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	check("First", true)
 	raw.Records.Remove(unrelated)
 	check("First", true)
+
+	// A peer can change the displayed name of an unchanged recipient.
+	title(unrelated, "First")
+	disambiguated := "First · " + core.ShortID(first)
+	check(disambiguated, false)
+	title(unrelated, "Different")
+	check("First", false)
+	title(unrelated, "First")
+	check(disambiguated, false)
+	raw.Subagents.Insert(unrelated, core.SubagentMetadata{ParentSessionID: first, Kind: core.SubagentKindWorker})
+	check("First", false)
+	raw.Subagents.Remove(unrelated)
+	check(disambiguated, false)
+	raw.Records.Remove(unrelated)
+	check("First", false)
 
 	// Ambiguous and hidden recipients must remain dependencies.
 	title(collision, "Collision")

@@ -1664,3 +1664,27 @@ func TestCodexRejectedLoginSchedulesGrantAndSync(t *testing.T) {
 		t.Fatalf("expected sync and cleared rejection: %#v", trigger)
 	}
 }
+
+func TestAccountSwitchAfterAnonymousFailureDropsVerificationAndLastGood(t *testing.T) {
+	old := &wiretypes.ProfileQuota{AccountIdentityHash: new("old")}
+	for _, test := range []struct {
+		good  *wiretypes.ProfileQuota
+		owner *string
+	}{
+		{nil, old.AccountIdentityHash},
+		{old, nil},
+	} {
+		good := test.good
+		reports := accounts.QuotaReportMap{"test": {LastGood: good, Report: &wiretypes.ProfileQuota{
+			AccountIdentityHash: test.owner, Error: new("verify"), AccountVerificationURL: new("https://example.com/verify"),
+		}}}
+		failure := accounts.QuotaRefreshOutcome{Report: wiretypes.ProfileQuota{ProfileID: "test", Error: new("offline")}}
+		if !publishQuotaOutcome(&reports, &failure) || reports["test"].Report.AccountVerificationURL == nil || reports["test"].LastGood != good {
+			t.Fatal("anonymous failure lost the prior account's state")
+		}
+		failure.Report.AccountIdentityHash = new("new")
+		if !publishQuotaOutcome(&reports, &failure) || reports["test"].Report.AccountVerificationURL != nil || reports["test"].LastGood != nil {
+			t.Fatal("account switch kept the prior account's state")
+		}
+	}
+}

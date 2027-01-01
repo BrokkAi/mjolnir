@@ -68,8 +68,13 @@ func TestEachCardItemPushTargetsItsOwnSessionOrFormHolder(t *testing.T) {
 	if form.Holder != "child" {
 		t.Fatalf("form holder = %s", form.Holder)
 	}
-	if url := form.Notice(&runtime, "form", nil).URL; url != "/#conversation/child" {
-		t.Fatalf("form url = %s", url)
+	// The session that raised the card supplies the title even when the form opens elsewhere.
+	runtime.Records.Insert("parent", core.SessionRecord{ID: "parent", Title: "Build"})
+	runtime.SessionNameSuffixes.Insert("parent", " · parent")
+	runtime.SessionNameSuffixes.Insert("child", " · child")
+	notice := form.Notice(&runtime, "form", nil)
+	if notice.URL != "/#conversation/child" || notice.Title != "Build · parent" {
+		t.Fatalf("form url = %s, title = %q", notice.URL, notice.Title)
 	}
 }
 

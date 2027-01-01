@@ -908,7 +908,7 @@ func TestMoveResizeJSONAndDashboardNotice(t *testing.T) {
 			c := noticeOperations()
 			spawnDashboardContainerSettings(progressNotice{}, containerSettingsRequest{
 				sessionID: "session-1", resize: &core.MoveSessionRequest{Preparation: preparation},
-			}, "build", c.dashboardIoTx, c.criticalOperations)
+			}, chat.SessionName{Title: "build"}, c.dashboardIoTx, c.criticalOperations)
 			update := nextUpdate(ctx, t, c).(dashboardIoUpdateContainerSettings)
 			check(t, update.err)
 			c.applyDashboardIoUpdate(update)

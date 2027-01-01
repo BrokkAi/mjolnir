@@ -87,7 +87,7 @@ func runSuspendHandoff(t *testing.T, state *RuntimeState, id, scenario, marker s
 	got := liveDurableSession(t, id)
 	t.Logf("recovery %v, state %v", err, got.State)
 	if cancel {
-		if got.State != core.SessionStateRunning || got.Target == nil || err == nil || !strings.Contains(errorChainText(err), "suspend was cancelled") {
+		if got.State != core.SessionStateRunning || got.Target == nil || err == nil || !strings.Contains(errorChainText(err), "operation was cancelled") {
 			t.Fatalf("rollback state %v, err %v", got.State, err)
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -126,7 +126,7 @@ func interruptRestartWrite(t *testing.T, ctx context.Context, state *RuntimeStat
 			return nil, ctx.Err()
 		}
 		// Model the remote WriteSuspendRecord shell command stalled before rename.
-		spec := core.NewCommandSpec("sh", []string{"-c", `cat > "$1.tmp" && sleep 30 && mv "$1.tmp" "$1"`, "sh", path}).WithPurpose("write suspend restart marker").WithSensitiveStdin([]byte(`{"operation":"test","error":"suspend was cancelled"}`))
+		spec := core.NewCommandSpec("sh", []string{"-c", `cat > "$1.tmp" && sleep 30 && mv "$1.tmp" "$1"`, "sh", path}).WithPurpose("write suspend restart marker").WithSensitiveStdin([]byte(`{"operation":"test","error":"operation was cancelled"}`))
 		_, err = core.NewShutdownOnly(control.executor()).Execute(&spec)
 		return nil, err
 	})

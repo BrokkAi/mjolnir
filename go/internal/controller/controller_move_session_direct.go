@@ -38,13 +38,47 @@ func (e *emptyMoveSections[E]) Drop() {
 	}
 }
 
+func appendDirectMoveGrants(operation *core.MoveOperation, peer *DirectPeerConfig, src *directMoveSource, destinationMachineID *core.MachineID, destination *core.TargetsTargetLocator, destinationWorkerRoot string) {
+	comment := fmt.Sprintf("mj-move-%s", peer.OperationID)
+	var sourceSSH, destinationSSH *core.SshTarget
+	if ssh, _, ok := directSSHEndpoint(&src.backend, src.workerRoot); ok {
+		sourceSSH = directCloneSSHTarget(ssh)
+	}
+	if ssh, _, ok := directSSHEndpoint(destination, destinationWorkerRoot); ok {
+		destinationSSH = directCloneSSHTarget(ssh)
+	}
+	operation.GrantedKeys = append(operation.GrantedKeys,
+		core.GrantedMoveKey{
+			Host:               peer.SourceAddress,
+			Comment:            comment,
+			PrivateKeyPath:     directStringPointer(core.Join(peer.SourceStageDir, fmt.Sprintf("mj-move-%s.key", peer.OperationID))),
+			KnownHostsPath:     directStringPointer(core.Join(peer.SourceStageDir, fmt.Sprintf("mj-move-%s.known_hosts", peer.OperationID))),
+			AuthorizedKeysPath: directStringPointer(peer.SourceAuthorizedKeys),
+			WorkerBin:          directStringPointer(peer.SourceHostWorkerBin),
+			SSHTarget:          sourceSSH,
+			MachineID:          (*string)(src.machineID),
+		},
+		core.GrantedMoveKey{
+			Host:               peer.DestinationAddress,
+			Comment:            comment,
+			PrivateKeyPath:     directStringPointer(core.Join(peer.DestinationStageDir, fmt.Sprintf("mj-move-%s.pull.key", peer.OperationID))),
+			KnownHostsPath:     directStringPointer(core.Join(peer.DestinationStageDir, fmt.Sprintf("mj-move-%s.pull.known_hosts", peer.OperationID))),
+			AuthorizedKeysPath: directStringPointer(peer.DestinationAuthorizedKeys),
+			WorkerBin:          directStringPointer(peer.DestinationHostWorkerBin),
+			SSHTarget:          destinationSSH,
+			MachineID:          (*string)(destinationMachineID),
+		},
+	)
+}
+
 // Stream a cross-target Move archive and optional `.mj/keep/<session-id>/`
 // directory (excluding `operation.selection.skip_keep_paths`) straight from
 // `source` to `destination` via `transport::transfer_move_stream_with_direct`
 // (`SameHost` -> `DirectPush` -> `DirectPull` -> `DaemonStream`), persisting
 // `operation.transfer_route`, reporting the chosen route (plus keep bytes on
 // `DaemonStream`), and cleaning up ephemeral key files on every exit path.
-func transferMoveSnapshotToDestination(ctx context.Context, operation *core.MoveOperation, source *core.TargetsTargetLocator, sourceWorkerRoot string, destination *core.TargetsTargetLocator, destinationWorkerRoot string, destinationArchive string, sourceKeepDir *string, destinationKeepDir *string, executor core.CommandExecutor) (_ TransferReceipt, resultErr error) {
+func (c *Controller) transferMoveSnapshotToDestination(ctx context.Context, operation *core.MoveOperation, src *directMoveSource, destinationMachineID *core.MachineID, destination *core.TargetsTargetLocator, destinationWorkerRoot string, destinationArchive string, destinationKeepDir *string, executor core.CommandExecutor) (_ TransferReceipt, resultErr error) {
+	source, sourceWorkerRoot := &src.backend, src.workerRoot
 	ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "move ingress")
 	defer finish(&resultErr)
 	var emptySections *emptyMoveSections[core.CommandExecutor]
@@ -112,7 +146,7 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 	}
 
 	keep := KeepTransferOptions{
-		KeepDir:  cloneOptionalString(sourceKeepDir),
+		KeepDir:  cloneOptionalString(src.keepDir),
 		KeepDest: cloneOptionalString(destinationKeepDir),
 		Skip:     slices.Clone(operation.Selection.SkipKeepPaths),
 	}
@@ -143,37 +177,9 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 	// carried over from an earlier interrupted attempt.
 	attemptKeysStart := len(operation.GrantedKeys)
 	if directPeer != nil {
-		peer := directPeer
 		// Persist ephemeral key ownership BEFORE installing keys on either host,
 		// preserving any carried-over unrevoked keys from earlier moves.
-		comment := fmt.Sprintf("mj-move-%s", peer.OperationID)
-		var sourceSSH, destinationSSH *core.SshTarget
-		if ssh, _, ok := directSSHEndpoint(source, sourceWorkerRoot); ok {
-			sourceSSH = directCloneSSHTarget(ssh)
-		}
-		if ssh, _, ok := directSSHEndpoint(destination, destinationWorkerRoot); ok {
-			destinationSSH = directCloneSSHTarget(ssh)
-		}
-		operation.GrantedKeys = append(operation.GrantedKeys,
-			core.GrantedMoveKey{
-				Host:               peer.SourceAddress,
-				Comment:            comment,
-				PrivateKeyPath:     directStringPointer(core.Join(peer.SourceStageDir, fmt.Sprintf("mj-move-%s.key", peer.OperationID))),
-				KnownHostsPath:     directStringPointer(core.Join(peer.SourceStageDir, fmt.Sprintf("mj-move-%s.known_hosts", peer.OperationID))),
-				AuthorizedKeysPath: directStringPointer(peer.SourceAuthorizedKeys),
-				WorkerBin:          directStringPointer(peer.SourceHostWorkerBin),
-				SSHTarget:          sourceSSH,
-			},
-			core.GrantedMoveKey{
-				Host:               peer.DestinationAddress,
-				Comment:            comment,
-				PrivateKeyPath:     directStringPointer(core.Join(peer.DestinationStageDir, fmt.Sprintf("mj-move-%s.pull.key", peer.OperationID))),
-				KnownHostsPath:     directStringPointer(core.Join(peer.DestinationStageDir, fmt.Sprintf("mj-move-%s.pull.known_hosts", peer.OperationID))),
-				AuthorizedKeysPath: directStringPointer(peer.DestinationAuthorizedKeys),
-				WorkerBin:          directStringPointer(peer.DestinationHostWorkerBin),
-				SSHTarget:          destinationSSH,
-			},
-		)
+		appendDirectMoveGrants(operation, directPeer, src, destinationMachineID, destination, destinationWorkerRoot)
 		operation.UpdatedAt = now()
 		if err := store.SaveMoveOperation(operation); err != nil {
 			return TransferReceipt{}, err
@@ -208,26 +214,19 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 		ec2Manager,
 	)
 	attemptRemoved := dropCredentialsRemovedByTransfer(&operation.GrantedKeys, attemptKeysStart, directPeer)
-	if attemptRemoved || len(operation.GrantedKeys) != 0 {
-		if len(operation.GrantedKeys) != 0 {
-			operation.GrantedKeys = cleanupInterruptedMoveCredentials(
-				operation.OperationID,
-				operation.GrantedKeys,
-				[]*core.TargetsTargetLocator{source, destination},
-				executor,
-				nil,
-			)
-		}
+	if len(operation.GrantedKeys) != 0 {
+		c.cleanupMoveCredentials(operation, []*core.TargetsTargetLocator{source, destination}, executor, nil)
+	}
+	if attemptRemoved && resultErr != nil {
+		// A successful transfer saves the receipt and the updated grants
+		// together below. Preserve the transfer failure if recording fails.
 		operation.UpdatedAt = now()
-		// Rust: `let _ = save_move_operation(operation)`; the transfer's own
-		// result is what this path reports.
-		_ = store.SaveMoveOperation(operation)
-		if len(operation.GrantedKeys) != 0 {
-			// Host was transiently unreachable; schedule non-admitted
-			// background retry so revocation completes even after the Move
-			// settles as Completed or Failed.
-			SpawnMoveKeyCleanupBackground()
+		if err := store.SaveMoveOperation(operation); err != nil {
+			slog.Warn("could not record Move transfer cleanup", "operation_id", operation.OperationID, "error", err)
 		}
+	}
+	if len(operation.GrantedKeys) != 0 {
+		SpawnMoveKeyCleanupBackground()
 	}
 	if resultErr != nil {
 		return TransferReceipt{}, resultErr

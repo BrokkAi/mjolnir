@@ -345,7 +345,7 @@ func TestOpenChatShowsRenamedMessageRecipient(t *testing.T) {
 	trimDetailProjection(t, &compact)
 	named := func(session core.MaterializedSession, name string) core.MaterializedSession {
 		session = activeCloneSession(session)
-		session.Transcript[0] = transcript.WithMessageNames(session.Transcript[0], func(string) string { return name })
+		session.Transcript[0] = transcript.WithMessageNames(session.Transcript[0], func(string, int) string { return name })
 		return session
 	}
 	opened := named(compact, "First")

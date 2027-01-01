@@ -1107,21 +1107,21 @@ Conversation search failed: final index read failed
 │ Create   Open    ││                                                                                                  │
 │  Priority — noth…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000000││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000001││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │[2] proj01 ───────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000002││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000003││                                                                                                  │
 │  Idle            ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
 │[3] proj02 ───────││                            Select a session to open its conversation.                            │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000004││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000005││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │

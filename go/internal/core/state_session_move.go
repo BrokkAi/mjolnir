@@ -137,6 +137,9 @@ type GrantedMoveKey struct {
 	// even after the Move retires its source or another Move runs on the
 	// same session.
 	SSHTarget *SshTarget `json:"ssh_target,omitempty"`
+	// MachineID names the machine the key was granted on, when the Move
+	// knew it. Older records have none.
+	MachineID *string `json:"machine_id,omitempty"`
 }
 
 func (k *GrantedMoveKey) UnmarshalJSON(data []byte) error {

@@ -106,7 +106,7 @@ func TestWorkspaceDraftRecoveryRefreshesOnlyAfterSaveAcknowledgement(t *testing.
 	source := core.RetiredDetachedDraft{DraftID: "source", Revision: &two}
 	revision := cache.retireDraft("session", source)
 	recovery := func() pendingDraftRecovery {
-		return pendingDraftRecovery{generation: generation, revision: revision, name: "Example"}
+		return pendingDraftRecovery{generation: generation, revision: revision, name: chat.SessionName{Title: "Example"}}
 	}
 	saving, draft, ok := cache.start("session", false)
 	if !ok {

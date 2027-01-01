@@ -1079,7 +1079,7 @@ func (c *dashboardContext) printSaveFailures() {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(c.draftSaveFailures[id]))
 	}
 	for _, id := range sortedKeys(c.readReceipts.failures) {
-		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not save read status for %s: %s", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id])))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not save read status for %s: %s", c.sessionNoticeName(id), c.readReceipts.failures[id])))
 	}
 }
 
@@ -1342,6 +1342,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		readClipboard:                   chat.ReadText,
 		terminal:                        terminal,
 		controller:                      ctrl,
+		noticeNames:                     chat.NewSessionNames(&ctrl.State),
 		storeRevision:                   loaded.storeRevision,
 		workspaceID:                     workspaceID,
 		clientID:                        loaded.clientID,

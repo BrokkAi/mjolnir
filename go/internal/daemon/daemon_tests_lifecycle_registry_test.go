@@ -808,6 +808,12 @@ func TestACloseRemovingTheTargetStopsOfferingCancellation(t *testing.T) {
 		return views[0].Cancellable
 	}
 
+	// A stale Move cancellation must identify the stop it left running.
+	move := lifecycleKindMove
+	if _, err := state.requestLifecycleCancel(session.ID, &move, nil); err == nil || !strings.Contains(err.Error(), "its stop was left running") {
+		t.Errorf("Move cancellation during close = %v", err)
+	}
+
 	// Before the checkpoint gate the stop is still cancellable.
 	if !cancellable() {
 		t.Fatal("the stop is not cancellable before the checkpoint gate")

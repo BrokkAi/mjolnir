@@ -377,6 +377,7 @@ type RuntimeProjection struct {
 	ActivityWork          map[string]core.WorkCompleteNotice              `json:"-"`
 	ActivityCutoffs       map[string]uint64                               `json:"-"`
 	DashboardIdle         core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
+	SessionNameSuffixes   core.SnapshotMap[string, string]                `json:"-"`
 	SubagentParents       SortedStringSet                                 `json:"subagent_parents"`
 	// Revision is the legacy ordering shared with one-shot management
 	// responses.

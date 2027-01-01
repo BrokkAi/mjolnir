@@ -9,9 +9,11 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
@@ -298,7 +301,7 @@ func clearHostSweepBackoff(host string) {
 // Remove one host's overdue copies in order. An SSH host that fails once is
 // not asked about its remaining copies: they would fail the same way, after
 // the same wait. It is left alone until its backoff expires.
-func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEntry, executor core.CommandExecutor, now time.Time, stop func() bool) CheckpointLeftovers {
+func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEntry, executor core.CommandExecutor, now time.Time, stop func() bool, config func() *core.Config, forgotten map[core.MachineID]int) CheckpointLeftovers {
 	var swept CheckpointLeftovers
 	host, err := parseHostCacheKey(hostKey)
 	if err != nil {
@@ -308,8 +311,16 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			"error", alternateErrorText(err))
 		return swept
 	}
+	// A legacy row and a tagged row can share an SSH target. Backoff
+	// prevents another connection, never an independent local retirement.
+	unreachable := hostIsBackedOff(hostKey, now)
 	terminated := false
-	if ssh, ok := host.(hostCacheTargetSsh); ok {
+	ssh, remote := host.(hostCacheTargetSsh)
+	managed := remote && sshTargetEc2Operation(&ssh.value) != ""
+	if managed {
+		if unreachable {
+			return swept
+		}
 		terminated, err = sshTargetEc2Terminated(&ssh.value)
 		if err != nil {
 			if recordHostSweepFailure(hostKey, now, alternateErrorText(err)) {
@@ -329,13 +340,26 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 		if hostIsBackedOff(pathKey, now) {
 			continue
 		}
+		removed := false
+		if remote && !managed && entry.MachineID != nil && *entry.MachineID != "" {
+			current := config()
+			if current == nil {
+				continue
+			}
+			removed = removedSSHMachine(&ssh.value, entry.MachineID, current)
+		}
 		var bytes uint64
-		// The copies on a terminated EC2 host ended with it.
-		if !terminated {
+		var err error
+		if !removed && !terminated {
+			if unreachable {
+				continue
+			}
 			bytes, err = removeHostCacheFile(host, entry.Path, executor)
 		}
 		if err == nil {
-			clearHostSweepBackoff(hostKey)
+			if !removed {
+				clearHostSweepBackoff(hostKey)
+			}
 			deleted, deleteErr := store.DeleteHostSnapshotCacheEntry(entry.ID)
 			if deleteErr != nil {
 				if recordHostSweepFailure(pathKey, now, alternateErrorText(deleteErr)) {
@@ -345,6 +369,9 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 				clearHostSweepBackoff(pathKey)
 				// Another pass may have removed the row, and counted it, first.
 				if deleted {
+					if removed {
+						forgotten[*entry.MachineID]++
+					}
 					swept.Count++
 					swept.Bytes = saturatingAdd(swept.Bytes, bytes)
 				}
@@ -352,7 +379,7 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			continue
 		}
 		key := pathKey
-		if _, ok := host.(hostCacheTargetSsh); ok {
+		if remote {
 			var pathFailure *hostCachePathFailure
 			if !errors.As(err, &pathFailure) {
 				key = hostKey
@@ -366,9 +393,8 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			slog.Warn("could not remove overdue host snapshot cache file; keeping row for retry", "row_id", entry.ID, "host", entry.Host, "path", entry.Path, "error", alternateErrorText(err))
 		}
 		if key == hostKey {
-			return swept
+			unreachable = true
 		}
-
 	}
 	return swept
 }
@@ -377,8 +403,8 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 // plus any orphaned temporary publish files older than `HOST_SNAPSHOT_CACHE_TTL`
 // in the local snapshot cache directory.
 //
-// Each DB row is deleted ONLY after its file is confirmed removed (or already
-// absent). If a host is unreachable, its row stays in SQLite for the next
+// A removed SSH machine is never contacted. Forget its expired rows and
+// warn that copies may remain. If a host is unreachable, its row stays for the next
 // sweep. Distinct hosts are swept at the same time, so a slow or unreachable
 // host never delays a healthy one, and a host that failed is skipped until its
 // backoff (counted from the sweep's `now`) expires.
@@ -396,14 +422,21 @@ func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time,
 	}
 	hosts := make([]string, 0, len(groups))
 	for host := range groups {
-		if !hostIsBackedOff(host, now) {
-			hosts = append(hosts, host)
-		}
+		hosts = append(hosts, host)
 	}
+	config := sync.OnceValue(func() *core.Config {
+		current, err := store.LoadConfig()
+		if err != nil {
+			slog.Warn("could not read the configuration for expired SSH snapshot copies; keeping records for retry", "error", err)
+			return nil
+		}
+		return &current
+	})
 	sort.Strings(hosts)
 	// Each host is swept on a goroutine of its own, so a slow or unreachable
 	// host never holds back a healthy one.
 	results := make([]CheckpointLeftovers, len(hosts))
+	forgotten := make([]map[core.MachineID]int, len(hosts))
 	var group sync.WaitGroup
 	for index, host := range hosts {
 		group.Add(1)
@@ -414,13 +447,23 @@ func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time,
 					slog.Error("host snapshot cache sweep panicked", "panic", p.Error(), "stack", p.Stack)
 				}
 			}()
-			results[index] = sweepHostSnapshotGroup(host, groups[host], executor, now, stop)
+			forgotten[index] = make(map[core.MachineID]int)
+			results[index] = sweepHostSnapshotGroup(host, groups[host], executor, now, stop, config, forgotten[index])
 		}()
 	}
 	group.Wait()
-	for _, result := range results {
+	// A machine can have more than one recorded set of SSH arguments.
+	counts := map[core.MachineID]int{}
+	for i, result := range results {
 		swept.Count += result.Count
 		swept.Bytes = saturatingAdd(swept.Bytes, result.Bytes)
+		for machine, n := range forgotten[i] {
+			counts[machine] += n
+		}
+	}
+	for _, machine := range slices.Sorted(maps.Keys(counts)) {
+		count := counts[machine]
+		warnRemovedHost(l10n.CountMsg(count, "SSH machine %s was removed. %d expired snapshot copy may remain on it.", "SSH machine %s was removed. %d expired snapshot copies may remain on it.", machine.String(), count))
 	}
 	// Also sweep orphaned temp files in the local snapshot cache directory
 	// (both top-level and inside per-copy subdirectories).

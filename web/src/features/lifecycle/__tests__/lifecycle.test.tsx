@@ -84,7 +84,9 @@ const preview: ContainerUpgradePreview = {
   },
 };
 
-function openModal(kind: 'suspend' | 'container-settings' | 'retry-container-upgrade' | 'destroy') {
+function openModal(
+  kind: 'rename' | 'change-workspace' | 'suspend' | 'container-settings' | 'retry-container-upgrade' | 'destroy',
+) {
   act(() => {
     useLifecycleModal.getState().openModal({ kind, sessionId: 's1' });
   });
@@ -112,6 +114,40 @@ afterEach(() => {
 });
 
 describe('Session lifecycle dialogs', () => {
+  it('prefills Rename with the default title without its display suffix', () => {
+    useSessionStore.setState({ sessionsById: { s1: session({ given_title: undefined, title: 'Task', display_title: 'Task · abcdef01' }) } });
+    render(<SessionActionModal />);
+    openModal('rename');
+    expect(screen.getByRole('textbox')).toHaveValue('Task');
+  });
+
+  it.each(['change-workspace', 'suspend', 'container-settings', 'retry-container-upgrade', 'destroy'] as const)(
+    'keeps the generated ID suffix of a disambiguated title in the %s dialog subtitle',
+    kind => {
+      mockFetch({
+        '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(preflight),
+        '/api/v1/sessions/s1/container-upgrade-preview': () => jsonResponse(preview),
+      });
+      useSessionStore.setState({
+        sessionsById: { s1: session({ title: 'Fix the build', display_title: 'Fix the build · abcdef01' }) },
+      });
+      render(<SessionActionModal />);
+      openModal(kind);
+      const suffix = screen.getByText('· abcdef01', { exact: false });
+      expect(suffix).toHaveClass('shrink-0');
+      expect(suffix.previousElementSibling).toHaveClass('truncate');
+      expect(suffix.previousElementSibling).toHaveTextContent('Fix the build');
+    },
+  );
+
+  it('draws an unsuffixed title as plain subtitle text', () => {
+    mockFetch({});
+    render(<SessionActionModal />);
+    openModal('destroy');
+    const subtitle = screen.getByText('Fix the build', { selector: 'p' });
+    expect(subtitle.children).toHaveLength(0);
+  });
+
   it('shows raw checkout files and submits without discard or abort consent', async () => {
     const actions: ControllerAction[] = [];
     mockFetch({

@@ -153,7 +153,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 				labels := core.UpgradeActiveLabels()
 				if slices.Contains(labels, "worker swap for restart") {
-					if slices.Contains(labels, "worker swap for suspend") {
+					if slices.Contains(labels, "worker swap before stopping the session") {
 						t.Fatalf("restart must not reuse suspend's swap admission label: %v", labels)
 					}
 					sawRestartSwap = true
@@ -190,12 +190,12 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		if !ok {
 			t.Fatalf("busy suspend upgrade must return a typed refusal: %v", suspendError)
 		}
-		if !strings.Contains(suspendRefusal.Message(), "cannot upgrade older worker before suspend: worker is not idle") {
+		if !strings.Contains(suspendRefusal.Message(), "cannot upgrade older worker before stopping the session: worker is not idle") {
 			t.Fatalf("%s", suspendRefusal.Message())
 		}
 		// The two restarts above took admission back once each.
 		wantLabels := []string{syncHeldAdmissionLabel, syncHeldAdmissionLabel,
-			syncHeldAdmissionLabel, "finish worker upgrade for suspend"}
+			syncHeldAdmissionLabel, "finish worker upgrade before stopping the session"}
 		if labels := executor.endResumableLabels(); !slices.Equal(labels, wantLabels) {
 			t.Fatalf("end resumable labels = %v, want %v", labels, wantLabels)
 		}

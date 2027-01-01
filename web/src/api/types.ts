@@ -693,6 +693,7 @@ export interface ViewerSession {
   managed_checkout_kind?: ManagedCheckoutKind;
   workspace_id?: string;
   title: string;
+  display_title?: string;
   given_title?: string;
   subagent_parent_id?: string;
   subagent_task_name?: string;
@@ -776,6 +777,7 @@ export type SummaryField =
   | 'workspace_id'
   | 'bundle_id'
   | 'title'
+  | 'display_title'
   | 'given_title'
   | 'subagent_parent_id'
   | 'subagent_session_ids'
@@ -824,6 +826,10 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 };
 
 export type SessionRow = ViewerSession | SessionSummary;
+
+export function sessionTitle(row: SessionRow | undefined, fallback = row?.id ?? ''): string {
+  return (row?.display_title ?? row?.title) || fallback;
+}
 
 /** Whether recovery keeps this session from resuming. */
 export function hasRecoveryHold(row: Pick<SessionRow, 'verdict'>): boolean {

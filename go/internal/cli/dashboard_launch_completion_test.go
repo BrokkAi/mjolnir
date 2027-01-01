@@ -291,12 +291,15 @@ func TestARestoreWhoseSessionIsGoneReportsAnUnknownOutcome(t *testing.T) {
 			// The claiming dialog's own failure notice has been read.
 			now = now.Add(chat.NoticeMinimumDisplay)
 			registered := launchRegistration("restored", restore)
+			registered.session.Title = "Fix the parser"
+			other := lifecycleSession("another-session", core.DefaultWorkspaceID, core.SessionStateRunning)
+			other.Title = registered.session.Title
+			l.c.controller.State.Sessions.Insert(other.ID, other)
 			order.run(l, registered, client.DaemonRefusal{Message: "session restored no longer exists"})
 			if l.c.dashboard.ModalOpen() {
 				t.Fatalf("opened a dialog:\n%s", l.drawn())
 			}
-			name := tui.FitSessionName(registered.session.NoticeName(), tui.NoticeNameCells)
-			requireNotice(t, l.c.dashboard, "Could not confirm how the launch of "+name+" ended: session restored no longer exists")
+			requireNotice(t, l.c.dashboard, "Could not confirm how the launch of Fix the parser · restored ended: session restored no longer exists")
 			l.settled("restored")
 			if !l.claimRestore(restore) {
 				t.Fatal("the restore kept its claim on the archive")
@@ -462,7 +465,7 @@ func TestAFailedReloadStillReportsTheLifecycleOperationsResult(t *testing.T) {
 			if failure != "" {
 				update.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: failure}
 			}
-			return &lifecycleReloaded{reload: lifecycleReload{update: update, operation: &activeLifecycleOperation{kind: kind, noticeName: "First"}}}
+			return &lifecycleReloaded{reload: lifecycleReload{update: update, operation: &activeLifecycleOperation{kind: kind, noticeName: chat.SessionName{Title: "First"}}}}
 		}
 	}
 	for _, test := range []struct {

@@ -979,7 +979,7 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
     ...fields
   } = summary;
   // The server omits these flags when false, even after a true detail row.
-  return { ...held, ...fields, waking: summary.waking === true, notifications_ignored: summary.notifications_ignored === true,
+  return { ...held, ...fields, display_title: summary.display_title, waking: summary.waking === true, notifications_ignored: summary.notifications_ignored === true,
     work_complete_ignored: summary.work_complete_ignored === true } as SessionRow;
 }
 

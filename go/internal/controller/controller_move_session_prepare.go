@@ -796,7 +796,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			// A sealed retry reuses its capture. Only a fresh Move can discard
 			// files that appeared since the user reviewed the preview.
 			if retry == nil {
-				if refusal, missing := missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
+				if refusal, missing := CheckpointRetryAfterRepair.missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
 					return none, refusal.WithCode(core.MoveConsentRequiredCode)
 				}
 			}
@@ -857,17 +857,6 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			operation.Selection.Subagents = prepareClonePolicy(checked.Selection.Subagents)
 			core.MoveMachineStep(&operation, core.MoveMachineEventRetry(queue))
 		} else {
-			// Preserve any still-unrevoked ephemeral SSH keys from a prior
-			// finished Move on this session so accepting a new Move cannot
-			// drop pending remote credential revocation.
-			carriedKeys := []core.GrantedMoveKey{}
-			prior, err := store.LoadMoveOperation(id)
-			if err != nil {
-				return none, err
-			}
-			if prior != nil && !prior.IsActive() {
-				carriedKeys = prior.GrantedKeys
-			}
 			fingerprint, err := c.moveConfigurationFingerprint(&checked.Selection)
 			if err != nil {
 				return none, err
@@ -879,7 +868,6 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				Fingerprint: fingerprint,
 				Queue:       queue,
 				Timestamp:   timestamp,
-				CarriedKeys: carriedKeys,
 			})
 		}
 		if quotaMove != nil {
@@ -907,6 +895,8 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 					return err
 				}
 			}
+			// AcceptMoveOperation carries the persisted ephemeral SSH grants
+			// into operation in its own transaction.
 			return store.AcceptMoveOperation(&operation, retry == nil, dropped)
 		}); err != nil {
 			return none, err
