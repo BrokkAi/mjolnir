@@ -2726,15 +2726,9 @@ type claimedACPCommand struct {
 // but not ready, or a claimed command with no outcome.
 func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum int, maxCheckpointOrdinal *uint64) (dispatchClaim, error) {
 	return RelayWriteResult(relay, func(guard *DurableRelay) (dispatchClaim, error) {
-		if sessionConfigured && guard.deferReadyForRawLaunch() {
-			// Suspend and Close need a checkpoint cut even while the launch
-			// write holds back ACP dispatch. Respect the same drained prefix.
-			if maxCheckpointOrdinal == nil || guard.snapshot.EffectfulCommandInProgress() || guard.snapshot.TurnInProgress() {
-				return dispatchClaim{}, nil
-			}
-			return dispatchClaim{}, guard.dispatchRelayLocalLifecycle(*maxCheckpointOrdinal)
-		}
-		claimed, err := guard.ClaimPendingCommandsWithCheckpointLimit(sessionConfigured, maximum, maxCheckpointOrdinal)
+		// Keep checkpoints behind publication and any earlier ACP controls.
+		ready := sessionConfigured && !guard.deferReadyForRawLaunch()
+		claimed, err := guard.ClaimPendingCommandsWithCheckpointLimit(ready, maximum, maxCheckpointOrdinal)
 		if err != nil {
 			return dispatchClaim{}, err
 		}
@@ -2755,7 +2749,7 @@ func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum i
 		}
 		claim := dispatchClaim{pending: pending, root: guard.Root()}
 		if len(pending) < maximum {
-			claim.mailboxSteer, err = guard.ClaimPendingMailboxSteer(sessionConfigured)
+			claim.mailboxSteer, err = guard.ClaimPendingMailboxSteer(ready)
 			if err != nil {
 				return dispatchClaim{}, err
 			}

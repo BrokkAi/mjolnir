@@ -1804,11 +1804,64 @@ func TestRawLaunchBaseStallIsBoundedAndDoesNotFailTheSession(t *testing.T) {
 	}
 }
 
-// A Close that arrives during the write is accepted and cancels the write at
-// once, and the session does not become ready behind it. A park the worker
-// refuses is answered at once too and leaves the write to end on its own. The
-// coordinator waits neither for the write's allowance nor for a write that
-// ignores its cancellation.
+func TestRawLaunchBasePrecedesQueuedGoalAndCheckpoint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		launch := rawReviewLaunch(t, t.TempDir())
+		write := prepareRawLaunch(t, launch)
+		release := make(chan struct{})
+		relay := rawLaunchRelay(t, func(ctx context.Context) error {
+			select {
+			case <-release:
+				return write(ctx)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		run := startRawLaunchCoordinator(t, relay, nil)
+		run.settle(rawLaunchOpened, rawLaunchConfigured)
+		relay.Write(func(guard *DurableRelay) {
+			submitRelay(guard, "launch-goal", core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+			submitRelay(guard, "launch-cut", core.RelayCommandBeginCheckpoint{})
+		})
+		if err := run.wakes.trySend(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		checkWaiting := func() {
+			t.Helper()
+			if cmd, ok, _ := run.commands.rx.TryRecv(); ok || run.stopped() {
+				t.Fatalf("unexpected dispatch %#v, stopped %v", cmd, run.stopped())
+			}
+			relay.Read(func(guard *DurableRelay) {
+				state := guard.OperationalState()
+				if state.CheckpointBarrier != nil || state.CheckpointReady != nil || guard.snapshot.Dispatches["launch-cut"].State != core.RelayDispatchStateQueued {
+					t.Error("checkpoint advanced before goal completion")
+				}
+			})
+		}
+		checkWaiting()
+		requireNoRawLaunch(t, launch)
+		close(release)
+		synctest.Wait()
+		cmd, _, _ := run.commands.rx.TryRecv()
+		rtEqual(t, cmd, CommandRequestGoalControl{RequestID: "launch-goal", Action: core.GoalControlActionResume})
+		checkWaiting()
+		record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+		if err != nil || record == nil {
+			t.Fatalf("launch record %v, %v", record, err)
+		}
+		run.settle(core.RuntimeEventGoalControlApplied{RequestID: "launch-goal"})
+		relay.Read(func(guard *DurableRelay) {
+			state := guard.OperationalState()
+			if state.CheckpointBarrier == nil || *state.CheckpointBarrier != "launch-cut" || state.CheckpointReady == nil {
+				t.Error("checkpoint not ready after goal completion")
+			}
+		})
+	})
+}
+
+// An accepted Close cancels the write at once, and the session stays unready.
+// A refused park is answered immediately and leaves the write running.
 func TestRawLaunchBaseStallDoesNotDelayCloseOrQuiescence(t *testing.T) {
 	for _, name := range []string{"close", "park"} {
 		t.Run(name, func(t *testing.T) {
@@ -1830,19 +1883,15 @@ func TestRawLaunchBaseStallDoesNotDelayCloseOrQuiescence(t *testing.T) {
 				run := startRawLaunchCoordinator(t, relay, nil)
 				run.settle(rawLaunchOpened, rawLaunchConfigured)
 				const barrier = "stalled-barrier"
-				relay.Write(func(guard *DurableRelay) { submitRelay(guard, barrier, core.RelayCommandBeginCheckpoint{}) })
-				if err := run.wakes.trySend(); err != nil {
-					t.Fatal(err)
-				}
-				synctest.Wait()
-				ready := RelayReadValue(relay, func(guard *DurableRelay) *core.RelayCursor {
-					state := guard.OperationalState()
-					return state.CheckpointReady
+				// Supply a ready cut directly to exercise stop handling independently
+				// of when the coordinator can issue a new checkpoint.
+				var cut core.RelayCursor
+				relay.Write(func(guard *DurableRelay) {
+					submitRelay(guard, barrier, core.RelayCommandBeginCheckpoint{})
+					rtMust(guard.ClaimPendingCommands(true))
+					rtMust(guard.RecordCheckpointReady(barrier))
+					cut = *guard.OperationalState().CheckpointReady
 				})
-				if ready == nil {
-					t.Fatal("the checkpoint barrier did not become ready")
-				}
-				cut := *ready
 				reply := newQuiesceReply()
 				if name == "close" {
 					relay.Write(func(guard *DurableRelay) {
