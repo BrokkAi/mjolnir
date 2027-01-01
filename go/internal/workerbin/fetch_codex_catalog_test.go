@@ -77,13 +77,20 @@ func TestFetchCodexCatalogHelperReportsProviderErrorsAsUnavailableWithOnlyTheSta
 	}
 }
 
+func TestFetchCodexCatalogInvalidURL(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	status := runFetchCodexCatalog(strings.NewReader(fetchCatalogRequestJSON("http://a b/private")), &stdout, &stderr)
+	if status != 65 || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("status=%d stdout=%q stderr=%q", status, stdout.String(), stderr.String())
+	}
+}
+
 func TestFetchCodexCatalogHelperMalformedRequestsFailOrdinarilyWithoutEchoingInput(t *testing.T) {
 	for name, input := range map[string]string{
 		"empty":         "",
 		"not json":      "url=http://x key=" + fetchCatalogTestKey,
 		"unknown field": `{"url":"http://127.0.0.1:1","api_key":"` + fetchCatalogTestKey + `","extra":1}`,
 		"wrong type":    `{"url":7,"api_key":"` + fetchCatalogTestKey + `"}`,
-		"bad URL":       `{"url":"` + fetchCatalogTestKey + `","api_key":"` + fetchCatalogTestKey + `"}`,
 	} {
 		var stdout, stderr bytes.Buffer
 		status := runFetchCodexCatalog(strings.NewReader(input), &stdout, &stderr)

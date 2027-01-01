@@ -403,7 +403,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 			requireNoError(t, prepared.Err)
 		}
 		channels = StartSourceRelayManager(ctx, root)
-		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control, LifecycleWorker{Prepared: prepared, FreshMove: tc.fresh})
+		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control, LifecycleWorker{Prepared: prepared})
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		sessionruntime.WaitForRelayProxiesForTest(t)
 		if outcome.Error != nil {

@@ -124,10 +124,11 @@ func TestCodexCatalogFetchTimesOutBeforeAndDuringTheBody(t *testing.T) {
 	}
 }
 
-func TestCodexCatalogFetchRefusesAnUnparsableURLAsAnOrdinaryErrorWithoutQuotingIt(t *testing.T) {
-	_, err := CodexCatalogRequest{URL: "http://a b/" + catalogTestKey, APIKey: catalogTestKey}.Fetch()
-	var unavailable *CodexCatalogUnavailableError
-	if err == nil || errors.As(err, &unavailable) || strings.Contains(err.Error(), catalogTestKey) {
-		t.Fatalf("error = %v, want an ordinary error without the URL", err)
+func TestCodexCatalogFetchInvalidURL(t *testing.T) {
+	for _, url := range []string{"http://a b/private", "/private"} {
+		body, err := CodexCatalogRequest{URL: url, APIKey: catalogTestKey}.Fetch()
+		if body != nil || !errors.Is(err, ErrCodexCatalogInvalidURL) || err.Error() != "the model catalog URL is not valid" {
+			t.Fatalf("body=%q error=%v", body, err)
+		}
 	}
 }

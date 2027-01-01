@@ -16,11 +16,9 @@ import (
 // the provider's answer body, unchanged, to stdout. Started before any runtime
 // or root ownership, like the other short-lived helpers.
 //
-// When the provider gives no catalog it leaves with
-// core.CodexCatalogUnavailableExitCode and only the safe reason on stdout. Any
-// other failure, such as a malformed request or a stdout that cannot be
-// written, is an ordinary status 1 with the error on stderr and nothing on
-// stdout. Nothing echoes the request, the key or the response.
+// Provider outages return core.CodexCatalogUnavailableExitCode with only
+// the safe reason on stdout. Invalid URLs return core.CodexCatalogInvalidURLExitCode
+// silently. Other failures return 1 with a safe diagnostic on stderr.
 func runFetchCodexCatalog(stdin io.Reader, stdout, stderr io.Writer) int {
 	var request core.CodexCatalogRequest
 	decoder := json.NewDecoder(stdin)
@@ -30,6 +28,9 @@ func runFetchCodexCatalog(stdin io.Reader, stdout, stderr io.Writer) int {
 		return reportFetchError(stderr, errors.New("the model catalog request is not the expected JSON"))
 	}
 	body, err := request.Fetch()
+	if errors.Is(err, core.ErrCodexCatalogInvalidURL) {
+		return core.CodexCatalogInvalidURLExitCode
+	}
 	var unavailable *core.CodexCatalogUnavailableError
 	if errors.As(err, &unavailable) {
 		if _, err := io.WriteString(stdout, unavailable.Reason); err != nil {

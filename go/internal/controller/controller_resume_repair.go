@@ -2944,11 +2944,6 @@ type LifecycleWorker struct {
 	Request  error
 	// CheckoutRequest prepares a live replacement, including its harness and mbx.
 	CheckoutRequest error
-	// FreshMove marks an in-place Move this daemon started, whose preparation
-	// ended its first pass after the hold. The second pass then holds a fence
-	// but still owes the source's native summary for a cross-harness handoff,
-	// which only a recovered Move skips.
-	FreshMove bool
 }
 
 func (r *LifecycleWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory, directoryChange *core.ResumeDirectoryLaunch) (*workerlaunch.StagedWorkerProfile, error) {

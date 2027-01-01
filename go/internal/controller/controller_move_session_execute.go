@@ -784,12 +784,12 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 			return err
 		}
 		var utilityHandoff *string
-		// A fresh Move that only yielded for preparation has not read the
-		// source's native summary yet. A committed reload has left the source.
-		includeNativePrior := !state.hadPriorExpectedStoreID ||
-			(state.worker.FreshMove && *state.reloadProgress == inPlaceReloadProgressBeforeCommit)
 		if !nativeContinuity {
-			handoff, err := c.prepareInPlaceHandoff(ctx, id, &previousSession, &sourceBackend, state.destProfile, includeNativePrior, executor)
+			// Until the reload commits, the source's native summary is still
+			// owed, on the first pass and after a preparation yield alike. A
+			// started reload has left the source.
+			handoff, err := c.prepareInPlaceHandoff(ctx, id, &previousSession, &sourceBackend, state.destProfile,
+				*state.reloadProgress == inPlaceReloadProgressBeforeCommit, executor)
 			if err != nil {
 				return err
 			}

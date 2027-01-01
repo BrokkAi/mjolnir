@@ -685,7 +685,6 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 					next = state.moveWorker(loaded, id, operationID, control, source)
 				}
 				next.Prepared = prepared
-				next.FreshMove = source != nil
 				outcome, err := current.RecoverMoveManagedControlled(ctx, &admission, *operation, executor, manager, next)
 				if err == nil && source != nil && outcome.Outcome == "completed" {
 					state.noticeMoveDelegationDowngrade(&current, source)

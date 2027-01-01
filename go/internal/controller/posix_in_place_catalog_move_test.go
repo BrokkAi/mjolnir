@@ -19,24 +19,42 @@ import (
 
 // A Claude session on a POSIX host moves in place to a custom Codex provider.
 // Preparation ends the first pass after the hold, so the second pass holds a
-// fence yet still owes the source's native summary for the handoff. Only a
-// Move the daemon recovered skips it. Either way the catalog fetch runs on the
-// target with the installed worker, after the handoff and never from the
-// daemon.
-func TestPosixInPlaceCatalogMoveKeepsTheNativeHandoffAcrossPreparation(t *testing.T) {
-	posixCatalogMove(t, true, false)
-}
-
-func TestPosixInPlaceCatalogMoveRecoveredAfterPreparationSkipsTheNativeHandoff(t *testing.T) {
-	posixCatalogMove(t, false, false)
+// fence yet still owes the source's native summary for the handoff, as the
+// first pass does: nothing has left the source before the reload commits. The
+// catalog fetch runs on the target with the installed worker, after the
+// handoff and never from the daemon.
+func TestPosixInPlaceCatalogMoveReadsTheNativeSummaryBeforeTheFetchAfterPreparation(t *testing.T) {
+	posixCatalogMove(t, posixYielded)
 }
 
 // The prepared worker is a private pin when the installed one is not current.
 func TestPosixInPlaceCatalogMoveRunsThePrivatePinNotTheInstalledWorker(t *testing.T) {
-	posixCatalogMove(t, true, true)
+	posixCatalogMove(t, posixYieldedPinned)
 }
 
-func posixCatalogMove(t *testing.T, fresh, pinned bool) {
+// A reload that started has left the source, so recovery reads no native
+// summary from it. The typed phase and the legacy flag of an older worker both
+// say so.
+func TestPosixInPlaceCatalogMoveSkipsTheNativeSummaryOnceTheReloadStarted(t *testing.T) {
+	posixCatalogMove(t, posixStartedTyped)
+}
+
+func TestPosixInPlaceCatalogMoveSkipsTheNativeSummaryForALegacyStartedHold(t *testing.T) {
+	posixCatalogMove(t, posixStartedLegacy)
+}
+
+type posixCatalogScenario int
+
+const (
+	posixYielded posixCatalogScenario = iota
+	posixYieldedPinned
+	posixStartedTyped
+	posixStartedLegacy
+)
+
+func posixCatalogMove(t *testing.T, scenario posixCatalogScenario) {
+	started := scenario == posixStartedTyped || scenario == posixStartedLegacy
+	pinned := scenario == posixYieldedPinned
 	if !windowsRecoveryIsolated(t) {
 		return
 	}
@@ -59,15 +77,35 @@ func posixCatalogMove(t *testing.T, fresh, pinned bool) {
 	t.Cleanup(func() { sessionruntime.WaitForRelayProxiesForTest(t) })
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
 	root := worker.SeedSourceRelay(workerRoot)
+	if started {
+		// The interrupted daemon's worker already started the destination.
+		if scenario == posixStartedLegacy {
+			worker.SeedLegacyRestartedHold(root, op.OperationID)
+		} else {
+			worker.SeedInPlaceHold(root, op.OperationID, true)
+		}
+		snapshot := tcRelaySnapshot(t, root)
+		operational := snapshot.OperationalState()
+		hold := operational.InPlaceMoveHold
+		typed := hold != nil && hold.ReloadPhase != nil && hold.ReloadPhase.Phase == core.InPlaceReloadPhaseStarted
+		if hold == nil || !hold.HarnessRestarted || typed != (scenario == posixStartedTyped) {
+			t.Fatalf("seeded hold = %+v", hold)
+		}
+		op.InPlaceState.FenceDispatch(*operational.StoreID)
+	}
 	requireNoError(t, store.SaveMoveOperation(&op))
 
-	// Only the two commands the handoff and the fetch are ordered by.
+	// The two commands the handoff and the fetch are ordered by, and the
+	// read of the committed launch that follows the handoff.
 	const nativeRead = "read source native transcript for compaction"
 	const catalogFetch = "fetch Codex model catalog"
 	var purposes []string
 	var fetch *core.CommandSpec
+	var readLaunch bool
 	executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 		switch cmd.Purpose {
+		case "read worker launch state":
+			readLaunch = true
 		case nativeRead:
 			purposes = append(purposes, cmd.Purpose)
 		case catalogFetch:
@@ -79,15 +117,18 @@ func posixCatalogMove(t *testing.T, fresh, pinned bool) {
 	}}
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
-	channels := StartSourceRelayManager(ctx, root)
-	request := errors.New("prepare target helper")
-	err := c.ExecuteMove(ctx, &admission, &op, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Request: request})
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
-	sessionruntime.WaitForRelayProxiesForTest(t)
-	if !errors.Is(err, request) || len(purposes) != 0 {
-		t.Fatalf("first pass: %v commands=%q", err, purposes)
+	var err error
+	if !started {
+		channels := StartSourceRelayManager(ctx, root)
+		request := errors.New("prepare target helper")
+		err = c.ExecuteMove(ctx, &admission, &op, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Request: request})
+		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+		sessionruntime.WaitForRelayProxiesForTest(t)
+		if !errors.Is(err, request) || len(purposes) != 0 {
+			t.Fatalf("first pass: %v commands=%q", err, purposes)
+		}
 	}
-	channels = StartSourceRelayManager(ctx, root)
+	channels := StartSourceRelayManager(ctx, root)
 	// With a matching digest no private pin was staged.
 	prepared := &PreparedWorker{Backend: backend}
 	wantExecutable := targetRoot + "/hel"
@@ -101,17 +142,22 @@ func posixCatalogMove(t *testing.T, fresh, pinned bool) {
 		wantExecutable = targetRoot + "/" + pin.Name()
 	}
 	outcome, err := c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control,
-		LifecycleWorker{Prepared: prepared, FreshMove: fresh})
+		LifecycleWorker{Prepared: prepared})
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	sessionruntime.WaitForRelayProxiesForTest(t)
+	if started {
+		// The handoff is prepared before the committed launch is read, and
+		// the reload that started has nothing left to read from the source.
+		if err != nil || outcome.Outcome != "interrupted" || !readLaunch || len(purposes) != 0 {
+			t.Fatalf("started reload: %+v %v commands=%q", outcome, err, purposes)
+		}
+		return
+	}
 	if err != nil || outcome.Outcome != "failed" || fetch == nil {
 		t.Fatalf("second pass: %+v %v commands=%q", outcome, err, purposes)
 	}
 	want := launchfence.Command(&backend, wantExecutable, "fetch-codex-catalog")
-	wantPurposes := []string{catalogFetch}
-	if fresh {
-		wantPurposes = []string{nativeRead, catalogFetch}
-	}
+	wantPurposes := []string{nativeRead, catalogFetch}
 	if !slices.Equal(purposes, wantPurposes) || fetch.Program != want.Program || !slices.Equal(fetch.Args, want.Args) {
 		t.Fatalf("commands = %q, want %q; fetch ran %v", purposes, wantPurposes, fetch.Args)
 	}

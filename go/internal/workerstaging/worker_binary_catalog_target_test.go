@@ -86,6 +86,28 @@ type catalogTestExecutor struct {
 
 func (e *catalogTestExecutor) ShutdownInterrupted() bool { return e.shutdown }
 
+func TestCatalogInvalidURLBypassesWarmCache(t *testing.T) {
+	profile := zaiProfile(t, t.TempDir())
+	const baseURL = "https://a b/private"
+	writeFixture(t, filepath.Join(profile.Home, "config.toml"), []byte(strings.Replace(zaiConfig, "https://api.z.ai/api/v1", baseURL, 1)))
+	executor := &catalogTestExecutor{}
+	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 65, Stdout: []byte("private stdout"), Stderr: []byte("private stderr")}, nil
+	}
+	for _, target := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
+		{Kind: core.TargetsTargetLocatorSshDocker, SSH: &core.SshTarget{Destination: "host"}, ContainerID: "guest"},
+	} {
+		cache := CatalogCacheFor(&target)
+		cache.Store(t.Name(), CatalogCacheKey(baseURL, "coding-plan-key"), zaiCatalog)
+		fetch := (WorkerFilePreparation{}).CatalogFetcher(executor, &target, "/session")
+		err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.ProfileOnlySite(target.HostOS()), fetch, cache)
+		if !errors.Is(err, core.ErrCodexCatalogInvalidURL) || err.Error() != `profile "`+t.Name()+`": the model catalog URL is not valid` {
+			t.Fatalf("%v: error=%v", target.Kind, err)
+		}
+	}
+}
+
 func TestCatalogFallbackRequiresProviderOutageOnSameTarget(t *testing.T) {
 	profile := zaiProfile(t, t.TempDir())
 	profileID := t.TempDir()

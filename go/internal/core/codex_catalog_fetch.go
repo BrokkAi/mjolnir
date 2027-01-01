@@ -20,8 +20,14 @@ import (
 // CodexCatalogUnavailableExitCode is the status `worker fetch-codex-catalog`
 // leaves with when the provider did not give a catalog (EX_UNAVAILABLE). Its
 // standard output is then the CodexCatalogUnavailableError text and nothing
-// else. Any other failure is an ordinary nonzero status.
+// else.
 const CodexCatalogUnavailableExitCode = 69
+
+// CodexCatalogInvalidURLExitCode reports ErrCodexCatalogInvalidURL without output (EX_DATAERR).
+const CodexCatalogInvalidURLExitCode = 65
+
+// ErrCodexCatalogInvalidURL omits the URL, which may contain credentials.
+var ErrCodexCatalogInvalidURL = errors.New("the model catalog URL is not valid")
 
 // codexCatalogFetchTimeout bounds the whole exchange, body included.
 const codexCatalogFetchTimeout = 8 * time.Second
@@ -46,15 +52,15 @@ func (e *CodexCatalogUnavailableError) Error() string { return e.Reason }
 // Fetch GETs the catalog. It sends the key as a bearer token, asks for JSON
 // and follows no redirect: a 3xx answer and its body are returned like a 200.
 // A 4xx or 5xx status and a network or read failure are a
-// *CodexCatalogUnavailableError. A URL that cannot be parsed is an ordinary
-// error.
+// *CodexCatalogUnavailableError. An unparseable or hostless URL returns
+// ErrCodexCatalogInvalidURL.
 func (r CodexCatalogRequest) Fetch() ([]byte, error) { return r.fetch(codexCatalogFetchTimeout) }
 
 func (r CodexCatalogRequest) fetch(timeout time.Duration) ([]byte, error) {
 	request, err := http.NewRequest(http.MethodGet, r.URL, nil)
 	if err != nil || request.URL.Host == "" {
 		// The parse error would quote the URL.
-		return nil, errors.New("the model catalog URL is not valid")
+		return nil, ErrCodexCatalogInvalidURL
 	}
 	request.Header.Set("Authorization", "Bearer "+r.APIKey)
 	request.Header.Set("Accept", "application/json")

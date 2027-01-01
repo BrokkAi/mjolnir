@@ -125,7 +125,7 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 	key := CatalogCacheKey(custom.BaseURL, apiKey)
 	body, fetchErr := fetch(url, apiKey)
 	if fetchErr != nil {
-		if errors.Is(fetchErr, errCatalogHelper) || core.CancellationOnlyError(fetchErr) {
+		if errors.Is(fetchErr, errCatalogHelper) || errors.Is(fetchErr, core.ErrCodexCatalogInvalidURL) || core.CancellationOnlyError(fetchErr) {
 			return fmt.Errorf("profile %s: %w", core.RustDebugString(profileID), fetchErr)
 		}
 		cached, ok := cache.Load(profileID, key)
@@ -300,6 +300,8 @@ func (p WorkerFilePreparation) CatalogFetcher(executor core.CommandExecutor, bac
 		switch output.Status {
 		case 0:
 			return output.Stdout, nil
+		case core.CodexCatalogInvalidURLExitCode:
+			return nil, core.ErrCodexCatalogInvalidURL
 		case core.CodexCatalogUnavailableExitCode:
 			// Only this exit carries a safe provider diagnostic on stdout.
 			return nil, errors.New(strings.TrimSpace(string(output.Stdout)))
