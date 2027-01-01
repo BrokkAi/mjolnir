@@ -1266,7 +1266,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if err != nil || record == nil {
 				t.Fatalf("prepare launch record: %v", err)
 			}
-			relay.Write(func(guard *DurableRelay) { guard.rawLaunch = record.WriteIfAbsent })
+			relay.Write(func(guard *DurableRelay) { guard.rawLaunch = &pendingRawLaunch{write: record.WriteIfAbsent} })
 			setup := preparedAcpSetup{commandsTx: commands, reviewer: services().reviewer}
 			closeRequest := core.RelayRequestSubmit{
 				CommandID: "close-during-preparation",

@@ -320,15 +320,15 @@ func toolCallFinished(event core.RuntimeEvent) bool {
 	return false
 }
 
-// recordedRuntimeEvent is what recording one runtime event decided: whether
-// the worker must stop, and the turn (if any) that may report itself to a
-// colocated parent.
+// recordedRuntimeEvent carries the actions the coordinator must take
+// outside the relay writer after recording an event.
 type recordedRuntimeEvent struct {
 	stopped    bool
 	reportable *ReportableLocalFinish
+	rawLaunch  func(context.Context) error
 }
 
-// taskMonitors are the native task trackers the coordinator serves.
+// taskMonitors holds the session services and native task trackers the coordinator serves.
 type taskMonitors struct {
 	// utilMCP is the utility service's controller, kept across reloads.
 	utilMCP *UtilMCPController
@@ -340,6 +340,7 @@ type taskMonitors struct {
 	// refMonitor reports Git ref changes after tool calls, kept across
 	// reloads.
 	refMonitor  *refMonitor
+	publication rawLaunchPublication
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
 }
@@ -390,13 +391,8 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 	if m.antigravity != nil {
 		m.antigravity.detach()
 	}
-	utilMCP := m.utilMCP
-	projectMemory := m.projectMemory
-	refMonitor := m.refMonitor
-	*m = *next
-	m.utilMCP = utilMCP
-	m.projectMemory = projectMemory
-	m.refMonitor = refMonitor
+	// Only the native task trackers belong to a particular bridge.
+	m.kimi, m.antigravity = next.kimi, next.antigravity
 }
 
 // projectMemoryEndpoint is the monitors' project memory endpoint; a
@@ -565,7 +561,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 	}
 	inFlight := map[string]core.RelayCommand{}
 	configuration := sessionConfigurationOpening
-	var publication rawLaunchPublication
+	publication := &monitors.publication
 	defer publication.stop()
 	// An in-place harness reload can replace the monitors, so both tickers
 	// run and each arm waits only while its monitor exists.
@@ -650,22 +646,12 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		// again then. The open deadline waits only for a held cut: a pending
 		// Close is claimed only once the session is configured, so waiting
 		// for it would wait forever on a harness that never opens.
-		type holds struct {
-			cutHeld, held bool
-			write         func(context.Context) error
-		}
+		type holds struct{ cutHeld, held, sealed bool }
 		current := RelayReadValue(relay, func(guard *DurableRelay) holds {
 			cutHeld := guard.WorkerWritesHeld()
-			h := holds{cutHeld: cutHeld, held: cutHeld || guard.ClosePending()}
-			if configuration.isReady() && guard.deferReadyForRawLaunch() {
-				h.write = guard.rawLaunch
-			}
-			return h
+			return holds{cutHeld, cutHeld || guard.ClosePending(), guard.SealedByClose()}
 		})
-		if publication.done == nil && current.write != nil {
-			publication = beginRawLaunchPublication(ctx, current.write)
-		} else if publication.done != nil && current.write == nil {
-			// Close or a bridge restart overtook the write.
+		if current.sealed {
 			publication.stop()
 		}
 		cutHeld, held := current.cutHeld, current.held
@@ -1664,6 +1650,9 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	}
 	trackUserShellCompletion(userShells, event)
 	recorded, err := recordRuntimeEventWithStartup(relay, inFlight, event, sessionConfiguration, workFacts, startup)
+	if recorded.rawLaunch != nil {
+		monitors.publication = beginRawLaunchPublication(ctx, recorded.rawLaunch)
+	}
 	if reload != nil {
 		if transition, applied, ok := reload.take(); ok {
 			var runtime *AppliedReloadRuntime
@@ -1709,9 +1698,8 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	return recorded.stopped, nil
 }
 
-// rawLaunchPublication belongs to the coordinator. The relay keeps the
-// pending write until completion, gating readiness and dispatch even when a
-// second configuration arrives in the same batch.
+// rawLaunchPublication belongs to the session, independent of which
+// bridge is running when the write completes.
 type rawLaunchPublication struct {
 	done   <-chan error
 	cancel context.CancelFunc
@@ -2105,10 +2093,13 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 			return recordedRuntimeEvent{}, err
 		}
 		*sessionConfiguration = sessionConfigurationReady
-		// The process scan needs the first configuration instant, even
-		// when another event in this batch delays publication.
-		if relay.deferReadyForRawLaunch() && relay.harnessLaunchPending.ReadyMs == 0 {
-			relay.harnessLaunchPending.ReadyMs = max(core.EpochMillis(), 1)
+		if relay.deferReadyForRawLaunch() {
+			// The process scan needs this bridge's first configuration instant.
+			if relay.harnessLaunchPending.ReadyMs == 0 {
+				relay.harnessLaunchPending.ReadyMs = max(core.EpochMillis(), 1)
+			}
+			recorded.rawLaunch = relay.rawLaunch.write
+			relay.rawLaunch.write = nil
 		}
 	} else if (restarting || (promptFinished && !relay.isAcpReady())) && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures

@@ -467,7 +467,7 @@ type DurableRelay struct {
 	harnessLaunchPending harnessLaunchRecord
 	// rawLaunch is the initial checkout snapshot's one pending write. Until
 	// the coordinator finishes it, configuration cannot advertise readiness.
-	rawLaunch func(context.Context) error
+	rawLaunch *pendingRawLaunch
 	// firstBridgeBeganMs is when this worker process began to start its first
 	// bridge; 0 before that.
 	firstBridgeBeganMs int64
@@ -1796,6 +1796,12 @@ func (r *DurableRelay) harnessLaunchRecord() *harnessLaunchRecord {
 // launch record's presence, never stored beside it.
 func (r *DurableRelay) isAcpReady() bool {
 	return r.harnessLaunchRecord() != nil
+}
+
+// The first configuration takes write. The gate stays in place until the
+// write finishes, even across bridge restarts.
+type pendingRawLaunch struct {
+	write func(context.Context) error
 }
 
 func (r *DurableRelay) deferReadyForRawLaunch() bool {

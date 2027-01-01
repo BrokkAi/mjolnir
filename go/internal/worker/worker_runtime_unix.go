@@ -3692,7 +3692,7 @@ func beforeFirstConfiguration(ctx context.Context, relay *RelayCell) (bool, erro
 		replayThrough uint64
 	}
 	prior := RelayReadValue(relay, func(r *DurableRelay) history {
-		if r.snapshot.RetainedThrough() != 0 || r.NewestAcceptedWorkOrdinal() != 0 || len(r.snapshot.ConfigOptions) != 0 {
+		if r.snapshot.RetainedThrough() != 0 {
 			return history{established: true}
 		}
 		if uint64(len(r.hotEvents)) == r.LatestOrdinal() {
@@ -4551,7 +4551,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			// judges a lazily spawned helper by this launch's install root.
 			guard.SetHarnessLaunch(preparedHarness.harnessLaunch())
 			if environment.rawLaunch != nil {
-				guard.rawLaunch = environment.rawLaunch.WriteIfAbsent
+				guard.rawLaunch = &pendingRawLaunch{write: environment.rawLaunch.WriteIfAbsent}
 			}
 			// Resolved before the harness starts, so no hook can drain earlier.
 			if environment.mailboxDeliveryMode != nil {

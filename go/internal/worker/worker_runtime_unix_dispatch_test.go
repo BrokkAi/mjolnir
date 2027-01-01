@@ -1483,7 +1483,7 @@ func rawLaunchRelay(t *testing.T, write func(context.Context) error) *RelayCell 
 	relay := newTestRelayCell(t, durable)
 	relay.Write(func(guard *DurableRelay) {
 		setVerdictHarness(t, guard, core.HarnessKindCodex)
-		guard.rawLaunch = write
+		guard.rawLaunch = &pendingRawLaunch{write: write}
 	})
 	return relay
 }
@@ -1644,6 +1644,67 @@ func TestRawLaunchBaseIsWrittenBeforeReadinessAndDispatch(t *testing.T) {
 			t.Fatalf("after the write: dispatched %q, visible %v, stopped %v, record %v, %v", id, rawLaunchVisible(relay), run.stopped(), record, err)
 		}
 	})
+}
+
+func TestRawLaunchBaseSurvivesBridgeRestart(t *testing.T) {
+	for _, order := range []string{"write first", "configure first"} {
+		t.Run(order, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				launch := rawReviewLaunch(t, t.TempDir())
+				write := prepareRawLaunch(t, launch)
+				release := make(chan struct{})
+				var calls atomic.Int32
+				var cancelled atomic.Bool
+				relay := rawLaunchRelay(t, func(ctx context.Context) error {
+					calls.Add(1)
+					select {
+					case <-release:
+						return write(ctx)
+					case <-ctx.Done():
+						cancelled.Store(true)
+						return ctx.Err()
+					}
+				})
+				startup := newHarnessStartupOn(newManualCoordinatorClock())
+				run := startRawLaunchCoordinator(t, relay, &startup)
+				check := func(ready bool) {
+					t.Helper()
+					if cancelled.Load() || calls.Load() != 1 || rawLaunchVisible(relay) != ready || run.stopped() {
+						t.Fatalf("cancelled %v, %d writes, visible %v, stopped %v", cancelled.Load(), calls.Load(), rawLaunchVisible(relay), run.stopped())
+					}
+				}
+				run.settle(rawLaunchOpened, rawLaunchConfigured)
+				check(false)
+				run.settle(core.RuntimeEventHarnessRestarting{Message: "restart"})
+				check(false)
+				run.settle(rawLaunchOpened)
+				check(false)
+
+				finish := func() {
+					close(release)
+					synctest.Wait()
+					record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+					if err != nil || record == nil {
+						t.Fatalf("launch record %v, %v", record, err)
+					}
+				}
+				if order == "write first" {
+					finish()
+					check(false)
+					run.settle(rawLaunchConfigured)
+				} else {
+					run.settle(rawLaunchConfigured)
+					check(false)
+					run.settle(rawLaunchConfigured)
+					check(false)
+					finish()
+				}
+				check(true)
+				run.settle(rawLaunchConfigured)
+				check(true)
+			})
+		})
+	}
 }
 
 // A start that fails or stops before configuring leaves no record, so the
