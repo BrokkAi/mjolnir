@@ -664,13 +664,38 @@ func RecordWorkerRestartAWS(ctx context.Context, sessionID, operationID string, 
 // ActivateWorkerRestart publishes the ready worker's AWS settings and
 // retires its intent in the same transaction.
 func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState, receipt *ParkedMoveReceipt) (core.WorkerAWS, error) {
+	activation, err := activateWorkerRestart(ctx, sessionID, operationID, operational, receipt, nil)
+	return activation.WorkerAWS, err
+}
+
+// WorkerActivation holds the worker identity and selection read back together
+// when the restart intent was retired.
+type WorkerActivation struct {
+	core.WorkerAWS
+	NativeSessionID *string
+}
+
+// WorkerActivationOf captures only the worker fields that can change while
+// Move prepares its source, leaving the pre-close lifecycle state intact.
+func WorkerActivationOf(record *core.SessionRecord) WorkerActivation {
+	return WorkerActivation{WorkerAWS: record.WorkerAWS(), NativeSessionID: record.NativeSessionID}
+}
+
+func (a WorkerActivation) Apply(record *core.SessionRecord) {
+	a.WorkerAWS.Apply(record)
+	record.NativeSessionID = a.NativeSessionID
+}
+
+// Only the observer delegates native session adoption to activation. Direct
+// callers handle it separately, including parked Move receipt reconciliation.
+func activateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState, receipt *ParkedMoveReceipt, opened *string) (WorkerActivation, error) {
 	if _, err := Require(ctx, sessionID); err != nil {
-		return core.WorkerAWS{}, err
+		return WorkerActivation{}, err
 	}
-	return submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (core.WorkerAWS, error) {
+	return submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (WorkerActivation, error) {
 		tx, err := connection.Begin()
 		if err != nil {
-			return core.WorkerAWS{}, err
+			return WorkerActivation{}, err
 		}
 		defer tx.Rollback()
 		if err := activateParkedMoveWith(tx, sessionID, operationID, operational, receipt); err != nil {
@@ -678,40 +703,46 @@ func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string, o
 				// Only a committed observation authorizes a stop. Keep the
 				// intent and the old AWS settings until the journal is final.
 				if commitErr := tx.Commit(); commitErr != nil {
-					return core.WorkerAWS{}, commitErr
+					return WorkerActivation{}, commitErr
 				}
 			}
-			return core.WorkerAWS{}, err
+			return WorkerActivation{}, err
 		}
-		aws, err := publishWorkerRestartAWS(tx, sessionID, &operationID)
+		activation, err := publishWorkerActivation(tx, sessionID, &operationID, opened)
 		if err != nil {
-			return core.WorkerAWS{}, err
+			return WorkerActivation{}, err
 		}
 		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
-			return core.WorkerAWS{}, err
+			return WorkerActivation{}, err
 		}
-		return aws, tx.Commit()
+		return activation, tx.Commit()
 	})
 }
 
 func publishWorkerRestartAWS(tx Queryer, sessionID string, operationID *string) (core.WorkerAWS, error) {
-	var aws core.WorkerAWS
+	activation, err := publishWorkerActivation(tx, sessionID, operationID, nil)
+	return activation.WorkerAWS, err
+}
+
+func publishWorkerActivation(tx Queryer, sessionID string, operationID, opened *string) (WorkerActivation, error) {
+	var activation WorkerActivation
 	if operationID != nil {
 		_, err := tx.Exec(`UPDATE sessions
-             SET staged_aws_profile=NULLIF(coalesce(i.staged_aws_profile, sessions.staged_aws_profile), ''),
+             SET native_session_id=coalesce(?3, sessions.native_session_id),
+                 staged_aws_profile=NULLIF(coalesce(i.staged_aws_profile, sessions.staged_aws_profile), ''),
                  launched_aws_provider=coalesce(i.launched_aws_provider, sessions.launched_aws_provider)
              FROM worker_restart_intents AS i
              WHERE sessions.session_id=?1 AND i.session_id=?1 AND i.operation_id=?2`,
-			sessionID, *operationID)
+			sessionID, *operationID, opened)
 		if err != nil {
-			return aws, err
+			return activation, err
 		}
 	}
-	err := tx.QueryRow("SELECT staged_aws_profile, launched_aws_provider FROM sessions WHERE session_id=?1", sessionID).Scan(&aws.StagedAwsProfile, &aws.LaunchedAwsProvider)
-	if err == nil && !core.ValidLaunchedAwsProvider(aws.LaunchedAwsProvider) {
-		return core.WorkerAWS{}, errors.New("invalid launched AWS provider")
+	err := tx.QueryRow("SELECT staged_aws_profile, launched_aws_provider, native_session_id FROM sessions WHERE session_id=?1", sessionID).Scan(&activation.StagedAwsProfile, &activation.LaunchedAwsProvider, &activation.NativeSessionID)
+	if err == nil && !core.ValidLaunchedAwsProvider(activation.LaunchedAwsProvider) {
+		return WorkerActivation{}, errors.New("invalid launched AWS provider")
 	}
-	return aws, err
+	return activation, err
 }
 
 func FinishWorkerRestart(ctx context.Context, sessionID, operationID string) error {

@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -42,12 +43,18 @@ func (c *Controller) recoverCheckpointBarrier(ctx context.Context, sessionID str
 			return barrierRecoveryOutcomeCloseRejected{value: err}, nil
 		}
 	}
+	// The failed barrier already synchronized this exclusive lease. Only the
+	// replacement gets a fresh connection and readiness wait.
+	snapshot := controllerRelayLeaseConnectionMut(relay).Snapshot()
+	if err := c.observePendingWorker(ctx, sessionID, snapshot); err != nil {
+		return nil, fmt.Errorf("%w: observe worker before checkpoint restart: %w", errorArg, err)
+	}
 	slog.Warn("checkpoint requires a worker restart; restarting and retrying",
 		"session_id", sessionID, "error", errorArg)
 	executor.NotifyNotice(l10n.Msg("Stopping the unresponsive worker and saving the session without starting its harness"))
 	connection, err := c.restartWorkerForCheckpointOnly(ctx, sessionID, executor, backend, workerRoot, reconnect)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: restart for checkpoint: %w", errorArg, err)
 	}
 	controllerRelayLeaseReplaceConnection(relay, connection)
 	return barrierRecoveryOutcomeRestarted{}, nil

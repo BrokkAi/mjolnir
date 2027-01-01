@@ -179,16 +179,12 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				return struct{}{}, errors.New("reconnect plan is empty")
 			}
 			reconnect := plan.Commands[0]
-			var snapshot core.ManagedSessionSnapshot
-			var held bool
-			if sourceRelay.isHeld() {
-				synced, ok, err := sourceRelay.sync(ctx, sessionID)
-				if err != nil {
-					return struct{}{}, err
-				}
-				snapshot, held = synced, ok
-			} else {
-				// A source worker that is still booting is not unavailable.
+			snapshot, held, err := sourceRelay.sync(ctx, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if !held {
+				// A source worker that is still replaying its journal is not unavailable.
 				if err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect); err != nil {
 					return struct{}{}, err
 				}
@@ -196,24 +192,31 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				if err != nil {
 					return struct{}{}, err
 				}
-				// A disconnected source may still own its admission and permit.
 				sourceRelay.Drop()
 				*sourceRelay = lease
 				snapshot, held = sourceRelay.snapshot()
 			}
-			if held && snapshot.Operational.Get().CheckpointOnly {
-				operation.SourceCheckpointOnly = true
-				return struct{}{}, store.SaveMoveOperation(operation)
-			}
 			if held {
-				switch snapshot.Operational.Get().Execution {
-				case core.RelayExecutionStateClosing, core.RelayExecutionStateClosed:
-					return struct{}{}, nil
-				default:
+				if err := c.observePendingWorker(ctx, sessionID, snapshot); err != nil {
+					return struct{}{}, err
 				}
-			}
-			if !operation.SourceCheckpointOnly && held && snapshot.Operational.Get().NativeSessionIsReady() {
-				return struct{}{}, nil
+				state := snapshot.Operational.Get()
+				switch {
+				case state.CheckpointOnly:
+					operation.SourceCheckpointOnly = true
+					return struct{}{}, store.SaveMoveOperation(operation)
+				case state.Execution == core.RelayExecutionStateClosing || state.Execution == core.RelayExecutionStateClosed:
+					return struct{}{}, nil
+				case !operation.SourceCheckpointOnly && state.NativeSessionIsReady():
+					return struct{}{}, nil
+				case !operation.SourceCheckpointOnly && capture != nil:
+					// An interrupting Move can use its normal live stop even
+					// during preparation. It checks capability and waits for
+					// exit before starting the scoped capture worker.
+					if pending, err := c.pendingSourceBoot(sessionID); err != nil || pending {
+						return struct{}{}, err
+					}
+				}
 			}
 			if executor.CancellationRequested() || operation.CancellationRequested {
 				return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
@@ -250,17 +253,10 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				launch.RunMode = core.WorkerRunModeCheckpointOnly
 				launch.SuspendCapture = capture
 			}
-			connection, err := c.restartWorkerWithInstalledBinary(ctx, sessionID, executor, installedWorkerRestart{
-				Backend:              &backend,
-				WorkerRoot:           workerRoot,
-				Reconnect:            &reconnect,
-				Launch:               &launch,
-				Prepared:             false,
-				DiscardQueuedPrompts: nil,
-				StagedAwsProfile:     nil,
-				SwapAdmission:        nil,
-				Messages:             &restartForCheckpoint,
-			})
+			connection, err := c.connectSuspendWorker(ctx, sessionID, executor, installedWorkerRestart{
+				Backend: &backend, WorkerRoot: workerRoot, Reconnect: &reconnect,
+				Launch: &launch, Messages: &restartForCheckpoint,
+			}, false)
 			if err != nil {
 				return struct{}{}, err
 			}

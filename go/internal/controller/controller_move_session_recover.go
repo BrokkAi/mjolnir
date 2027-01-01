@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -22,15 +23,11 @@ import (
 // Move source stop recovery, which a daemon handoff interrupts.
 var errMoveSourceStopHandedOff = errors.New("Move source stop recovery was handed off")
 
-// Rust: `tokio::select! { biased; () = until_shutdown(executor) => bail!, result = work => result }`.
-//
-// Shutdown is polled first, as `biased` does. When it interrupts the work, the
-// work's context ends, the value the work produced is released through drop,
-// and the result is errMoveSourceStopHandedOff, which no work returns itself.
-func moveSourceStopUntilShutdown[T any](ctx context.Context, executor core.CommandExecutor, work func(ctx context.Context) (T, error), drop func(T)) (T, error) {
-	var zero T
+// Handoff wins even if the relay answered as shutdown began. Each
+// inspection releases its own connection before returning.
+func moveSourceStopUntilShutdown(ctx context.Context, executor core.CommandExecutor, work func(context.Context) (sourceStopRelay, error)) (sourceStopRelay, error) {
 	if executor.ShutdownInterrupted() {
-		return zero, errMoveSourceStopHandedOff
+		return sourceStopRelay{}, errMoveSourceStopHandedOff
 	}
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -45,10 +42,7 @@ func moveSourceStopUntilShutdown[T any](ctx context.Context, executor core.Comma
 	value, err := work(workCtx)
 	select {
 	case <-shutdown:
-		if err == nil && drop != nil {
-			drop(value)
-		}
-		return zero, errMoveSourceStopHandedOff
+		return sourceStopRelay{}, errMoveSourceStopHandedOff
 	default:
 	}
 	return value, err
@@ -56,6 +50,7 @@ func moveSourceStopUntilShutdown[T any](ctx context.Context, executor core.Comma
 
 // What the probe of an unsealed source stop decided.
 type moveSourceStopProbe struct {
+	snapshot       *core.ManagedSessionSnapshot
 	attempt        originDeltaSuspend
 	decision       core.SourceStopRecovery
 	checkpointOnly bool
@@ -539,22 +534,24 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 	defer func() { sourceRelay.Drop() }()
 	if c.State.Sessions.Index(id).State == core.SessionStateClosing {
 		if !operation.InPlace {
-			if err := executor.BeginResumableWork(); err != nil {
-				return err
-			}
-			probed, probeErr := c.probeUnsealedSourceStop(ctx, admission, id, executor, manager)
-			readmitted := executor.EndResumableWork("record Move source stop recovery")
-			if executor.ShutdownInterrupted() {
-				if readmitted != nil {
-					return readmitted
+			probed, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (*moveSourceStopProbe, error) {
+				if err := executor.BeginResumableWork(); err != nil {
+					return nil, err
 				}
-				return errMoveSourceStopHandedOff
-			}
-			if readmitted != nil {
-				return readmitted
-			}
-			if probeErr != nil {
-				return probeErr
+				probed, err := c.probeUnsealedSourceStop(ctx, admission, id, executor, manager)
+				if readmit := executor.EndResumableWork("record Move source stop recovery"); readmit != nil {
+					return nil, readmit
+				}
+				if executor.ShutdownInterrupted() {
+					return nil, errMoveSourceStopHandedOff
+				}
+				if err == nil && probed != nil && probed.snapshot != nil {
+					err = c.observePendingWorker(ctx, id, *probed.snapshot)
+				}
+				return probed, err
+			})
+			if err != nil {
+				return err
 			}
 			if probed != nil {
 				if core.MoveAwaitsSourceStopReconciliation(operation.InPlace, operation.Phase, operation.QueueAdmissionStarted, c.State.Sessions.Index(id).State, operation.RecoverySession != nil, operation.CheckpointRetained(), false, operation.Error != nil) {
@@ -617,12 +614,6 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 		if err != nil {
 			return err
 		}
-		if held && snapshot.Operational.Get().CheckpointOnly && !operation.SourceCheckpointOnly {
-			operation.SourceCheckpointOnly = true
-			if err := store.SaveMoveOperation(operation); err != nil {
-				return err
-			}
-		}
 		if !held {
 			cancelled := operation.CancellationRequested || executor.CancellationRequested()
 			if !operation.InPlace && operation.RetainsSourceEnvironment() && cancelled {
@@ -656,21 +647,30 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 			}
 		}
 		if held {
-			switch snapshot.Operational.Get().Execution {
+			execution := snapshot.Operational.Get().Execution
+			if operation.RetainsSourceEnvironment() && (execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed) {
+				conn := controllerRelayLeaseConnectionMut(&sourceRelay.v0)
+				if err := waitForRelayClosed(ctx, conn); err != nil {
+					return err
+				}
+				snapshot = conn.Snapshot()
+			}
+			if err := c.observePendingWorker(sourceRelay.v1.Scope(ctx), id, snapshot); err != nil {
+				return err
+			}
+			if snapshot.Operational.Get().CheckpointOnly && !operation.SourceCheckpointOnly {
+				operation.SourceCheckpointOnly = true
+				if err := store.SaveMoveOperation(operation); err != nil {
+					return err
+				}
+			}
+			sourceRelay.Drop()
+			switch execution {
 			case core.RelayExecutionStateClosing, core.RelayExecutionStateClosed:
 				if operation.RetainsSourceEnvironment() {
-					if sourceRelay.v0 == nil {
-						return errors.New("source relay missing")
-					}
-					if err := waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(&sourceRelay.v0)); err != nil {
-						return err
-					}
-					sourceRelay.Drop()
 					return nil
 				}
-				sourceRelay.Drop()
 			case core.RelayExecutionStateIdle, core.RelayExecutionStateRunning:
-				sourceRelay.Drop()
 				if operation.CancellationRequested || operation.RetainsSourceEnvironment() {
 					record := c.State.Sessions.IndexMut(id)
 					record.State = core.SessionStateRunning
@@ -739,114 +739,169 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 
 	// The original worker owns an in-flight stop. Never replace it
 	// just because its relay disconnected before stop readback.
-	type leasedRelay struct {
-		lease    *sessionruntime.ManagedSessionLease
-		snapshot core.ManagedSessionSnapshot
-	}
-	relay, relayErr := moveSourceStopUntilShutdown(ctx, executor, func(ctx context.Context) (leasedRelay, error) {
+	relay, err := moveSourceStopUntilShutdown(ctx, executor, func(ctx context.Context) (sourceStopRelay, error) {
+		if manager == nil {
+			return sourceStopRelay{err: errors.New("Move source session manager unavailable")}, nil
+		}
 		handle, err := manager.WaitForSession(ctx, id, 5*time.Second)
 		if err != nil {
-			return leasedRelay{}, err
-		}
-		lease, err := handle.LeaseConnection(ctx, admission)
-		if err != nil {
-			return leasedRelay{}, err
-		}
-		snapshot, err := lease.ConnectionMut().Sync(ctx)
-		if err != nil {
-			lease.Close()
-			return leasedRelay{}, err
-		}
-		return leasedRelay{lease: lease, snapshot: snapshot}, nil
-	}, func(relay leasedRelay) { relay.lease.Close() })
-	if errors.Is(relayErr, errMoveSourceStopHandedOff) {
-		return nil, relayErr
-	}
-	var checkpointOnly, barrierClosed, relayClosed bool
-	var releaseError error
-	if relayErr != nil {
-		releaseError = relayErr
-	} else {
-		// An unreleased lease is dropped (Close), which drops its proxy
-		// connection; Rust drops it where each arm below leaves it unreleased.
-		operational := relay.snapshot.Operational.Get()
-		switch operational.Execution {
-		case core.RelayExecutionStateClosing, core.RelayExecutionStateClosed:
-			if _, err := moveSourceStopUntilShutdown(ctx, executor, func(ctx context.Context) (struct{}, error) {
-				return struct{}{}, waitForRelayClosed(ctx, relay.lease.ConnectionMut())
-			}, nil); err != nil {
-				relay.lease.Close()
-				return nil, err
+			// WaitForSession also times out if the manager itself stopped.
+			// Only a confirmed absent actor permits the startup wait.
+			var findErr error
+			handle, findErr = manager.FindSession(ctx, id)
+			if findErr != nil {
+				return sourceStopRelay{err: findErr}, nil
 			}
-			relay.lease.Release()
-			checkpointOnly, barrierClosed, releaseError, relayClosed = operational.CheckpointOnly, false, nil, true
-		case core.RelayExecutionStateIdle, core.RelayExecutionStateRunning:
-			type closedBarrier struct {
-				current core.ManagedSessionSnapshot
-				closed  bool
-			}
-			closed, err := moveSourceStopUntilShutdown(ctx, executor, func(ctx context.Context) (closedBarrier, error) {
-				current, closed, err := closeCheckpointBarrier(ctx, relay.lease.ConnectionMut(), nil)
-				return closedBarrier{current: current, closed: closed}, err
-			}, nil)
-			if errors.Is(err, errMoveSourceStopHandedOff) {
-				relay.lease.Close()
-				return nil, err
-			}
-			if err != nil {
-				relay.lease.Close()
-				checkpointOnly, barrierClosed, releaseError, relayClosed = operational.CheckpointOnly, false, err, false
-			} else {
-				relay.lease.Release()
-				checkpointOnly, barrierClosed, releaseError, relayClosed = closed.current.Operational.Get().CheckpointOnly, closed.closed, nil, false
+			if handle == nil {
+				return sourceStopRelay{err: err, unavailable: true}, nil
 			}
 		}
-	}
-	if executor.ShutdownInterrupted() {
-		return nil, errMoveSourceStopHandedOff
-	}
-	attempt, err = loadMoveSuspend(c, id, executor)
+		return inspectManagedSourceStop(ctx, handle, admission)
+	})
 	if err != nil {
 		return nil, err
 	}
-	stopRecorded := attempt.accepted() && attempt.requestRecorded()
-	if relayClosed {
-		return &moveSourceStopProbe{attempt: attempt, decision: core.SourceStopRecoverySettleAcceptedStop}, nil
+	probed, err := c.readSourceStop(id, executor, relay)
+	if err != nil || probed != nil {
+		return probed, err
 	}
+
+	// Only an unanswered live agent can reach this point. A recorded stop,
+	// dead worker or checkpoint-only launch never waits for the socket.
+	pending, err := c.pendingSourceBoot(id)
+	if err != nil {
+		return nil, err
+	}
+	if !pending {
+		return nil, relay.err
+	}
+	retry, err := moveSourceStopUntilShutdown(ctx, executor, func(ctx context.Context) (sourceStopRelay, error) {
+		plan, err := targets.ReconnectPlan(&attempt.backend, id)
+		if err != nil {
+			return sourceStopRelay{}, err
+		}
+		if len(plan.Commands) == 0 {
+			return sourceStopRelay{}, errors.New("reconnect plan is empty")
+		}
+		conn, err := c.connectPendingWorker(ctx, id, executor, &attempt.backend, attempt.root, &plan.Commands[0])
+		if err != nil {
+			return sourceStopRelay{err: err}, nil
+		}
+		if conn == nil {
+			return sourceStopRelay{err: relay.err}, nil
+		}
+		defer conn.Close()
+		// Take the same reservation as LeaseConnection before deciding
+		// whether the startup connection is ours to use directly.
+		reservation, err := admission.Lease(ctx, id)
+		if err != nil {
+			return sourceStopRelay{err: err}, nil
+		}
+		defer reservation.Release()
+		handle, err := manager.FindSession(ctx, id)
+		if err != nil {
+			return sourceStopRelay{err: err}, nil
+		}
+		if handle != nil {
+			reservation.Release()
+			return inspectManagedSourceStop(ctx, handle, admission)
+		}
+		return inspectSourceStop(ctx, conn)
+	})
+	if err != nil {
+		return nil, err
+	}
+	probed, err = c.readSourceStop(id, executor, retry)
+	if err == nil && probed == nil {
+		return nil, retry.err
+	}
+	return probed, err
+}
+
+type sourceStopRelay struct {
+	snapshot                                   *core.ManagedSessionSnapshot
+	checkpointOnly, barrierClosed, relayClosed bool
+	err                                        error
+	unavailable                                bool
+}
+
+func inspectManagedSourceStop(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, admission *core.SessionAdmission) (sourceStopRelay, error) {
+	lease, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		return sourceStopRelay{err: err, unavailable: sessionruntime.RelayTransportDeadMarks(err)}, nil
+	}
+	defer lease.Close()
+	result, err := inspectSourceStop(ctx, lease.ConnectionMut())
+	if err == nil && result.err == nil {
+		lease.Release()
+	}
+	return result, err
+}
+
+func inspectSourceStop(ctx context.Context, conn *sessionruntime.StandaloneSession) (sourceStopRelay, error) {
+	current, err := conn.Sync(ctx)
+	if err != nil {
+		return sourceStopRelay{err: err}, nil
+	}
+	operational := current.Operational.Get()
+	var result sourceStopRelay
+	switch operational.Execution {
+	case core.RelayExecutionStateClosing, core.RelayExecutionStateClosed:
+		if err := waitForRelayClosed(ctx, conn); err != nil {
+			return sourceStopRelay{}, err
+		}
+		result.relayClosed = true
+		current = conn.Snapshot()
+	case core.RelayExecutionStateIdle, core.RelayExecutionStateRunning:
+		current, result.barrierClosed, err = closeCheckpointBarrier(ctx, conn, nil)
+		if err != nil {
+			return sourceStopRelay{checkpointOnly: operational.CheckpointOnly, err: err}, nil
+		}
+	}
+	result.snapshot = &current
+	result.checkpointOnly = current.Operational.Get().CheckpointOnly
+	return result, nil
+}
+
+// A nil result without an error means only lease acquisition failed and
+// none of the durable or liveness answers could settle the stop.
+func (c *Controller) readSourceStop(id string, executor core.CommandExecutor, relay sourceStopRelay) (*moveSourceStopProbe, error) {
+	if executor.ShutdownInterrupted() {
+		return nil, errMoveSourceStopHandedOff
+	}
+	attempt, err := loadMoveSuspend(c, id, executor)
+	if err != nil {
+		return nil, errors.Join(relay.err, err)
+	}
+	checkpointOnly := relay.checkpointOnly
 	workerDead := false
-	if !stopRecorded && !checkpointOnly && !barrierClosed {
+	recorded := func() bool { return attempt.restart != nil || (attempt.accepted() && attempt.requestRecorded()) }
+	if !relay.relayClosed && !recorded() && !checkpointOnly && !relay.barrierClosed {
 		mode, present, err := attempt.liveWorkerMode(executor)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(relay.err, err)
 		}
-		reread := false
-		switch {
-		case !present:
-			workerDead = true
-			reread = true
-		case mode == core.WorkerRunModeCheckpointOnly:
-			checkpointOnly = true
-		default:
-			reread = true
-		}
-		if reread {
-			// A stop may have been published immediately before
-			// the worker disconnected or exited.
+		workerDead = !present
+		checkpointOnly = present && mode == core.WorkerRunModeCheckpointOnly
+		if !checkpointOnly {
+			// A stop may have been published immediately before disconnect or exit.
 			attempt, err = loadMoveSuspend(c, id, executor)
 			if err != nil {
-				return nil, err
+				return nil, errors.Join(relay.err, err)
 			}
-			stopRecorded = attempt.accepted() && attempt.requestRecorded()
 		}
 	}
-	decision, ok := core.RecoverUnsealedSourceStop(barrierClosed, stopRecorded, checkpointOnly, workerDead)
+	decision, ok := core.RecoverUnsealedSourceStop(relay.barrierClosed, relay.relayClosed || recorded(), checkpointOnly, workerDead)
 	if !ok {
-		if releaseError != nil {
-			return nil, releaseError
+		if relay.unavailable {
+			return nil, nil
+		}
+		if relay.err != nil {
+			return nil, relay.err
 		}
 		return nil, errors.New("could not confirm cut barrier closed before restoring Move source")
 	}
-	return &moveSourceStopProbe{attempt: attempt, decision: decision, checkpointOnly: checkpointOnly}, nil
+	return &moveSourceStopProbe{attempt: attempt, snapshot: relay.snapshot, decision: decision, checkpointOnly: checkpointOnly}, nil
 }
 
 // The legacy liveness probe of a cancelled Move's retained source worker while

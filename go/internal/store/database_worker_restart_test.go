@@ -537,7 +537,7 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(after, started) {
 				t.Fatalf("start = %+v, %v, want %+v", after, err, started)
 			}
-			if stored, err := LoadSessionRecord(record.ID); err != nil || stored.State != core.SessionStateRunning {
+			if stored, err := LoadSessionRecord(record.ID); err != nil || stored.State != core.SessionStateRunning || !reflect.DeepEqual(stored.NativeSessionID, woken.NativeSessionID) {
 				t.Fatalf("session = %+v, %v", stored, err)
 			}
 
@@ -831,6 +831,68 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	}
 	check(unpinned)
 	activate(unpinned)
+
+	// Direct activation above leaves native identity to its caller. Observed
+	// activation must commit the identity and AWS settings together.
+	checkObserved := func(want WorkerActivation, pending bool) {
+		t.Helper()
+		stored, err := LoadSessionRecord(id)
+		must(err)
+		if !reflect.DeepEqual(WorkerActivationOf(stored), want) {
+			t.Fatalf("stored identity or AWS differs from %+v: %+v", want, stored)
+		}
+		intent, err := LoadWorkerRestart(id)
+		must(err)
+		if (intent != nil) != pending {
+			t.Fatalf("restart = %+v, want pending %v", intent, pending)
+		}
+	}
+	before := WorkerActivation{WorkerAWS: unpinned, NativeSessionID: record.NativeSessionID}
+	checkObserved(before, false)
+	ready := core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: new("replacement")}), WorkerBuild: new("old")}
+	observe := func() (*WorkerActivation, error) {
+		return ObserveWorkerRestartOutcome(permit, record.Target, &ready, nil)
+	}
+	stage := func() {
+		t.Helper()
+		begin()
+		must(RecordWorkerRestartBuild(ctx, id, op, "new"))
+		must(RecordWorkerRestartAWS(ctx, id, op, &pinned.StagedAwsProfile, *pinned.LaunchedAwsProvider))
+	}
+	stage()
+	if got, err := observe(); err != nil || got != nil {
+		t.Fatalf("wrong build activated: %+v, %v", got, err)
+	}
+	checkObserved(before, false)
+	stage()
+	ready.WorkerBuild = new("new")
+	connection := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, connection, "CREATE TRIGGER fail_activation BEFORE DELETE ON worker_restart_intents BEGIN SELECT RAISE(ABORT,'injected'); END")
+	if got, err := observe(); err == nil || !strings.Contains(err.Error(), "injected") || got != nil {
+		t.Fatalf("failed activation: %+v, %v", got, err)
+	}
+	checkObserved(before, true)
+	mailboxTestExec(t, connection, "DROP TRIGGER fail_activation")
+	checkActivation := func(want WorkerActivation) {
+		t.Helper()
+		got, err := observe()
+		must(err)
+		if !reflect.DeepEqual(got, &want) {
+			t.Fatalf("activation = %+v, want %+v", got, want)
+		}
+		checkObserved(want, false)
+		got.Apply(&record)
+		must(SaveSession(&record))
+		checkObserved(want, false)
+	}
+	replacement := WorkerActivation{WorkerAWS: pinned, NativeSessionID: new("replacement")}
+	checkActivation(replacement)
+	ready.Operational = core.NewSharedSnapshot(core.RelayOperationalState{CheckpointOnly: true})
+	begin()
+	checkActivation(replacement)
+	begin()
+	must(RecordWorkerRestartAWS(ctx, id, op, &clear, ""))
+	checkActivation(WorkerActivation{WorkerAWS: unpinned, NativeSessionID: replacement.NativeSessionID})
 }
 
 // A pending upgrade still needs its source. Only a committed replacement

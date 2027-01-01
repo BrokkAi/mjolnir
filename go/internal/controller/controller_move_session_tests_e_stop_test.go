@@ -150,6 +150,10 @@ func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //no
 	var modes []string
 	for _, mode := range []string{
 		"empty",
+		"pending_managed",
+		"pending_in_place",
+		"pending_direct",
+		"pending_reject",
 		"late_request",
 		"late_reject",
 		"reject",
@@ -358,7 +362,19 @@ func (s *teSourceStop) run() {
 	requireNoError(t, err)
 	_, err = waitForCheckpointBarrier(ctx, lease.ConnectionMut(), id, barrier, 10*time.Second, interruptWhileRunning, core.HarnessKindCodex)
 	requireNoError(t, err)
+	if mode == "pending_in_place" {
+		operation.InPlace = true
+		_, closed, err := closeCheckpointBarrier(ctx, lease.ConnectionMut(), &barrier)
+		requireNoError(t, err)
+		if !closed {
+			t.Fatal("could not close fixture barrier")
+		}
+	}
 	lease.Release()
+	if strings.HasPrefix(mode, "pending_") {
+		s.pendingBoot()
+		return
+	}
 	if mode == "handoff_wait" || mode == "handoff_readmission" {
 		s.handoff()
 		return

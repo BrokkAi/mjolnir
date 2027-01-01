@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -412,5 +413,71 @@ func (s *teSourceStop) reconcile() {
 	controller.Config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
 	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil, nil); err != nil {
 		t.Fatalf("the restored source must admit an ordinary Move: %s", alternateErrorText(err))
+	}
+}
+
+// Start with a real open cut. With the actor excluded the startup proxy
+// must inspect that cut itself, including checking a refused release.
+func (s *teSourceStop) pendingBoot() {
+	t, ctx, id := s.t, s.ctx, s.id
+	reject := s.mode == "pending_reject"
+	marker := filepath.Join(s.root, "source-restarted")
+	// The stand-in exits with its last client. Keep the original relay
+	// (and its live barrier) across removal of the manager's actor.
+	target := LatchRelayTarget(filepath.Join(s.dataDirectory(), "relay"), nil, ReleaseSupportSupported, false)
+	witness, err := sessionruntime.ConnectStandaloneSession(ctx, &target)
+	requireNoError(t, err)
+	defer witness.Close()
+	unavailable := filepath.Join(s.root, "proxy-not-ready")
+	if s.mode == "pending_direct" || reject {
+		requireNoError(t, s.channels.Targets.Send([]sessiontypes.RelaySessionTarget{}))
+		teWaitForActorGone(t, ctx, s.channels, id)
+		proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
+		if reject {
+			proxy = "MJ_TEST_MOVE_RECOVERY_MODE=reject MJ_TEST_MOVE_RECOVERY_WIRE_ROOT=" + core.PosixQuote(s.root) + " " + proxy
+		} else {
+			// The worker is alive before its socket is ready. Fail the
+			// first proxy, so one ordinary connect could never recover it.
+			proxy = fmt.Sprintf("if [ ! -f %s ]; then touch %s; exit 1; fi; %s", core.PosixQuote(unavailable), core.PosixQuote(unavailable), proxy)
+		}
+		core.InstallScriptOnlyFake(s.root, "hel", teRestartScript("echo starting", "touch "+core.PosixQuote(marker), proxy))
+		requireNoError(t, os.WriteFile(filepath.Join(s.root, "launch.json"), teLaunchJSON(t, id), 0o666))
+	}
+	owner, err := store.WorkerPermitAcquire(ctx, id, &s.admission)
+	requireNoError(t, err)
+	scope := owner.Scope(ctx)
+	requireNoError(t, owner.BeginRestart(scope, s.controller.State.Sessions.Index(id).Target, ""))
+	requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseSwapping))
+	requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseAwaitingReadiness))
+	owner.Release()
+	err = s.controller.recoverMoveSourceStop(ctx, &s.admission, &s.operation, core.ProcessExecutor{}, &s.channels.Control)
+	if s.mode == "pending_direct" && !teExists(unavailable) {
+		t.Fatalf("did not reach pre-socket worker: %v", err)
+	}
+	latest, syncErr := witness.Sync(ctx)
+	requireNoError(t, syncErr)
+	if open := latest.Operational.Get().CheckpointBarrier != nil; open != reject {
+		t.Fatalf("barrier open = %v after recovery, want %v, recovery error %v", open, reject, err)
+	}
+	if teExists(marker) {
+		t.Fatal("probe replaced the live worker")
+	}
+	if reject {
+		if err == nil || !strings.Contains(alternateErrorText(err), "injected release refusal") {
+			t.Fatalf("expected release refusal, got %v", err)
+		}
+		if s.controller.State.Sessions.Index(id).State != core.SessionStateClosing {
+			t.Fatal("restored source despite open cut")
+		}
+		return
+	}
+	requireNoError(t, err)
+	if pending, err := store.LoadWorkerRestart(id); err != nil || pending != nil {
+		t.Fatalf("pending after successful probe = %+v, %v", pending, err)
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if record.State != core.SessionStateRunning || record.NativeSessionID == nil || *record.NativeSessionID != "native-session" {
+		t.Fatalf("restored state %v, native ID %v", record.State, record.NativeSessionID)
 	}
 }

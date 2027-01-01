@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // fifoBootHold holds a worker at its PID file, which it writes after it takes
@@ -37,13 +39,20 @@ func holdBootAtPidFile(t *testing.T, root string) workerBootHold {
 	return hold
 }
 
-func (h *fifoBootHold) AdmissionYielded(yielded bool) {
-	if !yielded {
-		h.yieldedAt.Store(nil)
-		return
+func (h *fifoBootHold) HoldsUpgradeAdmission() bool {
+	return h.yieldedAt.Load() == nil
+}
+
+func (h *fifoBootHold) AdmissionYielded(yielded bool) error {
+	if yielded {
+		now := time.Now()
+		if !h.yieldedAt.CompareAndSwap(nil, &now) {
+			return errors.New("nested BeginResumableWork during worker recovery")
+		}
+	} else if h.yieldedAt.Swap(nil) == nil {
+		return errors.New("unmatched EndResumableWork during worker recovery")
 	}
-	now := time.Now()
-	h.yieldedAt.Store(&now)
+	return nil
 }
 
 func (h *fifoBootHold) Release(ctx context.Context) error {
@@ -84,15 +93,14 @@ func TestMoveWaitsForASourceWorkerThatIsStillBooting(t *testing.T) { //nolint:tp
 	runCaptureScopeModes(t, []string{"booting_restart", "booting_rollback"}, holdBootAtPidFile)
 }
 
-// A worker serves its relay before its harness is ready. Its restart holds
-// settings that only a finished boot may publish, so a Move that finds the
-// worker must leave that restart pending.
-func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) {
+// The relay can replay an opened session before the replacement configures
+// its harness. Only a resolved observation may consume the restart.
+func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) { //nolint:tparallel // isolated children use process-global state
 	const child = "MJ_TEST_PENDING_HARNESS_BOOT_CHILD"
-	if _, inChild := os.LookupEnv(child); !inChild {
-		runInIsolatedSessionRuntimeChild(t, child)
+	if !teInChild(t, child, []string{"preparing", "ready", "clear", "failed", "closed", "handoff", "wrong_build", "prepared", "foreign", "retargeted", "held", "held_ready"}, nil) {
 		return
 	}
+	mode := os.Getenv(child)
 	installIsolatedWriter(t)
 	sessionruntime.RegisterLeasedRelaySession()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -100,12 +108,32 @@ func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) {
 	id := core.LeasedRelaySession
 	root := filepath.Join(sessionruntime.RelayRootForTest(t), id)
 	requireNoError(t, os.Mkdir(root, 0o777))
-	preparing, err := core.SerdeJSON(core.HarnessPreparationPreparing{Step: "prepare", SinceMs: 1})
+	seed, err := worker.DurableRelayOpen(root, id, "1.0.0")
 	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(root, "preparation.json"), preparing, 0o666))
+	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "replacement"})
+	requireNoError(t, err)
+	switch mode {
+	case "closed":
+		_, err = seed.RecordObservation(core.RelayObservationClosed{})
+		requireNoError(t, err)
+	case "failed", "preparing", "held":
+		var preparation core.HarnessPreparation = core.HarnessPreparationPreparing{Step: "prepare", SinceMs: 1}
+		if mode == "failed" {
+			preparation = core.HarnessPreparationFailed{Step: "prepare", Error: "fixture failed", AtMs: 1}
+		}
+		body, err := core.SerdeJSON(preparation)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(root, "preparation.json"), body, 0o600))
+	default:
+		requireNoError(t, os.WriteFile(filepath.Join(root, "report-acp-ready"), nil, 0o600))
+	}
+	seed.Shutdown()
 	record, err := store.ReadDurableSessionRecord(id)
 	requireNoError(t, err)
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	record.NativeSessionID = new("previous")
+	record.StagedAwsProfile = new("source")
+	record.LaunchedAwsProvider = new(core.LaunchExternal)
 	requireNoError(t, store.SaveSession(record))
 	controller, err := ControllerLoad()
 	requireNoError(t, err)
@@ -113,16 +141,185 @@ func TestMoveLeavesAPendingHarnessBootToItsOwner(t *testing.T) {
 	requireNoError(t, err)
 	defer owner.Release()
 	scope := owner.Scope(ctx)
-	requireNoError(t, owner.BeginRestart(scope, record.Target, ""))
-	requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseSwapping))
-	requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseAwaitingReadiness))
+	build := ""
+	if mode == "wrong_build" {
+		build = "different-build"
+	}
+	requireNoError(t, owner.BeginRestart(scope, record.Target, build))
+	staged := new("destination")
+	if mode != "prepared" {
+		requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseSwapping))
+		if mode == "clear" {
+			staged = nil
+		}
+		requireNoError(t, store.RecordWorkerRestartAWS(scope, id, owner.BootID(), &staged, core.LaunchCodexAWS))
+		requireNoError(t, store.AdvanceWorkerRestart(scope, id, owner.BootID(), store.WorkerRestartPhaseAwaitingReadiness))
+	}
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	target := sessionruntime.LeasedRelayTarget(root)
 	alive := &checkpointTestsExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
 		return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 	}}
-	requireNoError(t, controller.settlePendingCheckpointBoot(scope, id, alive, &backend, root, &target.Spec))
-	if pending, err := store.LoadWorkerRestart(id); err != nil || pending == nil {
-		t.Fatalf("the harness boot was settled before it was ready: %+v, %v", pending, err)
+	if mode == "held" || mode == "held_ready" {
+		connection, err := sessionruntime.ConnectStandaloneSession(ctx, &target)
+		requireNoError(t, err)
+		relay := MoveSourceRelay{v0: controllerRelayLeaseStandalone{value: connection}, v1: owner.Clone()}
+		defer relay.Drop()
+		admission := owner.Admission().Clone()
+		defer admission.Release()
+		operation := SourceRecoveryOperation(record)
+		operation.AcknowledgeInterruption = true
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		capture := core.SuspendCapture{Operation: operation.OperationID, Checkout: root}
+		alive.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{}, errors.New("unexpected command with held source: " + command.Purpose)
+		}
+		requireNoError(t, controller.prepareMoveSourceCheckpoint(ctx, &admission, id, alive, nil, &operation, &relay, &capture, nil))
+		saved, err := store.LoadMoveOperation(id)
+		requireNoError(t, err)
+		if !relay.isHeld() || controllerRelayLeaseConnectionMut(&relay.v0) != connection || operation.SourceCheckpointOnly || saved == nil || saved.SourceCheckpointOnly {
+			t.Fatal("Move did not retain the live source for its interrupting stop")
+		}
+	} else {
+		handoff := errors.New("daemon handing off")
+		other := core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(filepath.Dir(root), "other", id)}
+		switch mode {
+		case "foreign":
+			controller.State.Sessions.GetMut(id).Target = other
+			requireNoError(t, store.SaveSession(controller.State.Sessions.GetShared(id)))
+			alive.beginResumable = func() error { return errors.New("waited for another target's boot") }
+		case "retargeted":
+			alive.endResumable = func(string) error {
+				changed := *record
+				changed.Target = other
+				return store.SaveSession(&changed)
+			}
+		case "handoff":
+			alive.endResumable = func(string) error { return handoff }
+		}
+		err = controller.settlePendingCheckpointBoot(scope, id, alive, &backend, root, &target.Spec)
+		switch mode {
+		case "retargeted":
+			requireErrorContains(t, err, "worker target changed")
+		case "handoff":
+			if !errors.Is(err, handoff) {
+				t.Fatalf("readmission: %v", err)
+			}
+		default:
+			requireNoError(t, err)
+		}
+	}
+	pending, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	wantPending := mode == "foreign" || mode == "retargeted" || mode == "preparing" || mode == "handoff" || mode == "held"
+	if (pending != nil) != wantPending || pending != nil && pending.OperationID != owner.BootID() {
+		t.Fatalf("%s: restart %+v, want pending=%t", mode, pending, wantPending)
+	}
+	wantAWS, wantNative := record.WorkerAWS(), "previous"
+	switch mode {
+	case "ready", "clear", "closed", "held_ready":
+		wantAWS = core.WorkerAWS{StagedAwsProfile: staged, LaunchedAwsProvider: new(core.LaunchCodexAWS)}
+		wantNative = "replacement"
+	}
+	check := func(where string, s *core.SessionRecord) {
+		t.Helper()
+		if !reflect.DeepEqual(s.WorkerAWS(), wantAWS) || s.NativeSessionID == nil || *s.NativeSessionID != wantNative {
+			t.Fatalf("%s %s: got profile %v provider %v native %v, want %v %v %s", mode, where, optionalString(s.StagedAwsProfile), optionalString(s.LaunchedAwsProvider), optionalString(s.NativeSessionID), optionalString(wantAWS.StagedAwsProfile), optionalString(wantAWS.LaunchedAwsProvider), wantNative)
+		}
+	}
+	current := controller.State.Sessions.GetShared(id)
+	check("controller", current)
+	durable, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	check("database", durable)
+	if mode == "retargeted" {
+		return
+	} // A stale controller must not overwrite the changed placement.
+	requireNoError(t, store.SaveSession(current))
+	durable, err = store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	check("after save", durable)
+}
+
+// The source can finish configuring between Move preparation and the last
+// sync on the same lease. A refused stop leaves that worker alive.
+func TestMovePendingBootAtInterruptingStop(t *testing.T) { //nolint:tparallel // isolated children use process-global state
+	const child = "MJ_TEST_MOVE_PENDING_STOP"
+	if !teInChild(t, child, []string{"preparing", "ready_at_stop"}, nil) {
+		return
+	}
+	ready := os.Getenv(child) == "ready_at_stop"
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	id := core.LatchRelaySession
+	data := os.Getenv("MJ_DATA_DIR")
+	gate := filepath.Join(data, "relay", "resume-discard-before-ready")
+	requireNoError(t, os.MkdirAll(filepath.Dir(gate), 0o755))
+	requireNoError(t, os.WriteFile(gate, nil, 0o600))
+	c, channels, _ := CloseCutControllerPlaced(t, ctx, core.SessionStateRunning, false, func(s *core.SessionRecord, _ *core.Config) {
+		s.ProjectDirectory = &data
+		s.NativeSessionID = new("previous")
+		s.StagedAwsProfile = new("source")
+		s.LaunchedAwsProvider = new(core.LaunchExternal)
+	})
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	source, err := moveSourceRelayLease(ctx, &admission, &channels.Control, id)
+	requireNoError(t, err)
+	defer source.Drop()
+	owner := source.v1
+	ctx = owner.Scope(ctx)
+	previous := *c.State.Sessions.GetShared(id)
+	requireNoError(t, owner.BeginRestart(ctx, previous.Target, ""))
+	requireNoError(t, store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhaseSwapping))
+	requireNoError(t, store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), new(new("destination")), core.LaunchCodexAWS))
+	requireNoError(t, store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhaseAwaitingReadiness))
+	op := SourceRecoveryOperation(&previous)
+	op.AcknowledgeInterruption = true
+	requireNoError(t, store.SaveMoveOperation(&op))
+	backend, root, err := c.workerPlacement(ctx, id)
+	requireNoError(t, err)
+	requireNoError(t, os.MkdirAll(root, 0o755))
+	launch, err := c.currentWorkerLaunchConfig(id, &backend)
+	requireNoError(t, err)
+	requireNoError(t, launch.Write(filepath.Join(root, "launch.json")))
+	identity, err := core.CurrentWorkerIdentity()
+	requireNoError(t, err)
+	requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendCapability, identity))
+	core.InstallScriptOnlyFake(root, "hel", `case "$1 $2" in
+ 'worker liveness') echo alive;;
+ 'worker quiesce') echo 'fixture refused live stop' >&2; exit 1;;
+ *) exit 2;;
+ esac
+`)
+	attempt := &originDeltaSuspend{controller: &c, move: &op, sessionID: id, backend: backend, root: root, checkout: data, operation: op.OperationID}
+	executor := core.ProcessExecutor{}
+	scope := attempt.captureScope()
+	requireNoError(t, c.prepareMoveSourceCheckpoint(ctx, &admission, id, executor, &channels.Control, &op, &source, &scope, nil))
+	snapshot, held := source.snapshot()
+	if !held || snapshot.Operational.Get().NativeSessionIsReady() || op.SourceCheckpointOnly {
+		t.Fatal("Move lost its preparing source")
+	}
+	if ready {
+		requireNoError(t, os.Remove(gate))
+	}
+	_, _, err = c.prepareCheckpointStop(ctx, &admission, id, executor, attempt, &previous, &source.v0, false, &suspendCapture{}, false, true, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint, false, "")
+	requireErrorContains(t, err, "fixture refused live stop")
+	pending, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if ready && pending != nil || !ready && (pending == nil || pending.OperationID != owner.BootID()) {
+		t.Fatalf("ready=%t, pending=%+v", ready, pending)
+	}
+	wantAWS, wantNative := previous.WorkerAWS(), "previous"
+	if ready {
+		wantAWS = core.WorkerAWS{StagedAwsProfile: new("destination"), LaunchedAwsProvider: new(core.LaunchCodexAWS)}
+		wantNative = "native-session"
+	}
+	saved, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	for view, s := range map[string]*core.SessionRecord{"controller": c.State.Sessions.GetShared(id), "saved": saved} {
+		if !reflect.DeepEqual(s.WorkerAWS(), wantAWS) || optionalString(s.NativeSessionID) != wantNative {
+			t.Fatalf("%s after refused stop: profile %s, provider %s, native %s", view, optionalString(s.StagedAwsProfile), optionalString(s.LaunchedAwsProvider), optionalString(s.NativeSessionID))
+		}
 	}
 }

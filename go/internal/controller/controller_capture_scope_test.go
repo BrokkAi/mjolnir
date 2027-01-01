@@ -40,7 +40,8 @@ type scopeExecutor struct {
 type workerBootHold interface {
 	// AdmissionYielded reports each time an executor gives up or takes back the
 	// daemon's upgrade admission.
-	AdmissionYielded(yielded bool)
+	AdmissionYielded(yielded bool) error
+	HoldsUpgradeAdmission() bool
 	// Release lets the worker go on once the daemon waits without admission.
 	// It fails if the daemon does not do that.
 	Release(ctx context.Context) error
@@ -66,16 +67,20 @@ func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, e
 	return output, err
 }
 
+func (e scopeExecutor) HoldsUpgradeAdmission() bool {
+	return e.hold == nil || e.hold.HoldsUpgradeAdmission()
+}
+
 func (e scopeExecutor) BeginResumableWork() error {
 	if e.hold != nil {
-		e.hold.AdmissionYielded(true)
+		return e.hold.AdmissionYielded(true)
 	}
 	return nil
 }
 
 func (e scopeExecutor) EndResumableWork(string) error {
 	if e.hold != nil {
-		e.hold.AdmissionYielded(false)
+		return e.hold.AdmissionYielded(false)
 	}
 	return nil
 }
@@ -118,6 +123,10 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 
 	config := seedCaptureWorker(t, root, id, profile)
 	session := store.CheckpointTestSession(id)
+	if mode == "booting_restart" {
+		// Only the booting worker knows which native session its journal recovered.
+		session.NativeSessionID = nil
+	}
 	session.TargetTemplateID = "local"
 	session.NoProjectMemory = true
 	session.State = core.SessionStateClosing
@@ -282,6 +291,9 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		defer func() {
 			stop()
 			requireNoError(t, <-released)
+			if !executor.HoldsUpgradeAdmission() {
+				t.Error("daemon did not reacquire upgrade admission")
+			}
 		}()
 	}
 	if mode == "booting_rollback" {
@@ -318,6 +330,13 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		requireNoError(t, err)
 		if pinned == nil {
 			t.Fatal("no capture was pinned")
+		}
+		if mode == "booting_restart" {
+			saved, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			if saved == nil || saved.RecoverySession == nil || optionalString(saved.RecoverySession.NativeSessionID) != "native-session" {
+				t.Fatal("the sealed Move source lost the native session recovered from the worker journal")
+			}
 		}
 		// Capture stops the worker; its settings remain.
 		launch, _, err := readLaunchConfig(&backend, id, root, executor)
