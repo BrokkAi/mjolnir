@@ -766,6 +766,14 @@
       "one": "%d fichier non suivi ne sera pas conservé (les fichiers ignorés ne le sont jamais) :",
       "other": "%d fichiers non suivis ne seront pas conservés (les fichiers ignorés ne le sont jamais) :"
     },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.": {
+      "one": "%d fichier non suivi ne sera pas conservé : %s Exécutez `git add` (ou commitez) ce que vous voulez conserver, ou passez `--discard-untracked`.",
+      "other": "%d fichiers non suivis ne seront pas conservés : %s Exécutez `git add` (ou commitez) ce que vous voulez conserver, ou passez `--discard-untracked`."
+    },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.": {
+      "one": "%d fichier non suivi ne sera pas conservé : %s Exécutez `git add` (ou commitez) ce que vous voulez conserver, ou passez `--discard-untracked`. Les fichiers ignorés ne sont jamais conservés.",
+      "other": "%d fichiers non suivis ne seront pas conservés : %s Exécutez `git add` (ou commitez) ce que vous voulez conserver, ou passez `--discard-untracked`. Les fichiers ignorés ne sont jamais conservés."
+    },
     "%d untracked item will not be copied into the container and will be lost.": {
       "one": "%d élément non suivi ne sera pas copié dans le conteneur et sera perdu.",
       "other": "%d éléments non suivis ne seront pas copiés dans le conteneur et seront perdus."
@@ -777,6 +785,10 @@
     "%d untracked item will not be kept": {
       "one": "%d élément non suivi ne sera pas conservé",
       "other": "%d éléments non suivis ne seront pas conservés"
+    },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.": {
+      "one": "%d élément non suivi ne sera pas conservé : %s\nCommitez les fichiers que vous voulez conserver ou déplacez-les hors de l'espace de travail. Enregistrez tout autre travail dont vous avez besoin, puis supprimez les éléments non suivis restants et réessayez.",
+      "other": "%d éléments non suivis ne seront pas conservés : %s\nCommitez les fichiers que vous voulez conserver ou déplacez-les hors de l'espace de travail. Enregistrez tout autre travail dont vous avez besoin, puis supprimez les éléments non suivis restants et réessayez."
     },
     "%d update": {
       "one": "%d nouveauté",
@@ -857,6 +869,7 @@
     "%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)": "%s (échec en cache ; corrigez la configuration du profil, exécutez `%s` ou réessayez dans %ds)",
     "%s (cancelled). %s The daemon log records the reason under reference %s": "%s (annulé). %s Le journal du démon en consigne la raison sous la référence %s",
     "%s (in place)": "%s (sur place)",
+    "%s (nested repository)": "%s (dépôt imbriqué)",
     "%s (provider unavailable)": "%s (fournisseur indisponible)",
     "%s (refreshing)": "%s (actualisation)",
     "%s (required)": "%s (obligatoire)",
@@ -1172,6 +1185,8 @@
     "%s; the session is not idle: %s": "%s ; la session n'est pas inactive : %s",
     "%s; viewer code %s": "%s ; code de la visionneuse %s",
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": "%s ; code de la visionneuse %s ; accès local uniquement, car Tailscale HTTPS n'est pas disponible : %s",
+    "%sstash %s (%s)": "%sstash %s (%s)",
+    "%s…": "%s…",
     "'%s %s' exists": "'%s %s' existe",
     "'%s' requires a subcommand but one was not provided": "'%s' nécessite une sous-commande, mais aucune n'a été fournie",
     "(Mjolnir's default size)": "(la taille par défaut de Mjolnir)",

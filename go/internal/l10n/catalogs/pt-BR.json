@@ -766,6 +766,14 @@
       "one": "%d arquivo não rastreado não será mantido (arquivos ignorados nunca são mantidos):",
       "other": "%d arquivos não rastreados não serão mantidos (arquivos ignorados nunca são mantidos):"
     },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.": {
+      "one": "%d arquivo não rastreado não será mantido: %s Use `git add` (ou faça commit) no que quiser manter, ou passe `--discard-untracked`.",
+      "other": "%d arquivos não rastreados não serão mantidos: %s Use `git add` (ou faça commit) no que quiser manter, ou passe `--discard-untracked`."
+    },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.": {
+      "one": "%d arquivo não rastreado não será mantido: %s Use `git add` (ou faça commit) no que quiser manter, ou passe `--discard-untracked`. Arquivos ignorados nunca são mantidos.",
+      "other": "%d arquivos não rastreados não serão mantidos: %s Use `git add` (ou faça commit) no que quiser manter, ou passe `--discard-untracked`. Arquivos ignorados nunca são mantidos."
+    },
     "%d untracked item will not be copied into the container and will be lost.": {
       "one": "%d item não rastreado não será copiado para o contêiner e será perdido.",
       "other": "%d itens não rastreados não serão copiados para o contêiner e serão perdidos."
@@ -777,6 +785,10 @@
     "%d untracked item will not be kept": {
       "one": "%d item não rastreado não será mantido",
       "other": "%d itens não rastreados não serão mantidos"
+    },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.": {
+      "one": "%d item não rastreado não será mantido: %s\nFaça commit dos arquivos que quiser manter ou mova-os para fora do espaço de trabalho. Salve qualquer outro trabalho de que precisar, depois remova os itens não rastreados restantes e tente novamente.",
+      "other": "%d itens não rastreados não serão mantidos: %s\nFaça commit dos arquivos que quiser manter ou mova-os para fora do espaço de trabalho. Salve qualquer outro trabalho de que precisar, depois remova os itens não rastreados restantes e tente novamente."
     },
     "%d update": {
       "one": "%d novidade",
@@ -857,6 +869,7 @@
     "%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)": "%s (falha em cache; corrija a configuração do perfil, execute `%s` ou tente novamente em %ds)",
     "%s (cancelled). %s The daemon log records the reason under reference %s": "%s (cancelado). %s O log do daemon registra o motivo sob a referência %s",
     "%s (in place)": "%s (no local)",
+    "%s (nested repository)": "%s (repositório aninhado)",
     "%s (provider unavailable)": "%s (provedor indisponível)",
     "%s (refreshing)": "%s (atualizando)",
     "%s (required)": "%s (obrigatório)",
@@ -1172,6 +1185,8 @@
     "%s; the session is not idle: %s": "%s; a sessão não está ociosa: %s",
     "%s; viewer code %s": "%s; código do visualizador %s",
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": "%s; código do visualizador %s; somente local porque o Tailscale HTTPS não está disponível: %s",
+    "%sstash %s (%s)": "%sstash %s (%s)",
+    "%s…": "%s…",
     "'%s %s' exists": "'%s %s' existe",
     "'%s' requires a subcommand but one was not provided": "'%s' requer um subcomando, mas nenhum foi fornecido",
     "(Mjolnir's default size)": "(o tamanho padrão do Mjolnir)",

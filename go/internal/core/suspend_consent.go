@@ -932,20 +932,34 @@ func suspendShortCommit(commit string) string {
 	return commit[:min(len(commit), 8)]
 }
 
-// UntrackedDisplayPaths is the displayable list of untracked items for UIs
-// and CLI output.
+// UntrackedDisplayPaths is the list of untracked items for UIs and CLI output.
 func (p *SuspendPreflight) UntrackedDisplayPaths() []string {
+	loc := l10n.Current()
 	paths := make([]string, 0, p.UntrackedCount())
-	for _, entry := range p.Untracked {
-		paths = append(paths, entry.Checkout.ScopedPath(entry.Path))
-	}
-	for _, entry := range p.NestedRepositories {
-		paths = append(paths, entry.Checkout.ScopedPath(entry.Path)+" (nested repository)")
-	}
-	for _, entry := range p.UntrackedStashes {
-		paths = append(paths, entry.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), VisibleText(entry.Message))))
+	for name := range p.untrackedNames {
+		paths = append(paths, name.In(loc))
 	}
 	return paths
+}
+
+// untrackedNames lets a refusal stop after the sample without formatting every
+// path. Keep directory contents are reported separately from Git's inventory.
+func (p *SuspendPreflight) untrackedNames(yield func(l10n.Message) bool) {
+	for _, entry := range p.Untracked {
+		if !yield(l10n.Msg("%s", entry.Checkout.ScopedPath(entry.Path))) {
+			return
+		}
+	}
+	for _, entry := range p.NestedRepositories {
+		if !yield(l10n.Msg("%s (nested repository)", entry.Checkout.ScopedPath(entry.Path))) {
+			return
+		}
+	}
+	for _, entry := range p.UntrackedStashes {
+		if !yield(l10n.Msg("%sstash %s (%s)", entry.Checkout.DisplayLabel(""), suspendShortCommit(entry.Commit), VisibleText(entry.Message))) {
+			return
+		}
+	}
 }
 
 // FormatDroppedUntracked reports a sample of what the final checkpoint
@@ -966,20 +980,58 @@ func FormatDroppedUntracked(items []UntrackedItem) string {
 	return fmt.Sprintf("%d (%s)", len(items), strings.Join(sample, ", "))
 }
 
-// FormatUntrackedRefusal formats the canonical agent/CLI refusal message for
-// untracked files.
-func FormatUntrackedRefusal(count int, firstPaths []string) string {
-	return FormatMoveUntrackedRefusal(count, firstPaths) + " Ignored files are never kept."
+// untrackedRefusalPreview includes one .mj/keep/ entry per checkout, without
+// exposing the names inside it. The count covers the entire list.
+func (p *SuspendPreflight) untrackedRefusalPreview() (int, any) {
+	const limit = 5
+	sample := make([]any, 0, limit)
+	for name := range p.untrackedNames {
+		sample = append(sample, name)
+		if len(sample) == limit {
+			break
+		}
+	}
+	seen := make(map[CheckoutKey]bool)
+	for _, dir := range p.KeepDirs {
+		if seen[dir.Checkout] {
+			continue
+		}
+		seen[dir.Checkout] = true
+		if len(sample) < limit {
+			sample = append(sample, dir.Checkout.ScopedPath(".mj/keep/"))
+		}
+	}
+	count := p.UntrackedCount() - len(p.KeepDirs) + len(seen)
+	preview := joinReplyParts(sample, func(left, right any) l10n.Message { return l10n.Msg("%s, %s", left, right) })
+	if count > len(sample) {
+		preview = l10n.Msg("%s…", preview)
+	}
+	return count, preview
 }
 
-func FormatMoveUntrackedRefusal(count int, firstPaths []string) string {
-	preview := firstPaths[:min(len(firstPaths), 5)]
-	suffix := ""
-	if count > len(preview) {
-		suffix = "…"
-	}
-	return fmt.Sprintf("%d untracked files will not be kept: %s%s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
-		count, strings.Join(preview, ", "), suffix)
+func (p *SuspendPreflight) MoveUntrackedRefusal() l10n.Message {
+	count, preview := p.untrackedRefusalPreview()
+	return l10n.CountMsg(count,
+		"%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
+		"%d untracked files will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
+		count, preview)
+}
+
+func (p *SuspendPreflight) SuspendUntrackedRefusal() l10n.Message {
+	count, preview := p.untrackedRefusalPreview()
+	return l10n.CountMsg(count,
+		"%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.",
+		"%d untracked files will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.",
+		count, preview)
+}
+
+// StopUntrackedRefusal is for callers that cannot grant discard consent.
+func (p *SuspendPreflight) StopUntrackedRefusal() l10n.Message {
+	count, preview := p.untrackedRefusalPreview()
+	return l10n.CountMsg(count,
+		"%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.",
+		"%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.",
+		count, preview)
 }
 
 // WorkerResolveBlockersSpec is the repositories `hel worker

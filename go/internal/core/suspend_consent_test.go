@@ -224,3 +224,55 @@ func TestBlockedRefusalsTranslateForEachReader(t *testing.T) {
 		}
 	}
 }
+
+func TestUntrackedRefusalsKeepEnglishWording(t *testing.T) {
+	api := CheckoutKey{RepositoryID: "api"}
+	web := CheckoutKey{RepositoryID: "web", CheckoutPath: "trees/test"}
+	p := SuspendPreflight{
+		Untracked:          []UntrackedPath{{Path: "a\nb"}, {Checkout: api, Path: "100% %s"}},
+		NestedRepositories: []UntrackedPath{{Checkout: web, Path: "vendor"}},
+		UntrackedStashes:   []SuspendUntrackedStash{{Checkout: api, Commit: "123456789", Message: "draft"}},
+		KeepDirs:           []KeepDir{{Checkout: api}, {Checkout: api}},
+	}
+	const sample = `"a\nb", api:100% %s, web:trees/test:vendor (nested repository), api: stash 12345678 (draft), api:.mj/keep/`
+	const discard = " `git add` (or commit) anything you want to keep, or pass `--discard-untracked`."
+	if got, want := p.MoveUntrackedRefusal().English(), "5 untracked files will not be kept: "+sample+discard; got != want {
+		t.Errorf("Move: got %q, want %q", got, want)
+	}
+	// Only a different checkout contributes a sixth item.
+	p.KeepDirs = append(p.KeepDirs, KeepDir{Checkout: web})
+	if got, want := p.SuspendUntrackedRefusal().English(), "6 untracked files will not be kept: "+sample+"…"+discard+" Ignored files are never kept."; got != want {
+		t.Errorf("Suspend: got %q, want %q", got, want)
+	}
+	if got := p.StopUntrackedRefusal().English(); !strings.HasPrefix(got, "6 untracked items will not be kept: "+sample+"…\nCommit files") || strings.Contains(got, "--discard-untracked") {
+		t.Errorf("unexpected repair advice: %q", got)
+	}
+}
+
+func TestUntrackedRefusalsTranslateForEachReader(t *testing.T) {
+	p := SuspendPreflight{NestedRepositories: []UntrackedPath{{Path: "vendor"}}}
+	for _, words := range []l10n.Message{p.MoveUntrackedRefusal(), p.SuspendUntrackedRefusal(), p.StopUntrackedRefusal()} {
+		data, err := json.Marshal(words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored l10n.Message
+		if err := json.Unmarshal(data, &stored); err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range []struct {
+			lang           l10n.Language
+			singular, path string
+		}{
+			{"es", "no se conservará", "vendor (repositorio anidado)"},
+			{"fr", "ne sera pas conservé", "vendor (dépôt imbriqué)"},
+			{"pt-BR", "não será mantido", "vendor (repositório aninhado)"},
+		} {
+			loc := l10n.For(client.lang)
+			got := stored.In(loc)
+			if got != words.In(loc) || !strings.Contains(got, client.singular) || !strings.Contains(got, client.path) {
+				t.Errorf("%s: %q translated to %q", client.lang, words.English(), got)
+			}
+		}
+	}
+}

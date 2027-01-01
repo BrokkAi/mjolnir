@@ -766,6 +766,14 @@
       "one": "%d archivo sin seguimiento no se conservará (los archivos ignorados nunca se conservan):",
       "other": "%d archivos sin seguimiento no se conservarán (los archivos ignorados nunca se conservan):"
     },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.": {
+      "one": "%d archivo sin seguimiento no se conservará: %s Usa `git add` (o haz commit) con lo que quieras conservar, o pasa `--discard-untracked`.",
+      "other": "%d archivos sin seguimiento no se conservarán: %s Usa `git add` (o haz commit) con lo que quieras conservar, o pasa `--discard-untracked`."
+    },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.": {
+      "one": "%d archivo sin seguimiento no se conservará: %s Usa `git add` (o haz commit) con lo que quieras conservar, o pasa `--discard-untracked`. Los archivos ignorados nunca se conservan.",
+      "other": "%d archivos sin seguimiento no se conservarán: %s Usa `git add` (o haz commit) con lo que quieras conservar, o pasa `--discard-untracked`. Los archivos ignorados nunca se conservan."
+    },
     "%d untracked item will not be copied into the container and will be lost.": {
       "one": "%d elemento sin seguimiento no se copiará al contenedor y se perderá.",
       "other": "%d elementos sin seguimiento no se copiarán al contenedor y se perderán."
@@ -777,6 +785,10 @@
     "%d untracked item will not be kept": {
       "one": "%d elemento sin seguimiento no se conservará",
       "other": "%d elementos sin seguimiento no se conservarán"
+    },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.": {
+      "one": "%d elemento sin seguimiento no se conservará: %s\nHaz commit de los archivos que quieras conservar o muévelos fuera del espacio de trabajo. Guarda cualquier otro trabajo que necesites, luego elimina los elementos sin seguimiento restantes e inténtalo de nuevo.",
+      "other": "%d elementos sin seguimiento no se conservarán: %s\nHaz commit de los archivos que quieras conservar o muévelos fuera del espacio de trabajo. Guarda cualquier otro trabajo que necesites, luego elimina los elementos sin seguimiento restantes e inténtalo de nuevo."
     },
     "%d update": {
       "one": "%d novedad",
@@ -857,6 +869,7 @@
     "%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)": "%s (error en caché; corrige la configuración del perfil, ejecuta `%s` o vuelve a intentarlo en %ds)",
     "%s (cancelled). %s The daemon log records the reason under reference %s": "%s (cancelado). %s El registro del daemon recoge el motivo con la referencia %s",
     "%s (in place)": "%s (in situ)",
+    "%s (nested repository)": "%s (repositorio anidado)",
     "%s (provider unavailable)": "%s (proveedor no disponible)",
     "%s (refreshing)": "%s (refrescando)",
     "%s (required)": "%s (obligatorio)",
@@ -1172,6 +1185,8 @@
     "%s; the session is not idle: %s": "%s; la sesión no está inactiva: %s",
     "%s; viewer code %s": "%s; código del visor %s",
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": "%s; código del visor %s; solo local porque Tailscale HTTPS no está disponible: %s",
+    "%sstash %s (%s)": "%sstash %s (%s)",
+    "%s…": "%s…",
     "'%s %s' exists": "'%s %s' existe",
     "'%s' requires a subcommand but one was not provided": "'%s' requiere un subcomando, pero no se proporcionó ninguno",
     "(Mjolnir's default size)": "(el tamaño predeterminado de Mjolnir)",

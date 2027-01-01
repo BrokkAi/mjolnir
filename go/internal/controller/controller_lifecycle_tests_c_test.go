@@ -476,17 +476,55 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	if !slices.Equal(lost, []string{"project:untracked.txt"}) || len(preflight.KeepDirs) != 3 {
 		t.Fatalf("lost: %v, dirs: %v", lost, preflight.KeepDirs)
 	}
-	lost = append(lost, "project:.mj/keep/")
-	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
-	refusalText := lifecycleCLossyChain(lifecycleCError(t, err, "the Move preflight accepted unconsented scratch"))
-	for _, path := range lost {
-		if !strings.Contains(refusalText, path) {
-			t.Fatalf("%s", refusalText)
+	const paths = "project:untracked.txt, project:.mj/keep/"
+	const discard = "2 untracked files will not be kept: " + paths + " `git add` (or commit) anything you want to keep, or pass `--discard-untracked`."
+	const repair = "2 untracked items will not be kept: " + paths + "\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again."
+	for _, check := range []struct {
+		keep  *core.MoveKeepSpec
+		retry CheckpointRetry
+		want  string
+	}{
+		{&keep, CheckpointRetryAfterRepair, discard},
+		{nil, CheckpointRetryWithoutCheckpoint, discard + " Ignored files are never kept."},
+		{nil, CheckpointRetryAfterRepair, repair},
+	} {
+		_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, check.keep, nil, check.retry, core.ProcessExecutor{})
+		stated, ok := core.RefusalOf(err)
+		if !ok || stated.Message() != check.want {
+			t.Errorf("want %q, got %v", check.want, err)
+			continue
+		}
+		for _, tr := range []struct {
+			lang                 l10n.Language
+			pass, retry, ignored string
+		}{
+			{"es", "o pasa", "inténtalo de nuevo", "archivos ignorados"},
+			{"fr", "ou passez", "réessayez", "fichiers ignorés"},
+			{"pt-BR", "ou passe", "tente novamente", "Arquivos ignorados"},
+		} {
+			got := stated.MessageIn(l10n.For(tr.lang))
+			instruction := tr.pass + " `--discard-untracked`"
+			if check.want == repair {
+				instruction = tr.retry
+			}
+			if !strings.Contains(got, paths) || !strings.Contains(got, instruction) ||
+				strings.Contains(got, "--") != (check.want != repair) ||
+				strings.Contains(got, tr.ignored) != (check.retry == CheckpointRetryWithoutCheckpoint) ||
+				strings.Contains(got, "will not be kept") || strings.Contains(got, "Ignored files") {
+				t.Errorf("%s translation of %q: %q", tr.lang, check.want, got)
+			}
 		}
 	}
-	if strings.Contains(refusalText, "evidence.txt") {
-		t.Fatalf("%s", refusalText)
-	}
+
+	// Follow the stop instructions without granting discard consent.
+	scratch := filepath.Join(repo, "untracked.txt")
+	saved := filepath.Join(directory, "saved")
+	requireNoError(t, os.Rename(scratch, saved))
+	requireNoError(t, os.Rename(keepRoot, outside))
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, nil, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, os.Rename(outside, keepRoot))
+	requireNoError(t, os.Rename(saved, scratch))
 
 	shown := preflight.ShownConsent()
 	requireNoError(t, os.WriteFile(filepath.Join(repo, "arrived-after-consent.txt"), []byte("late work"), 0o666))

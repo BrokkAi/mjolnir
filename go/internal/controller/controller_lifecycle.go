@@ -1985,19 +1985,13 @@ func (retry CheckpointRetry) missingCaptureConsent(preflight *core.SuspendPrefli
 	if consent.DiscardUntracked || preflight.UntrackedDiscardCount() == 0 {
 		return core.Refusal{}, false
 	}
-	paths := preflight.UntrackedDisplayPaths()
-	seen := make(map[core.CheckoutKey]bool)
-	for _, dir := range preflight.KeepDirs {
-		if !seen[dir.Checkout] {
-			paths = append(paths, dir.Checkout.ScopedPath(".mj/keep/"))
-			seen[dir.Checkout] = true
-		}
-	}
-	formatRefusal := core.FormatUntrackedRefusal
 	if moving {
-		formatRefusal = core.FormatMoveUntrackedRefusal
+		return core.RefusalPreconditionMsg(preflight.MoveUntrackedRefusal()), true
 	}
-	return core.RefusalPrecondition(formatRefusal(len(paths), paths)), true
+	if retry.explicitSuspend() {
+		return core.RefusalPreconditionMsg(preflight.SuspendUntrackedRefusal()), true
+	}
+	return core.RefusalPreconditionMsg(preflight.StopUntrackedRefusal()), true
 }
 
 func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, previous core.SessionState, consent *core.SuspendConsent, executor core.CommandExecutor) error {

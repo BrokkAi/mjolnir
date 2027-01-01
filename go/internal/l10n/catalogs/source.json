@@ -2400,6 +2400,18 @@
       ],
       "other": "%d untracked files will not be kept (ignored files are never kept):"
     },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ],
+      "other": "%d untracked files will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`."
+    },
+    "%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ],
+      "other": "%d untracked files will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept."
+    },
     "%d untracked item will not be copied into the container and will be lost.": {
       "in": [
         "internal/core/state_session_move.go"
@@ -2418,6 +2430,12 @@
         "internal/tui/wizards_move_consent.go"
       ],
       "other": "%d untracked items will not be kept"
+    },
+    "%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ],
+      "other": "%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again."
     },
     "%d update": {
       "in": [
@@ -2771,6 +2789,11 @@
     "%s (in place)": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s (nested repository)": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "%s (provider unavailable)": {
@@ -4080,6 +4103,7 @@
         "internal/core/elicitation.go",
         "internal/core/recovery_gate.go",
         "internal/core/state.go",
+        "internal/core/suspend_consent.go",
         "internal/daemon/daemon_restart.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
@@ -4344,6 +4368,16 @@
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "%sstash %s (%s)": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
+    "%s…": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "'%s %s' exists": {
