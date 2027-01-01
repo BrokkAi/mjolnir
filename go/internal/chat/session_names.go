@@ -56,10 +56,22 @@ type sessionNameKey struct {
 	suspended bool
 }
 
-func noticeKey(title string) string {
-	// Compare against the notice even inside an ASCII list render. Its
-	// two-dot ellipsis changes the available width only for that render.
-	return truncateWithEllipsis(title, NoticeNameCells, TruncateSummary, UnicodeGlyphs.Ellipsis)
+// Compare both notice renderings regardless of the theme in use when the
+// index is updated. The ASCII ellipsis takes one more cell than the Unicode one.
+func (key sessionNameKey) yieldTitles(title string, yield func(sessionNameKey) bool) bool {
+	key.title = truncateWithEllipsis(title, NoticeNameCells, TruncateSummary, UnicodeGlyphs.Ellipsis)
+	if !yield(key) {
+		return false
+	}
+	if key.title == title {
+		return true
+	}
+	ascii := truncateWithEllipsis(title, NoticeNameCells, TruncateSummary, ASCIIGlyphs.Ellipsis)
+	if ascii == key.title {
+		return true
+	}
+	key.title = ascii
+	return yield(key)
 }
 
 func suspended(record *core.SessionRecord) bool {
@@ -80,25 +92,21 @@ func (n *SessionNames) keys(record *core.SessionRecord) iter.Seq[sessionNameKey]
 		if !visibleName(record) {
 			return
 		}
-		key := sessionNameKey{title: noticeKey(record.ListedTitle())}
+		var key sessionNameKey
 		if child := n.subagents.GetShared(record.ID); child != nil {
 			// Oracles share the workers list. Reviewers have a separate list.
 			key.parent, key.reviewer = child.ParentSessionID, child.Kind == core.SubagentKindReviewer
 		} else {
 			key.suspended = suspended(record)
 		}
-		short := core.ShortID(record.ID)
+		title, short := record.ListedTitle(), core.ShortID(record.ID)
 		for {
-			if !yield(key) {
+			if !key.yieldTitles(title, yield) {
 				return
 			}
 			// ID-only sessions show their short ID in notices.
-			if record.IsNamedByID() && record.ID != short {
-				alias := key
-				alias.title = noticeKey(short)
-				if !yield(alias) {
-					return
-				}
+			if title == record.ID && title != short && !key.yieldTitles(short, yield) {
+				return
 			}
 			// A failed suspension or resume also stays in the live list.
 			if !key.suspended || !stoppedFailure(record) {
@@ -132,6 +140,9 @@ func NewSessionNames(state *core.StateState) SessionNames {
 // Update visits only changed records and their affected peers. The runtime
 // and dashboard may retain years of suspended sessions.
 func (n *SessionNames) Update(state *core.StateState) {
+	if n.records == state.Sessions && n.subagents == state.Subagents {
+		return
+	}
 	prior := *n
 	n.records, n.subagents = state.Sessions, state.Subagents
 	// Only a singleton can gain or lose its suffix when another session
@@ -210,7 +221,9 @@ func (n *SessionNames) suffix(record *core.SessionRecord) string {
 		return ""
 	}
 	for key := range n.keys(record) {
-		if len(n.groups[key]) > 1 {
+		group := n.groups[key]
+		// An early launch or rename reply may not yet belong to this group.
+		if _, self := group[record.ID]; len(group) > 1 || len(group) == 1 && !self {
 			return sessionSeparator + core.ShortID(record.ID)
 		}
 	}
@@ -242,6 +255,9 @@ func (n SessionNames) NoticeTitle(id string) string {
 	return core.ShortID(id)
 }
 
-func SessionNoticeTitle(state *core.StateState, id string) string {
-	return NewSessionNames(state).NoticeTitle(id)
+// NoticeTitleForRecord compares a launch or rename reply with the current
+// peers without changing the index before the feed catches up.
+func (n *SessionNames) NoticeTitleForRecord(record *core.SessionRecord) string {
+	name := SessionName{Title: record.NoticeName(), Suffix: n.suffix(record)}
+	return name.Fit(NoticeNameCells, TruncateSummary)
 }

@@ -158,7 +158,7 @@ func (c *dashboardContext) drainFeeds() bool {
 		c.startupPrompts.observeMove(origin.SessionID, origin.OperationID, origin.Terminal)
 	}
 	c.reconcileComposerOwnership()
-	heldRefused := c.startupPrompts.flushHeld(&c.controller.State, c.dashboardIoTx, c.criticalOperations, c.dashboard, c.chats)
+	heldRefused := c.startupPrompts.flushHeld(c.sessionNoticeName, c.dashboardIoTx, c.criticalOperations, c.dashboard, c.chats)
 	composerCompleted := c.collectPreparedStartupPrompts()
 	refusedRestored := c.startupPrompts.retryRefused(c.dashboard, c.chats)
 	c.startupPrompts.poll(c.dashboardIoTx)
@@ -268,7 +268,7 @@ func (c *dashboardContext) collectPreparedStartupPrompts() bool {
 	for _, action := range actions {
 		if queue, ok := action.(tui.DashboardActionQueueStartupPrompt); ok {
 			c.startupPrompts.enqueue(
-				namedSession{name: sessionNoticeName(&c.controller.State, queue.SessionID), id: queue.SessionID},
+				namedSession{name: c.sessionNoticeName(queue.SessionID), id: queue.SessionID},
 				queue.Prompt,
 				nil,
 				c.dashboardIoTx,
@@ -287,7 +287,7 @@ func (c *dashboardContext) collectPreparedStartupPrompts() bool {
 		}
 		for _, prompt := range prepared {
 			c.startupPrompts.enqueue(
-				namedSession{name: sessionNoticeName(&c.controller.State, sessionID), id: sessionID},
+				namedSession{name: c.sessionNoticeName(sessionID), id: sessionID},
 				prompt,
 				nil,
 				c.dashboardIoTx,

@@ -510,7 +510,7 @@ func (p *startupPrompts) heldPrompts() []heldPrompt {
 // flushHeld queues the held prompts whose move lets them go and refuses those
 // whose move ended without them. It reports whether it refused any, which
 // leaves something new to draw.
-func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) bool {
+func (p *startupPrompts) flushHeld(sessionNoticeName func(string) string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) bool {
 	refused := false
 	for _, entry := range p.heldPrompts() {
 		waiting := entry.waiting
@@ -518,7 +518,7 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unboun
 		case originAdmissionSend:
 			delete(p.pending[entry.sessionID], waiting.prompt.CommandID)
 			p.enqueue(
-				namedSession{name: sessionNoticeName(state, entry.sessionID), id: entry.sessionID},
+				namedSession{name: sessionNoticeName(entry.sessionID), id: entry.sessionID},
 				waiting.prompt,
 				waiting.inheritedDraft,
 				updates,

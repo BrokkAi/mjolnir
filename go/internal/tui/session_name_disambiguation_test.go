@@ -121,3 +121,36 @@ func TestSessionNamesTrackPeersOfAnIDOnlySession(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowPriorityHeadersKeepCollidingSessionIDs(t *testing.T) {
+	var sessions []core.SessionRecord
+	var items []core.PriorityItem
+	var cards []core.DecisionCard
+	for _, id := range []string{"a1b2c3d4-0001", "e5f6a7b8-0002"} {
+		s := runningSession()
+		s.ID, s.Title = id, strings.Repeat("調査", 15)+id
+		s.SessionTitleOverride, s.ACPSessionTitle = nil, nil
+		sessions = append(sessions, s)
+		card := decisionFixtureCard("decision-"+id, id)
+		cards = append(cards, card)
+		items = append(items, core.PriorityItem{ID: core.PriorityDecisionItemID(card.DecisionID), SessionID: id, Kind: core.PriorityKindDecision, DecisionID: card.DecisionID})
+	}
+	d := NewDashboardState(config(), stateWith(sessions, nil), map[string]wiretypes.ProfileQuota{})
+	d.ShowPriority()
+	setTestPriority(d, items, items)
+	check := func(tab PriorityTab, count int) {
+		t.Helper()
+		d.SetPriorityTab(tab)
+		lines := newRatatuiTestTerminal(34, 160).drawPriority(d, nil)
+		text := strings.Join(lines, "\n")
+		for _, s := range sessions {
+			if strings.Count(text, core.ShortID(s.ID)) != count {
+				t.Fatalf("expected %d headers with %s:\n%s", count, core.ShortID(s.ID), strings.TrimSpace(text))
+			}
+		}
+	}
+	check(PriorityTabActivity, 1)
+	check(PriorityTabNotifications, 2) // group and loading decision
+	d.SetDecisionCards(cards)
+	check(PriorityTabNotifications, 2) // group and loaded decision
+}

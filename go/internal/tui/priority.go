@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -315,71 +316,73 @@ func (d *DashboardState) PriorityWaiting() int {
 	return d.priorityTotals().unseen
 }
 
-func (d *DashboardState) prioritySessionTitle(sessionID string) string {
+func (d *DashboardState) prioritySessionTitle(sessionID string) chat.SessionName {
 	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
-		return d.sessionName(session).String()
+		return d.sessionName(session)
 	}
-	return sessionID
+	return chat.SessionName{Title: sessionID}
 }
 
 // newestDecisionPreview is the Priority band's second row: the leading
 // server-ordered notification's headline and timestamp, without rebuilding
 // decks or blocking.
-func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64, ok bool) {
+func (d *DashboardState) newestDecisionPreview() (title chat.SessionName, recencyMs int64, ok bool) {
 	dec := d.activity.decisions
 	if dec == nil || len(dec.Items) == 0 {
-		return "", 0, false
+		return chat.SessionName{}, 0, false
 	}
 	item := &dec.Items[0]
 	recencyMs = item.CreatedAtMs
 	switch item.Kind {
 	case core.PriorityKindDecision:
 		if card := d.decisionCard(item.DecisionID); card != nil && card.Headline != "" {
-			return card.Headline, recencyMs, true
+			return chat.SessionName{Title: card.Headline}, recencyMs, true
 		}
 		if item.Headline != "" {
-			return item.Headline, recencyMs, true
+			return chat.SessionName{Title: item.Headline}, recencyMs, true
 		}
-		return l10n.T("Decision"), recencyMs, true
+		return chat.SessionName{Title: l10n.T("Decision")}, recencyMs, true
 	case core.PriorityKindElicitation:
 		if item.Form != nil {
 			entry := d.priorityEntry(*item)
 			dest := d.notificationFormDestination(&entry)
 			if question := d.entryElicitationRequest(dest, item.Form.RequestID); question != nil {
 				if question.Title != nil && *question.Title != "" {
-					title = *question.Title
+					title.Title = *question.Title
 				} else if question.Message != "" {
-					title = strings.SplitN(question.Message, "\n", 2)[0]
+					title.Title = strings.SplitN(question.Message, "\n", 2)[0]
 				}
 			}
-			if title == "" && item.Form.Message != "" {
-				title = strings.SplitN(item.Form.Message, "\n", 2)[0]
+			if title.Title == "" && item.Form.Message != "" {
+				title.Title = strings.SplitN(item.Form.Message, "\n", 2)[0]
 			}
 		}
-		if title == "" {
+		if title.Title == "" {
 			title = d.prioritySessionTitle(item.SessionID)
 		}
 		return title, recencyMs, true
 	case core.PriorityKindNative:
 		if item.Form != nil && item.Form.Message != "" {
-			title = strings.SplitN(item.Form.Message, "\n", 2)[0]
+			title.Title = strings.SplitN(item.Form.Message, "\n", 2)[0]
 		}
-		if title == "" {
+		if title.Title == "" {
 			title = d.prioritySessionTitle(item.SessionID)
 		}
 		return title, recencyMs, true
 	case core.PriorityKindFollowUp, core.PriorityKindUpdate:
 		if slices.Contains(item.Reasons, core.PriorityReasonAnswer) {
-			return l10n.T("Answer") + " · " + d.prioritySessionTitle(item.SessionID), recencyMs, true
+			title = d.prioritySessionTitle(item.SessionID)
+			title.Title = l10n.T("Answer") + " · " + title.Title
+			return title, recencyMs, true
 		}
 		if slices.Contains(item.Reasons, core.PriorityReasonWorkComplete) {
-			return l10n.T("Agent has finished its work"), recencyMs, true
+			return chat.SessionName{Title: l10n.T("Agent has finished its work")}, recencyMs, true
 		}
 	case core.PriorityKindForm, core.PriorityKindResponse, core.PriorityKindFailure, core.PriorityKindLaunch:
 		// Fall through to Headline or session title below.
 	}
 	if item.Headline != "" {
-		return item.Headline, recencyMs, true
+		return chat.SessionName{Title: item.Headline}, recencyMs, true
 	}
 	return d.prioritySessionTitle(item.SessionID), recencyMs, true
 }
@@ -443,17 +446,18 @@ type activityQueue struct {
 }
 
 func (d *DashboardState) priorityEntry(item core.PriorityItem) NotificationEntry {
-	var title, project string
+	var title chat.SessionName
+	var project string
 	if session := d.state.Get().Sessions.GetShared(item.SessionID); session != nil {
-		title = d.sessionName(session).String()
+		title = d.sessionName(session)
 		project = d.sessionProjectName(session.ID)
 	} else if item.Kind == core.PriorityKindLaunch {
-		title = l10n.T("Launch failed")
+		title.Title = l10n.T("Launch failed")
 		if item.Launch != nil && item.Launch.WorkspaceID != "" {
 			project = d.workspaceDisplayName(item.Launch.WorkspaceID)
 		}
 	} else {
-		title = item.SessionID
+		title.Title = item.SessionID
 	}
 	var decision *core.DecisionCard
 	if item.Kind == core.PriorityKindDecision && item.DecisionID != "" {

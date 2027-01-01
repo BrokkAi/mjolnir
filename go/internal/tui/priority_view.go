@@ -60,9 +60,9 @@ type priorityVisibleEvent struct {
 
 // projectPriorityEvents clips the stream spans to the viewport once, for
 // both pointer targeting and the title of a run whose heading scrolled away.
-func projectPriorityEvents(deck []NotificationEntry, stream *priorityStream, area uv.Rectangle, width, top int, activity bool) ([]priorityVisibleEvent, string) {
+func projectPriorityEvents(deck []NotificationEntry, stream *priorityStream, area uv.Rectangle, width, top int, activity bool) ([]priorityVisibleEvent, chat.SessionName) {
 	var events []priorityVisibleEvent
-	origin := ""
+	var origin chat.SessionName
 	for index, span := range stream.spans {
 		first, last := max(span.start, top), min(span.end, top+area.Dy())
 		if first >= last {
@@ -77,7 +77,8 @@ func projectPriorityEvents(deck []NotificationEntry, stream *priorityStream, are
 
 		events = append(events, visible)
 		if len(events) == 1 && activity && (span.start < top || (index > 0 && deck[index-1].item.SessionID == deck[index].item.SessionID)) {
-			origin = core.SanitizeTerminalLine(deck[index].title)
+			origin = deck[index].title
+			origin.Title = core.SanitizeTerminalLine(origin.Title)
 		}
 	}
 	return events, origin
@@ -388,7 +389,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		}
 		reveal := rows
 		if grouped && !card.chained {
-			card.heading = groupHeading(deck[index:])
+			card.heading = groupHeading(deck[index:], c.width)
 			rows++
 		}
 		layout := layoutCard(state.layouts[entry.key()], c.inputs(entry, grouped, index == active, !grouped && card.chained))
@@ -410,21 +411,31 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 
 // groupHeading names the session whose cards open the deck, and how many
 // there are.
-func groupHeading(deck []NotificationEntry) string {
+func groupHeading(deck []NotificationEntry, width int) string {
 	entry := &deck[0]
 	count := 1
 	for count < len(deck) && deck[count].item.SessionID == entry.item.SessionID {
 		count++
 	}
-	if entry.project == "" {
-		return fmt.Sprintf("%s (%d)", entry.title, count)
+	tail := fmt.Sprintf(" (%d)", count)
+	if entry.project != "" {
+		tail = " · " + entry.project + tail
 	}
-	return fmt.Sprintf("%s · %s (%d)", entry.title, entry.project, count)
+	if entry.title.Suffix == "" {
+		return truncateToCells(entry.title.Title+tail, width, TruncateSummary)
+	}
+	if width-cellWidth(tail) <= cellWidth(entry.title.Suffix) {
+		tail = fmt.Sprintf(" (%d)", count)
+	}
+	if width-cellWidth(tail) <= cellWidth(entry.title.Suffix) {
+		tail = ""
+	}
+	return entry.title.Fit(width-cellWidth(tail), TruncateSummary) + tail
 }
 
 func (c *streamContext) drawGroupHeading(frame *chat.Frame, heading string, row uv.Rectangle) {
 	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(
-		truncateToCells(heading, c.width, TruncateSummary),
+		heading,
 		chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
 	))), row)
 }
@@ -683,7 +694,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 	}
 	pane.visiblePriorityEvents = nil
-	origin := ""
+	var origin chat.SessionName
 	if stream != nil {
 		pane.visiblePriorityEvents, origin = projectPriorityEvents(deck, stream, streamArea, context.width, top, dashboard.PriorityTab() == PriorityTabActivity)
 	}
@@ -691,8 +702,13 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if clearing {
 		name = l10n.T("Priority · clearing…")
 	}
-	if origin != "" {
-		name += " · " + origin
+	if origin.Title != "" {
+		name += " · "
+		if origin.Suffix == "" {
+			name += origin.Title
+		} else {
+			name += origin.Fit(max(0, inner.Dx()-1-cellWidth(name)), TruncatePlain)
+		}
 	}
 	block := chat.Panel(focused).WithTitle(chat.RawLine(" " + name + " "))
 	if context != nil {

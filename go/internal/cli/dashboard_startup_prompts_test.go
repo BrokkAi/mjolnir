@@ -573,17 +573,17 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 	pending.enqueue(namedSession{id: "session", name: "Session name"}, prompt, nil, updates, tracker)
 	completed := true
 	pending.observeMove("session", "historical-move", &completed)
-	state := core.NewStateState()
+	var c dashboardContext
 	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.SeedStandbyPrompt("session", "newer draft")
-	if pending.flushHeld(&state, updates, tracker, dashboard, nil) || !updates.IsEmpty() {
+	if pending.flushHeld(c.sessionNoticeName, updates, tracker, dashboard, nil) || !updates.IsEmpty() {
 		t.Fatal("a historical Move must not release the new prompt")
 	}
 	if blockers := tracker.Blockers(); len(blockers) != 1 {
 		t.Fatalf("local admission remains tracked for bounded quit: %v", blockers)
 	}
 	pending.finishMove("session", nil)
-	if !pending.flushHeld(&state, updates, tracker, dashboard, nil) {
+	if !pending.flushHeld(c.sessionNoticeName, updates, tracker, dashboard, nil) {
 		t.Fatal("the restored draft asked for no frame")
 	}
 	if got := standbyDraft(t, dashboard, "session"); got != "newer draft\n\noriginal queued input" {

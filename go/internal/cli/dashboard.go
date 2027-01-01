@@ -470,6 +470,7 @@ type dashboardContext struct {
 	activityReadTask       *dashboardTask
 	terminal               *terminalGuard
 	controller             controller.Controller
+	noticeNames            chat.SessionNames
 	storeRevision          client.StoreRevision
 	workspaceID            string
 	clientID               string

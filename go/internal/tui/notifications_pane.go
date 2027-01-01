@@ -343,7 +343,7 @@ type NotificationGesture struct {
 // core.PriorityItem.
 type NotificationEntry struct {
 	item     core.PriorityItem
-	title    string
+	title    chat.SessionName
 	project  string
 	decision *core.DecisionCard
 }

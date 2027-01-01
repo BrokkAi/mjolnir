@@ -193,7 +193,7 @@ func (c *dashboardContext) applyChatOutcome(outcome chat.ChatEventOutcome) {
 				prompt := active.RecalledStartupPrompt(outcome.ID, outcome.Text)
 				c.startupPrompts.withdraw(
 					namedSession{
-						name: sessionNoticeName(&c.controller.State, outcome.SessionID),
+						name: c.sessionNoticeName(outcome.SessionID),
 						id:   outcome.SessionID,
 					},
 					prompt,

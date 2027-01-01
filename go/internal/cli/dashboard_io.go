@@ -1254,7 +1254,7 @@ func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 // list shows, or the short id when the session has no title or its record
 // is gone (launch findings B-3 and R5-5).
 func (c *dashboardContext) sessionNoticeName(sessionID string) string {
-	return sessionNoticeName(&c.controller.State, sessionID)
+	return c.currentNoticeNames().NoticeTitle(sessionID)
 }
 
 // Only the store can order overlapping snapshots. Legacy daemons send no
@@ -1665,7 +1665,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		record, _ := c.controller.State.Sessions.Get(update.sessionID)
 		record.ID = update.sessionID
 		record.SessionTitleOverride = &update.title
-		name := recordNoticeName(&c.controller.State, &record)
+		name := c.currentNoticeNames().NoticeTitleForRecord(&record)
 		if update.err == nil {
 			c.dashboard.SetNotice(l10n.F("Renamed session to %s", name))
 		} else {
@@ -2379,7 +2379,7 @@ func (c *dashboardContext) applyChatOpened(update dashboardIoUpdateChatOpened) {
 	c.restoreQuestionDraft(sessionID, opened)
 	for _, retry := range opened.StartupRetryPrompts() {
 		c.startupPrompts.resume(
-			namedSession{name: sessionNoticeName(&c.controller.State, sessionID), id: sessionID},
+			namedSession{name: c.sessionNoticeName(sessionID), id: sessionID},
 			retry.Prompt,
 			retry.InheritedDraft,
 			c.dashboardIoTx,
@@ -2512,7 +2512,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	// Taken before the reload: a destroy removes the record, and the runtime
 	// snapshot may already have dropped it.
-	name := reloaded.reload.noticeName(&c.controller.State)
+	name := reloaded.reload.noticeName(c)
 	// A replaced operation returned above without applying its read, which
 	// may predate metadata the dashboard took since.
 	c.applyStoredMetadataRead(reloaded.read)
@@ -2715,31 +2715,27 @@ func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err 
 	}
 }
 
-func sessionNoticeName(state *core.StateState, sessionID string) string {
-	return chat.SessionNoticeTitle(state, sessionID)
-}
-
-// recordNoticeName names a session whose latest title is outside the feed.
-func recordNoticeName(state *core.StateState, record *core.SessionRecord) string {
-	updated := *state
-	updated.Sessions.Insert(record.ID, *record)
-	return sessionNoticeName(&updated, record.ID)
+// Controller updates can precede dashboard.SetState. Follow the controller
+// incrementally so notices during that interval see the latest names.
+func (c *dashboardContext) currentNoticeNames() *chat.SessionNames {
+	c.noticeNames.Update(&c.controller.State)
+	return &c.noticeNames
 }
 
 // The runtime snapshot can drop the record before a lifecycle reload
 // lands. Keep the name captured at submission or the registered launch
 // title when that happens (launch finding R5-4).
-func (r *lifecycleReload) noticeName(state *core.StateState) string {
+func (r *lifecycleReload) noticeName(c *dashboardContext) string {
 	id := r.update.sessionID
-	if !state.Sessions.ContainsKey(id) {
+	if !c.controller.State.Sessions.ContainsKey(id) {
 		if r.operation != nil {
 			return r.operation.noticeName
 		}
 		if r.update.launch != nil {
-			return recordNoticeName(state, &r.update.launch.session)
+			return c.currentNoticeNames().NoticeTitleForRecord(&r.update.launch.session)
 		}
 	}
-	return sessionNoticeName(state, id)
+	return c.sessionNoticeName(id)
 }
 
 func (c *dashboardContext) applySuspendPreflight(id uint64, p core.SuspendPreflight) {

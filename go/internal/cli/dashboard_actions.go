@@ -769,7 +769,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 	case tui.DashboardActionNotificationReply:
 		c.startupPrompts.enqueue(
-			namedSession{name: sessionNoticeName(&c.controller.State, action.Card.SessionID), id: action.SessionID},
+			namedSession{name: c.sessionNoticeName(action.Card.SessionID), id: action.SessionID},
 			action.Prompt,
 			nil,
 			c.dashboardIoTx,
@@ -784,7 +784,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			inheritedDraft = &draft
 		}
 		c.startupPrompts.enqueue(
-			namedSession{name: sessionNoticeName(&c.controller.State, action.SessionID), id: action.SessionID},
+			namedSession{name: c.sessionNoticeName(action.SessionID), id: action.SessionID},
 			action.Prompt,
 			inheritedDraft,
 			c.dashboardIoTx,
@@ -792,7 +792,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		)
 	case tui.DashboardActionWithdrawStartupPrompt:
 		c.startupPrompts.withdraw(
-			namedSession{name: sessionNoticeName(&c.controller.State, action.SessionID), id: action.SessionID},
+			namedSession{name: c.sessionNoticeName(action.SessionID), id: action.SessionID},
 			action.Prompt,
 			c.dashboard,
 			c.chats,

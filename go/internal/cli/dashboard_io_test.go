@@ -385,13 +385,14 @@ func TestNoticesNameATitledSessionByItsTitleAndOthersByShortID(t *testing.T) {
 	titled := lifecycleSession("5e0fb24c-titled", "default", core.SessionStateStopped)
 	titled.SessionTitleOverride = pointer("Fix the parser")
 	untitled := lifecycleSession("a1a8109b-untitled", "default", core.SessionStateStopped)
-	state := lifecycleTestState(titled, untitled)
+	var c dashboardContext
+	c.controller.State = lifecycleTestState(titled, untitled)
 	for _, want := range []struct{ id, name string }{
 		{"5e0fb24c-titled", "Fix the parser"},
 		{"a1a8109b-untitled", "a1a8109b"},
 		{"0badc0de-gone", "0badc0de"},
 	} {
-		if got := sessionNoticeName(&state, want.id); got != want.name {
+		if got := c.sessionNoticeName(want.id); got != want.name {
 			t.Fatalf("notice name of %s: %q, want %q", want.id, got, want.name)
 		}
 	}
@@ -404,8 +405,9 @@ func TestNoticesNameATitledSessionByItsTitleAndOthersByShortID(t *testing.T) {
 func TestNoticesNameAnUnnamedSessionByTheTitleItWasCreatedWith(t *testing.T) {
 	created := lifecycleSession("036b869b-created", "default", core.SessionStateRunning)
 	created.Title = "project via fake"
-	state := lifecycleTestState(created)
-	if got := sessionNoticeName(&state, "036b869b-created"); got != "project via fake" {
+	var c dashboardContext
+	c.controller.State = lifecycleTestState(created)
+	if got := c.sessionNoticeName("036b869b-created"); got != "project via fake" {
 		t.Fatalf("notice name %q, want the creation title", got)
 	}
 }
@@ -417,22 +419,22 @@ func TestNoticesNameAnUnnamedSessionByTheTitleItWasCreatedWith(t *testing.T) {
 // that is still there wins, because it has the newest name.
 // Hard-won: b67f7811: a destroyed record disappeared before its completion notice could name it.
 func TestALifecycleNoticeKeepsTheNameTakenWhenTheOperationBegan(t *testing.T) {
-	empty := core.NewStateState()
+	var c dashboardContext
 	reload := lifecycleReload{
 		update:    dashboardLifecycleUpdate{sessionID: "5590965c-gamma"},
 		operation: &activeLifecycleOperation{noticeName: "gamma"},
 	}
-	if got := reload.noticeName(&empty); got != "gamma" {
+	if got := reload.noticeName(&c); got != "gamma" {
 		t.Fatalf("name %q, want the name taken at start", got)
 	}
 	remote := lifecycleReload{update: reload.update}
-	if got := remote.noticeName(&empty); got != "5590965c" {
+	if got := remote.noticeName(&c); got != "5590965c" {
 		t.Fatalf("name %q, want the short id", got)
 	}
 	renamed := lifecycleSession("5590965c-gamma", "default", core.SessionStateStopped)
 	renamed.SessionTitleOverride = pointer("gamma two")
-	state := lifecycleTestState(renamed)
-	if got := reload.noticeName(&state); got != "gamma two" {
+	c.controller.State = lifecycleTestState(renamed)
+	if got := reload.noticeName(&c); got != "gamma two" {
 		t.Fatalf("name %q, want the record's newer name", got)
 	}
 }
@@ -1694,7 +1696,43 @@ func TestRenameNoticeBeforeRuntimeFeed(t *testing.T) {
 	c.controller.State = lifecycleTestState(old, peer)
 	c.applyDashboardIoUpdate(dashboardIoUpdateRenameSession{sessionID: id, title: peer.Title})
 	requireNotice(t, c.dashboard, "Renamed session to Fix the parser · a1b2c3d4")
+	if got := c.sessionNoticeName(peer.ID); got != peer.Title {
+		t.Fatalf("early rename changed peer name to %q", got)
+	}
 	if got := c.controller.State.Sessions.GetShared(id).ListedTitle(); got != old.Title {
 		t.Fatalf("rename changed feed title to %q", got)
+	}
+}
+
+func TestNoticeLookupsDoNotReplaySuspendedHistory(t *testing.T) {
+	var c dashboardContext
+	peer := lifecycleSession("12345678-peer", "main", core.SessionStateStopped)
+	peer.Title = "Parser"
+	c.controller.State = lifecycleTestState(peer)
+	gone := peer
+	gone.ID = "abcdef01-launch"
+	reload := lifecycleReload{update: dashboardLifecycleUpdate{sessionID: gone.ID, launch: &registeredDashboardSession{session: gone}}}
+	measure := func() float64 {
+		return testing.AllocsPerRun(10, func() {
+			if got := reload.noticeName(&c); got != "Parser · abcdef01" {
+				t.Fatalf("vanished launch named %q", got)
+			}
+			if got := c.sessionNoticeName(peer.ID); got != peer.Title {
+				t.Fatalf("launch changed peer name to %q", got)
+			}
+		})
+	}
+	small := measure()
+	for i := range 1000 {
+		record := lifecycleSession(fmt.Sprintf("%08x-history", i), "main", core.SessionStateStopped)
+		record.Title = record.ID
+		c.controller.State.Sessions.Insert(record.ID, record)
+	}
+	if large := measure(); large > small {
+		t.Fatalf("notice lookup allocations grew from %g to %g", small, large)
+	}
+	c.controller.State.Sessions.Insert(gone.ID, gone)
+	if got := c.sessionNoticeName(peer.ID); got != "Parser · 12345678" {
+		t.Fatalf("controller update left stale peer name %q", got)
 	}
 }
