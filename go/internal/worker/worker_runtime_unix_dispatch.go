@@ -82,6 +82,7 @@ const (
 	startupPhaseLaunching startupPhase = iota
 	startupPhaseInitialized
 	startupPhaseOpened
+	startupPhasePublishing
 )
 
 func newHarnessStartup() harnessStartup {
@@ -839,6 +840,14 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			loginC = loginReads
 		}
 
+		onPublished := func(err error) (bool, error) {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			publication.finish(relay, configuration, startup, err)
+			return false, dispatch()
+		}
+
 		onStartup := func() (bool, error) {
 			// Already received readiness precedes an uncommitted expiry.
 			// Bound the prefix by the actual queue so fresh chatter cannot
@@ -846,6 +855,13 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, events.len(), capturing(), startup, subagents)
 			if err != nil || stopped {
 				return stopped, err
+			}
+			// The write may have finished while the timer and the queued
+			// events were being serviced. Give its result the same priority.
+			select {
+			case err := <-publication.done:
+				return onPublished(err)
+			default:
 			}
 			if startup.deadline.IsZero() || startup.clock.now().Before(startup.deadline) {
 				if err := recoverAuthentication(relay); err != nil {
@@ -855,12 +871,17 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			}
 			stalled := l10n.Msg("the harness made no session startup progress for %ds",
 				int64(core.NativeSessionStartupTimeout/time.Second))
-			cause := stalled.English()
 			proceed, err := RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
 				// A control request may have acquired a cut since cutHeld was
 				// observed. Decide and journal on the relay writer.
 				if guard.WorkerWritesHeld() {
 					return false, nil
+				}
+				if publication.done != nil && guard.deferReadyForRawLaunch() {
+					stalled = l10n.Msg("writing the session launch baseline made no progress for %ds",
+						int64(core.NativeSessionStartupTimeout/time.Second))
+					// Terminate startup without opening the gate to checkpoints.
+					publication.stop()
 				}
 				guard.setAcpReady(false)
 				// A Close sealed the relay at its cut: nothing is journaled
@@ -886,6 +907,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			if !proceed {
 				return false, nil
 			}
+			cause := stalled.English()
 			// The worker ends here: the runtime owner stops ACP and the exit
 			// record carries the typed failure, so the daemon stops
 			// restarting this harness and reports why.
@@ -1216,14 +1238,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					return false, ctx.Err()
 				}
 			}
-		}
-
-		onPublished := func(err error) (bool, error) {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			publication.finish(relay, configuration, startup, err)
-			return false, dispatch()
 		}
 
 		// Rust's select is biased: the ACP exit and quiesce requests, then
@@ -2095,8 +2109,12 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 			if relay.harnessLaunchPending.ReadyMs == 0 {
 				relay.harnessLaunchPending.ReadyMs = max(core.EpochMillis(), 1)
 			}
-			recorded.rawLaunch = relay.rawLaunch.write
-			relay.rawLaunch.write = nil
+			if relay.rawLaunch.write != nil {
+				publishing := startupPhasePublishing
+				milestone = &publishing
+				recorded.rawLaunch = relay.rawLaunch.write
+				relay.rawLaunch.write = nil
+			}
 		}
 	} else if (restarting || (promptFinished && !relay.isAcpReady())) && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures
@@ -2108,9 +2126,7 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 		ready := false
 		if sessionConfiguration.isReady() {
 			state := relay.OperationalState()
-			// Configuration ends the harness deadline even while publication
-			// still withholds externally visible readiness.
-			ready = state.NativeSessionIsReady() || relay.deferReadyForRawLaunch()
+			ready = state.NativeSessionIsReady()
 		}
 		startup.observeEvent(restarting, milestone, ready)
 	}

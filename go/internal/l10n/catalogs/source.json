@@ -33966,6 +33966,11 @@
         "internal/review/driver.go"
       ]
     },
+    "writing the session launch baseline made no progress for %ds": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
     "wrote %d bytes to %s": {
       "in": [
         "internal/cli/api_commands.go"
