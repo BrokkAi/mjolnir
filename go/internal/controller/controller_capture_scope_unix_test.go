@@ -425,7 +425,7 @@ func TestMovePendingBootAtInterruptingStop(t *testing.T) { //nolint:tparallel //
 	}
 	liveStop := func(executor core.CommandExecutor) error {
 		t.Helper()
-		_, _, err := c.prepareCheckpointStop(source.v1.Scope(t.Context()), &admission, id, executor, attempt, &previous, &source.v0, false, &suspendCapture{}, false, true, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint, false, "")
+		_, _, err := c.prepareCheckpointStop(source.v1.Scope(t.Context()), &admission, id, executor, attempt, &previous, &source.v0, false, &suspendCapture{}, false, true, SuspendSettlementSuspend, false, "")
 		return err
 	}
 	if mode == "preparing" || mode == "unheld_preparing" {
