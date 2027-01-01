@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -64,10 +65,11 @@ func (r *RuntimeState) listWorkspaceDrafts(ctx context.Context) ([]client.Worksp
 		return nil, err
 	}
 	grouped := []client.WorkspaceDrafts{}
-	sessions := r.sessionRecords()
+	state := withOwner(r, func(owner *runtimeStateOwner) core.StateState { return owner.controller().State })
+	names := chat.NewSessionNames(&state)
 	for _, draft := range drafts {
 		workspaceID := draft.WorkspaceID
-		preview := draftPreview(draft, &sessions)
+		preview := draftPreview(draft, &state.Sessions, &names)
 		if last := len(grouped) - 1; last >= 0 && grouped[last].WorkspaceID == workspaceID {
 			grouped[last].Drafts = append(grouped[last].Drafts, preview)
 		} else {
@@ -80,11 +82,11 @@ func (r *RuntimeState) listWorkspaceDrafts(ctx context.Context) ([]client.Worksp
 	return grouped, nil
 }
 
-func draftPreview(draft core.DetachedDraft, sessions *core.SnapshotMap[string, core.SessionRecord]) client.DraftPreview {
+func draftPreview(draft core.DetachedDraft, sessions *core.SnapshotMap[string, core.SessionRecord], names *chat.SessionNames) client.DraftPreview {
 	var sessionTitle *string
 	if draft.SessionID != nil {
-		if session, ok := sessions.Get(*draft.SessionID); ok {
-			title := session.ListedTitle()
+		if session := sessions.GetShared(*draft.SessionID); session != nil {
+			title := names.Name(session).String()
 			sessionTitle = &title
 		}
 	}

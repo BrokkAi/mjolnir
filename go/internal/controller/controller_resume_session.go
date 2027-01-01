@@ -197,6 +197,7 @@ func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID stri
 // A Move source captured before the session record changes for the
 // destination: where the source worker lives and its keep directory.
 type directMoveSource struct {
+	machineID  *core.MachineID
 	backend    core.TargetsTargetLocator
 	workerRoot string
 	keepDir    *string
@@ -850,7 +851,20 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err != nil {
 			return none, err
 		}
-		directSource = &directMoveSource{backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
+		// A recovery_session reloaded from JSON omits MachineID. Its
+		// accepted source environment still owns the original placement,
+		// even if the session is already bound to another machine.
+		sourceMachineID := moveSourceRecord.MachineID
+		if sourceMachineID == nil && moveOperation.RecoverySession != nil {
+			source, err := store.MoveSourceEnvironment(moveOperation.OperationID)
+			if err != nil {
+				return none, err
+			}
+			if source != nil && executeTargetsEqual(source.Placement.Target, sourceLocator) {
+				sourceMachineID = source.Placement.MachineID
+			}
+		}
+		directSource = &directMoveSource{machineID: sourceMachineID, backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
 	}
 	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
@@ -1392,6 +1406,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	} else {
 		record.MachineID = nil
 	}
+	destinationMachineID := record.MachineID
 	record.ResourceAllocation = destinationResourceAllocation
 	record.AdditionalMounts = destinationMounts
 	record.Target = nil
@@ -1616,15 +1631,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err := store.SaveMoveOperation(moveOperation); err != nil {
 						return none, err
 					}
-					receipt, err := transferMoveSnapshotToDestination(
+					receipt, err := c.transferMoveSnapshotToDestination(
 						ctx,
 						moveOperation,
-						&directSource.backend,
-						directSource.workerRoot,
+						directSource,
+						destinationMachineID,
 						&localDestLocator,
 						localWorkerRootString,
 						localArchive,
-						directSource.keepDir,
 						&stagedKeep,
 						executor,
 					)
@@ -1832,9 +1846,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			moveTransfer = &moveDirectTransfer{
 				Operation:          moveOperation,
-				SourceBackend:      directSource.backend,
-				SourceWorkerRoot:   directSource.workerRoot,
-				SourceKeepDir:      directSource.keepDir,
+				Source:             directSource,
+				DestMachineID:      destinationMachineID,
 				DestKeepDir:        destKeepDir,
 				AlreadyTransferred: directAlreadyTransferred,
 			}

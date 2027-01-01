@@ -641,8 +641,6 @@ func (l lifecycleKind) labelText() l10n.Text {
 	switch l {
 	case lifecycleKindCreate:
 		return "create"
-	case lifecycleKindSuspend:
-		return "suspend"
 	case lifecycleKindResume:
 		return "resume"
 	case lifecycleKindRestart:
@@ -657,7 +655,7 @@ func (l lifecycleKind) labelText() l10n.Text {
 		return "archive"
 	case lifecycleKindForceDestroy:
 		return "force destroy"
-	case lifecycleKindStopSubagent:
+	case lifecycleKindSuspend, lifecycleKindStopSubagent:
 		return "stop"
 	case lifecycleKindPark, lifecycleKindFence:
 		return "park"
@@ -677,6 +675,9 @@ func (l lifecycleKind) label() string { return string(l.labelText()) }
 // restart, but the log must not: a failed wake once sent the search for a panic
 // into Restart's code (#2417).
 func (l lifecycleKind) logLabel() string {
+	if l == lifecycleKindSuspend {
+		return "suspend"
+	}
 	if l == lifecycleKindUnpark {
 		return "wake"
 	}

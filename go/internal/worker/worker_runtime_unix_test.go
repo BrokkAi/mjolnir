@@ -1181,6 +1181,25 @@ func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T
 	})
 }
 
+func rawReviewLaunch(t *testing.T, root string) core.WorkerLaunchConfig {
+	t.Helper()
+	launch := launchConfig(root)
+	launch.Cwd = gitRepository(t, root)
+	launch.ReviewTrigger = core.ReviewTriggerPush
+	launch.SessionID = "preparation-test"
+	launch.Environment = map[string]string{core.SessionRawLaunchRecordEnv: "1", "HOME": root, "CODEX_HOME": root}
+	return launch
+}
+
+func requireNoRawLaunch(t *testing.T, launch core.WorkerLaunchConfig) {
+	t.Helper()
+	dir := filepath.Join(launch.Cwd, ".git", "mj", "sessions", launch.SessionID)
+	entries, err := os.ReadDir(dir)
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || len(entries) != 0) {
+		t.Fatalf("expected no launch record or temporary file in %s, got %v, %v", dir, entries, err)
+	}
+}
+
 // A Close accepted during preparation and the Started publication are
 // decided under the relay lock, in one order or the other: a sealed relay
 // never gets a bridge, and a started bridge's coordinator owns lifecycle
@@ -1242,6 +1261,13 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if cursor.State.CheckpointReady == nil {
 				t.Fatal("the handler did not complete the checkpoint during preparation")
 			}
+			launch := rawReviewLaunch(t, root)
+			record, err := prepareRawLaunchBase(cancellation, root, &launch, relay, nil, launchPreparationReads())
+			if err != nil || record == nil {
+				t.Fatalf("prepare launch record: %v", err)
+			}
+			relay.Write(func(guard *DurableRelay) { guard.rawLaunch = &pendingRawLaunch{write: record.WriteIfAbsent} })
+			setup := preparedAcpSetup{commandsTx: commands, reviewer: services().reviewer}
 			closeRequest := core.RelayRequestSubmit{
 				CommandID: "close-during-preparation",
 				Command: core.RelayCommandClose{
@@ -1275,10 +1301,8 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 					t.Fatal("preparation was cancelled before the handler took the lock again")
 				}
 			}
-			fakeServices := services()
-			_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(context.Context) (struct{}, error) {
-				_, err := publishStarted(cancellation, cancel, relay, status, &dispatchWakes, fakeServices)
-				return struct{}{}, err
+			_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(context.Context) (*startedBridgeTasks, error) {
+				return startBridge(cancellation, cancel, &setup, nil, relay, &dispatchWakes, nil, nil, nil, status)
 			})
 			if stop == nil {
 				t.Fatal("a bridge started for a relay a Close had sealed")
@@ -1286,6 +1310,8 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if _, cancelled := stop.(preparationStopCancelled); !cancelled {
 				t.Fatalf("%s: %#v", order, stop)
 			}
+			<-relay.preparationWriter.close()
+			requireNoRawLaunch(t, launch)
 			snapshot := status.Borrow()
 			if !snapshot.isPending() {
 				t.Fatal("a sealed relay published Started")
@@ -1865,12 +1891,14 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	if runtime.GOOS == "windows" {
 		launch.TargetEnvironment["PATH"] = os.Getenv("PATH")
 	}
-	gitInclude := filepath.Join(root, "image-gitconfig")
-	quotedInclude, err := quoteGitConfigValue(gitInclude)
+	// The worker pins the session's Git includes to its own saved HOME.
+	savedHome := t.TempDir()
+	t.Setenv("HOME", savedHome)
+	t.Setenv("USERPROFILE", savedHome)
+	quotedInclude, err := quoteGitConfigValue(filepath.Join(savedHome, ".gitconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
 	durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
@@ -1915,7 +1943,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	}
 	sourceConfigBefore := readFile(sourceConfig)
 	if !strings.Contains(string(sourceConfigBefore), quotedInclude) {
-		t.Fatal("the session gitconfig does not include the image's")
+		t.Fatal("the session gitconfig does not include the saved home's")
 	}
 	sourceWrapperBefore := readFile(sourceWrapper)
 	if err := publishGitSetup(root, startup.gitSetup); err != nil {
@@ -2030,7 +2058,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			}
 		}
 		if !strings.Contains(string(readFile(candidateConfig)), quotedInclude) {
-			t.Fatal("the candidate gitconfig does not include the image's")
+			t.Fatal("the candidate gitconfig does not include the saved home's")
 		}
 		if exportEnvironment["GIT_CONFIG_GLOBAL"] != candidateConfig {
 			t.Fatalf("export GIT_CONFIG_GLOBAL = %q, want %q", exportEnvironment["GIT_CONFIG_GLOBAL"], candidateConfig)

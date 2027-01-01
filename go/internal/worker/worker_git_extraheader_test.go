@@ -136,7 +136,7 @@ extraHeader = Authorization: unrelated
 			}
 			token := filepath.Join(root, "github-token")
 			runtimeRelayWriteFile(t, token, []byte("session-token"))
-			runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
+			runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, false))
 			launcher := launcherPath(paths.bin, launcherGit)
 			switch tc.name {
 			case "gitdir", "onbranch", "hasconfig":

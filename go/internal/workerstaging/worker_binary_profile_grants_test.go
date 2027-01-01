@@ -514,7 +514,7 @@ func TestDshOnlySelectedBundlePatchesLoseHostPathGrants(t *testing.T) {
 		{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh},
 	} {
 		destination := t.TempDir()
-		staged, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, destination, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil)
+		staged, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, destination, core.ProfileOnlySite(core.ThisMachineOS()), CatalogNetwork{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

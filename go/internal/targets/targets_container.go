@@ -1072,9 +1072,9 @@ func containerRunArgs(
 	if engine == "podman" {
 		// Rootless Podman maps container uid 0 to the host user. Keeping the
 		// image user's uid mapping would force Podman to chown every image
-		// layer on storage drivers that cannot shift ids. Keep these after
-		// custom args so the session identity and HOME remain deliberate.
-		args = append(args, "--user", "0:0", "--env", "HOME=/home/hel")
+		// layer on storage drivers that cannot shift ids. Set the user after
+		// custom args and let the engine resolve HOME (normally /root).
+		args = append(args, "--user", "0:0")
 		for _, option := range containerSecurityOpts(engine) {
 			args = append(args, "--security-opt", option)
 		}

@@ -50,7 +50,10 @@ type WorkerFilePreparation struct {
 	ExpectedStoreID    string
 	CandidateID        string
 	WorkerProtocol     uint32
-	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
+	// CatalogWorker is the verified executable for a live reload except on Windows over SSH.
+	CatalogWorker string
+	// WindowsMemorySeedRunner also serves catalog requests during a live reload.
+	// It is published before the session permit for refresh or candidate staging.
 	WindowsMemorySeedRunner *WindowsStoreRunner
 }
 
@@ -393,15 +396,8 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		core.ApplyEnvironmentForTarget(normalized, targetEnvironment, backend.HostOS())
 		targetEnvironment = normalized
 	}
-	engine, isContainer := backend.ContainerEngine()
-	podmanContainer := isContainer && engine == "podman"
+	_, isContainer := backend.ContainerEngine()
 	nitroBuildCache := session.BuildCache != nil && backend.Kind == core.TargetsTargetLocatorSshNitro
-	if podmanContainer {
-		// Provisioning writes inherited settings to this file under the
-		// container's configured home. A root Podman worker can have
-		// HOME=/root, so the session Git config includes the file by path.
-		core.SetEnvironmentForTarget(targetEnvironment, core.SessionGitConfigIncludePath, "/home/hel/.gitconfig", backend.HostOS())
-	}
 	// The turn bounds are read by the worker process, which re-execs with a
 	// cleared environment, so a value set for the daemon cannot reach it by
 	// inheritance. Carry the two knobs explicitly when the daemon was started

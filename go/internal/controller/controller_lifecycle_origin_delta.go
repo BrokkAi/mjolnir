@@ -150,7 +150,7 @@ func readWireBytes(backend *core.TargetsTargetLocator, sessionID, root, name str
 		return nil, err
 	}
 	if len(answers) != 1 {
-		return nil, fmt.Errorf("read suspend record %s: unexpected answer count", name)
+		return nil, fmt.Errorf("read stop record %s: unexpected answer count", name)
 	}
 	return answers[0], nil
 }
@@ -461,7 +461,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		return originDeltaSuspend{}, err
 	}
 	if len(records) != 3 {
-		return originDeltaSuspend{}, errors.New("suspend record batch returned an unexpected count")
+		return originDeltaSuspend{}, errors.New("stop record batch returned an unexpected count")
 	}
 	accepted, hasAccepted, err := decodeWire[core.AcceptedSuspend](root, core.WorkerSuspendAccepted, records[0])
 	if err != nil {
@@ -491,18 +491,18 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 	// discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
 	// and failing closed avoids assuming whether an older worker acted on it.
 	if accepted.SkipsCheckoutHolders() && !attached {
-		return originDeltaSuspend{}, errors.New("accepted suspend skips checkout holders for a managed checkout")
+		return originDeltaSuspend{}, errors.New("accepted stop request skips checkout holders for a managed checkout")
 	}
 	if scope != nil {
 		if !core.HostPathEqual(scope.Checkout, checkoutPath) {
-			return originDeltaSuspend{}, errors.New("accepted suspend belongs to a different checkout")
+			return originDeltaSuspend{}, errors.New("accepted stop request belongs to a different checkout")
 		}
 		if hasRequest {
 			if !core.HostPathEqual(scope.Checkout, request.Checkout) {
-				return originDeltaSuspend{}, errors.New("accepted suspend request belongs to a different checkout")
+				return originDeltaSuspend{}, errors.New("accepted stop request belongs to a different checkout")
 			}
 			if !scope.MatchesScope(request.Checkout, request.ChildSessions) {
-				return originDeltaSuspend{}, errors.New("accepted suspend request belongs to different child sessions")
+				return originDeltaSuspend{}, errors.New("accepted stop request belongs to different child sessions")
 			}
 		}
 	}
@@ -512,7 +512,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		childSessions = slices.Clone(scope.ChildSessions)
 	case hasRequest:
 		if !core.HostPathEqual(request.Checkout, checkoutPath) {
-			return originDeltaSuspend{}, errors.New("accepted suspend request belongs to a different checkout")
+			return originDeltaSuspend{}, errors.New("accepted stop request belongs to a different checkout")
 		}
 		// A stopped borrower can still have detached writers. Keep the
 		// scope of the original stop after its worker has exited.
@@ -568,17 +568,17 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 		return nil
 	}
 	if previous == core.SessionStateClosing || (o.requestRecorded() && !staleLive) {
-		return errors.New("cannot replace an in-flight attached checkout suspend")
+		return errors.New("cannot replace an in-flight stop request for an attached checkout")
 	}
 	mode, present, err := o.liveWorkerMode(executor)
 	if err != nil {
 		return err
 	}
 	if present && mode == core.WorkerRunModeCheckpointOnly {
-		return errors.New("cannot replace an attached checkout suspend during checkpoint capture")
+		return errors.New("cannot replace a stop request for an attached checkout during checkpoint capture")
 	}
 	if staleLive && present {
-		return errors.New("cannot replace a suspend while a worker is still running in the parked session's root")
+		return errors.New("cannot replace a stop request while a worker is still running in the parked session's root")
 	}
 	children, err := store.EnvironmentQuiescenceSessionIDs(o.sessionID)
 	if err != nil {
@@ -598,7 +598,7 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 func loadMoveSuspend(controller *Controller, sessionID string, executor core.CommandExecutor) (originDeltaSuspend, error) {
 	attempt, err := originDeltaSuspendLoad(controller, sessionID, executor)
 	if err == nil && attempt.skipCheckoutHolders {
-		return originDeltaSuspend{}, errors.New("Move recovery encountered a suspend that skips checkout holders")
+		return originDeltaSuspend{}, errors.New("Move recovery encountered a stop request that skips checkout holders")
 	}
 	return attempt, err
 }
@@ -640,7 +640,7 @@ func (o *originDeltaSuspend) cancellationReason() string {
 	if o.alreadyQuiescent() {
 		return "operation cancelled before parked capture"
 	}
-	return "suspend was cancelled"
+	return "operation was cancelled"
 }
 
 func (o *originDeltaSuspend) loadClosingCancellation() error {
@@ -775,7 +775,7 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	}
 	action := "Move"
 	if request.IdleSuspend {
-		action = "Suspend"
+		action = "Operation"
 	}
 	if executor.CancellationRequested() {
 		return core.OperationCancelled(action + " was cancelled before requesting quiescence")
@@ -888,7 +888,7 @@ func (o *originDeltaSuspend) stopRecordPresent(executor core.CommandExecutor) (b
 	requestMatches := false
 	if present && request.Operation == o.operation {
 		if !request.MatchesCapture(&expected) {
-			return false, errors.New("accepted suspend request belongs to a different scope")
+			return false, errors.New("accepted stop request belongs to a different scope")
 		}
 		requestMatches = true
 	}
@@ -927,7 +927,7 @@ func (o *originDeltaSuspend) waitForStop(ctx context.Context, executor core.Comm
 			return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 		}
 		if outcome == errRecordStopCancellation {
-			if err := o.recordRollback(core.OperationCancelled("suspend was cancelled")); err != nil {
+			if err := o.recordRollback(core.OperationCancelled("operation was cancelled")); err != nil {
 				return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 			}
 			continue
@@ -952,18 +952,18 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 		return err
 	}
 	if executor.ShutdownInterrupted() {
-		return errors.New("suspend process wait was handed off")
+		return errors.New("wait for worker exit was handed off")
 	}
 	expected := o.captureScope()
 	if !present || !request.MatchesCapture(&expected) {
-		return errors.New("worker did not record the suspend request")
+		return errors.New("worker did not record the stop request")
 	}
 	worker := request.Worker
 
 	displayedNotice := ""
 	for {
 		if executor.ShutdownInterrupted() {
-			return errors.New("suspend process wait was handed off")
+			return errors.New("wait for worker exit was handed off")
 		}
 		if executor.CancellationRequested() && o.restart == nil {
 			return errRecordStopCancellation
@@ -1113,7 +1113,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 			var probeErr error
 			if executor.ShutdownInterrupted() {
-				probeErr = errors.New("retained suspend worker probe was handed off")
+				probeErr = errors.New("retained worker probe was handed off")
 			} else {
 				existing, probeErr = o.liveWorkerLaunch(executor)
 			}
@@ -1122,7 +1122,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, readmitted
 			}
 			if executor.ShutdownInterrupted() {
-				return nil, errors.New("retained suspend worker probe was handed off")
+				return nil, errors.New("retained worker probe was handed off")
 			}
 			if probeErr != nil {
 				return nil, probeErr
@@ -1148,7 +1148,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		}
 		if !reattached {
 			if reattachOnly {
-				return nil, errors.New("the retained suspend worker exited, or was not started with the requested run mode and capture scope")
+				return nil, errors.New("the retained worker exited, or was not started with the requested run mode and capture scope")
 			}
 			if _, err := controller.settlePendingCheckpointBoot(ctx, sessionID, executor, &o.backend, o.root, &reconnect); err != nil {
 				return nil, err

@@ -4,6 +4,7 @@ import { t, tf } from '../../l10n';
 import { useSessionStore, selectConnection, selectSessionRow, type ConnectionState } from '../../stores/useSessionStore';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
 import { AttentionBadge } from './NavContent';
+import { ClippedSessionTitle } from '../ClippedSessionTitle';
 import { parentRoute, routeTitle } from './routeMeta';
 
 /** Target element for per-view header actions; see `HeaderActions`. */
@@ -75,7 +76,7 @@ export function MobileHeader() {
           </button>
         )}
         <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
-          {routeTitle(route, rowById)}
+          {route.name === 'conversation' && active?.display_title ? <ClippedSessionTitle row={active} /> : routeTitle(route, rowById)}
         </h1>
         <div id={HEADER_ACTIONS_ID} className="flex items-center gap-1" />
         {activityCount > 0 && (

@@ -85,17 +85,15 @@ func BootstrapProbePlan(boundary ExecutionBoundary, harness HarnessProbe) (core.
 	return core.CommandPlan{Description: "probe reusable target tools", Commands: commands}, nil
 }
 
-// containerHomeInitSteps are the shell steps that make the configured user's
-// HOME exist with the right owner. They run `mj_home_engine` (the container
-// engine) against `$container`. Container creation on an SSH Podman host
-// runs them inside its own script; InitializeContainerHome runs them after
-// every other way of creating a container. This is the one text of the
-// steps.
+// containerHomeInitSteps gives the configured user ownership of HOME and
+// creates /opt/mise for that user only when the image doesn't provide it.
+// The steps run mj_home_engine against $container, either in the SSH Podman
+// creation script or through InitializeContainerHome on other targets.
 var containerHomeInitSteps = `owner=$(mj_home_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c 'printf "%s:%s" "$(id -u)" "$(id -g)"')
 # The slash sentinel preserves even a HOME ending with newlines through $().
 home=$(mj_home_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c 'printf "%s/" "${HOME:?container HOME is unset}"')
 home=${home%/}
-mj_home_engine exec --user 0 "$container" ` + core.ContainerShellWords("sh") + ` -c 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"' mj-home "$home" "$owner"
+mj_home_engine exec --user 0 "$container" ` + core.ContainerShellWords("sh") + ` -c 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"; if [ ! -e /opt/mise ] && [ ! -L /opt/mise ]; then mkdir -p -- /opt/mise; chown -- "$2" /opt/mise; fi' mj-home "$home" "$owner"
 `
 
 // InitializeContainerHome completes container creation before clone/profile

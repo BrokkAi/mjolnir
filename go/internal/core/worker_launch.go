@@ -223,11 +223,6 @@ const MbxRemoteEnvPrefix = "MBX_REMOTE_"
 
 var MbxRemoteEnvironment = [3]string{"MBX_REMOTE_URL", "MBX_REMOTE_NAMESPACE", "MBX_REMOTE_MODE"}
 
-// SessionGitConfigIncludePath is an internal launch directive: include this
-// absolute Git config file in the worker-owned session global config, then
-// remove the key before harness use.
-const SessionGitConfigIncludePath = "MJ_SESSION_GIT_CONFIG_INCLUDE_PATH"
-
 // SessionManagedSubagentEnv is a controller-authored environment marker so
 // old launch.json readers remain compatible while a new worker can
 // distinguish a managed child whose historical handback tool is disabled.

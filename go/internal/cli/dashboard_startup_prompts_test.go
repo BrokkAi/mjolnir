@@ -185,7 +185,7 @@ func TestStartupReceiptsRestoreOnlyLegacyRefusals(t *testing.T) {
 	accepted := startupPrompts{mailboxes: map[string]*sessionMailbox{"session": heldMailbox()}}
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
-	accepted.resume(namedSession{id: "session", name: "Session name"}, retry.Prompt, retry.InheritedDraft, updates, tracker)
+	accepted.resume(namedSession{id: "session", name: chat.SessionName{Title: "Session name"}}, retry.Prompt, retry.InheritedDraft, updates, tracker)
 	if waiting, ok := accepted.pending["session"][prompt.CommandID].(*trackedPromptWaiting); !ok ||
 		waiting.inheritedDraft == nil || *waiting.inheritedDraft != inheritedBeforeAdmission {
 		t.Fatalf("resumed prompt = %#v", accepted.pending["session"][prompt.CommandID])
@@ -570,20 +570,20 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 		Payload:         chat.PromptPayloadText("original queued input"),
 		MoveOperationID: &moveA,
 	}
-	pending.enqueue(namedSession{id: "session", name: "Session name"}, prompt, nil, updates, tracker)
+	pending.enqueue(namedSession{id: "session", name: chat.SessionName{Title: "Session name"}}, prompt, nil, updates, tracker)
 	completed := true
 	pending.observeMove("session", "historical-move", &completed)
-	state := core.NewStateState()
+	var c dashboardContext
 	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.SeedStandbyPrompt("session", "newer draft")
-	if pending.flushHeld(&state, updates, tracker, dashboard, nil) || !updates.IsEmpty() {
+	if pending.flushHeld(c.sessionNoticeLabel, updates, tracker, dashboard, nil) || !updates.IsEmpty() {
 		t.Fatal("a historical Move must not release the new prompt")
 	}
 	if blockers := tracker.Blockers(); len(blockers) != 1 {
 		t.Fatalf("local admission remains tracked for bounded quit: %v", blockers)
 	}
 	pending.finishMove("session", nil)
-	if !pending.flushHeld(&state, updates, tracker, dashboard, nil) {
+	if !pending.flushHeld(c.sessionNoticeLabel, updates, tracker, dashboard, nil) {
 		t.Fatal("the restored draft asked for no frame")
 	}
 	if got := standbyDraft(t, dashboard, "session"); got != "newer draft\n\noriginal queued input" {
@@ -603,8 +603,8 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 		Payload:         chat.PromptPayloadText("recalled before admission"),
 		MoveOperationID: &moveB,
 	}
-	pending.enqueue(namedSession{id: "session", name: "Session name"}, prompt, nil, updates, tracker)
-	pending.withdraw(namedSession{id: "session", name: "Session name"}, prompt, dashboard, nil, updates, tracker)
+	pending.enqueue(namedSession{id: "session", name: chat.SessionName{Title: "Session name"}}, prompt, nil, updates, tracker)
+	pending.withdraw(namedSession{id: "session", name: chat.SessionName{Title: "Session name"}}, prompt, dashboard, nil, updates, tracker)
 	if received, ok, _ := updates.TryRecv(); ok || !promptSettled(&pending, "session", "held-b") {
 		t.Fatalf("a prompt the daemon never saw must settle here, got %#v", received)
 	}
@@ -938,7 +938,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 	}
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
-	named := namedSession{id: "session", name: "Session name"}
+	named := namedSession{id: "session", name: chat.SessionName{Title: "Session name"}}
 	// newRefused is a session whose full composer could not take back the
 	// refused prompt, and the notices shown for it since.
 	newRefused := func(t *testing.T) (*startupPrompts, *tui.DashboardState, func() string) {

@@ -276,8 +276,8 @@ function Start-MjSessionContainer($Step) {
     }
 }
 
-# Initialize-MjContainerHome makes the configured user's HOME exist with the
-# right owner; the commands run inside the Linux container.
+# Give the configured user ownership of HOME and create /opt/mise for that
+# user only when the image doesn't provide it. Both run inside Linux.
 function Initialize-MjContainerHome($Step) {
     $engine = [string]$Step.engine
     $container = [string]$Step.container
@@ -287,7 +287,7 @@ function Initialize-MjContainerHome($Step) {
     $containerHome = Invoke-MjProgram (@($engine, 'exec', $container) + $script:ContainerSh + @('printf "%s/" "${HOME:?container HOME is unset}"')) capture
     if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
     if ($containerHome.EndsWith('/')) { $containerHome = $containerHome.Substring(0, $containerHome.Length - 1) }
-    Invoke-MjChecked (@($engine, 'exec', '--user', '0', $container) + $script:ContainerSh + @('set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"', 'mj-home', $containerHome, $owner))
+    Invoke-MjChecked (@($engine, 'exec', '--user', '0', $container) + $script:ContainerSh + @('set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"; if [ ! -e /opt/mise ] && [ ! -L /opt/mise ]; then mkdir -p -- /opt/mise; chown -- "$2" /opt/mise; fi', 'mj-home', $containerHome, $owner))
 }
 
 # Stop-MjOwnContainer stops the container Assert-MjOwnContainer found, also one

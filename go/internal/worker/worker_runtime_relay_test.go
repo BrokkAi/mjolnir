@@ -811,7 +811,7 @@ func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.
 	core.InstallFakeCommand(realBin, "gh", "#!/bin/sh\nprintf '%s|%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\"\n")
 
 	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
-	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
+	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, false))
 	tokenPath := filepath.Join(worker, "github-token")
 	runtimeRelayMust(t, core.RemoveGithubToken(tokenPath))
 
@@ -869,7 +869,7 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 	parent := filepath.Join(directory, "parent-worker")
 	runtimeRelayMkdirAll(t, parent)
 	parentEnvironment := map[string]string{"PATH": os.Getenv("PATH")}
-	runtimeRelayMust(t, ConfigureGithubCLI(parent, parentEnvironment, &home, nil, false))
+	runtimeRelayMust(t, ConfigureGithubCLI(parent, parentEnvironment, &home, false))
 	if _, err := core.WriteGithubToken(filepath.Join(parent, "github-token"), []byte("parent-secret")); err != nil {
 		t.Fatal(err)
 	}
@@ -894,7 +894,7 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 		t.Fatal(err)
 	}
 	for range 2 {
-		runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, &home, nil, true))
+		runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, &home, true))
 		if runtimeRelayExists(filepath.Join(worker, "github-token")) {
 			t.Fatal("a credential-free worker kept its token file")
 		}
@@ -1020,7 +1020,7 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s|%s|%s\\n' \"${SLOPCOP_TOKEN-unset}\" \"${SLOPCOP_SERVICE-unset}\" \"$*\"\n")
 	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
-	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
+	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, false))
 	loginPath := filepath.Join(home, core.LoginFile)
 	runtimeRelayMust(t, ConfigureSlopcopCLI(worker, loginPath, false, nil))
 
@@ -1085,7 +1085,7 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 		{true, nil, "unset\n"},
 	} {
 		worker := t.TempDir()
-		runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
+		runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, false))
 		runtimeRelayMust(t, ConfigureSlopcopCLI(worker, filepath.Join(t.TempDir(), core.LoginFile), c.restore, c.person))
 		command := exec.Command(launcherPath(filepath.Join(worker, "bin"), launcherSlopcop))
 		command.Env = []string{"PATH=" + environment["PATH"], "XDG_CONFIG_HOME=/staged/home"}
@@ -1105,7 +1105,7 @@ func TestCredentialFreeGitWrapperStopsWhenTheGitOnPathRunsItAgain(t *testing.T) 
 	worker := t.TempDir()
 	home := t.TempDir()
 	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": home}
-	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, &home, nil, true))
+	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, &home, true))
 	wrapper, err := runtimeRelayLookPath("git", environment["PATH"])
 	runtimeRelayMust(t, err)
 
@@ -1166,9 +1166,9 @@ fi
 		// would drop its helper unless they move into that file first.
 		"GIT_CONFIG_PARAMETERS": `'credential.helper'='' 'credential.helper'='!f() { echo password=host-secret; }; f' 'user.name'='Param'\''s User'`,
 	}
-	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
+	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, false))
 	configuredOnce := maps.Clone(environment)
-	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
+	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, false))
 	if !maps.Equal(environment, configuredOnce) {
 		t.Fatalf("configuring twice changed the environment: %v != %v", environment, configuredOnce)
 	}

@@ -904,7 +904,7 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 		// Pin the data directory before adding shims. On Windows use the
 		// account's data home, before Muse or OpenCode staged XDG_DATA_HOME.
 		if data, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR"); data == "" {
-			data = "/var/lib/hel/mise"
+			data = "/opt/mise"
 			if !containerProjectTools {
 				account := environment
 				if config.Harness.NestedHome() {

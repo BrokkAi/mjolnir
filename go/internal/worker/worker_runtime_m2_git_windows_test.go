@@ -54,7 +54,7 @@ func TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials(t *testing.T) {
 	if err := os.WriteFile(token, []byte("host-secret"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ConfigureGithubCLI(root, environment, &home, nil, true); err != nil {
+	if err := ConfigureGithubCLI(root, environment, &home, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(token); !os.IsNotExist(err) {
@@ -140,7 +140,7 @@ func TestWindowsSessionKeepsInheritedGitConfigAboveTheRepository(t *testing.T) {
 		"Git_Config_Parameters": "'user.email'='inherited@example.invalid'",
 		"GIT_CONFIG_COUNT":      "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "inherited-helper",
 	}
-	if err := ConfigureGithubCLI(root, environment, &home, nil, false); err != nil {
+	if err := ConfigureGithubCLI(root, environment, &home, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := run(environment, "config", "user.email"); got != "inherited@example.invalid" {

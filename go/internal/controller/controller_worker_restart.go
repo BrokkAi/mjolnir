@@ -74,7 +74,7 @@ func (w workerSwapPurpose) actionPhrase() string {
 	case workerSwapPurposeRestart:
 		return "restart session worker"
 	default:
-		return "upgrade older worker before suspend"
+		return "upgrade older worker before stopping the session"
 	}
 }
 
@@ -83,7 +83,7 @@ func (w workerSwapPurpose) swapAdmissionLabel() string {
 	case workerSwapPurposeRestart:
 		return "worker swap for restart"
 	default:
-		return "worker swap for suspend"
+		return "worker swap before stopping the session"
 	}
 }
 
@@ -96,6 +96,14 @@ func (w workerSwapPurpose) interruptCommandPrefix() string {
 	}
 }
 
+// Older session failures still refer to these upgrade refusals.
+const (
+	_ = l10n.Text("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `%s`) and retry")
+	_ = l10n.Text("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `%s`) and retry")
+	_ = l10n.Text("cannot upgrade older worker before suspend: container upgrade owns target; wait for the container upgrade to finish and retry")
+	_ = l10n.Text("cannot upgrade older worker before suspend: another worker restart is already in progress; wait for it to finish and retry")
+)
+
 // busyRefusal is the refusal for a worker the swap found working: noLongerIdle
 // is whether it was idle when the swap first looked.
 func (w workerSwapPurpose) busyRefusal(sessionID string, noLongerIdle bool) core.Refusal {
@@ -106,9 +114,9 @@ func (w workerSwapPurpose) busyRefusal(sessionID string, noLongerIdle bool) core
 	case w == workerSwapPurposeRestart:
 		return core.RefusalPreconditionf("cannot restart session worker: worker is not idle; wait for active work to finish (or run `%s`) and retry `%s`", interrupt, core.MjCommand("restart --session "+sessionID))
 	case noLongerIdle:
-		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `%s`) and retry", interrupt)
+		return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: worker is no longer idle; wait for active work to finish (or run `%s`) and retry", interrupt)
 	default:
-		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `%s`) and retry", interrupt)
+		return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: worker is not idle; wait for active work to finish (or run `%s`) and retry", interrupt)
 	}
 }
 
@@ -116,14 +124,14 @@ func (w workerSwapPurpose) containerUpgradeRefusal() core.Refusal {
 	if w == workerSwapPurposeRestart {
 		return core.RefusalPreconditionf("cannot restart session worker: container upgrade owns target; wait for the container upgrade to finish and retry")
 	}
-	return core.RefusalPreconditionf("cannot upgrade older worker before suspend: container upgrade owns target; wait for the container upgrade to finish and retry")
+	return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: container upgrade owns target; wait for the container upgrade to finish and retry")
 }
 
 func (w workerSwapPurpose) restartInProgressRefusal() core.Refusal {
 	if w == workerSwapPurposeRestart {
 		return core.RefusalPreconditionf("cannot restart session worker: another worker restart is already in progress; wait for it to finish and retry")
 	}
-	return core.RefusalPreconditionf("cannot upgrade older worker before suspend: another worker restart is already in progress; wait for it to finish and retry")
+	return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: another worker restart is already in progress; wait for it to finish and retry")
 }
 
 func (w workerSwapPurpose) drainingContext() string {
@@ -1027,7 +1035,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 					return nil
 				}
 				readmitted = true
-				return executor.EndResumableWork("finish worker upgrade for suspend")
+				return executor.EndResumableWork("finish worker upgrade before stopping the session")
 			}
 			// The caller continues the suspend under lifecycle admission.
 			// Registered before the swap's release, so it runs after it.

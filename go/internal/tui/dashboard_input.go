@@ -892,7 +892,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		if !recoverable {
 			confirmation.Refusal, _ = d.borrowedRecoveryRefusal(session)
 		}
-		dialog := newConfirmDialog(confirmation).namingSession(sessionName(session))
+		dialog := newConfirmDialog(confirmation).namingSession(d.sessionName(session))
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	}

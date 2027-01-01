@@ -400,7 +400,7 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 	if polls := targetFake.alivePolls.Load(); polls != 2 {
 		t.Fatalf("alive polls = %d, want 2", polls)
 	}
-	if attempt.restart == nil || *attempt.restart != "suspend was cancelled" {
+	if attempt.restart == nil || *attempt.restart != "operation was cancelled" {
 		t.Fatal("lost restart reason")
 	}
 
@@ -909,7 +909,7 @@ func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
 				}
 				return wire.Execute(cmd)
 			}}
-			_, err := ctl.PreflightOriginDeltaSuspension(t.Context(), &admission, id, &core.SuspendConsent{HistoryOnly: historyOnly}, executor)
+			_, err := ctl.PreflightOriginDeltaSuspension(t.Context(), &admission, id, &core.SuspendConsent{HistoryOnly: historyOnly}, CheckpointRetryWithoutCheckpoint, executor)
 			requireNoError(t, err)
 			if tc.state == core.SessionStateRunning {
 				// A live worker records its own history-only stop.

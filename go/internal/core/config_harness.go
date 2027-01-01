@@ -1713,11 +1713,32 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
-// DshReadOnlyEnforcement is the policy of a DSH guardian reviewer: `deny` is
-// dsh-acp's read-only preset. In 0.8.4 it refuses every write and still reads
-// any absolute path.
-func DshReadOnlyEnforcement() ExecutionEnforcement {
-	return ExecutionEnforcement{label: "permission-deny", acpSetting: &[2]string{"permission_mode", "deny"}}
+// GuardianReviewerEnforcement keeps the reviewed session's configured
+// approvals unless the harness can approve changes without asking the
+// reviewer. Guardian reviewers only run under configured approvals.
+func (k HarnessKind) GuardianReviewerEnforcement(choices ApprovalChoices) *ExecutionEnforcement {
+	switch k {
+	case HarnessKindAntigravity:
+		// Auto permits workspace edits and sandboxed commands. Default asks.
+		return &ExecutionEnforcement{acpMode: staticString("default")}
+	case HarnessKindMuse:
+		// Send unmatched requests to the worker for refusal. Never start
+		// a second automatic reviewer inside muse-acp.
+		return &ExecutionEnforcement{
+			acpMode:         staticString("promptUnmatched"),
+			acpModeSelector: staticString("approval_mode"),
+			acpSetting:      &[2]string{"auto_review", "off"},
+		}
+	case HarnessKindDsh:
+		// dsh-acp 0.8.4's read-only preset still reads absolute paths.
+		return &ExecutionEnforcement{acpSetting: &[2]string{"permission_mode", "deny"}}
+	default:
+		enforcement, ok := k.ResolveExecutionEnforcement(ExecutionPolicyConfiguredApprovals, choices)
+		if !ok {
+			return nil
+		}
+		return &enforcement
+	}
 }
 
 // staticString is a pointer to a copy of value, for the optional fields of
@@ -2338,7 +2359,7 @@ func codexQuotaSourceResolve(profile HarnessProfile) (CodexQuotaSource, QuotaPro
 	}
 	attribution := quotaProviderFromEndpoint(provider.ID(), endpoint)
 	if provider.Custom() != nil {
-		apiKey, hasKey := profile.codexProviderAPIKeyFrom(*provider, ProfileOnlySite(ThisMachineOS()))
+		apiKey, hasKey := profile.CodexProviderAPIKeyFrom(*provider, ProfileOnlySite(ThisMachineOS()))
 		host, hasHost := provider.Host()
 		if hasKey && hasHost {
 			return CodexQuotaSourceProvider{Value: ProviderCredential{ID: provider.ID(), Host: host, APIKey: apiKey}}, attribution
@@ -2968,10 +2989,11 @@ func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	if err != nil || provider == nil {
 		return "", false
 	}
-	return h.codexProviderAPIKeyFrom(*provider, site)
+	return h.CodexProviderAPIKeyFrom(*provider, site)
 }
 
-func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider, site LaunchSite) (string, bool) {
+// CodexProviderAPIKeyFrom binds the key to the same provider snapshot as the URL.
+func (h HarnessProfile) CodexProviderAPIKeyFrom(provider CodexProvider, site LaunchSite) (string, bool) {
 	custom := provider.Custom()
 	if custom == nil {
 		return "", false

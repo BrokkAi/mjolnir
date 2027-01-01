@@ -124,19 +124,20 @@ you preinstalled with mise are reused. Repositories without a recipe leave
 your image's environment untouched. `[bootstrap.packages]` needs root or
 passwordless `sudo` and a package manager mise supports.
 
-Tools can also be pinned in a global mise configuration. A session uses the
-login account's `~/.config/mise` (`/root/.config/mise` in a Podman session). If
-that directory is missing or empty, and there is one with files under the `HOME`
-the container was created with (`/home/hel/.config/mise` for Podman), the session
-uses that one instead. It does not combine the two. Every harness and every
-command it runs gets the choice as `MISE_CONFIG_DIR`. To choose another
-configuration, set `MISE_CONFIG_DIR` or `MISE_GLOBAL_CONFIG_FILE` in the image or
-the target's environment.
+Tools can also be pinned in a global mise configuration. A session uses
+the `mise` directory under the login account's `XDG_CONFIG_HOME`, or
+`~/.config/mise` when that is unset (`/root/.config/mise` in a Podman session). Every harness and
+every command it runs gets that directory as `MISE_CONFIG_DIR`, even when a
+harness has its own staged `XDG_CONFIG_HOME`. To choose another configuration,
+set `MISE_CONFIG_DIR` or `MISE_GLOBAL_CONFIG_FILE` in the image or the target's
+environment.
 
 If `MISE_DATA_DIR` is unset, tools a session finds or installs with mise live in
-`/var/lib/hel/mise` when a repository has a recipe, and otherwise in the login
+`/opt/mise` when a repository has a recipe, and otherwise in the login
 account's own mise directory, normally `~/.local/share/mise`. This is the same
-for every harness.
+for every harness. When a container starts, Mjolnir creates `/opt/mise`, owned
+by the container's configured user, if it does not exist. An existing `/opt/mise`
+is left as it is.
 
 Mjolnir starts its own Node-based bridges with the Node it resolved for them,
 not whichever `node` comes first on `PATH`, so a project that pins an older
@@ -151,21 +152,19 @@ container — for example `/var/lib/hel/workers/<session-id>` and
 `/var/lib/hel/profiles/<session-id>`.
 
 New Podman session containers run as uid and gid `0:0` in the default rootless
-user namespace. Container uid 0 maps to the host account running Mjolnir, and
-Mjolnir sets `HOME=/home/hel` when it creates the container to keep Git and
-home-based tools on the reference image's existing home path. Harness profiles
-remain staged under `/var/lib/hel/profiles/<session>`. Uploaded workers and
-profiles are owned by the container's configured user before their permissions
-are restricted. Existing containers keep their recorded image user and HOME
-when resumed; Podman exec inherits both from the container configuration.
-Docker and Apple container continue to run as the image's configured user; on
-those engines, that user needs write access to `/workspace` and `/var/lib/hel`.
+user namespace. Container uid 0 maps to the host account running Mjolnir.
+The container uses the root account's home, `/root`, unless the image or
+target sets another `HOME`. Harness
+profiles remain staged under `/var/lib/hel/profiles/<session>`. Uploaded
+workers and profiles are owned by the container's configured user before their
+permissions are restricted. Docker and Apple container continue to run as the
+image's configured user with its own `HOME`. That user needs write
+access to `/workspace` and `/var/lib/hel`.
 
 Images need `chown` and `stat -c '%u:%g'` (GNU coreutils and BusyBox both
 provide these). The reference image creates `/workspace` and `/var/lib/hel`
 before switching to its `hel` user; rootless Podman's uid-0 mapping makes these
-directories writable to new Podman sessions without changing image-layer
-owners.
+directories writable to Podman sessions without changing image-layer owners.
 
 ## Browser tests and profiling tools
 

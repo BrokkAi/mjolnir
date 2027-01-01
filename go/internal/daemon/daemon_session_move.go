@@ -638,8 +638,9 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 	return r.admitMoveSession(ctx, request, &control, nil)
 }
 
-// moveWorker stages a parked wake, checkpoint upgrade or Windows memory
-// helper between passes. Keep the accepted configuration and original
+// moveWorker prepares a parked wake, checkpoint upgrade or an in-place Move's
+// target helpers (the Windows helper or a POSIX worker for the catalog fetch)
+// between passes. Keep the accepted configuration and original
 // source (nil for recovery), but reload the records after each yield.
 func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord) controller.LifecycleWorker {
 	accepted := func() (controller.Controller, error) {

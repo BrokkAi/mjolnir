@@ -10,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -77,8 +78,10 @@ func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOpera
 
 // PrepareMoveWorker prepares, outside the session's admission, what an
 // accepted Move asked its worker for through LifecycleWorker.Request: the wake
-// of a parked session, a source checkpoint upgrade, or the Windows helper
-// for staging memory or reading a committed launch after a daemon upgrade.
+// of a parked session, a source checkpoint upgrade, or what an in-place Move
+// runs on the target while it holds dispatch: the helper of a Windows host over
+// SSH that stages memory, reads a committed launch or fetches a model catalog,
+// and on every other target a current worker for the catalog fetch.
 func (c *Controller) PrepareMoveWorker(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) *PreparedWorker {
 	sessionID := operation.Selection.SessionID
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked {
@@ -90,6 +93,13 @@ func (c *Controller) PrepareMoveWorker(ctx context.Context, operation *core.Move
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
+	}
+	if windows, ok := targets.WindowsTargetOf(&backend); !ok || windows.Local() {
+		// A private pin or a proven current installed worker, for a POSIX
+		// target and for a Windows session on this machine, which runs its
+		// helper as a local file. The resident worker is never replaced, and
+		// the pin is never promoted.
+		return prepareWorkerRefresh(&backend, sessionID, executor, false)
 	}
 	seed, err := workerstaging.PrepareWindowsMemorySeedRunner(executor, &backend)
 	if err != nil {
@@ -113,26 +123,68 @@ func (worker LifecycleWorker) moveLaunchReadError(err error) error {
 	return err
 }
 
-func (c *Controller) inPlaceMemorySeed(id string, worker LifecycleWorker) (*workerstaging.WindowsStoreRunner, error) {
+// codexCatalogFetchesOnTarget is whether staging the destination fetches a
+// model catalog through a helper on the session's target, local bare sessions
+// included. Only a custom Codex provider has a catalog to fetch.
+func codexCatalogFetchesOnTarget(profile *core.HarnessProfile) (bool, error) {
+	provider, err := profile.CodexProvider()
+	if err != nil {
+		return false, err
+	}
+	return provider != nil && provider.Custom() != nil, nil
+}
+
+// What staging the reload candidate runs on the target, prepared outside the
+// session before the Move quiesces anything.
+type inPlaceStagingHelpers struct {
+	// memorySeed is the prepublished Windows helper for project memory and
+	// the catalog fetch, nil when neither needs it.
+	memorySeed *workerstaging.WindowsStoreRunner
+	// catalogWorker is the executable that fetches the catalog where the
+	// helper is a plain file (every target but a Windows host over SSH): the
+	// private pin, or the installed worker when its digest is current.
+	catalogWorker string
+}
+
+// inPlaceStagingHelpers requests the preparation once, while dispatch is
+// held, and revalidates the placement it was made for.
+func (c *Controller) inPlaceStagingHelpers(id string, destProfile *core.HarnessProfile, worker LifecycleWorker) (inPlaceStagingHelpers, error) {
 	session := c.State.Sessions.GetShared(id)
 	if session == nil || session.Target == nil {
-		return nil, nil
+		return inPlaceStagingHelpers{}, nil
 	}
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
-		return nil, err
+		return inPlaceStagingHelpers{}, err
 	}
-	if !c.windowsMemorySeedNeeded(id, &backend) {
-		return nil, nil
+	catalog, err := codexCatalogFetchesOnTarget(destProfile)
+	if err != nil {
+		return inPlaceStagingHelpers{}, err
+	}
+	if !catalog && !c.windowsMemorySeedNeeded(id, &backend) {
+		return inPlaceStagingHelpers{}, nil
 	}
 	if worker.Prepared == nil {
 		if worker.Request != nil {
-			return nil, worker.Request
+			return inPlaceStagingHelpers{}, worker.Request
 		}
-		return nil, errors.New("in-place Move requires its Windows project memory helper to be prepared first")
+		return inPlaceStagingHelpers{}, errors.New("in-place Move requires its target helper to be prepared first")
 	}
 	if err := worker.Prepared.checkPlacement(backend, "session"); err != nil {
-		return nil, err
+		return inPlaceStagingHelpers{}, err
 	}
-	return worker.Prepared.Seed, nil
+	if windows, ok := targets.WindowsTargetOf(&backend); ok && !windows.Local() {
+		return inPlaceStagingHelpers{memorySeed: worker.Prepared.Seed}, nil
+	}
+	root, err := core.WorkerRoot(&backend, id)
+	if err != nil {
+		return inPlaceStagingHelpers{}, err
+	}
+	executable := launchfence.InstalledWorker(&backend, root)
+	if candidate := worker.Prepared.Candidate; candidate != nil {
+		if executable, err = candidate.Executable(); err != nil {
+			return inPlaceStagingHelpers{}, err
+		}
+	}
+	return inPlaceStagingHelpers{catalogWorker: executable}, nil
 }

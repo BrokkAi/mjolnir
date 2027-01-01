@@ -324,6 +324,8 @@ function ToolCardImpl({ entry, sessionId, onBeforeExpand, compact, expanded, onT
   const displayLabel = inlineTools
     ? (entry.tool_title || entry.lines[0] || entry.label)
     : entry.lines[0] || entry.label;
+  // A message summary ends in the recipients' names, whose generated ID suffix must not be cut off.
+  const wrapsRecipients = displayLabel.startsWith('mj_send_message ');
   const style = toolStyle(entry);
   const stableId = entry.stable_id;
   const trimmed = Boolean(entry.tool_detail_trimmed);
@@ -371,7 +373,7 @@ function ToolCardImpl({ entry, sessionId, onBeforeExpand, compact, expanded, onT
         <span className={`shrink-0 font-mono text-[10.5px] uppercase tracking-wide ${style.text}`}>
           {entry.glyph || t('tool')}
         </span>
-        <span className={`min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre font-mono text-[13px] ${style.text}`}>{visibleText(displayLabel)}</span>
+        <span className={`min-w-0 flex-1 font-mono text-[13px] ${wrapsRecipients ? 'whitespace-pre-wrap break-words' : 'overflow-hidden text-ellipsis whitespace-pre'} ${style.text}`}>{visibleText(displayLabel)}</span>
         {style.badge && (
           <span className={`max-w-[40%] rounded bg-raised px-1.5 py-0.5 text-[10px] ${style.text}`}>{style.badge}</span>
         )}

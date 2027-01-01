@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -462,7 +463,7 @@ func ViewerSnapshotFromConfigState(config *core.Config, state *core.StateState, 
 		byChild := children.Entry(relation.ParentSessionID).OrInsertWith(core.NewSnapshotMap[string, core.SubagentKind])
 		byChild.Insert(relation.ChildSessionID, relation.Kind)
 	}
-	snapshot := ViewerSnapshotFromConfigRecords(config, state, revision, state.Sessions.Values(), children, nil)
+	snapshot := ViewerSnapshotFromConfigRecords(config, state, revision, state.Sessions.Values(), children, chat.NewSessionNames(state).Suffixes, nil)
 	if viewerSnapshotFixtureAdjust != nil {
 		viewerSnapshotFixtureAdjust(&snapshot, state)
 	}
@@ -483,6 +484,7 @@ func ViewerSnapshotFromConfigRecords(
 	revision uint64,
 	records iter.Seq[*core.SessionRecord],
 	children ViewerChildren,
+	suffixes core.SnapshotMap[string, string],
 	failedLaunchRetries map[string]struct{},
 ) ViewerSnapshot {
 	// Snapshot-local interning shares storage without caching compatibility
@@ -712,6 +714,9 @@ func ViewerSnapshotFromConfigRecords(
 			row.ConfigurationIssue = new(configurationIssue.English())
 			row.ConfigurationIssueWords = &configurationIssue
 		}
+		if suffix := suffixes.GetShared(session.ID); suffix != nil {
+			row.DisplayTitle = row.Title + *suffix
+		}
 		sessions.Push(row)
 	}
 	var profiles []ViewerProfile
@@ -931,6 +936,8 @@ type ViewerSession struct {
 	ManagedCheckoutKind          *core.ManagedCheckoutKind        `json:"managed_checkout_kind,omitempty" serde:"default"`
 	WorkspaceID                  string                           `json:"workspace_id,omitempty" serde:"default"`
 	Title                        string                           `json:"title"`
+	// DisplayTitle includes a disambiguating suffix only when names collide.
+	DisplayTitle string `json:"display_title,omitempty" serde:"default"`
 	// GivenTitle is the name a person or the harness gave the session, which
 	// a rename prompt starts from. Absent while the listed Title is only the
 	// title the session was created with.

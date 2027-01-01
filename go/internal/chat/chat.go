@@ -626,8 +626,9 @@ type SessionHeaderIdentity struct {
 	// summary.
 	Profile string
 	// Title is the display title from the session list, including any user
-	// override.
-	Title string
+	// override, with its disambiguating short ID kept apart so the header can
+	// fit the title around the ID.
+	Title SessionName
 	// HarnessKind is the harness the session runs, so the chat can answer
 	// harness-specific questions (like whether Codex exposes plan mode)
 	// without a recovery context, which the daemon now owns.
@@ -909,7 +910,7 @@ type ChatState struct {
 	// identity snapshotted when the chat opened.
 	headerTarget              string
 	headerProfile             string
-	headerTitle               string
+	headerTitle               SessionName
 	spinnerStyle              core.SpinnerStyle
 	turnStartedAtEpochSeconds *uint64
 	detailedActivityClocks    bool
@@ -1768,6 +1769,7 @@ type NoticeID uint64
 
 // Notice is the notice on the bar.
 type Notice struct {
+	names     []noticeNameSpan
 	id        NoticeID
 	text      string
 	setAt     time.Time
@@ -1865,6 +1867,9 @@ func (s *NoticeSlot) write(notice *Notice) {
 		nextText = &notice.text
 	}
 	displayedTextChanged := !optionalStringEqual(currentText, nextText)
+	if !displayedTextChanged && notice != nil && s.notice != nil {
+		displayedTextChanged = !slices.Equal(s.notice.names, notice.names)
+	}
 	s.notice = notice
 	if displayedTextChanged {
 		s.generation++
@@ -1921,8 +1926,8 @@ func (n Notices) Now() time.Time {
 //
 // It returns the new notice's id, or zero when a fresh failure keeps the bar.
 // The notice then goes to the log only.
-func (n Notices) Set(notice string) NoticeID {
-	return n.SetWithLog(notice, notice, NoticeKey{})
+func (n Notices) Set(notice string, names ...SessionName) NoticeID {
+	return n.setWithLog(notice, notice, NoticeKey{}, names)
 }
 
 // SetWithLog is Set for a notice reporting the daemon event key names (zero
@@ -1931,6 +1936,10 @@ func (n Notices) Set(notice string) NoticeID {
 // daemon notice is about, Recent messages still says. Showing an event again
 // puts it on the bar; the log gets it only when it no longer holds it.
 func (n Notices) SetWithLog(notice, logged string, key NoticeKey) NoticeID {
+	return n.setWithLog(notice, logged, key, nil)
+}
+
+func (n Notices) setWithLog(notice, logged string, key NoticeKey, names []SessionName) NoticeID {
 	text, loggedText := core.SanitizeTerminalLine(notice), core.SanitizeTerminalLine(logged)
 	slot, unlock := n.lock()
 	defer unlock()
@@ -1940,14 +1949,14 @@ func (n Notices) SetWithLog(notice, logged string, key NoticeKey) NoticeID {
 		return 0
 	}
 	id := slot.nextID()
-	slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
+	slot.write(&Notice{id: id, text: text, names: noticeNameSpans(text, names), setAt: now})
 	return id
 }
 
 // SetFailure sets a failure notice that routine background updates cannot
 // replace before it has been readable for NoticeMinimumDisplay. A newer
 // failure still replaces it immediately.
-func (n Notices) SetFailure(notice string) {
+func (n Notices) SetFailure(notice string, names ...SessionName) {
 	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
@@ -1967,7 +1976,7 @@ func (n Notices) SetFailure(notice string) {
 	if stacked := slot.stackedFailures; stacked > 1 {
 		shown = l10n.F("%d failures · latest: %s", stacked, text)
 	}
-	slot.write(&Notice{id: slot.nextID(), text: shown, setAt: now, protected: true})
+	slot.write(&Notice{id: slot.nextID(), text: shown, names: noticeNameSpans(shown, names), setAt: now, protected: true})
 }
 
 // History is the notices seen so far, newest first, for the log overlay.
@@ -1986,16 +1995,21 @@ func (n Notices) History() []NoticeRecord {
 // once anything else has taken or cleared the bar. The notice keeps its id. New
 // text is a new report, so it starts its own display period; the text already
 // shown does not.
-func (n Notices) Replace(id NoticeID, replacement string) bool {
+func (n Notices) Replace(id NoticeID, replacement string, names ...SessionName) bool {
 	slot, unlock := n.lock()
 	defer unlock()
 	if !slot.holds(id) {
 		return false
 	}
-	if text := core.SanitizeTerminalLine(replacement); text != slot.notice.text {
+	text := core.SanitizeTerminalLine(replacement)
+	spans := noticeNameSpans(text, names)
+	if text != slot.notice.text {
 		now := n.Now()
 		slot.record(text, NoticeKey{}, now, false)
-		slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
+		slot.write(&Notice{id: id, text: text, names: spans, setAt: now})
+	} else if !slices.Equal(slot.notice.names, spans) {
+		slot.notice.names = spans
+		slot.generation++
 	}
 	return true
 }
@@ -2057,18 +2071,33 @@ func (n Notices) Dismiss() bool {
 
 // Current is the current notice, if any.
 func (n Notices) Current() (string, bool) {
+	text, _, ok := n.current()
+	return text, ok
+}
+
+// Fitted measures the same notice as Current for a one-line footer.
+// The log retains the original wording across resizes.
+func (n Notices) Fitted(width int, hint string) (string, bool) {
+	text, spans, ok := n.current()
+	if !ok {
+		return "", false
+	}
+	return fitNoticeNames(text, spans, width, hint), true
+}
+
+func (n Notices) current() (string, []noticeNameSpan, bool) {
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.persistentFailure != nil {
-		return *slot.persistentFailure, true
+		return *slot.persistentFailure, nil, true
 	}
 	if slot.notice != nil {
-		return slot.notice.text, true
+		return slot.notice.text, slot.notice.names, true
 	}
 	if slot.standingWarning != nil {
-		return *slot.standingWarning, true
+		return *slot.standingWarning, nil, true
 	}
-	return "", false
+	return "", nil, false
 }
 
 // Shown returns the visible transient notice with its id, or zero if none.

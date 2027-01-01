@@ -554,6 +554,18 @@ describe('grouped tools', () => {
     expect(label).not.toHaveClass('truncate');
   });
 
+  it('wraps the recipients of a message summary and still clips other tool titles', () => {
+    const name = `${'a'.repeat(64)} · 12345678`;
+    render(feed([
+      toolEntry({ id: 1, stable_id: 'msg-1', lines: [`mj_send_message ${name}, Other +2`] }),
+      toolEntry({ id: 2, stable_id: 'run-1', lines: ['Run tests'] }),
+    ]));
+    const message = screen.getByText(`mj_send_message ${name}, Other +2`);
+    expect(message).toHaveClass('whitespace-pre-wrap', 'break-words');
+    expect(message).not.toHaveClass('text-ellipsis');
+    expect(screen.getByText('Run tests')).toHaveClass('whitespace-pre', 'text-ellipsis');
+  });
+
   it('preserves open tool details across approval resolution, list merges, splits, and inline switches', async () => {
     mockFetch({
       '/api/v1/sessions/s1/items/tool-2/detail': () => jsonResponse(detailPayload({ cmd: 'approval-cmd' })),

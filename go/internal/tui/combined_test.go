@@ -204,7 +204,7 @@ func TestALongConversationTitleEndsInAnEllipsisBeforeTheWaitingChip(t *testing.T
 				"hel",
 				nil,
 				fixture.Control,
-				chat.SessionHeaderIdentity{Title: strings.Repeat("a very long session title ", 8)},
+				chat.SessionHeaderIdentity{Title: chat.SessionName{Title: strings.Repeat("a very long session title ", 8)}},
 				"",
 				chat.NewNotices(),
 			)

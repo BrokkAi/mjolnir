@@ -345,24 +345,17 @@ montam os diretórios anexados no modo `cow` como somente leitura, tanto em host
 locais quanto via SSH. Os diretórios anexados com `rw` explícito continuam
 graváveis.
 
-Os novos contêineres de sessão do Podman sem root são executados com uid e gid
+Os contêineres de sessão do Podman sem root são executados com uid e gid
 `0:0` no namespace de usuário padrão do Podman. O uid 0 do contêiner é mapeado
 para a conta que executa o Mjolnir, de modo que os diretórios anexados de leitura e gravação,
 o espaço de trabalho e o cache do mbx são graváveis, e os arquivos criados ali
-pertencem a você no host. O Mjolnir define `HOME=/home/hel` ao criar esses
-contêineres. Um shell de login root pode redefinir `HOME` como `/root`, o
-diretório home da conta root no passwd; o Mjolnir grava as configurações de
-identidade e de comportamento do Git herdadas em `/home/hel/.gitconfig`. A
-configuração global do Git da sessão no worker inclui esse arquivo pelo caminho
-absoluto, independentemente do `HOME` do worker ou do harness. O caminho
-incluído é armazenado com as configurações de inicialização do worker e é
-aplicado quando um worker reinicia, é retomado ou passa por upgrade. Os perfis
-de harness continuam preparados em `/var/lib/hel/profiles/<session>`. Isso
-evita copiar camadas da imagem e alterar a propriedade delas. Os contêineres
-existentes mantêm o usuário e o HOME registrados quando foram criados; o Podman
-exec usa esses padrões salvos quando uma sessão legada parada é retomada, e a
-mesma inclusão absoluta da configuração do Git se aplica. O Docker e o Apple
-container mantêm o comportamento existente de usuário da imagem.
+pertencem a você no host. O Mjolnir não define `HOME`, portanto as sessões usam
+o diretório home da conta root, `/root`, a menos que a imagem ou o ambiente do
+destino defina outro. As configurações de identidade e de comportamento do Git
+herdadas são gravadas na configuração global do Git desse diretório home. Os
+perfis de harness continuam preparados em `/var/lib/hel/profiles/<session>`.
+Isso evita copiar camadas da imagem e alterar a propriedade delas. O Docker e o
+Apple container mantêm o comportamento existente de usuário da imagem.
 
 ## Cache de compilação (mbx)
 

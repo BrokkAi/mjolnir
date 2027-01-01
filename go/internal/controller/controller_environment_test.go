@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // retireSessionEnvironment is the `#[cfg(test)]` retire_session_environment.
@@ -1495,7 +1496,27 @@ func TestCleanupPreparedMoveDestinationKeepsRevokedGrantRemoved(t *testing.T) {
 	if stale == nil || len(stale.GrantedKeys) != 2 {
 		t.Fatal("expected both grants before revocation")
 	}
-	requireNoError(t, store.RemoveRevokedMoveGrantedKeys(owner.ID, op.GrantedKeys[:1], now()))
+	removed, err := store.RemoveRevokedMoveGrantedKeys(owner.ID, op.GrantedKeys[:1], now(), false)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(removed, op.GrantedKeys[:1]) {
+		t.Fatalf("removed grants = %+v, want only the revoked grant", removed)
+	}
+	// A stale duplicate of the same revocation, a grant the Move never held,
+	// and a session without a Move each remove nothing.
+	for name, call := range map[string]struct {
+		session string
+		keys    []core.GrantedMoveKey
+	}{
+		"stale duplicate": {owner.ID, append(slices.Clone(op.GrantedKeys[:1]), op.GrantedKeys[:1]...)},
+		"unheld grant":    {owner.ID, []core.GrantedMoveKey{tdKey("unheld")}},
+		"no Move":         {"no-such-session", op.GrantedKeys[:1]},
+	} {
+		got, err := store.RemoveRevokedMoveGrantedKeys(call.session, call.keys, now(), false)
+		requireNoError(t, err)
+		if got != nil {
+			t.Errorf("%s removed %+v, want nil", name, got)
+		}
+	}
 	permit, err := store.WorkerTestPermit(t.Context(), owner.ID, "Move rollback")
 	requireNoError(t, err)
 	defer permit.Release()
@@ -1618,4 +1639,88 @@ func TestPrepareCheckpointWorkerRefusesStoppingOrUpgradingContainer(t *testing.T
 	t.Run("committed-running", func(t *testing.T) {
 		check(t, child.ID, "running", core.BorrowRefusalContainerUpgrading{})
 	})
+}
+
+func TestCatalogEnvironmentRetirement(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, path := range []string{"normal", "loss", "preserve", "absent"} {
+		t.Run(path, func(t *testing.T) {
+			id := fmt.Sprintf("%032x", i+1)
+			c := StoppedPodmanCleanupController(id)
+			session := c.State.Sessions.IndexMut(id)
+			session.State = core.SessionStateRunning
+			requireNoError(t, store.SaveSession(session))
+			env, err := store.SessionEnvironment(id)
+			requireNoError(t, err)
+			backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+			requireNoError(t, err)
+			other := backend
+			other.ContainerID = "other"
+			a := workerstaging.CatalogCacheFor(&backend).WithEnvironment(env.ID)
+			b := workerstaging.CatalogCacheFor(&other)
+			local := workerstaging.SharedCatalogCache{}
+			a.Store("one", "key", "a")
+			a.Store("two", "second", "a")
+			b.WithEnvironment("other").Store("one", "key", "b")
+			local.Store("one", "key", "local")
+			check := func(present bool) {
+				t.Helper()
+				reused := workerstaging.CatalogCacheFor(&backend)
+				for profile, key := range map[string]string{"one": "key", "two": "second"} {
+					if body, ok := reused.Load(profile, key); ok != present || ok && body != "a" {
+						t.Fatalf("%s: got %q, %v, want present=%v", profile, body, ok, present)
+					}
+				}
+				if body, _ := b.Load("one", "key"); body != "b" {
+					t.Fatal("lost unrelated runtime catalog")
+				}
+				if body, _ := local.Load("one", "key"); body != "local" {
+					t.Fatal("lost local catalog")
+				}
+			}
+			executor := newControlledExecutor(nil, false)
+			failed := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if cmd.Purpose == "remove exact stopped Podman session container" || path != "absent" && cmd.Purpose == "confirm exact Podman session resources are absent" {
+					return core.CommandOutput{}, errors.New("engine unavailable")
+				}
+				return executor.run(cmd)
+			}}
+			if path == "normal" {
+				child := store.CheckpointTestSession("fedcba9876543210fedcba9876543210")
+				target := session.Target.(core.TargetLocatorLocalPodman)
+				target.BorrowedFrom = &session.ID
+				child.Target = target
+				relation := failedSubagentRelation(child.ID)
+				relation.ParentSessionID = id
+				requireNoError(t, store.SaveSubagentSession(&child, &relation))
+				requireNoError(t, store.WorkerTestScope(t.Context(), child.ID, func(ctx context.Context) error { return stopBorrower(ctx, child.ID, &c.Config, executor) }))
+				check(true)
+				err = store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+					return retireSessionEnvironment(ctx, session, &c.Config, failed, BranchDispositionKeep)
+				})
+				if err == nil || !strings.Contains(err.Error(), "engine unavailable") {
+					t.Fatalf("failed teardown: %v", err)
+				}
+				check(true)
+			}
+			requireNoError(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+				switch path {
+				case "loss":
+					loss := ConfirmedTargetLoss{target: session.Target, machineID: session.MachineID, targetTemplateID: session.TargetTemplateID}
+					_, _, err := retireOwnedEnvironmentWithLoss(ctx, *env, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove, cloneRetirementPrerequisiteNone, &loss)
+					return err
+				case "absent":
+					return retireSessionEnvironment(ctx, session, &c.Config, failed, BranchDispositionKeep)
+				case "preserve":
+					return removeRuntimePreservingWorkspace(ctx, session, &c.Config, executor)
+				default:
+					return retireSessionEnvironment(ctx, session, &c.Config, executor, BranchDispositionKeep)
+				}
+			}))
+			check(false)
+		})
+	}
 }

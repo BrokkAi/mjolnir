@@ -55,7 +55,7 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 				return core.CommandOutput{}, probe
 			}
 		}
-		_, err := controller.PreflightOriginDeltaSuspension(t.Context(), &admission, id, &core.SuspendConsent{}, executor)
+		_, err := controller.PreflightOriginDeltaSuspension(t.Context(), &admission, id, &core.SuspendConsent{}, CheckpointRetryWithoutCheckpoint, executor)
 		if failStart {
 			if err == nil || !strings.Contains(err.Error(), "start refused") {
 				t.Fatalf("start error = %v", err)

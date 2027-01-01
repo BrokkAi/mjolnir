@@ -236,7 +236,7 @@ func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
 		stop  = "stop exact Podman session container without removing storage"
 		// staging is the first command that stages the worker. The host
 		// cannot answer it, so the repair ends there.
-		staging = "inspect session container storage"
+		staging = "read the container image's worker build"
 	)
 	for _, state := range []string{"exited", "running"} {
 		t.Run("container "+state, func(t *testing.T) {
@@ -382,7 +382,7 @@ func TestResumeOfAKeptTargetWhoseStartFailsIsRepairedByTheNextResume(t *testing.
 		stop  = "stop exact Podman session container without removing storage"
 		// staging is the first command that stages the worker. The host
 		// cannot answer it, so the repair ends there.
-		staging = "inspect session container storage"
+		staging = "read the container image's worker build"
 	)
 	controller, keptTargetID := keptTargetController(t)
 	before := readKeptTargetStore(t, keptTargetID)

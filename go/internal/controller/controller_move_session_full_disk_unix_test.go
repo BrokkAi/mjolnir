@@ -64,6 +64,7 @@ func TestSnapshotCacheOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	for name, write := range map[string]func(host *targets.FullDiskHost, archive string) error{
 		"promote": func(host *targets.FullDiskHost, archive string) error {
 			_, err := PromoteHostSnapshotCache(&HostCachePromotion{
+				MachineID: new(core.MachineID("full-disk")),
 				SessionID: targets.FullDiskSession, Locator: host.Container(), SourceHostPath: archive,
 				KnownRemoteHome: &host.Home, SHA256: transportSHA256([]byte("archive")),
 			}, core.ProcessExecutor{})

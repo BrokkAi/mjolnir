@@ -27,26 +27,16 @@ use o Docker ou o Apple container.
 Os novos contêineres de sessão são executados com uid e gid `0:0` no mapeamento
 sem root padrão do Podman. O uid 0 do contêiner corresponde à conta que executa o
 Mjolnir, portanto os arquivos gravados em montagens bind do host pertencem a essa
-conta. O Mjolnir define `HOME=/home/hel` ao criar esses contêineres, de acordo com o
-diretório home configurado na imagem de referência. As credenciais e os perfis dos
-harness continuam preparados em `/var/lib/hel/profiles/<session>`. Ele não remapeia
-nem aplica chown às camadas da imagem. O shell de login root do Claude pode resolver
-`HOME=/root` a partir da entrada root do passwd. O provisionamento armazena as
-configurações herdadas do Git em `/home/hel/.gitconfig`. O arquivo
-`GIT_CONFIG_GLOBAL` global da sessão do worker inclui esse caminho de forma absoluta,
-portanto o Git vê as configurações nos dois contextos de shell, independentemente de
-HOME. O Mjolnir armazena o caminho incluído junto com as configurações de
-inicialização do worker, portanto ele é aplicado novamente quando um worker reinicia,
-é retomado ou passa por upgrade.
+conta. Por padrão, o contêiner usa o diretório home da conta
+root, `/root`, a menos que a imagem ou o ambiente do destino defina outro. O
+provisionamento armazena as configurações herdadas do Git na configuração global
+do Git desse diretório home. As credenciais e os perfis dos
+harness continuam preparados em `/var/lib/hel/profiles/<session>`. O Mjolnir não
+remapeia nem aplica chown às camadas da imagem.
 
-Os contêineres parados criados por versões mais antigas mantêm o namespace de usuário
-original, o usuário de imagem configurado e o HOME deles. O Mjolnir omite `--user`
-nos comandos `podman exec` normais para que o Podman use esse usuário salvo do
-contêiner ao retomá-los. As configurações herdadas do Git deles continuam na
-configuração global do Git do usuário configurado. A configuração do worker deles
-inclui `/home/hel/.gitconfig` pelo caminho absoluto, portanto o shell de login root
-do Claude ainda consegue ler essas configurações. Somente os novos contêineres usam a
-identidade root do mapeamento padrão.
+Ao iniciar um contêiner, o Mjolnir cria `/opt/mise`, pertencente ao usuário
+configurado do contêiner, se ele não existir. Um `/opt/mise` existente é mantido
+como está.
 
 ## Windows nativo
 

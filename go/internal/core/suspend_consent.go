@@ -291,10 +291,13 @@ func (c *SuspendConsent) ConfirmsWorkspaceDiscard() bool {
 	return c != nil && c.WithoutCheckpoint && c.ConfirmNoCheckpoint
 }
 
+// Older sessions store these refusal formats in their failure messages.
+const _ = l10n.Text("history-only and without-checkpoint suspend are mutually exclusive")
+
 // Validate refuses a history-only suspend that also skips the checkpoint.
 func (c *SuspendConsent) Validate() error {
 	if c.WithoutCheckpoint && c.HistoryOnly {
-		return RefusalPreconditionf("history-only and without-checkpoint suspend are mutually exclusive")
+		return RefusalPreconditionf("history-only and without-checkpoint are mutually exclusive")
 	}
 	return nil
 }
@@ -421,46 +424,45 @@ const SuspendBlockerUncopyableKeepFiles = "uncopyable_keep_files"
 // after preflight; it names no paths.
 const SuspendBlockerMissingManagedCheckout = "missing_managed_checkout"
 
-// Title is the blocker's human title; an unknown (or legacy Debug) kind is
-// shown as it is. It is English: it goes into the prompt that asks the agent
-// to clear the blockers and into the daemon's refusal.
-func (b *SuspendBlocker) Title() string { return b.title(l10n.For(l10n.English)) }
+// Title is the English title for the agent's cleanup prompt.
+func (b *SuspendBlocker) Title() string { return b.TitleMessage().English() }
 
-// DisplayTitle is Title in the interface's language, for the terminal.
-func (b *SuspendBlocker) DisplayTitle() string { return b.title(l10n.Current()) }
+// DisplayTitle is the title in the terminal's language.
+func (b *SuspendBlocker) DisplayTitle() string { return b.TitleMessage().In(l10n.Current()) }
 
-func (b *SuspendBlocker) title(l l10n.Localizer) string {
+// TitleMessage keeps the title for each reader, showing unknown kinds as supplied.
+func (b *SuspendBlocker) TitleMessage() l10n.Message {
 	switch kind := b.NormalizedKind(); kind {
 	case "untracked":
-		return l.T("Untracked items")
+		return l10n.Msg("Untracked items")
 	case "operation_in_progress":
-		return l.T("Git operation in progress")
+		return l10n.Msg("Git operation in progress")
 	case "dirty_submodule":
-		return l.T("Dirty submodule")
+		return l10n.Msg("Dirty submodule")
 	case "missing_managed_origin":
-		return l.T("Missing Git origin")
+		return l10n.Msg("Missing Git origin")
 	case SuspendBlockerMissingManagedCheckout:
-		return l.T("Missing working directory")
+		return l10n.Msg("Missing working directory")
 	case "origin_removed_by_teardown":
-		return l.T("Origin depends on clone")
+		return l10n.Msg("Origin depends on clone")
 	case "unrepresented_git_state":
-		return l.T("External worktrees & Git state")
+		return l10n.Msg("External worktrees & Git state")
 	case "unreadable_checkout":
-		return l.T("Folders Git cannot read")
+		return l10n.Msg("Folders Git cannot read")
 	case "hidden_tracked_edits":
-		return l.T("Hidden tracked edits")
+		return l10n.Msg("Hidden tracked edits")
 	case "intent_to_add":
-		return l.T("Intent-to-add files")
+		return l10n.Msg("Intent-to-add files")
 	case "untracked_submodule_registration":
-		return l.T("Untracked submodule registration")
+		return l10n.Msg("Untracked submodule registration")
 	case "tracked_keep_files":
-		return l.T("Tracked .mj/keep files")
+		return l10n.Msg("Tracked .mj/keep files")
 	case SuspendBlockerUncopyableKeepFiles:
-		return l.T(".mj/keep files that cannot be copied")
+		return l10n.Msg(".mj/keep files that cannot be copied")
 	case SuspendBlockerUnsealedMoveSource:
-		return l.T("Cancelled Move without a sealed checkpoint")
+		return l10n.Msg("Cancelled Move without a sealed checkpoint")
 	default:
-		return kind
+		return l10n.Msg("%s", kind)
 	}
 }
 
@@ -520,36 +522,52 @@ func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
 
 // SuspendBlockedRefusal refuses a suspend whose checkout still has blockers.
 func SuspendBlockedRefusal(blockers []SuspendBlocker) Refusal {
-	return RefusalPrecondition("Cannot suspend until these blockers are resolved:\n" + formatBlockers(blockers))
+	return RefusalPreconditionf("Cannot suspend until these blockers are resolved:\n%s", formatBlockersMessage(blockers))
+}
+
+// StopBlockedRefusal reports checkout blockers shared by other ways to stop a session.
+func StopBlockedRefusal(blockers []SuspendBlocker) Refusal {
+	return RefusalPreconditionf("cannot stop the session until these blockers are resolved:\n%s", formatBlockersMessage(blockers))
 }
 
 // MoveBlockedRefusal refuses a Move whose source checkout still has blockers.
 func MoveBlockedRefusal(blockers []SuspendBlocker) Refusal {
-	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockers(blockers))
+	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockersMessage(blockers))
 }
 
-// formatBlockers numbers the blockers, each with its paths and its fix.
-func formatBlockers(blockers []SuspendBlocker) string {
-	var text strings.Builder
-	for index := range blockers {
-		blocker := &blockers[index]
-		text.WriteByte('\n')
-		number := index + 1
-		title := blocker.Title()
-		switch count := len(blocker.Paths); count {
-		case 0:
-			fmt.Fprintf(&text, "%d. %s\n", number, title)
-		case 1:
-			fmt.Fprintf(&text, "%d. %s (1 item)\n", number, title)
-		default:
-			fmt.Fprintf(&text, "%d. %s (%d items)\n", number, title, count)
-		}
-		for _, path := range blocker.Paths {
-			fmt.Fprintf(&text, "  - %s\n", VisiblePath(path))
-		}
-		fmt.Fprintf(&text, "  Fix: %s\n", VisibleText(blocker.Remedy))
+// formatBlockersMessage keeps the numbered headings and fixes translatable.
+// Paths are literal data, so even a long list takes just one message argument.
+func formatBlockersMessage(blockers []SuspendBlocker) l10n.Message {
+	if len(blockers) == 0 {
+		return l10n.Message{}
 	}
-	return text.String()
+	parts := make([]any, len(blockers))
+	for i := range blockers {
+		b := &blockers[i]
+		title := b.TitleMessage()
+		heading := l10n.Msg("%d. %s", i+1, title)
+		if count := len(b.Paths); count > 0 {
+			heading = l10n.CountMsg(count, "%d. %s (%d item)", "%d. %s (%d items)", i+1, title, count)
+		}
+		var paths strings.Builder
+		for _, path := range b.Paths {
+			fmt.Fprintf(&paths, "  - %s\n", VisiblePath(path))
+		}
+		fix := l10n.Msg("  %s", l10n.Msg("Fix: %s", b.visibleRemedy()))
+		parts[i] = l10n.Msg("%s\n%s%s", heading, paths.String(), fix)
+	}
+	return l10n.Msg("\n%s\n", joinReplyParts(parts, func(left, right any) l10n.Message {
+		return l10n.Msg("%s\n\n%s", left, right)
+	}))
+}
+
+// Checkpoint workers send plain text. Use the daemon's own remedy message
+// only while its text still matches.
+func (b *SuspendBlocker) visibleRemedy() l10n.Message {
+	if msg := b.RemedyMessage; msg != nil && !msg.IsZero() && (b.Remedy == "" || msg.English() == b.Remedy) {
+		return msg.WithQuotes(VisibleText)
+	}
+	return l10n.Msg("%s", VisibleText(b.Remedy))
 }
 
 // FormatBlockerCleanupPrompt is the prompt that asks a session to resolve
@@ -914,20 +932,38 @@ func suspendShortCommit(commit string) string {
 	return commit[:min(len(commit), 8)]
 }
 
-// UntrackedDisplayPaths is the displayable list of untracked items for UIs
-// and CLI output.
+// UntrackedDisplayPaths is the list of untracked items for UIs and CLI output.
 func (p *SuspendPreflight) UntrackedDisplayPaths() []string {
+	loc := l10n.Current()
 	paths := make([]string, 0, p.UntrackedCount())
-	for _, entry := range p.Untracked {
-		paths = append(paths, entry.Checkout.ScopedPath(entry.Path))
-	}
-	for _, entry := range p.NestedRepositories {
-		paths = append(paths, entry.Checkout.ScopedPath(entry.Path)+" (nested repository)")
-	}
-	for _, entry := range p.UntrackedStashes {
-		paths = append(paths, entry.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), VisibleText(entry.Message))))
+	for name := range p.untrackedNames {
+		paths = append(paths, name.In(loc))
 	}
 	return paths
+}
+
+// untrackedNames lets a refusal stop after the sample without formatting every
+// path. Keep directory contents are reported separately from Git's inventory.
+func (p *SuspendPreflight) untrackedNames(yield func(l10n.Message) bool) {
+	for _, entry := range p.Untracked {
+		if !yield(l10n.Msg("%s", entry.Checkout.ScopedPath(entry.Path))) {
+			return
+		}
+	}
+	for _, entry := range p.NestedRepositories {
+		if !yield(l10n.Msg("%s (nested repository)", entry.Checkout.ScopedPath(entry.Path))) {
+			return
+		}
+	}
+	for _, entry := range p.UntrackedStashes {
+		if !yield(entry.displayName()) {
+			return
+		}
+	}
+}
+
+func (s SuspendUntrackedStash) displayName() l10n.Message {
+	return l10n.Msg("%sstash %s (%s)", s.Checkout.DisplayLabel(""), suspendShortCommit(s.Commit), VisibleText(s.Message))
 }
 
 // FormatDroppedUntracked reports a sample of what the final checkpoint
@@ -948,20 +984,74 @@ func FormatDroppedUntracked(items []UntrackedItem) string {
 	return fmt.Sprintf("%d (%s)", len(items), strings.Join(sample, ", "))
 }
 
-// FormatUntrackedRefusal formats the canonical agent/CLI refusal message for
-// untracked files.
-func FormatUntrackedRefusal(count int, firstPaths []string) string {
-	return FormatMoveUntrackedRefusal(count, firstPaths) + " Ignored files are never kept."
+func (p *SuspendPreflight) untrackedRefusalPreview() (int, any) {
+	return p.untrackedPreview(nil)
 }
 
-func FormatMoveUntrackedRefusal(count int, firstPaths []string) string {
-	preview := firstPaths[:min(len(firstPaths), 5)]
-	suffix := ""
-	if count > len(preview) {
-		suffix = "…"
+// untrackedPreview includes one .mj/keep/ entry per checkout, without
+// exposing the names inside it. The count covers the entire list.
+func (p *SuspendPreflight) untrackedPreview(stash *SuspendUntrackedStash) (int, any) {
+	const limit = 5
+	sample := make([]any, 0, limit)
+	for name := range p.untrackedNames {
+		sample = append(sample, name)
+		if len(sample) == limit {
+			break
+		}
 	}
-	return fmt.Sprintf("%d untracked files will not be kept: %s%s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
-		count, strings.Join(preview, ", "), suffix)
+	// Stashes follow all paths. A repair-only stop needs to identify one
+	// even when the paths alone fill the preview.
+	if stash != nil && len(p.Untracked)+len(p.NestedRepositories) >= limit {
+		sample[limit-1] = stash.displayName()
+	}
+	seen := make(map[CheckoutKey]bool)
+	for _, dir := range p.KeepDirs {
+		if seen[dir.Checkout] {
+			continue
+		}
+		seen[dir.Checkout] = true
+		if len(sample) < limit {
+			sample = append(sample, dir.Checkout.ScopedPath(".mj/keep/"))
+		}
+	}
+	count := p.UntrackedCount() - len(p.KeepDirs) + len(seen)
+	preview := joinReplyParts(sample, func(left, right any) l10n.Message { return l10n.Msg("%s, %s", left, right) })
+	if count > len(sample) {
+		preview = l10n.Msg("%s…", preview)
+	}
+	return count, preview
+}
+
+func (p *SuspendPreflight) MoveUntrackedRefusal() l10n.Message {
+	count, preview := p.untrackedRefusalPreview()
+	return l10n.CountMsg(count,
+		"%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
+		"%d untracked files will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
+		count, preview)
+}
+
+func (p *SuspendPreflight) SuspendUntrackedRefusal() l10n.Message {
+	count, preview := p.untrackedRefusalPreview()
+	return l10n.CountMsg(count,
+		"%d untracked file will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.",
+		"%d untracked files will not be kept: %s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`. Ignored files are never kept.",
+		count, preview)
+}
+
+// StopUntrackedRefusal is for callers that cannot grant discard consent.
+func (p *SuspendPreflight) StopUntrackedRefusal() l10n.Message {
+	if len(p.UntrackedStashes) > 0 {
+		count, preview := p.untrackedPreview(&p.UntrackedStashes[0])
+		return l10n.CountMsg(count,
+			"%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.",
+			"%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save the contents of any Git stashes with untracked files, then drop those stashes. Remove the remaining untracked items and try again.",
+			count, preview)
+	}
+	count, preview := p.untrackedRefusalPreview()
+	return l10n.CountMsg(count,
+		"%d untracked item will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.",
+		"%d untracked items will not be kept: %s\nCommit files you want to keep or move them outside the workspace. Save any other work you need, then remove the remaining untracked items and try again.",
+		count, preview)
 }
 
 // WorkerResolveBlockersSpec is the repositories `hel worker

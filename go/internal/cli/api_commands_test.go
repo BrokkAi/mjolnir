@@ -2616,7 +2616,11 @@ func TestAPIHostsMatchesCLIGolden(t *testing.T) {
 
 func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	t.Setenv(core.InstanceEnv, "")
-	refusal := core.FormatUntrackedRefusal(6, []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"})
+	var unscoped core.SuspendPreflight
+	for _, name := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"} {
+		unscoped.Untracked = append(unscoped.Untracked, core.UntrackedPath{Path: name})
+	}
+	refusal := unscoped.SuspendUntrackedRefusal().English()
 	delta, state := uint64(1024*64), uint64(4096)
 	dryRunClean := formatSuspendDryRun(&core.SuspendPreflight{
 		SessionID: "session-1",

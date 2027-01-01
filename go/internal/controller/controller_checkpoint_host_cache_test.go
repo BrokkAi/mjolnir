@@ -281,7 +281,7 @@ func TestRetiringADestroyedHostsCacheRowsLeavesEveryOtherHost(t *testing.T) {
 		{"sess-no-key", key(nil)},
 		{"sess-local", "local"},
 	} {
-		_, err := store.RecordHostSnapshotCacheEntry(entry.session, entry.host, "sha", "/cache/archive.hel.zip", at)
+		_, err := store.RecordHostSnapshotCacheEntry(entry.session, entry.host, "sha", "/cache/archive.hel.zip", at, nil) // Legacy rows have only the host key.
 		requireNoError(t, err)
 	}
 
@@ -313,10 +313,10 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	staging, data, sha := stageOnHost(t, home, "sess-1", "op-1")
 	locator := hostCacheContainerLocator()
 	executor := newLocalSSH(home)
-	rowID, err := RecordHostStagingEntry("sess-1", locator, "op-1", staging)
+	rowID, err := RecordHostStagingEntry("sess-1", locator, "op-1", staging, new(core.MachineID("fixture")))
 	requireNoError(t, err)
 	rows := hostCacheRows(t, "sess-1")
-	if len(rows) != 1 {
+	if len(rows) != 1 || rows[0].MachineID == nil || *rows[0].MachineID != "fixture" {
 		t.Fatalf("rows = %+v", rows)
 	}
 	if rows[0].SHA256 != "staging:op-1" {
@@ -324,6 +324,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	}
 
 	cached, err := PromoteHostSnapshotCache(&HostCachePromotion{
+		MachineID:       new(core.MachineID("fixture")),
 		SessionID:       "sess-1",
 		Locator:         locator,
 		SourceHostPath:  staging,
@@ -364,7 +365,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 		t.Fatalf("promotions = %d", count)
 	}
 	rows = hostCacheRows(t, "sess-1")
-	if len(rows) != 1 {
+	if len(rows) != 1 || rows[0].MachineID == nil || *rows[0].MachineID != "fixture" {
 		t.Fatalf("only the cache row remains: %+v", rows)
 	}
 	if rows[0].SHA256 != sha {
@@ -395,6 +396,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	requireNoError(t, os.MkdirAll(filepath.Dir(own), 0o777))
 	requireNoError(t, os.WriteFile(own, data, 0o666))
 	second, err := PromoteHostSnapshotCache(&HostCachePromotion{
+		MachineID:       new(core.MachineID("fixture")),
 		SessionID:       "sess-2",
 		Locator:         bare,
 		SourceHostPath:  own,
@@ -435,10 +437,11 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 	staging, data, sha := stageOnHost(t, home, "sess-x", "op-x")
 	locator := hostCacheContainerLocator()
 	executor := newLocalSSH(home)
-	rowID, err := RecordHostStagingEntry("sess-x", locator, "op-x", staging)
+	rowID, err := RecordHostStagingEntry("sess-x", locator, "op-x", staging, new(core.MachineID("fixture")))
 	requireNoError(t, err)
 	promotion := func(source string, row int64) *HostCachePromotion {
 		return &HostCachePromotion{
+			MachineID:       new(core.MachineID("fixture")),
 			SessionID:       "sess-x",
 			Locator:         locator,
 			SourceHostPath:  source,
@@ -477,7 +480,7 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 	// directory, and the staging file is still removed.
 	writeShim(t, home, "cp", "head -c 1024 \"$2\" > \"$3\"\nexit 1")
 	staging, _, _ = stageOnHost(t, home, "sess-x", "op-y")
-	rowID, err = RecordHostStagingEntry("sess-x", locator, "op-y", staging)
+	rowID, err = RecordHostStagingEntry("sess-x", locator, "op-y", staging, new(core.MachineID("fixture")))
 	requireNoError(t, err)
 	before, err := os.ReadDir(filepath.Dir(copyDir))
 	requireNoError(t, err)
@@ -517,12 +520,13 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 	staging, data, sha := stageOnHost(t, home, "sess-t", "op-t")
 	locator := hostCacheContainerLocator()
 	executor := newLocalSSH(home)
-	rowID, err := RecordHostStagingEntry("sess-t", locator, "op-t", staging)
+	rowID, err := RecordHostStagingEntry("sess-t", locator, "op-t", staging, new(core.MachineID("fixture")))
 	requireNoError(t, err)
 	data[100*1024] ^= 0xff
 	requireNoError(t, os.WriteFile(filepath.Join(home, staging), data, 0o666))
 
 	_, err = PromoteHostSnapshotCache(&HostCachePromotion{
+		MachineID:       new(core.MachineID("fixture")),
 		SessionID:       "sess-t",
 		Locator:         locator,
 		SourceHostPath:  staging,
@@ -567,10 +571,11 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 		"remove remote checkpoint staging",
 	}
 	healthy := newLocalSSH(home)
-	rowID, err := RecordHostStagingEntry("sess-c", locator, "op-c", staging)
+	rowID, err := RecordHostStagingEntry("sess-c", locator, "op-c", staging, new(core.MachineID("fixture")))
 	requireNoError(t, err)
 
 	_, err = PromoteHostSnapshotCache(&HostCachePromotion{
+		MachineID:       new(core.MachineID("fixture")),
 		SessionID:       "sess-c",
 		Locator:         locator,
 		SourceHostPath:  staging,
@@ -608,8 +613,17 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 		t.Fatal("no cache copy exists, and the staging file is not one")
 	}
 
+	// Destroy leaves a removed machine's rows to the expiry sweep.
+	config := &core.Config{}
+	warnings, err := CleanupSessionHostSnapshotCache("sess-c", failingSSHExecutor{}, config)
+	requireNoError(t, err)
+	if len(warnings) != 0 || len(hostCacheRows(t, "sess-c")) != 2 {
+		t.Fatalf("unexpected cleanup of removed machine: %v", warnings)
+	}
+
 	// Destroy reaps the file and both rows, and keeps the shared directory.
-	warnings, err := CleanupSessionHostSnapshotCache("sess-c", healthy)
+	config.Machines = map[core.MachineID]core.Machine{"fixture": core.MachineSsh{SSH: core.SshConnection{Host: "fixture"}}}
+	warnings, err = CleanupSessionHostSnapshotCache("sess-c", healthy, config)
 	requireNoError(t, err)
 	if len(warnings) != 0 {
 		t.Fatalf("%v", warnings)
@@ -626,7 +640,7 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 
 	// So does the expiry sweep, when nothing destroys the session.
 	staging, _, _ = stageOnHost(t, home, "sess-e", "op-e")
-	_, err = RecordHostStagingEntry("sess-e", locator, "op-e", staging)
+	_, err = RecordHostStagingEntry("sess-e", locator, "op-e", staging, nil)
 	requireNoError(t, err)
 	swept := SweepExpiredHostSnapshotCache(healthy, time.Now().Add(49*time.Hour), func() bool { return false })
 	if swept.Count != 1 {
@@ -672,7 +686,7 @@ func TestAtomicPublishVerifiedReuseAndCorruptHashFallback(t *testing.T) {
 	}
 	rows, err := store.LookupHostSnapshotCacheEntries("local", sha)
 	requireNoError(t, err)
-	if len(rows) != 1 {
+	if len(rows) != 1 || rows[0].MachineID == nil || *rows[0].MachineID != core.LocalMachineID {
 		t.Fatalf("rows = %+v", rows)
 	}
 	if rows[0].SessionID != "sess-1" {
@@ -732,11 +746,12 @@ func TestDestroyCleanupRemovesSupersededCopiesAndWarnsOnUnreachableHost(t *testi
 	workerID := "sess-destroy"
 	remoteHost := HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "unreachable.example", SSHArgs: []string{}}, "/srv/app", &workerID))
 	remoteRowID, err := store.RecordHostSnapshotCacheEntry("sess-destroy", remoteHost, sha2,
-		"/home/u/.cache/mjolnir/snapshot-cache/remote.hel.zip", hostCacheNow())
+		"/home/u/.cache/mjolnir/snapshot-cache/remote.hel.zip", hostCacheNow(), new(core.MachineID("unreachable")))
 	requireNoError(t, err)
 
 	// Run cleanup with an executor that fails SSH commands (local uses the filesystem directly).
-	warnings, err := CleanupSessionHostSnapshotCache("sess-destroy", failingSSHExecutor{})
+	config := &core.Config{Machines: map[core.MachineID]core.Machine{"unreachable": core.MachineSsh{SSH: core.SshConnection{Host: "unreachable.example"}}}}
+	warnings, err := CleanupSessionHostSnapshotCache("sess-destroy", failingSSHExecutor{}, config)
 	requireNoError(t, err)
 	if _, err := os.Stat(path1); err == nil {
 		t.Fatal("superseded local copy must be removed")
@@ -940,7 +955,7 @@ func TestDuplicateSha256RowsUseExclusivePathsWithoutDeletionRace(t *testing.T) {
 	}
 
 	// Destroying sess-a removes path_a without touching sess-b's path_b.
-	warnings, err := CleanupSessionHostSnapshotCache("sess-a", core.ProcessExecutor{})
+	warnings, err := CleanupSessionHostSnapshotCache("sess-a", core.ProcessExecutor{}, &core.Config{})
 	requireNoError(t, err)
 	if len(warnings) != 0 {
 		t.Fatalf("%v", warnings)
@@ -970,7 +985,7 @@ func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows
 	// Recording wakes a task that is sleeping on an empty table.
 	wakeup := HostSnapshotCacheWakeup()
 	staging, _, sha := stageOnHost(t, home, "sess-w", "op-w")
-	rowID, err := RecordHostStagingEntry("sess-w", locator, "op-w", staging)
+	rowID, err := RecordHostStagingEntry("sess-w", locator, "op-w", staging, new(core.MachineID("fixture")))
 	requireNoError(t, err)
 	woken, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -984,6 +999,7 @@ func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows
 	// writing anything (46) removes it.
 	promote := func(executor *localSSH) (string, error) {
 		return PromoteHostSnapshotCache(&HostCachePromotion{
+			MachineID:       new(core.MachineID("fixture")),
 			SessionID:       "sess-w",
 			Locator:         locator,
 			SourceHostPath:  staging,

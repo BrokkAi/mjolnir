@@ -760,6 +760,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			nil, func() workerCommand { return workerCommandWindowsHostCapacity{} }),
 		leaf("git-cache", "Run one operation on this host's Git clone cache, read as JSON from standard input", true,
 			nil, func() workerCommand { return workerCommandGitCache{} }),
+		leaf("fetch-codex-catalog", "Fetch a provider's Codex model catalog, as JSON read from standard input", true,
+			nil, func() workerCommand { return workerCommandFetchCodexCatalog{} }),
 		leaf("publication-refs", "Verify a repository origin and return publication refs", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &publicationRefs.Repository, "repository", "")

@@ -660,7 +660,7 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 		t.Fatalf("clicking native request Decisions header gave active=%v, want %+v", active, *questionKey)
 	}
 	setDecisionCardsForTest(d, nil)
-	if title, _, ok := d.newestDecisionPreview(); !ok || title != form.Message {
+	if title, _, ok := d.newestDecisionPreview(); !ok || title.String() != form.Message {
 		t.Fatalf("expected the native request alone in the preview, got %q", title)
 	}
 }

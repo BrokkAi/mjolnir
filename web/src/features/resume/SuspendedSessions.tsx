@@ -1,3 +1,5 @@
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
+import { sessionTitle } from '../../api/types';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react';
@@ -291,7 +293,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         ...(replacementMounts ? { additional_mounts: replacementMounts.map(serializeAdditionalMount) } : {}),
       });
       page.refresh();
-      pushToast('success', tf('Resuming %s.', detail.title || detail.id));
+      pushToast('success', tf('Resuming %s.', sessionTitle(detail)));
       navigate({ name: 'conversation', sessionId: detail.id });
     } catch (error) {
       setActionError(describe(error));
@@ -345,7 +347,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               }`}
             >
               <span className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-sm font-medium text-fg">{row.title || row.id}</span>
+                <span className="truncate text-sm font-medium text-fg"><ClippedSessionTitle row={row} /></span>
                 <span className="shrink-0 text-xs text-muted">{recency(row.updated_at)}</span>
               </span>
               <span className="overflow-hidden text-ellipsis whitespace-pre text-xs text-muted">
@@ -423,7 +425,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           {detail && (
             <>
               <div>
-                <h2 className="text-base font-semibold text-fg">{detail.title || detail.id}</h2>
+                <h2 className="text-base font-semibold text-fg">{sessionTitle(detail)}</h2>
                 <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted">
                   {detail.lifecycle} · {detail.display_location ? visiblePath(detail.display_location) : detail.target_id} · {detail.profile_id}
                 </p>

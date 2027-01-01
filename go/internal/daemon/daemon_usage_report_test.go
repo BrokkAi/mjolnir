@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -216,5 +217,158 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 		if len(report.QuotaUsage) != 0 || slices.Contains(report.Profiles, selected) {
 			t.Fatalf("quiet hour retained %q in %v or %+v", selected, report.Profiles, report.QuotaUsage)
 		}
+	}
+}
+
+func TestUsageReportDisabledMuseAcrossHomeHashTransition(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	id := "disabled-muse"
+	profile := core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
+	profile.Enabled = false
+	config.Profiles[id] = profile
+	request := accounts.QuotaRefreshRequestForProfile(id, &profile, currentDirectory())
+	source := request.CacheIdentity()
+	now := core.EpochMillis() / 1000
+	reset, duration := now+86400, int64(604800)
+	for i, left := range []uint8{90, 87, 85} {
+		q := wiretypes.ProfileQuota{
+			ProfileID: id, Harness: profile.Kind,
+			RefreshedAtEpochSeconds: uint64(now - 900 + int64(i)*300),
+			Windows:                 []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &left, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}},
+		}
+		if i == 0 {
+			q.AccountIdentityHash = accounts.QuotaAccountIdentity(&profile, nil)
+		}
+		if err := store.SaveQuotaReport(source, &q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := profilecatalog.NewProfileCatalog(t.Context())
+	catalog.Sync(&config)
+	state := testRuntimeStateWith(t, controller.Controller{Config: config})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	report, err := backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 500 {
+		t.Fatalf("want 5%% across both intervals, got %+v", report.QuotaUsage)
+	}
+}
+
+// A Muse idle check can repeat the previous week's balance without
+// identifying the account. Its owner matters for invalidation only.
+func TestQuotaPublicationBorrowedMuseWeek(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	const id = "muse"
+	profile := core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
+	request := accounts.QuotaRefreshRequestForProfile(id, &profile, currentDirectory())
+	key := request.CacheIdentity()
+	a := wiretypes.HashAccountIdentity(profile.Kind, "A")
+	b := wiretypes.HashAccountIdentity(profile.Kind, "B")
+	now := core.EpochSeconds()
+	reset := int64(now) + 86400
+	q := wiretypes.ProfileQuota{
+		ProfileID: id, Harness: profile.Kind, MonthlyPriceUsd: new(uint32(100)), AccountIdentityHash: &a,
+		Windows: []wiretypes.QuotaWindow{
+			{Label: "weekly", DurationSeconds: new(int64(604800)), ResetsAtEpochSeconds: &reset},
+			{Label: "session", ResetsAtEpochSeconds: new(int64(now) + 3600)},
+		},
+	}
+	for i, left := range []uint8{90, 85} {
+		q.RefreshedAtEpochSeconds = now - 4200 + uint64(i)*300
+		q.Windows[0].RemainingPercent = &left
+		if err := store.SaveQuotaReport(key, &q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q.RefreshedAtEpochSeconds = now - 3600
+	q.AccountIdentityHash = nil
+	q.Windows = q.Windows[:1]
+	q.Windows[0].ResetsAtEpochSeconds = nil
+	owner, err := store.SaveQuotaReportWithSource(key, &q, store.QuotaReportSource{BorrowedWeek: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.BorrowedAccountIdentityHash = owner
+
+	failed := wiretypes.ProfileQuota{ProfileID: id, Harness: profile.Kind, Error: new("rate limited"), RateLimitedUntilEpochSeconds: new(now + 60), RefreshedAtEpochSeconds: now + 1, AccountIdentityHash: &b}
+	check := func(stage string, pub accounts.QuotaReportPublication) {
+		t.Helper()
+		good := pub.LastGood
+		if good == nil || good.AccountIdentityHash != nil || !wiretypes.QuotaOptionalEqual(good.BorrowedAccountIdentityHash, &a) {
+			t.Fatalf("%s: want anonymous reading borrowing from A, got %+v", stage, good)
+		}
+		if stage != "live" && (len(good.Windows) != 2 || !wiretypes.QuotaOptionalEqual(good.Windows[0].ResetsAtEpochSeconds, &reset) || good.Windows[1].Label != "session") {
+			t.Fatalf("%s: missing merged windows %+v", stage, good.Windows)
+		}
+		usage := accounts.NewQuotaUsageProfile(id, &profile, []string{key})
+		usage.Current = &pub
+		history, live := accounts.WeeklyQuotaUsage([]accounts.QuotaUsageProfile{usage}, [][2]int64{{(int64(now) - 4500) * 1000, (int64(now) + 1) * 1000}}, nil)
+		if len(history) != 1 || !wiretypes.QuotaOptionalEqual(history[0].ConsumedBasisPoints, new(uint64(500))) ||
+			!wiretypes.QuotaOptionalEqual(history[0].CoveredSeconds, new(uint64(300))) {
+			t.Fatalf("%s: want 500bp over 300 seconds, got %+v", stage, history)
+		}
+		if row, ok := live[id]; !ok || row.ConsumedBasisPoints != nil || row.CoveredSeconds != nil {
+			t.Fatalf("%s: want unmeasured live usage, got %+v", stage, live)
+		}
+		same := failed
+		same.AccountIdentityHash = &a
+		if held := accounts.HoldReport(good, same); len(held.Windows) == 0 || !wiretypes.QuotaOptionalEqual(held.BorrowedAccountIdentityHash, &a) {
+			t.Fatalf("%s: lost A's windows on same-account hold", stage)
+		}
+
+		if held := accounts.HoldReport(good, failed); len(held.Windows) != 0 {
+			t.Fatalf("%s: B inherited A's windows", stage)
+		}
+		reports := accounts.QuotaReportMap{id: pub}
+		if !publishQuotaOutcome(&reports, &accounts.QuotaRefreshOutcome{CacheIdentity: key, Report: failed}) || reports[id].LastGood != nil {
+			t.Fatalf("%s: failed B check did not clear A's last good reading", stage)
+		}
+	}
+
+	reports := accounts.QuotaReportMap{id: {CacheIdentity: key}}
+	if !publishQuotaOutcome(&reports, &accounts.QuotaRefreshOutcome{CacheIdentity: key, Report: q}) {
+		t.Fatal("idle check rejected")
+	}
+	check("live", reports[id])
+	restarted := accounts.QuotaReportPublication{CacheIdentity: key}
+	if err := restoreQuotaPublication(&restarted); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Report != nil {
+		t.Fatal("restart published a current report before seeding")
+	}
+	check("restart", restarted)
+
+	// Another idle check makes the cache fresh enough for the poller.
+	q.RefreshedAtEpochSeconds = now
+	if _, err := store.SaveQuotaReportWithSource(key, &q, store.QuotaReportSource{BorrowedWeek: true}); err != nil {
+		t.Fatal(err)
+	}
+	var manager accounts.QuotaManager
+	batch := QuotaRefreshBatch{Profiles: []accounts.QuotaRefreshRequest{request}}
+	tx, rx := async.NewMpsc[QuotaUpdate](1)
+	if !adoptProfiles(t.Context(), &manager, map[string]string{}, &batch, loadQuotaPublication, tx) {
+		t.Fatal("adoption failed")
+	}
+	update, ok, _ := rx.TryRecv()
+	seed, found := update.(QuotaUpdateReport)
+	reports[id] = restarted
+	if !ok || !found || !publishQuotaOutcome(&reports, &seed.Value) {
+		t.Fatalf("missing cache seed: %+v", update)
+	}
+	check("seed", reports[id])
+	if err := store.SaveQuotaReport(key, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if cached, err := store.LoadQuotaPublication(key); err != nil || cached != nil {
+		t.Fatalf("after B failed: cached %+v, error %v", cached, err)
 	}
 }
