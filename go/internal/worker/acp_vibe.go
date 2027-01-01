@@ -21,7 +21,7 @@ func stageVibeProfile(spec *LaunchSpec) error {
 	if home == "" {
 		return nil // A standalone bridge can manage its own home.
 	}
-	trusted, err := spec.resolvedWorkspaceRoots()
+	trusted, err := spec.resolvedSessionRoots(nil)
 	if err != nil {
 		return err
 	}

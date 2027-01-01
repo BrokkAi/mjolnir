@@ -34,6 +34,8 @@ func TestVibeWorkspaceTrustResolvesLinksAndReplacesOldPaths(t *testing.T) {
 		Environment:           map[string]string{"VIBE_HOME": home},
 		Cwd:                   link,
 		AdditionalDirectories: []string{workspace, "linked worktree", "removed worktree"},
+		// Reviewer exclusions must not change the primary session's trust.
+		ToolCacheDirectories: []string{additional},
 	}
 	if err := stageVibeProfile(&spec); err != nil {
 		t.Fatal(err)

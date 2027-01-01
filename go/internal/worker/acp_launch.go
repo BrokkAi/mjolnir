@@ -1014,19 +1014,43 @@ func sessionMCP(spec *LaunchSpec, includeHistoryTools bool) []schema.McpServer {
 	return servers
 }
 
-// resolvedWorkspaceRoots returns the working directory followed by each
-// distinct additional directory, resolving links and Windows junctions
-// before granting access.
+// resolvedWorkspaceRoots limits reviewer grants to workspace directories.
+// The session also sees tool caches and the project-memory replica.
 func (spec *LaunchSpec) resolvedWorkspaceRoots() ([]string, error) {
+	excluded := spec.ToolCacheDirectories
+	if memory := spec.ProjectMemory; memory != nil && memory.Root != "" {
+		excluded = append(slices.Clip(excluded), memory.Root)
+	}
+	return spec.resolvedSessionRoots(excluded)
+}
+
+// resolvedSessionRoots always includes cwd. Match exclusions by spelling
+// and by destination so a symlink or Windows junction cannot add one back.
+func (spec *LaunchSpec) resolvedSessionRoots(excluded []string) ([]string, error) {
 	cwd, err := core.Canonicalize(spec.Cwd)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace %q: %w", spec.Cwd, err)
 	}
+	fromCwd := func(path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return core.Join(spec.Cwd, path)
+	}
+	var seen directorySet
+	seen.add(cwd)
+	for _, directory := range excluded {
+		path := fromCwd(directory)
+		seen.add(path)
+		if resolved, err := core.Canonicalize(path); err == nil {
+			seen.add(resolved)
+		}
+	}
 	roots := []string{cwd}
 	for _, directory := range spec.AdditionalDirectories {
-		path := directory
-		if !filepath.IsAbs(path) {
-			path = core.Join(spec.Cwd, path)
+		path := fromCwd(directory)
+		if seen.contains(path) {
+			continue
 		}
 		resolved, err := core.Canonicalize(path)
 		if err != nil {
@@ -1034,7 +1058,7 @@ func (spec *LaunchSpec) resolvedWorkspaceRoots() ([]string, error) {
 				"directory", directory, "error", err)
 			continue
 		}
-		if !slices.Contains(roots, resolved) {
+		if seen.add(resolved) {
 			roots = append(roots, resolved)
 		}
 	}

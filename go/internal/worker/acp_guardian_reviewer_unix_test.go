@@ -249,9 +249,29 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			t.Fatal(err)
 		}
 		spec := &LaunchSpec{Harness: harness, Cwd: workspace}
-		if harness == core.HarnessKindAntigravity {
+		if harness == core.HarnessKindAntigravity || harness == core.HarnessKindVibe {
 			extra := t.TempDir()
-			spec.AdditionalDirectories = []string{extra, extra + string(filepath.Separator), workspace}
+			cache := t.TempDir()
+			memory := t.TempDir()
+			if err := core.InstallDirectoryLink(cache, filepath.Join(workspace, "cache-link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.InstallDirectoryLink(memory, filepath.Join(workspace, "memory-link")); err != nil {
+				t.Fatal(err)
+			}
+			spec.AdditionalDirectories = []string{
+				extra,
+				extra + string(filepath.Separator),
+				workspace,
+				cache,
+				memory,
+				"cache-link",
+				"memory-link",
+			}
+			spec.ToolCacheDirectories = []string{"cache-link"}
+			spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{
+				Root: memory,
+			}
 		}
 		if err := reviewerStageHome(profile, spec, environment, args); err != nil {
 			t.Fatal(err)
@@ -283,7 +303,14 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			grant := []any{"vibe-path-read:directory_recursive:" + resolved}
+			extraResolved, err := core.EvalSymlinks(spec.AdditionalDirectories[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := []any{
+				"vibe-path-read:directory_recursive:" + resolved,
+				"vibe-path-read:directory_recursive:" + extraResolved,
+			}
 			if want := map[string]any{"tools": map[string]any{
 				"read_file": map[string]any{"allowlist": grant, "denylist": []any{"*/.[eE][nN][vV]*"}},
 				"bash":      map[string]any{"allowlist_extra": grant},
