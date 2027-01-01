@@ -1267,23 +1267,12 @@ func (d *bridgeDriver) notify(method string, params json.RawMessage) error {
 			return err
 		}
 		if d.spec.Harness == core.HarnessKindGrok {
-			return d.observeGrokUsageNotification(notification)
-		}
-	}
-	return nil
-}
-
-// observeGrokUsageNotification hands a Grok notification to the usage
-// collector. Output is counted in acp_session.go only once Collector.Complete
-// correlates a turn_completed notification's prompt_id with the finished
-// prompt, so non-completion notifications (background_tasks,
-// last_turn_summary) and late reports from an earlier prompt never mark the
-// live prompt as answered.
-func (d *bridgeDriver) observeGrokUsageNotification(notification GrokUsageNotification) error {
-	if err := d.grokUsage.Observe(string(notification.SessionID), notification.Update); err != nil {
-		warning := core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))
-		if emitRuntimeEvent(d.bridgeCtx, d.events, warning) != nil {
-			return relayEventChannelError()
+			if err := d.grokUsage.Observe(string(notification.SessionID), notification.Update); err != nil {
+				warning := core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))
+				if emitRuntimeEvent(d.bridgeCtx, d.events, warning) != nil {
+					return relayEventChannelError()
+				}
+			}
 		}
 	}
 	return nil

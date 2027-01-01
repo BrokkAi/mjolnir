@@ -101,15 +101,17 @@ func TestGrokUsageCrossesACPWithMetadataDuplicatesAndLateNotifications(t *testin
 					"update": map[string]any{"sessionUpdate": "turn_completed", "prompt_id": nativeID,
 						"usage": grokUsageTestsReport(), "elapsed_ms": 2000},
 				}}
+				text := "ok"
 				if prompts == 1 {
-					chunk := map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
-						"sessionId": "grok-test",
-						"update": map[string]any{"sessionUpdate": "agent_message_chunk",
-							"content": map[string]any{"type": "text", "text": strings.Repeat("x", 80*1024)}},
-					}}
-					if grokUsageTestsWrite(t, bridgeEnd, chunk) != nil {
-						return
-					}
+					text = strings.Repeat("x", 80*1024)
+				}
+				chunk := map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+					"sessionId": "grok-test",
+					"update": map[string]any{"sessionUpdate": "agent_message_chunk",
+						"content": map[string]any{"type": "text", "text": text}},
+				}}
+				if grokUsageTestsWrite(t, bridgeEnd, chunk) != nil {
+					return
 				}
 				if prompts == 2 {
 					for range 2 {
@@ -345,12 +347,13 @@ func grokNotifyParams(t *testing.T, sessionID string, update map[string]any) jso
 	return params
 }
 
-// Grok 2.0 reports turn_completed on _x.ai/session_notification alongside
-// other session notifications. Neither non-completion notifications nor a
-// late turn_completed carrying a previous prompt's ID may mark an unanswered
-// prompt as succeeded; only a notification whose prompt_id matches the
-// finished prompt counts as output.
-func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *testing.T) {
+// Grok usage notifications are accounting telemetry only, never proof that a
+// prompt was answered. Whether turn_completed arrives before the response or
+// after prompt completion, a turn without substantive ACP updates is marked
+// unanswered while still preserving usage; substantive output succeeds and
+// records full-turn usage on both _x.ai/session/update and
+// _x.ai/session_notification.
+func TestGrokUsageNotificationsDoNotMarkUnansweredPrompts(t *testing.T) {
 	completed := func(method, promptID string) map[string]any {
 		return map[string]any{
 			"jsonrpc": "2.0",
@@ -369,6 +372,8 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 	for _, method := range []string{grokUsageNotificationMethod, grokSessionNotificationMethod} {
 		t.Run(method, func(t *testing.T) {
 			client, bridgeEnd := net.Pipe()
+			prompt2Done := make(chan struct{})
+			lateSent := make(chan struct{})
 			go func() {
 				defer bridgeEnd.Close()
 				lines := bufio.NewReader(bridgeEnd)
@@ -394,8 +399,8 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 						prompts++
 						switch prompts {
 						case 1:
-							// Non-completion notifications plus a late report
-							// for an earlier prompt must not satisfy prompt 1.
+							// Non-completion updates plus turn_completed BEFORE
+							// the response, with no substantive ACP update.
 							for _, update := range []map[string]any{
 								{"sessionUpdate": "background_tasks", "tasks": []any{}},
 								{"sessionUpdate": "last_turn_summary", "summary": "done"},
@@ -406,7 +411,7 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 									return
 								}
 							}
-							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "previous-prompt")) != nil {
+							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "native-1")) != nil {
 								return
 							}
 							result = map[string]any{
@@ -414,13 +419,45 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 								"_meta":      map[string]any{"promptId": "native-1", "usage": grokUsageTestsReport()},
 							}
 						case 2:
-							// A matching turn_completed on this prompt counts as output.
+							// Response with _meta.usage first, then late
+							// turn_completed AFTER PromptFinished.
+							response := map[string]any{
+								"jsonrpc": "2.0", "id": id,
+								"result": map[string]any{
+									"stopReason": "end_turn",
+									"_meta":      map[string]any{"promptId": "native-2", "usage": grokUsageTestsReport()},
+								},
+							}
+							if grokUsageTestsWrite(t, bridgeEnd, response) != nil {
+								return
+							}
+							<-prompt2Done
 							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "native-2")) != nil {
+								return
+							}
+							close(lateSent)
+							continue
+						case 3:
+							// Substantive output plus notification-only usage.
+							chunk := map[string]any{
+								"jsonrpc": "2.0", "method": "session/update",
+								"params": map[string]any{
+									"sessionId": "grok-test",
+									"update": map[string]any{
+										"sessionUpdate": "agent_message_chunk",
+										"content":       map[string]any{"type": "text", "text": "hello"},
+									},
+								},
+							}
+							if grokUsageTestsWrite(t, bridgeEnd, chunk) != nil {
+								return
+							}
+							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "native-3")) != nil {
 								return
 							}
 							result = map[string]any{
 								"stopReason": "end_turn",
-								"_meta":      map[string]any{"promptId": "native-2"},
+								"_meta":      map[string]any{"promptId": "native-3"},
 							}
 						}
 					default:
@@ -463,9 +500,21 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 			if first.StopReason != core.PromptUnansweredStopReason {
 				t.Fatalf("prompt 1 stop reason = %q, want %q", first.StopReason, core.PromptUnansweredStopReason)
 			}
+			if first.Usage == nil || first.Usage.TotalTokens != 130 || first.Usage.ProviderDetails == nil || first.Usage.ProviderDetails.ElapsedMs == nil || *first.Usage.ProviderDetails.ElapsedMs != 2000 {
+				t.Fatalf("prompt 1 usage must be preserved, got %+v", first.Usage)
+			}
 			second := waitFinish("prompt-2")
-			if second.StopReason != "EndTurn" || second.Usage == nil || second.Usage.TotalTokens != 130 {
-				t.Fatalf("prompt 2 finished = %+v", second)
+			if second.StopReason != core.PromptUnansweredStopReason {
+				t.Fatalf("prompt 2 stop reason = %q, want %q", second.StopReason, core.PromptUnansweredStopReason)
+			}
+			if second.Usage == nil || second.Usage.TotalTokens != 130 {
+				t.Fatalf("prompt 2 usage must be preserved, got %+v", second.Usage)
+			}
+			close(prompt2Done)
+			<-lateSent
+			third := waitFinish("prompt-3")
+			if third.StopReason != "EndTurn" || third.Usage == nil || third.Usage.TotalTokens != 130 || third.Usage.ProviderDetails == nil || third.Usage.ProviderDetails.ElapsedMs == nil || *third.Usage.ProviderDetails.ElapsedMs != 2000 {
+				t.Fatalf("prompt 3 finished = %+v", third)
 			}
 			requests.rx.Close()
 			if err := <-driver; err != nil {
@@ -475,9 +524,9 @@ func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *tes
 	}
 }
 
-// Grok 2.0 `_x.ai/session_notification` turn_completed notifications do not
-// mark output on arrival; repeated reports for the same prompt_id retain the
-// latest totals and still match at Collector.Complete.
+// Grok 2.0 `_x.ai/session_notification` turn_completed notifications never
+// mark output, and repeated reports for the same prompt_id retain the latest
+// totals.
 func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
 	driver, collector := grokNotifyDriver(t)
 	collector.Begin("grok-test")
@@ -497,14 +546,11 @@ func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := driver.agentOutputCount.get(); got != 0 {
-		t.Fatalf("notification arrival must not mark output before response correlation, got %d", got)
+		t.Fatalf("notification arrival must not mark output, got %d", got)
 	}
-	usage, matched, err := collector.Complete(context.Background(), schema.Meta{{Key: "promptId", Value: "p"}}, nil)
+	usage, err := collector.Complete(context.Background(), schema.Meta{{Key: "promptId", Value: "p"}}, nil)
 	if err != nil {
 		t.Fatalf("complete repeated reports: %v", err)
-	}
-	if !matched {
-		t.Fatal("repeated turn_completed notifications must still match prompt completion")
 	}
 	if usage == nil || usage.OutputTokens != 31 || usage.TotalTokens != 131 {
 		t.Fatalf("expected latest report totals (31/131), got %+v", usage)
