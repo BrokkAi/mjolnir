@@ -3933,6 +3933,11 @@
     "SSH host": "Hôte SSH",
     "SSH host %s is unreachable and not confirmed gone. Restore access to it": "L'hôte SSH %s est injoignable et sa disparition n'est pas confirmée. Rétablissez l'accès à cet hôte",
     "SSH key file": "Fichier de clé SSH",
+    "SSH machine %s was removed. %d expired snapshot copy may remain on it.": {
+      "one": "La machine SSH %s a été retirée. Il peut y rester %d copie de snapshot expirée.",
+      "other": "La machine SSH %s a été retirée. Il peut y rester %d copies de snapshot expirées."
+    },
+    "SSH machine %s was removed. The Move key %s may still be in authorized_keys.": "La machine SSH %s a été retirée. La clé de déplacement %s peut encore être dans authorized_keys.",
     "SSH server limits for target %s": "Limites du serveur SSH pour la cible %s",
     "SSH to %s failed": "La connexion SSH à %s a échoué",
     "SSH username": "Nom d'utilisateur SSH",

@@ -1029,9 +1029,12 @@ func TestCapacityPreferencesCleanRefusalsSkipRegionsAndPreserveInventoryHistory(
 	directory, err := latest.Directory(root)
 	check(t, err)
 	key := filepath.Join(directory, "id_ed25519")
-	for _, entry := range []struct{ session, identity string }{
-		{"destroyed-host", key},
-		{"other-host", "/elsewhere/id_ed25519"},
+	for _, entry := range []struct {
+		session, identity string
+		machineID         core.MachineID
+	}{
+		{"destroyed-host", key, "builder"},
+		{"other-host", "/elsewhere/id_ed25519", "other"},
 	} {
 		identity := entry.identity
 		encoded, err := core.SerdeJSON(core.SshTarget{
@@ -1040,7 +1043,7 @@ func TestCapacityPreferencesCleanRefusalsSkipRegionsAndPreserveInventoryHistory(
 		})
 		check(t, err)
 		host := "ssh:" + string(encoded)
-		if _, err := store.RecordHostSnapshotCacheEntry(entry.session, host, "sha", "/cache/archive.hel.zip", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := store.RecordHostSnapshotCacheEntry(entry.session, host, "sha", "/cache/archive.hel.zip", time.Now().UTC().Format(time.RFC3339Nano), &entry.machineID); err != nil {
 			t.Fatal(err)
 		}
 	}

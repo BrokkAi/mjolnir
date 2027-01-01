@@ -18000,6 +18000,17 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "SSH machine %s was removed. %d expired snapshot copy may remain on it.": {
+      "in": [
+        "internal/controller/controller_checkpoint_leftovers.go"
+      ],
+      "other": "SSH machine %s was removed. %d expired snapshot copies may remain on it."
+    },
+    "SSH machine %s was removed. The Move key %s may still be in authorized_keys.": {
+      "in": [
+        "internal/controller/controller_move_session_finish.go"
+      ]
+    },
     "SSH server limits for target %s": {
       "in": [
         "internal/setup/doctor_sshd.go"
