@@ -52,6 +52,8 @@ type policy struct {
 	RefreshRx      *async.Unbounded[quotaRefreshIntent]
 	batch          QuotaRefreshBatch
 	quotaSources   quotaSourceScan
+	// The one login watcher waits for an applied scan before sending again.
+	loginScanDone chan struct{}
 	// The first wait before a failed quota source scan runs again.
 	sourceRetryBase time.Duration
 	catalogConfig   *core.Config
@@ -677,6 +679,10 @@ func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[quotaSour
 		return
 	}
 	p.applySourceScan(intent, result.Value, asks)
+	if p.loginScanDone != nil {
+		close(p.loginScanDone)
+		p.loginScanDone = nil
+	}
 	if len(p.probeAsks) > 0 {
 		quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
 	}
@@ -881,6 +887,14 @@ func (p *policy) credentialsChanged() {
 func (p *policy) Quota(update QuotaUpdate) {
 	var checkPreferredExpiry *string
 	switch update := update.(type) {
+	case QuotaUpdateLocalLoginChanged:
+		if p.batch.checksIdentity(update.ProfileID, update.CacheIdentity) {
+			p.loginScanDone = update.reconciled
+			quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
+		} else if update.reconciled != nil {
+			close(update.reconciled)
+		}
+		return
 	case QuotaUpdateGrant:
 		request := update.Request
 		// A result belongs to the exact configured request and refusal
@@ -958,7 +972,11 @@ func (p *policy) Quota(update QuotaUpdate) {
 			// Force the named probe after a fresh scan even if the file
 			// reverts to its original login before the scan runs.
 			if p.batch.checksIdentity(profileID, outcome.CacheIdentity) {
-				p.probeProfiles(map[string]bool{profileID: true})
+				// Supersede any scan already reading the old batch. Otherwise
+				// it could admit the replacement and start its probe before
+				// the following scan delivers this same retry.
+				p.probeAsks[profileID] = true
+				quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
 			}
 			break
 		}
@@ -1190,6 +1208,7 @@ func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.Quo
 		// Keep the refusal's owner through an anonymous failure.
 		if report.AccountVerificationURL != nil && (report.AccountIdentityHash == nil || *report.AccountIdentityHash == "") {
 			report.AccountIdentityHash = publication.Report.AccountIdentityHash
+			report.BorrowedAccountIdentityHash = publication.Report.BorrowedAccountIdentityHash
 		}
 	}
 	publication.Report = &report

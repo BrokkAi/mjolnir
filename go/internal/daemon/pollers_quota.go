@@ -262,12 +262,63 @@ func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLau
 		grantRenewal{launcher: launcher, gate: core.UpgradeGate()},
 		&updatesTx,
 	)
+	ctx, cancel := context.WithCancel(context.Background())
+	logins := profilesTx.Subscribe()
+	goLogged("the quota login watcher", func() {
+		watchQuotaLogins(ctx, logins, quotaPollMinimumWait, updatesTx)
+	})
 	stopped := make(chan struct{})
 	goLogged("the quota refresher", func() {
 		defer close(stopped)
+		defer cancel()
 		runQuotaRefresher(cache, profilesRx, updatesTx)
 	})
 	return profilesTx, updatesRx, stopped
+}
+
+// A provider hold can outlast the login it belongs to. Watch the local
+// markers independently without waking the provider or the launch path.
+func watchQuotaLogins(ctx context.Context, batches *async.WatchReceiver[QuotaRefreshBatch], interval time.Duration, updates async.MpscSender[QuotaUpdate]) {
+	defer batches.Close()
+	var beat <-chan time.Time
+	var pending <-chan struct{}
+	for {
+		batch := batches.BorrowAndUpdate()
+		requests := slices.DeleteFunc(slices.Concat(batch.Profiles, batch.Extra), func(r accounts.QuotaRefreshRequest) bool {
+			return !r.UsesQuotaLogin()
+		})
+		if len(requests) == 0 {
+			beat = nil
+		} else if beat == nil && pending == nil {
+			beat = time.After(interval)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-batches.ChangedReady():
+			if batches.Changed(ctx) != nil {
+				return
+			}
+		case <-pending:
+			pending = nil
+		case <-beat:
+			beat = nil
+			for i := range requests {
+				request := &requests[i]
+				if !request.QuotaLoginChanged() {
+					continue
+				}
+				// A single reconciliation covers the whole batch. Wait for it
+				// even if the file reverts and the scan publishes no change.
+				done := make(chan struct{})
+				if updates.Send(ctx, QuotaUpdateLocalLoginChanged{request.ProfileID, request.CacheIdentity(), done}) != nil {
+					return
+				}
+				pending = done
+				break
+			}
+		}
+	}
 }
 
 // owedStart is a re-check a refresh-all owes a profile, now that its check

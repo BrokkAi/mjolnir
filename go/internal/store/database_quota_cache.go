@@ -74,18 +74,18 @@ func LoadQuotaPublication(identity string) (*wiretypes.ProfileQuota, error) {
 	}
 	defer done()
 	cached, err := quotaCacheLoad(tx, identity)
-	if err != nil || cached == nil || cached.Error != nil || cached.AccountVerificationURL != nil ||
+	if err != nil || cached == nil ||
 		cached.AccountIdentityHash == nil || *cached.AccountIdentityHash == "" {
 		return cached, err
 	}
 
-	// A failure can follow the cache-writing success in the same second.
+	// A failure can follow a success or verification refusal in the same second.
 	// Walk just that second in reverse insertion order on quota_history_profile_time.
 	var observed string
 	found, err := valuesOptional(tx.QueryRow(`SELECT coalesce(json_extract(body, '$.account_identity_hash'), '')
 		FROM quota_history
 		WHERE profile_id = ?1 AND sampled_at_epoch_seconds = ?2 AND identity = ?3
-		  AND json_extract(body, '$.error') IS NULL
+		  AND (json_extract(body, '$.error') IS NULL OR json_extract(body, '$.account_verification_url') IS NOT NULL)
 		ORDER BY id DESC LIMIT 1`, cached.ProfileID, cached.RefreshedAtEpochSeconds, identity).Scan(&observed))
 	if err != nil {
 		return nil, err

@@ -12,7 +12,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func (r *QuotaRefreshRequest) usesQuotaLogin() bool {
+// UsesQuotaLogin reports whether the local login selects the quota cache.
+func (r *QuotaRefreshRequest) UsesQuotaLogin() bool {
 	switch r.Harness {
 	case core.HarnessKindAntigravity:
 		return true
@@ -22,6 +23,13 @@ func (r *QuotaRefreshRequest) usesQuotaLogin() bool {
 	default:
 		return false
 	}
+}
+
+// QuotaLoginChanged reads the local marker. A transient read or parse
+// error is not evidence that the account changed.
+func (r *QuotaRefreshRequest) QuotaLoginChanged() bool {
+	login, err := r.readQuotaLogin()
+	return err == nil && login != r.loginHash
 }
 
 // A missing Antigravity file means signed out. A missing Codex file keeps the
@@ -51,7 +59,7 @@ func quotaLoginDocumentHash(kind core.HarnessKind, login any) string {
 }
 
 func (r *QuotaRefreshRequest) readQuotaLogin() (string, error) {
-	if !r.usesQuotaLogin() {
+	if !r.UsesQuotaLogin() {
 		return "", nil
 	}
 	body, err := readQuotaMarker(core.HarnessAuthenticationMarker(r.Harness, r.SourceHome))
@@ -79,7 +87,7 @@ func (r *QuotaRefreshRequest) KeepLoginOnReadError(groups ...[]QuotaRefreshReque
 	}
 	for _, group := range groups {
 		for _, old := range group {
-			if r.ProfileID == old.ProfileID && r.Harness == old.Harness && r.SourceHome == old.SourceHome && old.usesQuotaLogin() {
+			if r.ProfileID == old.ProfileID && r.Harness == old.Harness && r.SourceHome == old.SourceHome && old.UsesQuotaLogin() {
 				r.loginHash = old.loginHash
 				return
 			}
@@ -90,7 +98,7 @@ func (r *QuotaRefreshRequest) KeepLoginOnReadError(groups ...[]QuotaRefreshReque
 var errQuotaLoginChanged = errors.New("quota login changed during the check")
 
 func (r *QuotaRefreshRequest) checkQuotaLogin(body []byte, readErr error) error {
-	if !r.usesQuotaLogin() {
+	if !r.UsesQuotaLogin() {
 		return nil
 	}
 	if readErr != nil {

@@ -184,7 +184,7 @@ func (r *QuotaRefreshRequest) CacheIdentity() string {
 	} else {
 		hash.Write([]byte{0})
 	}
-	if r.usesQuotaLogin() {
+	if r.UsesQuotaLogin() {
 		// Even a login with no account field gets a new key. The old
 		// unscoped row may belong to anyone who signed in here (#2250).
 		hash.Write([]byte("login\x00" + r.loginHash))

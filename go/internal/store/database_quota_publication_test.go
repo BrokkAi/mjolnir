@@ -42,6 +42,16 @@ func TestQuotaPublication(t *testing.T) {
 	refusal.AccountVerificationURL = &url
 	dtMust(quotaCacheSaveReport(db, "key", &refusal, QuotaReportSource{}))
 	dtEqual(t, load(), &refusal)
+
+	// All three probes share a timestamp. Only the refusal both wrote
+	// the current cache and borrowed its reset from the named success.
+	dtMust(quotaCacheSaveReport(db, "key", &named, QuotaReportSource{}))
+	refusal = anonymous
+	refusal.Error, refusal.AccountVerificationURL = &failure, &url
+	dtMust(quotaCacheSaveReport(db, "key", &refusal, QuotaReportSource{}))
+	dtMust(quotaCacheSaveReport(db, "key", &failed, QuotaReportSource{}))
+	want.Error, want.AccountVerificationURL = &failure, &url
+	dtEqual(t, load(), &want)
 }
 
 func TestQuotaPublicationPreHistory(t *testing.T) {

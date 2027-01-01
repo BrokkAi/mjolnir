@@ -244,3 +244,34 @@ func TestASignedOutAntigravityProfileDoesNotKeepAnUnidentifiedLoginsRefusal(t *t
 		t.Error("the unidentified login lost its refusal")
 	}
 }
+
+func TestQuotaPublicationRestoresBorrowedVerificationOwner(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::quota_account_identity::tests") {
+		return
+	}
+	a := newAgyAccount(t)
+	a.signIn("", "1")
+	a.adopt()
+	owner, other := "A", "B"
+	page, refusal, timeout := "https://example.test/verify", "verification required", "timeout"
+	reset := int64(core.EpochSeconds()) + 7200
+	a.check(wiretypes.ProfileQuota{AccountIdentityHash: &owner, Windows: agyWindows(70, &reset)})
+	a.check(wiretypes.ProfileQuota{Error: &refusal, AccountVerificationURL: &page, Windows: agyWindows(42, nil)})
+	a.check(wiretypes.ProfileQuota{Error: &timeout})
+
+	checkOwner := func(report *wiretypes.ProfileQuota) {
+		t.Helper()
+		if report == nil || report.AccountVerificationURL == nil || *report.AccountVerificationURL != page ||
+			report.AccountIdentityHash != nil || report.BorrowedAccountIdentityHash == nil || *report.BorrowedAccountIdentityHash != owner {
+			t.Fatalf("expected anonymous verification refusal with owner A, got %+v", report)
+		}
+	}
+	checkOwner(a.restart().Report)
+	checkOwner(a.check(wiretypes.ProfileQuota{Error: &timeout}).Report)
+	if a.check(wiretypes.ProfileQuota{Error: &timeout, AccountIdentityHash: &other}).Report.AccountVerificationURL != nil {
+		t.Fatal("B inherited A's verification link")
+	}
+	if a.restart().Report != nil {
+		t.Fatal("restart restored A's refusal after B's check")
+	}
+}

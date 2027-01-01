@@ -31,6 +31,11 @@ func TestATimerProbeDetectsALoginChangeWithoutAConfigEdit(t *testing.T) {
 
 		a.signIn("b@example.test", "2")
 		time.Sleep(25 * time.Second)
+		// The watcher reports the replaced login while the hold lasts. This
+		// test is about the probe, so it only consumes the notice.
+		if changed := requireLoginChanged(t, nextQuotaUpdate(t, updates)); changed.ProfileID != "agy" {
+			t.Fatalf("login change names profile %q", changed.ProfileID)
+		}
 		assertQuotaQuiet(t, updates)
 		requireRefreshing(t, nextQuotaUpdate(t, updates), "agy")
 		outcome := requireReport(t, nextQuotaUpdate(t, updates))
@@ -46,6 +51,108 @@ func TestATimerProbeDetectsALoginChangeWithoutAConfigEdit(t *testing.T) {
 		time.Sleep(9 * time.Minute)
 		assertQuotaQuiet(t, updates)
 	})
+}
+
+func requireLoginChanged(t *testing.T, update QuotaUpdate) QuotaUpdateLocalLoginChanged {
+	t.Helper()
+	changed, ok := update.(QuotaUpdateLocalLoginChanged)
+	if !ok {
+		t.Fatalf("update = %+v, want a local login change", update)
+	}
+	return changed
+}
+
+// A switch during a provider hold must reach the launch policy without
+// waiting for a probe. The source scan alone decides which account is live.
+func TestQuotaLoginWatcherReconcilesDuringAHold(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	for _, signOut := range []bool{false, true} {
+		a := newAgyAccount(t)
+		a.signIn("a@example.test", "1")
+		p := agyScanPolicy(t, a)
+		old := p.batch.Profiles[0].CacheIdentity()
+		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			CacheIdentity: old,
+			Report: wiretypes.ProfileQuota{
+				ProfileID: "agy", Harness: core.HarnessKindAntigravity,
+				Error: new("verify"), AccountVerificationURL: new("https://accounts.google.com/v3/signin/continue"),
+			},
+		}})
+		refused := func() bool {
+			_, held := p.Services.Backend.accountRefusal("agy")
+			return held
+		}
+		if !refused() {
+			t.Fatal("the verification hold was not published")
+		}
+		synctest.Test(t, func(t *testing.T) {
+			// Keep the poller on a future deadline while policy holds the refusal.
+			cached := storedReport("agy", 60)
+			cached.Harness = core.HarnessKindAntigravity
+			cached.RateLimitedUntilEpochSeconds = new(core.EpochSeconds() + 3600)
+			cached.NextCheckAtEpochSeconds = cached.RateLimitedUntilEpochSeconds
+			profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{cached})
+			profiles.SendReplace(p.batch.clone())
+			requireReport(t, nextQuotaUpdate(t, updates))
+
+			marker := core.HarnessAuthenticationMarker(core.HarnessKindAntigravity, a.home)
+			quiet := func() {
+				time.Sleep(time.Minute)
+				assertQuotaQuiet(t, updates)
+				if !refused() {
+					t.Fatal("the old hold was cleared without a confirmed switch")
+				}
+			}
+			quiet()
+			a.signIn("a@example.test", "2")
+			quiet()
+			if err := os.WriteFile(marker, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			quiet()
+
+			replace := func() {
+				if signOut {
+					if err := os.Remove(marker); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					a.signIn("b@example.test", "3")
+				}
+				time.Sleep(quotaPollMinimumWait + time.Second)
+				notice := requireLoginChanged(t, nextQuotaUpdate(t, updates))
+				if notice.ProfileID != "agy" || notice.CacheIdentity != old {
+					t.Fatalf("notice names the wrong source: %+v", notice)
+				}
+				p.Quota(notice)
+				queued, ok := p.quotaSources.(quotaSourceScanQueued)
+				if !ok || queued.value != quotaRefreshIntent(quotaRefreshIntentReconcileSources{}) {
+					t.Fatalf("wanted a reconcile-only scan, got %+v", p.quotaSources)
+				}
+			}
+			// No duplicate notice while a slow scan runs. A reversion before
+			// the scan preserves the hold and rearms even without a new batch.
+			generation, sequence := p.batch.Generation, p.batch.RefreshSequence
+			replace()
+			quiet()
+			a.signIn("a@example.test", "4")
+			quotaExtraScan(t, p)
+			if p.batch.Generation != generation || p.batch.RefreshSequence != sequence || !refused() {
+				t.Fatal("a scan of the restored login changed the held profile")
+			}
+			replace()
+			quotaExtraScan(t, p)
+			current := a.request()
+			if p.batch.Profiles[0].CacheIdentity() != current.CacheIdentity() || current.CacheIdentity() == old || refused() {
+				t.Fatal("the scan did not retire the replaced login and verification hold")
+			}
+			if p.batch.ForcedProbes["agy"] != 0 || len(p.probing) != 0 || p.batch.RefreshSequence != sequence {
+				t.Fatal("the notice forced a provider probe")
+			}
+		})
+	}
 }
 
 func agyScanPolicy(t *testing.T, a *agyAccount) *policy {
@@ -70,10 +177,18 @@ func TestAChangedLoginOwesOneNewProbeEvenIfItRevertsBeforeTheScan(t *testing.T) 
 		p := agyScanPolicy(t, a)
 		old := p.batch.Profiles[0].CacheIdentity()
 		a.signIn("b@example.test", "2")
+		// The watcher started a scan while a scheduled probe was running.
+		// Only the scan that also answers the failed probe may adopt B.
+		p.Quota(QuotaUpdateLocalLoginChanged{ProfileID: "agy", CacheIdentity: old})
+		finish := quotaExtraStartScan(t, p)
 		p.Quota(QuotaUpdateRefreshing{ProfileIDs: []string{"agy"}})
 		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
 			CacheIdentity: old, Report: wiretypes.ProfileQuota{ProfileID: "agy"}, SourceChanged: true,
 		}})
+		finish()
+		if p.batch.Profiles[0].CacheIdentity() != old {
+			t.Fatal("the watcher admitted a new probe before the retry scan")
+		}
 		a.signIn(email, "3")
 		quotaExtraScan(t, p)
 		current := a.request()
