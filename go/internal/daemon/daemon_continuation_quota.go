@@ -477,7 +477,11 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	identity := request.CacheIdentity()
 	var observedRead quotaRead
 	var observedErr error
-	if backend := state.quotaReportBackend(); backend == nil {
+	if backend := state.quotaReportBackend(); request.LoginUnreadable() {
+		// A scan will keep the prior key. Waiting on a new one would
+		// request reconciliation on every publication while the read fails.
+		observedErr = errors.New("quota login is unreadable")
+	} else if backend == nil {
 		observedErr = errors.New("quota report service is unavailable")
 	} else {
 		observedRead, observedErr = backend.quotaReport(profileID, identity)
@@ -495,6 +499,11 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	if err != nil {
 		return nil, err
 	}
+	cached := cacheLoaded.quota
+	if cacheLoaded.err != nil {
+		slog.Warn("quota reset cache unavailable", "session_id", id, "error", cacheLoaded.err.Error())
+		cached = nil
+	}
 	var observed *wiretypes.ProfileQuota
 	var wait *quotaWait
 	if observedErr != nil {
@@ -503,6 +512,9 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		switch read := observedRead.(type) {
 		case quotaReadReady:
 			report := read.value
+			if report.ConflictsWithAccount(cached) {
+				cached = nil
+			}
 			if report.Error == nil {
 				observed = &report
 			}
@@ -510,11 +522,6 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			pendingWait := read.value
 			wait = &pendingWait
 		}
-	}
-	cached := cacheLoaded.quota
-	if cacheLoaded.err != nil {
-		slog.Warn("quota reset cache unavailable", "session_id", id, "error", cacheLoaded.err.Error())
-		cached = nil
 	}
 	var windows []wiretypes.QuotaWindow
 	if observed != nil {

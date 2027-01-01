@@ -871,10 +871,13 @@ func idleHistorySince(now uint64) uint64 {
 //
 // A probe served from the gate during a rate limit observed nothing, and a
 // failed one neither, so neither counts.
-func idleWindows(history []wiretypes.ProfileQuota, now uint64) []wiretypes.QuotaWindow {
+func idleWindows(history []wiretypes.ProfileQuota, now uint64, account *string) []wiretypes.QuotaWindow {
 	var observed *wiretypes.ProfileQuota
 	for i := range history {
 		report := &history[i]
+		if report.ConflictsWithAccount(&wiretypes.ProfileQuota{AccountIdentityHash: account}) {
+			return nil
+		}
 		if report.Error == nil && (report.Extra == nil || !strings.HasPrefix(*report.Extra, RateLimitedPrefix)) {
 			observed = report
 			break

@@ -318,9 +318,13 @@ func codexAuthModeFromJSON(login any) *string {
 	return &mode
 }
 
-func codexChatGPTAccessToken(login any) (string, bool) {
+func codexAPIKeyLogin(login any) bool {
 	mode, _ := CodexLoginFromFile(CustodyLoginFilePresent{AuthMode: codexAuthModeFromJSON(login)})
-	if mode == CodexLoginApiKey {
+	return mode == CodexLoginApiKey
+}
+
+func codexChatGPTAccessToken(login any) (string, bool) {
+	if codexAPIKeyLogin(login) {
 		return "", false
 	}
 	return jvString(jvPointer(login, "/tokens/access_token"))
@@ -869,24 +873,99 @@ func jwtExpiryMillis(token string) (int64, bool) {
 	if len(parts) < 2 {
 		return 0, false
 	}
-	payload := parts[1]
-	// Go's decoder skips newlines, which Rust's base64 refuses.
-	if strings.ContainsAny(payload, "\r\n") {
-		return 0, false
-	}
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(payload)
-	if err != nil {
-		return 0, false
-	}
-	claims, err := jsonvalue.Parse(decoded)
-	if err != nil {
-		return 0, false
-	}
-	expiry, ok := jvInt64(jvGet(claims, "exp"))
+	expiry, ok := jvInt64(jvGet(jwtObject(parts[1]), "exp"))
 	if !ok {
 		return 0, false
 	}
 	return credentialCheckedMillis(expiry)
+}
+
+// jwtObject decodes a header or payload. These unverified values are
+// hints for refresh and cache partitioning only, never authorization.
+func jwtObject(encoded string) jsonvalue.Object {
+	// Go's decoder skips newlines, which Rust's base64 refuses.
+	if strings.ContainsAny(encoded, "\r\n") {
+		return nil
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil
+	}
+	value, err := jsonvalue.Parse(decoded)
+	if err != nil {
+		return nil
+	}
+	object, _ := value.(jsonvalue.Object)
+	return object
+}
+
+// QuotaLoginAccount is the account a parsed login file names, read without
+// any network call: Codex's ChatGPT account ID, or Antigravity's lowercased
+// email. It only tells logins in one profile home apart. Every other harness,
+// a Codex API-key login, and a login with no well-formed, nonblank identifier
+// give false ("unknown"). Tokens and other fields are ignored, so renewing a
+// login does not change the answer.
+func QuotaLoginAccount(kind HarnessKind, login any) (string, bool) {
+	switch kind {
+	case HarnessKindCodex:
+		if codexAPIKeyLogin(login) {
+			return "", false
+		}
+		if id, ok := nonblankLoginString(jvPointer(login, "/tokens/account_id")); ok {
+			return id, true
+		}
+		for _, token := range []string{"/tokens/id_token", "/tokens/access_token"} {
+			claims := identityJWTClaims(jvPointer(login, token))
+			if id, ok := nonblankLoginString(jvPointer(claims, "/https:~1~1api.openai.com~1auth/chatgpt_account_id")); ok {
+				return id, true
+			}
+		}
+	case HarnessKindAntigravity:
+		if email, ok := nonblankLoginString(jvGet(login, "id_token_email")); ok {
+			return normalizedLoginEmail(email)
+		}
+		claims := identityJWTClaims(jvGet(login, "id_token"))
+		if email, ok := nonblankLoginString(jvGet(claims, "email")); ok {
+			return normalizedLoginEmail(email)
+		}
+	default:
+		return "", false
+	}
+	return "", false
+}
+
+func nonblankLoginString(value any, ok bool) (string, bool) {
+	text, ok := jvString(value, ok)
+	return text, ok && strings.TrimSpace(text) != ""
+}
+
+func identityJWTClaims(value any, ok bool) jsonvalue.Object {
+	token, ok := jvString(value, ok)
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[2] == "" || jwtObject(parts[0]) == nil || strings.ContainsAny(parts[2], "\r\n") {
+		return nil
+	}
+	if _, err := base64.RawURLEncoding.Strict().DecodeString(parts[2]); err != nil {
+		return nil
+	}
+	return jwtObject(parts[1])
+}
+
+// normalizedLoginEmail trims and ASCII-lowercases an address, so an email
+// and the same address in a legacy ID token agree. Anything other than one
+// local part, one "@" and one domain, with no space or control character,
+// is refused.
+func normalizedLoginEmail(email string) (string, bool) {
+	email = strings.TrimSpace(email)
+	local, domain, found := strings.Cut(email, "@")
+	if !found || local == "" || domain == "" || strings.Contains(domain, "@") ||
+		strings.ContainsFunc(email, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return "", false
+	}
+	return ASCIILowercase(email), true
 }
 
 // credentialRFC3339Millis parses an RFC 3339 timestamp as chrono's

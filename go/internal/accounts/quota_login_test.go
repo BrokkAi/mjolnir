@@ -1,0 +1,139 @@
+package accounts
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// Fixtures only: no real login, token or address appears here.
+
+type quotaLoginFixture struct {
+	name  string
+	group string // logins in one group must share a cache key; groups must differ
+	body  any    // a string is written as is; nil removes the file
+}
+
+// quotaLoginKeys writes each login over one home and profile, as a sign-in
+// would, and checks the cache key the request gets.
+func quotaLoginKeys(t *testing.T, kind core.HarnessKind, logins []quotaLoginFixture) {
+	t.Helper()
+	home := t.TempDir()
+	profile := core.HarnessProfile{Enabled: true, Kind: kind, Home: home}
+	marker := core.HarnessAuthenticationMarker(kind, home)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keys, firstOfKey := map[string]string{}, map[string]string{}
+	for _, login := range logins {
+		body, isText := login.body.(string)
+		if !isText && login.body != nil {
+			encoded, err := json.Marshal(login.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = string(encoded)
+		}
+		if login.body == nil {
+			_ = os.Remove(marker)
+		} else if err := os.WriteFile(marker, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		request := QuotaRefreshRequestForProfile("profile", &profile, home)
+		key := request.CacheIdentity()
+		if want, seen := keys[login.group]; seen && want != key {
+			t.Errorf("%s: want the key of group %q", login.name, login.group)
+		}
+		keys[login.group] = key
+		if other, seen := firstOfKey[key]; seen && other != login.group {
+			t.Errorf("%s: group %q shares a key with group %q", login.name, login.group, other)
+		}
+		firstOfKey[key] = login.group
+	}
+}
+
+func quotaLoginJWT(claims map[string]any) string {
+	payload, _ := json.Marshal(claims)
+	return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".c2ln"
+}
+
+func TestCodexQuotaKeyFollowsTheChatGPTAccountNotTheTokens(t *testing.T) {
+	jwt := func(id string) string {
+		return quotaLoginJWT(map[string]any{"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": id}})
+	}
+	chatGPT := func(tokens map[string]any) any { return map[string]any{"auth_mode": "chatgpt", "tokens": tokens} }
+	quotaLoginKeys(t, core.HarnessKindCodex, []quotaLoginFixture{
+		{"account A", "A", chatGPT(map[string]any{"account_id": "acct-A", "access_token": "1"})},
+		{"rotated tokens", "A", chatGPT(map[string]any{"account_id": "acct-A", "access_token": "2", "refresh_token": "3"})},
+		{"ID token claim", "A", chatGPT(map[string]any{"id_token": jwt("acct-A")})},
+		{"access token claim", "A", chatGPT(map[string]any{"access_token": jwt("acct-A")})},
+		{"blank account_id", "A", chatGPT(map[string]any{"account_id": " ", "id_token": jwt("acct-A")})},
+		{"malformed ID token", "A", chatGPT(map[string]any{"id_token": "a.b", "access_token": jwt("acct-A")})},
+		{"account_id over claim", "A", chatGPT(map[string]any{"account_id": "acct-A", "id_token": jwt("acct-B")})},
+		{"ID token over access token", "A", chatGPT(map[string]any{"id_token": jwt("acct-A"), "access_token": jwt("acct-B")})},
+		{"account B", "B", chatGPT(map[string]any{"account_id": "acct-B"})},
+		{"IDs are case sensitive", "C", chatGPT(map[string]any{"account_id": "ACCT-A"})},
+		{"no tokens", "unknown", chatGPT(map[string]any{})},
+		{"user claim only", "unknown", chatGPT(map[string]any{"id_token": quotaLoginJWT(map[string]any{"sub": "u"})})},
+		{"blank claim", "unknown", chatGPT(map[string]any{"id_token": jwt("")})},
+		{"unsigned token", "unknown", chatGPT(map[string]any{"id_token": strings.TrimSuffix(jwt("acct-A"), "c2ln")})},
+		{"malformed header", "unknown", chatGPT(map[string]any{"id_token": "!" + jwt("acct-A")})},
+		{"malformed signature", "unknown", chatGPT(map[string]any{"id_token": jwt("acct-A") + "!"})},
+		{"API key login", "unknown", map[string]any{"auth_mode": "apikey", "tokens": map[string]any{"account_id": "acct-A"}}},
+		{"no file", "unknown", nil},
+		{"unreadable", "unreadable", "{"},
+		{"empty", "unreadable", ""},
+		{"not an object", "unreadable", "[]"},
+		{"account A again", "A", chatGPT(map[string]any{"account_id": "acct-A"})},
+	})
+}
+
+func TestAntigravityQuotaKeyFollowsTheNormalizedEmail(t *testing.T) {
+	legacy := func(email string) string { return quotaLoginJWT(map[string]any{"email": email}) }
+	quotaLoginKeys(t, core.HarnessKindAntigravity, []quotaLoginFixture{
+		{"stored email", "A", map[string]any{"id_token_email": "Person@Example.INVALID", "token": map[string]any{"access_token": "1"}}},
+		{"rotated tokens", "A", map[string]any{"id_token_email": "person@example.invalid", "token": map[string]any{"access_token": "2"}}},
+		{"padded email", "A", map[string]any{"id_token_email": "  person@example.invalid\n"}},
+		{"legacy ID token", "A", map[string]any{"id_token": legacy("PERSON@example.invalid")}},
+		{"blank email, legacy token", "A", map[string]any{"id_token_email": " ", "id_token": legacy("person@example.invalid")}},
+		{"email over legacy token", "A", map[string]any{"id_token_email": "person@example.invalid", "id_token": legacy("b@example.invalid")}},
+		{"other email", "B", map[string]any{"id_token_email": "b@example.invalid"}},
+		{"no identity", "unknown", map[string]any{"auth_method": "oauth", "token": map[string]any{"access_token": "1"}}},
+		{"no domain", "unknown", map[string]any{"id_token_email": "person@"}},
+		{"two at signs", "unknown", map[string]any{"id_token_email": "a@b@example.invalid"}},
+		{"space in email", "unknown", map[string]any{"id_token_email": "per son@example.invalid"}},
+		{"malformed email, good legacy", "unknown", map[string]any{"id_token_email": "nonsense", "id_token": legacy("person@example.invalid")}},
+		{"legacy token without email", "unknown", map[string]any{"id_token": quotaLoginJWT(map[string]any{"sub": "u"})}},
+		{"non-string email", "unknown", map[string]any{"id_token_email": 7}},
+		{"unreadable", "unreadable", "not json"},
+		{"email A again", "A", map[string]any{"id_token_email": "person@example.invalid"}},
+	})
+}
+
+func TestQuotaKeyIgnoresTheLoginForOtherHarnessesAndCodexSources(t *testing.T) {
+	login := map[string]any{"tokens": map[string]any{"account_id": "acct-A"}, "id_token_email": "a@example.invalid"}
+	other := map[string]any{"tokens": map[string]any{"account_id": "acct-B"}, "id_token_email": "b@example.invalid"}
+	for _, kind := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindMuse, core.HarnessKindMcode} {
+		quotaLoginKeys(t, kind, []quotaLoginFixture{{"A", "same", login}, {"B", "same", other}, {"none", "same", nil}})
+	}
+	// A provider-backed Codex profile measures that provider's key, not the login.
+	home := t.TempDir()
+	provider := quotaZaiProfile(t, home, "https://example.invalid/v1")
+	marker := core.HarnessAuthenticationMarker(core.HarnessKindCodex, home)
+	var keys []string
+	for _, body := range []string{`{"tokens":{"account_id":"acct-A"}}`, `{"tokens":{"account_id":"acct-B"}}`} {
+		if err := os.WriteFile(marker, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		request := QuotaRefreshRequestForProfile("custom", &provider, home)
+		keys = append(keys, request.CacheIdentity())
+	}
+	if keys[0] != keys[1] {
+		t.Fatal("a provider source must not key on the ChatGPT login")
+	}
+}

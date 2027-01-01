@@ -729,6 +729,13 @@ func (p *policy) refreshAll() {
 // so the poller reads the current identity even when it once answered it;
 // a held or scheduled one gets a sequence only when the asker forced it.
 func (p *policy) applySourceScan(intent quotaRefreshIntent, sources quotaSources, asks map[string]bool) {
+	// A scan that could not read a login has no evidence of a switch.
+	// Preserve the last identity even across enabled/extra transitions.
+	for _, requests := range [][]accounts.QuotaRefreshRequest{sources.profiles, sources.extra, sources.grants} {
+		for i := range requests {
+			requests[i].KeepLoginOnReadError(p.batch.Profiles, p.batch.Extra, p.grantSources)
+		}
+	}
 	stamped := false
 	for _, request := range sources.extra {
 		held := slices.ContainsFunc(p.batch.Extra, func(current accounts.QuotaRefreshRequest) bool {
@@ -956,6 +963,15 @@ func (p *policy) Quota(update QuotaUpdate) {
 			p.credentialsChanged()
 			p.credentials.Handle.SyncProfileNow(profileID, nil)
 		}
+		if outcome.SourceChanged {
+			// The poller records an unsuccessful attempt for its cadence.
+			// Force the named probe after a fresh scan even if the file
+			// reverts to its original login before the scan runs.
+			if p.batch.checksIdentity(profileID, outcome.CacheIdentity) {
+				p.probeProfiles(map[string]bool{profileID: true})
+			}
+			break
+		}
 		accepted := func() bool {
 			reports := p.reports.Lock()
 			defer p.reports.Unlock()
@@ -1177,8 +1193,14 @@ func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.Quo
 	report := cloneProfileQuota(outcome.Report)
 	// Only a successful check shows that the account was verified. One that
 	// failed for another reason, such as a timeout, does not.
-	if report.Error != nil && report.AccountVerificationURL == nil && publication.Report != nil {
+	if report.ConflictsWithAccount(publication.Report) || report.ConflictsWithAccount(publication.LastGood) {
+		publication.LastGood = nil
+	} else if report.Error != nil && report.AccountVerificationURL == nil && publication.Report != nil {
 		report.AccountVerificationURL = publication.Report.AccountVerificationURL
+		// Keep the refusal's owner through an anonymous failure.
+		if report.AccountVerificationURL != nil && (report.AccountIdentityHash == nil || *report.AccountIdentityHash == "") {
+			report.AccountIdentityHash = publication.Report.AccountIdentityHash
+		}
 	}
 	publication.Report = &report
 	if outcome.Report.Error == nil {

@@ -203,6 +203,13 @@ func (b QuotaRefreshBatch) clone() QuotaRefreshBatch {
 	return b
 }
 
+func (b *QuotaRefreshBatch) checksIdentity(profileID, identity string) bool {
+	matches := func(request accounts.QuotaRefreshRequest) bool {
+		return request.ProfileID == profileID && request.CacheIdentity() == identity
+	}
+	return slices.ContainsFunc(b.Profiles, matches) || slices.ContainsFunc(b.Extra, matches)
+}
+
 // sameQuotaRequest is Rust's derived equality of two requests: an absent
 // environment is an empty one.
 func sameQuotaRequest(a, b accounts.QuotaRefreshRequest) bool {
@@ -894,10 +901,7 @@ func (p *profileChecks) finish(ctx context.Context, joined async.JoinResult[acco
 	}
 	// A profile that changed or left while its check ran gets nothing
 	// recorded from it; its current identity is checked once this ends.
-	current := slices.ContainsFunc(slices.Concat(batch.Profiles, batch.Extra), func(candidate accounts.QuotaRefreshRequest) bool {
-		return candidate.ProfileID == profileID && candidate.CacheIdentity() == request.CacheIdentity()
-	})
-	if current {
+	if batch.checksIdentity(profileID, request.CacheIdentity()) {
 		quotas.FinishProbe(&joined.Value)
 	} else {
 		slog.Debug("a quota check finished for a changed profile", "profile_id", profileID)

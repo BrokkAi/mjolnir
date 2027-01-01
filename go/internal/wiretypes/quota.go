@@ -228,6 +228,15 @@ type ProfileQuota struct {
 	BlockedSessions int `json:"blocked_sessions,omitzero"`
 }
 
+// ConflictsWithAccount reports whether both readings identify different accounts.
+func (q *ProfileQuota) ConflictsWithAccount(other *ProfileQuota) bool {
+	if q == nil || other == nil {
+		return false
+	}
+	a, b := q.AccountIdentityHash, other.AccountIdentityHash
+	return a != nil && b != nil && *a != "" && *b != "" && *a != *b
+}
+
 // HashAccountIdentity hashes a provider account identifier into the PII-free
 // key ProfileQuota.AccountIdentityHash carries. The raw identifier is
 // normalized (trimmed, lowercased) before hashing so two readings of the

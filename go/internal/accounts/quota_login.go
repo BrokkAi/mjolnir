@@ -1,0 +1,127 @@
+package accounts
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func (r *QuotaRefreshRequest) usesQuotaLogin() bool {
+	switch r.Harness {
+	case core.HarnessKindAntigravity:
+		return true
+	case core.HarnessKindCodex:
+		_, chatGPT := r.CodexSource.(core.CodexQuotaSourceChatGptLogin)
+		return chatGPT
+	default:
+		return false
+	}
+}
+
+// A missing file or a parsed login without a usable account gets the
+// unknown key. Never let a read or parse error select that key.
+func quotaLoginHash(kind core.HarnessKind, body []byte) (string, error) {
+	if body == nil {
+		return "", nil
+	}
+	login, err := jsonvalue.Parse(body)
+	if _, isObject := login.(jsonvalue.Object); err != nil || !isObject {
+		return "", fmt.Errorf("%s login is not a JSON object", kind)
+	}
+	return quotaLoginDocumentHash(kind, login), nil
+}
+
+func quotaLoginDocumentHash(kind core.HarnessKind, login any) string {
+	account, ok := core.QuotaLoginAccount(kind, login)
+	if !ok {
+		return ""
+	}
+	digest := sha256.Sum256([]byte("quota login\x00" + string(kind) + "\x00" + account))
+	return core.LowerHex(digest[:])
+}
+
+func (r *QuotaRefreshRequest) readQuotaLogin() (string, error) {
+	if !r.usesQuotaLogin() {
+		return "", nil
+	}
+	body, err := readQuotaMarker(core.HarnessAuthenticationMarker(r.Harness, r.SourceHome))
+	if err != nil {
+		return "", err
+	}
+	return quotaLoginHash(r.Harness, body)
+}
+
+// An unreadable login names neither the unknown-account cache nor any
+// identified account. The check reports the error and writes no row.
+const unreadableQuotaLogin = "unreadable"
+
+func (r *QuotaRefreshRequest) LoginUnreadable() bool { return r.loginHash == unreadableQuotaLogin }
+
+// KeepLoginOnReadError preserves the identity of the same login slot across
+// a transient scan failure. The next probe still reads the live credentials.
+func (r *QuotaRefreshRequest) KeepLoginOnReadError(groups ...[]QuotaRefreshRequest) {
+	if !r.LoginUnreadable() {
+		return
+	}
+	for _, group := range groups {
+		for _, old := range group {
+			if r.ProfileID == old.ProfileID && r.Harness == old.Harness && r.SourceHome == old.SourceHome && old.usesQuotaLogin() {
+				r.loginHash = old.loginHash
+				return
+			}
+		}
+	}
+}
+
+var errQuotaLoginChanged = errors.New("quota login changed during the check")
+
+func (r *QuotaRefreshRequest) checkQuotaLogin(body []byte, readErr error) error {
+	if !r.usesQuotaLogin() {
+		return nil
+	}
+	if readErr != nil {
+		return readErr
+	}
+	login, err := quotaLoginHash(r.Harness, body)
+	if err != nil {
+		return err
+	}
+	if login != r.loginHash {
+		return errQuotaLoginChanged
+	}
+	return nil
+}
+
+func rejectedQuotaProbe(ctx context.Context, logger *slog.Logger, request *QuotaRefreshRequest, client *CodexUsageClient, err error) (QuotaRefreshOutcome, *CodexUsageClient) {
+	if client != nil {
+		client.Shutdown(ctx, logger)
+	}
+	outcome := FailedCheck(request, err.Error()).Outcome
+	outcome.SourceChanged = errors.Is(err, errQuotaLoginChanged)
+	return outcome, nil
+}
+
+func readQuotaMarker(path string) ([]byte, error) {
+	kind, body, err := core.ReadRegularFileChecked(path, func(_ string, info fs.FileInfo) error {
+		if info.Size() > core.MaxCredentialBytes {
+			return fmt.Errorf("credential marker exceeds %d bytes", core.MaxCredentialBytes)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read credential marker: %w", err)
+	}
+	if kind == core.RegularFileNotRegular {
+		return nil, errors.New("credential marker is not a regular file")
+	}
+	if len(body) > core.MaxCredentialBytes {
+		return nil, fmt.Errorf("credential marker exceeds %d bytes", core.MaxCredentialBytes)
+	}
+	return body, nil
+}

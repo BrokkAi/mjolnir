@@ -304,21 +304,29 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 		identity, report.ProfileID, report.Harness.ID(), int64(report.RefreshedAtEpochSeconds), string(body)); err != nil {
 		return err
 	}
-	// A failed probe leaves the cache alone. A verification refusal is not a
-	// failed reading: it holds until a probe succeeds, across restarts too.
-	if report.Error != nil && report.AccountVerificationURL == nil {
+	// An identified account change invalidates the old resets even when
+	// the new probe failed. Verification refusals themselves are durable.
+	failed := report.Error != nil && report.AccountVerificationURL == nil
+	var previous *wiretypes.ProfileQuota
+	if !report.IsUsagePriced() && (!failed || report.AccountIdentityHash != nil) {
+		previous, err = quotaCacheLoad(transaction, identity)
+		if err != nil {
+			return err
+		}
+	}
+	conflict := report.ConflictsWithAccount(previous)
+	if failed {
+		if conflict {
+			if _, err := transaction.Exec("DELETE FROM quota_reset_cache WHERE identity = ?1", identity); err != nil {
+				return err
+			}
+		}
 		return transaction.Commit()
 	}
 	merged := *report
 	merged.Windows = append([]wiretypes.QuotaWindow(nil), report.Windows...)
-	if !report.IsUsagePriced() {
-		previous, err := quotaCacheLoad(transaction, identity)
-		if err != nil {
-			return err
-		}
-		if previous != nil {
-			wiretypes.MergeResetWindows(&merged.Windows, previous.Windows)
-		}
+	if previous != nil && !conflict {
+		wiretypes.MergeResetWindows(&merged.Windows, previous.Windows)
 	}
 	mergedBody, err := databaseMarshalJSON(&merged)
 	if err != nil {

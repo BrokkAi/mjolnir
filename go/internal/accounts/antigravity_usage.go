@@ -54,6 +54,19 @@ func antigravityManagedRuntime(ctx context.Context, environment map[string]strin
 // AntigravityUsageQuery runs `agy -p /usage` against a disposable copy of
 // the profile's login and returns its quota windows.
 func AntigravityUsageQuery(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, error) {
+	login, err := readQuotaMarker(core.HarnessAuthenticationMarker(core.HarnessKindAntigravity, home))
+	if err != nil {
+		return nil, err
+	}
+	return antigravityUsageQuery(ctx, home, environment, login)
+}
+
+// Stage the same login the probe identified, even if the profile changes
+// while the managed CLI is being prepared.
+func antigravityUsageQuery(ctx context.Context, home string, environment map[string]string, login []byte) ([]wiretypes.QuotaWindow, error) {
+	if len(login) == 0 {
+		return nil, errors.New("Antigravity is not signed in")
+	}
 	// Only the managed runtime, which is Unix's, adds to the environment.
 	host := core.ThisMachineOS()
 	runEnvironment := antigravityRuntimeEnvironment(os.Environ(), host, home, environment)
@@ -81,20 +94,12 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		}
 		program = found
 	}
-	source := core.HarnessAuthenticationMarker(core.HarnessKindAntigravity, home)
 	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return nil, fmt.Errorf("stage Antigravity quota login: %w", err)
 	}
 	defer privateStage.Drop()
 	staged := privateStage.Path
-	_, login, err := core.ReadCredentialFile(core.HarnessKindAntigravity, source)
-	if err != nil {
-		return nil, err
-	}
-	if len(login) == 0 {
-		return nil, errors.New("Antigravity is not signed in")
-	}
 	if err := core.WriteCredentialFile(
 		core.HarnessKindAntigravity,
 		core.HarnessAuthenticationMarker(core.HarnessKindAntigravity, filepath.Join(staged, ".gemini")),

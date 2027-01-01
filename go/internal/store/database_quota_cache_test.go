@@ -329,3 +329,31 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 		}
 	}
 }
+
+func TestQuotaAccountChangeDropsResetsEvenOnFailure(t *testing.T) {
+	conn := dtMust(open(filepath.Join(t.TempDir(), "quota.sqlite3")))
+	defer conn.Close()
+	old := wiretypes.ProfileQuota{ProfileID: "test", Harness: core.HarnessKindClaude, AccountIdentityHash: new("old"), Windows: []wiretypes.QuotaWindow{{Label: "5H", ResetsAtEpochSeconds: new(int64(12345))}}}
+	fresh := wiretypes.ProfileQuota{ProfileID: "test", Harness: core.HarnessKindClaude, AccountIdentityHash: new("new"), Windows: []wiretypes.QuotaWindow{{Label: "5H"}}}
+	save := func(report *wiretypes.ProfileQuota) {
+		t.Helper()
+		dtOK(t, quotaCacheSaveReport(conn, "key", report))
+	}
+	save(&old)
+	save(&fresh)
+	cached := dtMust(quotaCacheLoad(conn, "key"))
+	if cached == nil || len(cached.Windows) != 1 || cached.Windows[0].ResetsAtEpochSeconds != nil {
+		t.Fatalf("new account inherited resets: %+v", cached)
+	}
+	save(&old)
+	fresh.Error = new("offline")
+	fresh.RefreshedAtEpochSeconds = 1
+	save(&fresh)
+	if cached := dtMust(quotaCacheLoad(conn, "key")); cached != nil {
+		t.Fatalf("old account still cached: %+v", cached)
+	}
+	history := dtMust(quotaCacheHistorySince(conn, "key", "test", 1))
+	if len(history) != 1 || quotaTestJSON(t, history[0]) != quotaTestJSON(t, fresh) {
+		t.Fatalf("raw history = %+v", history)
+	}
+}

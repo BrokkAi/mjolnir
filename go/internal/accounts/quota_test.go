@@ -563,6 +563,19 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 	weekReset := int64(now) + 3*86_400
 	week := window("Week", 78, &weekReset)
 
+	history := []wiretypes.ProfileQuota{
+		{AccountIdentityHash: quotaStr("other"), RefreshedAtEpochSeconds: now - 60, Windows: []wiretypes.QuotaWindow{week}},
+		{AccountIdentityHash: quotaStr("current"), RefreshedAtEpochSeconds: now - 120, Windows: []wiretypes.QuotaWindow{week}},
+	}
+	if windows := idleWindows(history, now, quotaStr("current")); len(windows) != 0 {
+		t.Fatalf("idle reading crossed an account change: %+v", windows)
+	}
+
+	history[0].Error = quotaStr("failed")
+	if windows := idleWindows(history, now, quotaStr("current")); len(windows) != 0 {
+		t.Fatalf("idle reading searched past a conflicting failed check: %+v", windows)
+	}
+
 	// An hour after a reading with a window open: the week holds, and the
 	// five-hour window is idle, so it is left out.
 	saved("muse", 3_600, []wiretypes.QuotaWindow{week, window("5H", 94, quotaI64(int64(now)-600))}, nil)
@@ -844,6 +857,12 @@ func TestARateLimitKeepsTheLastGoodReportAndItsAge(t *testing.T) {
 	}
 
 	good := quotaReport(100, quotaU8(42))
+	good.AccountIdentityHash = quotaStr("old")
+	limited.AccountIdentityHash = quotaStr("new")
+	if held := HoldReport(&good, limited); !reflect.DeepEqual(held, limited) {
+		t.Fatalf("new account inherited a good report: %#v", held)
+	}
+	limited.AccountIdentityHash = nil
 	held := HoldReport(&good, limited)
 	if !reflect.DeepEqual(held.Windows, good.Windows) {
 		t.Fatalf("windows = %#v", held.Windows)

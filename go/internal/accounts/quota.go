@@ -133,6 +133,9 @@ type QuotaRefreshRequest struct {
 	// stores, so it is billed by usage the way Dsh and a Codex custom
 	// provider are. Other harnesses ignore it.
 	OpencodeUsagePriced bool
+	// The scan freezes this value. CacheIdentity must never consult the
+	// live file when comparing a running request with its replacement.
+	loginHash string
 }
 
 // KindMayNeedManagedQuotaHarness is whether a quota check for this harness
@@ -165,10 +168,6 @@ func (r *QuotaRefreshRequest) CacheIdentity() string {
 	}
 	hash.Write(configuration)
 	hash.Write([]byte(r.SourceHome))
-	// The ChatGPT login hashes nothing more, so its stored reports stay
-	// valid. Every other source gets its own key, so a report from a
-	// different source (including one read through the ChatGPT login before
-	// the source was decided correctly) is never reused.
 	switch source := r.CodexSource.(type) {
 	case core.CodexQuotaSourceChatGptLogin:
 	case core.CodexQuotaSourceProvider:
@@ -184,6 +183,11 @@ func (r *QuotaRefreshRequest) CacheIdentity() string {
 		hash.Write([]byte{1})
 	} else {
 		hash.Write([]byte{0})
+	}
+	if r.usesQuotaLogin() {
+		// Even a login with no account field gets a new key. The old
+		// unscoped row may belong to anyone who signed in here (#2250).
+		hash.Write([]byte("login\x00" + r.loginHash))
 	}
 	return core.LowerHex(hash.Sum(nil))
 }
@@ -254,7 +258,7 @@ func QuotaRefreshRequestForProfile(profileID string, profile *core.HarnessProfil
 			}
 		}
 	}
-	return QuotaRefreshRequest{
+	request := QuotaRefreshRequest{
 		ProfileID:           profileID,
 		Harness:             profile.Kind,
 		AuthScheme:          profile.AuthScheme(),
@@ -264,6 +268,12 @@ func QuotaRefreshRequestForProfile(profileID string, profile *core.HarnessProfil
 		CodexSource:         core.CodexQuotaSourceOfProfile(*profile),
 		OpencodeUsagePriced: opencodeUsagePriced,
 	}
+	login, err := request.readQuotaLogin()
+	if err != nil {
+		login = unreadableQuotaLogin
+	}
+	request.loginHash = login
+	return request
 }
 
 // DefaultRateLimitHold is how long a profile's probes are held when the
@@ -319,7 +329,7 @@ func RefusedCheckSchedule(attempt uint64, retryAfter *time.Duration) (until uint
 // good reading with the hold attached, so its numbers and age stay visible.
 // With no good reading to keep, the rate-limit report itself.
 func HoldReport(previous *wiretypes.ProfileQuota, limited wiretypes.ProfileQuota) wiretypes.ProfileQuota {
-	if previous == nil || previous.Error != nil {
+	if previous == nil || previous.Error != nil || previous.ConflictsWithAccount(&limited) {
 		return limited
 	}
 	good := *previous
@@ -334,6 +344,9 @@ type QuotaRefreshOutcome struct {
 	CacheIdentity      string
 	Report             wiretypes.ProfileQuota
 	CredentialsChanged bool
+	// SourceChanged means this check saw a different login from the
+	// request. Only a new source scan can adopt that login.
+	SourceChanged bool
 }
 
 // QuotaReportPublication is one profile's authoritative quota publication.
@@ -882,7 +895,10 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 		codexClient.Shutdown(ctx, logger)
 		codexClient = nil
 	}
-	credentialBefore, credentialBeforeErr := credentialMarkerFingerprint(ctx, credentialPath)
+	credentialBefore, credentialBeforeErr := readQuotaMarker(credentialPath)
+	if err := request.checkQuotaLogin(credentialBefore, credentialBeforeErr); err != nil {
+		return rejectedQuotaProbe(ctx, logger, &request, codexClient, err)
+	}
 	profileID, harness, sourceHome, cwd := request.ProfileID, request.Harness, request.SourceHome, request.Cwd
 	environment := maps.Clone(request.Environment)
 	if environment == nil {
@@ -956,7 +972,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 			err = fmt.Errorf("could not read the Codex configuration: %s", source.Value)
 		default:
 			var codex CodexUsageReport
-			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot, gate)
+			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, &request, credentialPath, cacheRoot, gate)
 			if err == nil {
 				var windows []wiretypes.QuotaWindow
 				for _, window := range []*CodexUsageWindow{codex.Primary, codex.Secondary} {
@@ -1079,7 +1095,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 			}
 		case MuseUsageIdle:
 			history := recentQuotaHistory(ctx, cacheIdentity, profileID, idleHistorySince(refreshedAtEpochSeconds))
-			windows = idleWindows(history, refreshedAtEpochSeconds)
+			windows = idleWindows(history, refreshedAtEpochSeconds, muse.AccountIdentityHash)
 		}
 		report = reading(windows)
 		report.AccountIdentityHash = muse.AccountIdentityHash
@@ -1116,12 +1132,38 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 		}
 	case core.HarnessKindAntigravity:
 		var windows []wiretypes.QuotaWindow
-		windows, err = AntigravityUsageQuery(ctx, sourceHome, environment)
+		windows, err = antigravityUsageQuery(ctx, sourceHome, environment, credentialBefore)
 		if err == nil {
 			report = reading(windows)
 		}
 	default:
 		err = fmt.Errorf("unknown harness %q", harness)
+	}
+	credentialAfter, credentialAfterErr := readQuotaMarker(credentialPath)
+	credentialsChanged := false
+	switch {
+	case credentialBeforeErr == nil && credentialAfterErr == nil:
+		credentialsChanged = (credentialBefore == nil) != (credentialAfter == nil) || !bytes.Equal(credentialBefore, credentialAfter)
+	default:
+		failure := credentialBeforeErr
+		if failure == nil {
+			failure = credentialAfterErr
+		}
+		logger.Warn("could not fingerprint quota credentials",
+			"path", quotaDisplay(credentialPath),
+			"error", quotaDisplay(failure.Error()),
+		)
+	}
+	// Do this before saving even a failure. A 429 could otherwise borrow
+	// the previous account's windows, or a refusal could survive a restart.
+	failure := request.checkQuotaLogin(credentialAfter, credentialAfterErr)
+	if errors.Is(err, errQuotaLoginChanged) {
+		failure = err
+	}
+	if failure != nil {
+		outcome, client := rejectedQuotaProbe(ctx, logger, &request, codexClient, failure)
+		outcome.CredentialsChanged = credentialsChanged
+		return outcome, client
 	}
 	if err != nil {
 		var schedule *refusedSchedule
@@ -1154,21 +1196,6 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 			"profile_id", quotaDisplay(report.ProfileID),
 		)
 	}
-	credentialAfter, credentialAfterErr := credentialMarkerFingerprint(ctx, credentialPath)
-	credentialsChanged := false
-	switch {
-	case credentialBeforeErr == nil && credentialAfterErr == nil:
-		credentialsChanged = !quotaEqualOptional(credentialBefore, credentialAfter)
-	default:
-		failure := credentialBeforeErr
-		if failure == nil {
-			failure = credentialAfterErr
-		}
-		logger.Warn("could not fingerprint quota credentials",
-			"path", quotaDisplay(credentialPath),
-			"error", quotaDisplay(failure.Error()),
-		)
-	}
 	return QuotaRefreshOutcome{
 		CacheIdentity:      cacheIdentity,
 		Report:             report,
@@ -1178,7 +1205,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 
 // refreshCodexChatGPT lets the grant refresher renew first. The usage
 // probe never starts on a login due for renewal.
-func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string, gate *core.Gate) (CodexUsageReport, error) {
+func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, request *QuotaRefreshRequest, credentialPath string, cacheRoot *string, gate *core.Gate) (CodexUsageReport, error) {
 	launcher, grantLauncher := CodexLauncherHost, CodexLauncherManaged
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
@@ -1186,12 +1213,11 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		launcher = codexLauncherProgram(filepath.Join(core.ManagedHarnessInstallDir(*cacheRoot, core.HarnessKindCodex), core.CodexCLIEntrypoint))
 		grantLauncher = launcher
 	}
-	grantRequest := QuotaRefreshRequest{
-		Harness: core.HarnessKindCodex, ProfileID: profileID,
-		SourceHome: filepath.Dir(credentialPath), Cwd: cwd, Environment: environment,
-		CodexSource: core.CodexQuotaSourceChatGptLogin{},
+	environment := maps.Clone(request.Environment)
+	if environment == nil {
+		environment = map[string]string{}
 	}
-	switch check := refreshCodexGrant(ctx, &grantRequest, gate, nil, grantLauncher, codexUsageRequestTimeout).(type) {
+	switch check := refreshCodexGrant(ctx, request, gate, nil, grantLauncher, codexUsageRequestTimeout).(type) {
 	case GrantCheckDeferred:
 		return CodexUsageReport{}, errors.New("Codex login renewal deferred until after the daemon handoff")
 	case GrantCheckFailed:
@@ -1227,6 +1253,9 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		if err != nil {
 			return CodexUsageReport{}, err, false
 		}
+		if facts.loginHash != request.loginHash {
+			return CodexUsageReport{}, errQuotaLoginChanged, false
+		}
 		refusedErr := slot.observe(seen, &facts.GrantFacts)
 		if cached != nil && (!cached.matchesLauncher(launcher) || !quotaEqualOptional(cached.refreshFingerprint, facts.RefreshFingerprint)) {
 			cached.Shutdown(ctx, logger)
@@ -1256,7 +1285,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 				slot.refuse(facts.RefreshFingerprint, refuseErr)
 			}
 		}
-		status := refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
+		status := refreshWithCacheRoot(ctx, logger, codexClient, request.Cwd, environment, launcher, &prepared)
 		if *codexClient != nil {
 			(*codexClient).refreshFingerprint = facts.RefreshFingerprint
 		}
@@ -1302,21 +1331,22 @@ func recentQuotaHistory(ctx context.Context, identity string, profileID string, 
 
 type codexGrant struct {
 	core.GrantFacts
+	loginHash   string
 	accessToken *string
 }
 
 // readCodexGrant reads the expiry and the grant from the same locked snapshot.
 // A missing file still permits app-server to use its own login store.
 func readCodexGrant(marker string, rejected map[string]struct{}) (codexGrant, error) {
-	body, err := os.ReadFile(marker)
-	if errors.Is(err, fs.ErrNotExist) {
-		return codexGrant{}, nil
-	}
-	if err != nil || len(body) > core.MaxCredentialBytes {
+	body, err := readQuotaMarker(marker)
+	if err != nil {
 		return codexGrant{}, errors.New("Codex credentials are unavailable")
 	}
+	if body == nil {
+		return codexGrant{}, nil
+	}
 	document, err := jsonvalue.Parse(body)
-	if err != nil {
+	if _, ok := document.(jsonvalue.Object); err != nil || !ok {
 		return codexGrant{}, errors.New("Codex credentials are invalid")
 	}
 	var expiry, refreshed *int64
@@ -1329,7 +1359,8 @@ func readCodexGrant(marker string, rejected map[string]struct{}) (codexGrant, er
 	token, _ := jvStr(jvPointer(document, "tokens", "refresh_token"))
 	facts := codexGrantFacts(expiry, refreshed, core.CredentialHoldsRefreshToken(core.HarnessKindCodex, body))
 	facts.RefreshFingerprint = refreshFingerprint(token)
-	grant := codexGrant{GrantFacts: facts}
+	login := quotaLoginDocumentHash(core.HarnessKindCodex, document)
+	grant := codexGrant{GrantFacts: facts, loginHash: login}
 	if access, _ := jvStr(jvPointer(document, "tokens", "access_token")); access != "" {
 		grant.accessToken = &access
 	}
@@ -1365,28 +1396,6 @@ func codexLoginNeedsRefresh(facts *core.GrantFacts, now int64) bool {
 	rule, _ := core.HarnessKindCodex.RefreshRule()
 	_, exchange := core.RefreshDecisionOf(rule, facts, now, core.RefreshAdmissionOpen, facts).(core.RefreshDecisionExchange)
 	return exchange
-}
-
-func credentialMarkerFingerprint(ctx context.Context, path string) (*string, error) {
-	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("inspect credential marker: %w", err)
-	}
-	if info.Size() > core.MaxCredentialBytes {
-		return nil, fmt.Errorf("credential marker exceeds %d bytes", core.MaxCredentialBytes)
-	}
-	bytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read credential marker: %w", err)
-	}
-	if len(bytes) > core.MaxCredentialBytes {
-		return nil, fmt.Errorf("credential marker exceeds %d bytes", core.MaxCredentialBytes)
-	}
-	fingerprint := core.CredentialFingerprint(bytes)
-	return &fingerprint, nil
 }
 
 func queryKimi(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, *string, error) {
