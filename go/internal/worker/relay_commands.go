@@ -1683,9 +1683,9 @@ func (r *DurableRelay) authenticationRetryIntentRecord() *core.RetryIntentRecord
 		completion = r.completionFacts(r.snapshot.TurnCompletion.CommandID)
 	}
 	return core.RetryIntentOf(&core.IntentFacts{
-		Claude:           r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindClaude,
-		WithdrawnByState: r.snapshot.BlocksAutomaticRetry(),
-		Completion:       completion,
+		CopiesOmitRefreshToken: r.verdictHarness != nil && r.verdictHarness.CopiesOmitRefreshToken(),
+		WithdrawnByState:       r.snapshot.BlocksAutomaticRetry(),
+		Completion:             completion,
 	})
 }
 
@@ -1750,7 +1750,7 @@ func (r *DurableRelay) submitAuthenticationRetry(expected uint64, login string) 
 		return false, fmt.Errorf("submit authentication recovery: %s", relayProtocolErrorDebug(refusal))
 	}
 	if _, err := r.appendRelayEvent(&id, core.RelayObservationNotice{
-		Message: "Claude's login changed after an authentication failure. Automatically continuing the interrupted work.",
+		Message: "The login changed after an authentication failure. Automatically continuing the interrupted work.",
 	}); err != nil {
 		return false, err
 	}

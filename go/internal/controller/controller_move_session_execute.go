@@ -347,7 +347,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	// needs no staged reload, so the gate waits until the hold
 	// shows a reload still has to be sent (below).
 	if !operation.InPlaceState.IsFenced() && !operation.InPlaceState.HandoffComplete() {
-		if err := EnsureWorkerSupportsInPlaceMove(id, protocolVersion, idleMovePurpose(operation)); err != nil {
+		if err := EnsureWorkerSupportsInPlaceMove(id, c.State.Sessions.Index(id).HarnessKind, protocolVersion, idleMovePurpose(operation)); err != nil {
 			return err
 		}
 	}
@@ -713,12 +713,12 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				return err
 			}
 			state.memorySeed = seed
-			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, idleMovePurpose(operation)); err != nil {
-				return err
-			}
 			sourceHarness := state.destProfile.Kind
 			if session := c.State.Sessions.GetShared(id); session != nil {
 				sourceHarness = session.HarnessKind
+			}
+			if err := EnsureWorkerSupportsInPlaceMove(id, sourceHarness, state.protocolVersion, idleMovePurpose(operation)); err != nil {
+				return err
 			}
 			operational, err := conn.Client.Status(ctx)
 			if err != nil {
@@ -951,10 +951,10 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	}
 	// The destination login may have changed since preparation. Check the
 	// copy the worker would install before asking it to commit the reload.
-	if login := operation.LoginRecovery; login != nil && state.destProfile.Kind == core.HarnessKindClaude {
+	if login := operation.LoginRecovery; login != nil && state.destProfile.Kind.CopiesOmitRefreshToken() {
 		storedAuth := accounts.UsesStoredLogin(c.State.Sessions.Index(id).LastProfile, state.destProfile, staged.Site)
 		token, signedIn := staged.Login.(core.LoginFingerprintAccessToken)
-		if err := CheckClaudeRecoveryLogin(storedAuth, token.Value, signedIn, login.RejectedLogin, staged.LoginExpiresAtMs, core.EpochMillis()); err != nil {
+		if err := CheckRecoveryLogin(storedAuth, token.Value, signedIn, login.RejectedLogin, staged.LoginExpiresAtMs, core.EpochMillis()); err != nil {
 			c.State.Sessions.Insert(id, *previousSession)
 			return fmt.Errorf("%w: %w", ErrLoginRecoveryDestinationUnusable, err)
 		}

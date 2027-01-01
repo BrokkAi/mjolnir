@@ -293,9 +293,10 @@ func RefusalVerdict(evidence *RefusalEvidence) AuthenticationVerdict {
 // IntentFacts is what the worker's journal says about the turn that
 // completed last.
 type IntentFacts struct {
-	// Claude: the harness is Claude, the only one whose retry the worker
-	// owns.
-	Claude bool
+	// CopiesOmitRefreshToken: the harness's copies omit the refresh token
+	// (HarnessKind.CopiesOmitRefreshToken), so its worker owns the retry of a
+	// turn that failed on a login the daemon renews.
+	CopiesOmitRefreshToken bool
 	// WithdrawnByState: the work waits on a person (assessment questions, a
 	// paused or budget-limited goal) or the session is ending (a close
 	// barrier).
@@ -339,7 +340,7 @@ type RetryIntentRecord struct {
 // clear by themselves belong to the submit gate, never here, so a child
 // holding on this intent must not look busy. Nil when the worker owes none.
 func RetryIntentOf(facts *IntentFacts) *RetryIntentRecord {
-	if !facts.Claude || facts.WithdrawnByState {
+	if !facts.CopiesOmitRefreshToken || facts.WithdrawnByState {
 		return nil
 	}
 	completion := facts.Completion
@@ -412,7 +413,6 @@ func RetryOwner(facts *RetryFacts) RetryDecision {
 // delivery state and the reconciliation's conclusion all come from the one
 // registry.
 type holdFacts struct {
-	claude bool
 	// failed is the hash of the token the turn failed on.
 	failed     *string
 	conclusion loginConclusion
@@ -498,9 +498,8 @@ func holdVerdict(facts *holdFacts) LoginFailureVerdict {
 		}
 		return LoginFailureVerdictUnrefused{Reason: reason}
 	}
-	// Only Claude judges renewal against the failed token. Codex revalidates
-	// the login actually observed unchanged, even if the turn used another token.
-	if facts.claude && facts.failed != nil {
+	// Compare the current access token with the one the turn actually used.
+	if facts.failed != nil {
 		if token, ok := facts.current.(LoginFingerprintAccessToken); ok && *facts.failed != token.Value {
 			return renewed()
 		}

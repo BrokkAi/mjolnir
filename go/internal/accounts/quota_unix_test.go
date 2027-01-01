@@ -51,6 +51,13 @@ func fakeCodexAppServer(directory, script string) (map[string]string, string) {
 // expiring expiresIn from now, last refreshed refreshedAgo before now.
 func writeCodexAuth(t *testing.T, home string, expiresIn, refreshedAgo time.Duration) {
 	t.Helper()
+	writeCodexLogin(t, home, expiresIn, refreshedAgo, "chatgpt", "refresh")
+}
+
+// writeCodexLogin is writeCodexAuth for a login of authMode holding
+// refreshToken: "" is a session copy, which carries none (#1874).
+func writeCodexLogin(t *testing.T, home string, expiresIn, refreshedAgo time.Duration, authMode, refreshToken string) {
+	t.Helper()
 	now := time.Now().UTC()
 	expiry := now.Add(expiresIn).Unix()
 	segment := func(value any) string {
@@ -63,10 +70,10 @@ func writeCodexAuth(t *testing.T, home string, expiresIn, refreshedAgo time.Dura
 	accessToken := segment(jsonvalue.Object{{Key: "alg", Value: "RS256"}, {Key: "typ", Value: "JWT"}}) + "." +
 		segment(jsonvalue.Object{{Key: "exp", Value: expiry}}) + ".signature-is-never-checked"
 	body, err := jsonvalue.Marshal(jsonvalue.Object{
-		{Key: "auth_mode", Value: "chatgpt"},
+		{Key: "auth_mode", Value: authMode},
 		{Key: "tokens", Value: jsonvalue.Object{
 			{Key: "access_token", Value: accessToken},
-			{Key: "refresh_token", Value: "refresh"},
+			{Key: "refresh_token", Value: refreshToken},
 			{Key: "id_token", Value: "id"},
 			{Key: "account_id", Value: "account"},
 		}},

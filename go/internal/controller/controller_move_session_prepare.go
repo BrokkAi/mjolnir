@@ -724,7 +724,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 						return core.MovePreparation{}, errors.New("quota Move source unavailable")
 					}
 					operational := snapshot.Operational.Get()
-					quotaFingerprint, err := QuotaMoveFingerprint(id, confirmed.fingerprint, operational)
+					quotaFingerprint, err := QuotaMoveFingerprint(id, sourceHarness, confirmed.fingerprint, operational)
 					if err != nil {
 						return core.MovePreparation{}, err
 					}

@@ -4862,7 +4862,7 @@ func (m dmRetryGateModel) check(s dmRetryGateState) error {
 	closing := s.close == RelayDispatchStateQueued || s.close == RelayDispatchStatePending || s.close == RelayDispatchStateInFlight
 	want := !s.question && s.goal != "paused" && s.goal != "budget" && !closing
 	completion := CompletionFacts{AcceptedOrdinal: 1, TerminalOrdinal: ptrTo(uint64(2)), AuthFailureToken: ptrTo("old")}
-	intent := RetryIntentOf(&IntentFacts{Claude: true, Completion: &completion, WithdrawnByState: v.BlocksAutomaticRetry()})
+	intent := RetryIntentOf(&IntentFacts{CopiesOmitRefreshToken: true, Completion: &completion, WithdrawnByState: v.BlocksAutomaticRetry()})
 	if (intent != nil) != want {
 		return fmt.Errorf("authentication intent for %v = %v", s, intent)
 	}

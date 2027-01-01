@@ -12,10 +12,10 @@ import (
 )
 
 func TestPreReleaseWorkerRefusesManualMoveNamingRestartCommand(t *testing.T) {
-	if err := EnsureWorkerSupportsInPlaceMove("sess-42", 93, ""); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindClaude, 93, ""); err != nil {
 		t.Fatalf("a protocol 93 worker was refused: %v", err)
 	}
-	err := EnsureWorkerSupportsInPlaceMove("sess-42", 90, "")
+	err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindClaude, 90, "")
 	if err == nil {
 		t.Fatal("a protocol 90 worker was accepted for a manual Move")
 	}
@@ -29,7 +29,7 @@ func TestPreReleaseWorkerRefusesManualMoveNamingRestartCommand(t *testing.T) {
 }
 
 func TestPreReleaseWorkerSkipsAutomaticQuotaMoveWithNotice(t *testing.T) {
-	err := EnsureWorkerSupportsInPlaceMove("sess-42", 90, core.MovePurposeQuotaRetry)
+	err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindClaude, 90, core.MovePurposeQuotaRetry)
 	if err == nil {
 		t.Fatal("a protocol 90 worker was accepted for an automatic quota Move")
 	}
@@ -44,12 +44,12 @@ func TestInPlaceMoveRequiresConsentOnOlderWorkers(t *testing.T) {
 		prepared := core.MovePreparation{InPlace: true}
 		CheckMoveActivity(&prepared, &state, core.HarnessKindClaude, "")
 		operation := core.MoveOperation{InPlace: true}
-		err := EnsureWorkerSupportsInPlaceMove("session", protocol, idleMovePurpose(&operation))
+		err := EnsureWorkerSupportsInPlaceMove("session", core.HarnessKindClaude, protocol, idleMovePurpose(&operation))
 		if prepared.Active != (protocol < 125) || (err != nil) != prepared.Active {
 			t.Fatalf("worker %d: warning %t, refused idle Move: %v", protocol, prepared.Active, err)
 		}
 		operation.AcknowledgeInterruption = true
-		if err := EnsureWorkerSupportsInPlaceMove("session", protocol, idleMovePurpose(&operation)); err != nil {
+		if err := EnsureWorkerSupportsInPlaceMove("session", core.HarnessKindClaude, protocol, idleMovePurpose(&operation)); err != nil {
 			t.Fatalf("worker %d refused acknowledged Move: %v", protocol, err)
 		}
 	}
@@ -59,11 +59,25 @@ func TestInPlaceMoveRequiresConsentOnOlderWorkers(t *testing.T) {
 // worker that cannot check that purpose is refused, and the Move holds only
 // for the failed turn it was prepared for.
 func TestLoginRecoveryMoveBindsTheFailedTurnAndNeedsItsProtocol(t *testing.T) {
-	err := EnsureWorkerSupportsInPlaceMove("sess-42", core.RelayLoginRecoveryMoveProtocol-1, core.MovePurposeLoginRecovery)
+	err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindClaude, core.RelayLoginRecoveryMoveProtocol-1, core.MovePurposeLoginRecovery)
 	if err == nil || !strings.Contains(err.Error(), "mj restart --session sess-42") {
 		t.Fatalf("a worker before the login recovery protocol was accepted: %v", err)
 	}
-	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.RelayLoginRecoveryMoveProtocol, core.MovePurposeLoginRecovery); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindClaude, core.RelayLoginRecoveryMoveProtocol, core.MovePurposeLoginRecovery); err != nil {
+		t.Fatal(err)
+	}
+
+	// A Codex worker names its ChatGPT login by access token only from
+	// protocol 138, so 137 carries Claude's retry but not Codex's.
+	err = EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayLoginRecoveryMoveProtocol, core.MovePurposeLoginRecovery)
+	if err == nil || !strings.Contains(err.Error(), "relay protocol 138 required") {
+		t.Fatalf("a Codex worker at the Claude-only protocol was accepted: %v", err)
+	}
+	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayCodexTokenIdentityProtocol, core.MovePurposeLoginRecovery); err != nil {
+		t.Fatal(err)
+	}
+	// The harness decides nothing for other purposes.
+	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayIdleMoveProtocol, core.MovePurposeQuotaRetry); err != nil {
 		t.Fatal(err)
 	}
 
@@ -126,6 +140,11 @@ func TestLoginRecoveryMoveBindsTheFailedTurnAndNeedsItsProtocol(t *testing.T) {
 	second, err := LoginRecoveryMoveFingerprint("sess-42", "base", &newer, core.HarnessKindClaude, state(func(s *core.RelayOperationalState) { s.TurnCompletion.CompletedOrdinal = 8 }))
 	if err != nil || first == second {
 		t.Fatalf("fingerprints %q and %q for different failed turns: %v", first, second, err)
+	}
+	// The same worker at 137 owes a Codex session nothing it can carry.
+	codexAt137 := state(func(*core.RelayOperationalState) {})
+	if _, err := LoginRecoveryMoveFingerprint("sess-42", "base", &binding, core.HarnessKindCodex, codexAt137); err == nil || errors.Is(err, ErrLoginRecoveryMoveSuperseded) {
+		t.Fatalf("a Codex worker at protocol 137 was fingerprinted: %v", err)
 	}
 	// An old worker is refused with the safety code before anything else.
 	old := state(func(s *core.RelayOperationalState) {

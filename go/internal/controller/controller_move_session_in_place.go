@@ -27,10 +27,11 @@ func PreReleaseWorkerQuotaNotice(sessionID string) l10n.Message {
 		sessionID, core.RelayIdleMoveProtocol, core.MjCommand("restart --session "+sessionID))
 }
 
-// Only a worker that checks login recovery Moves can carry the owed retry.
-func PreReleaseWorkerLoginRecoveryNotice(sessionID string) l10n.Message {
+// Only a worker that checks login recovery Moves, and for this harness names the
+// login the retry is bound to, can carry the owed retry.
+func PreReleaseWorkerLoginRecoveryNotice(sessionID string, harness core.HarnessKind) l10n.Message {
 	return l10n.Msg("automatic login recovery Move skipped for %s: this session's worker predates the login recovery Move check (relay protocol %d required). Run `%s` first.",
-		sessionID, core.RelayLoginRecoveryMoveProtocol, core.MjCommand("restart --session "+sessionID))
+		sessionID, harness.LoginRecoveryMoveProtocol(), core.MjCommand("restart --session "+sessionID))
 }
 
 // Format a deferred environment change notice for a same-target Move.
@@ -38,13 +39,14 @@ func DeferredEnvironmentChangeNotice(change string) l10n.Message {
 	return l10n.Msg("%s takes effect when this session's environment is next recreated", change)
 }
 
-// Validate that a worker supports the requested in-place Move.
-func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, idleFor core.MovePurpose) error {
+// Validate that a worker supports the requested in-place Move. harness is the
+// session's: it decides the protocol a login recovery Move needs.
+func EnsureWorkerSupportsInPlaceMove(sessionID string, harness core.HarnessKind, workerProtocol uint32, idleFor core.MovePurpose) error {
 	if idleFor == core.MovePurposeQuotaRetry && workerProtocol < core.RelayIdleMoveProtocol {
 		return l10n.NewError("%s", PreReleaseWorkerQuotaNotice(sessionID))
 	}
-	if idleFor == core.MovePurposeLoginRecovery && workerProtocol < core.RelayLoginRecoveryMoveProtocol {
-		return l10n.NewError("%s", PreReleaseWorkerLoginRecoveryNotice(sessionID))
+	if idleFor == core.MovePurposeLoginRecovery && workerProtocol < harness.LoginRecoveryMoveProtocol() {
+		return l10n.NewError("%s", PreReleaseWorkerLoginRecoveryNotice(sessionID, harness))
 	}
 	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {
 		return l10n.NewError("%s", PreReleaseWorkerManualRefusal(sessionID))

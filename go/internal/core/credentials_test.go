@@ -1458,7 +1458,7 @@ func TestCodexDeliveryAcrossWorkerUpgrade(t *testing.T) {
 			if protocol == 137 {
 				held = file
 			}
-			view := NewWorkerPublication(&held, nil, 1)
+			view := NewWorkerPublication(&held, nil, 2)
 			view.SetProtocol(&protocol)
 			observe := func() { r.ObserveWorker(target.ProfileID, target.SessionID, &view) }
 			if first {
@@ -1474,14 +1474,19 @@ func TestCodexDeliveryAcrossWorkerUpgrade(t *testing.T) {
 				}
 				r.StartDelivery(pass, token, file)
 			}
-			failed := "older"
-			cause := &CredentialSyncCause{SessionID: target.SessionID, Ordinal: 1, Reason: CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failed}
-			r.Accept(target.ProfileID, cause)
-			profile := NewHarnessProfile(target.Harness, target.ProfileHome)
-			current := LoginIdentity(target.Harness, data)
-			r.Conclude(&CredentialSyncResult{ProfileID: target.ProfileID, Trigger: cause, Outcomes: []CredentialSyncOutcome{{SessionID: target.SessionID, UnchangedLogin: current}}}, &profile)
-			if verdict := r.FailureVerdict(target.ProfileID, cause, current, true); verdict != (LoginFailureVerdictRefused{}) {
-				t.Fatalf("protocol %d verdict %v", protocol, verdict)
+			for i, failed := range []string{"older", token} {
+				var want LoginFailureVerdict = LoginFailureVerdictRenewed{}
+				if failed == token {
+					want = LoginFailureVerdictRefused{}
+				}
+				cause := &CredentialSyncCause{SessionID: target.SessionID, Ordinal: uint64(i + 1), Reason: CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failed}
+				r.Accept(target.ProfileID, cause)
+				profile := NewHarnessProfile(target.Harness, target.ProfileHome)
+				current := LoginIdentity(target.Harness, data)
+				r.Conclude(&CredentialSyncResult{ProfileID: target.ProfileID, Trigger: cause, Outcomes: []CredentialSyncOutcome{{SessionID: target.SessionID, UnchangedLogin: current}}}, &profile)
+				if verdict := r.FailureVerdict(target.ProfileID, cause, current, true); verdict != want {
+					t.Fatalf("protocol %d verdict %T want %T", protocol, verdict, want)
+				}
 			}
 		}
 	}

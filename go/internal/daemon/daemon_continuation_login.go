@@ -15,7 +15,7 @@
 //	(b) the daemon's grant renewal of P was refused for good for a check that
 //	    covered F (accounts.QuotaReportPublication.TerminallyRefused);
 //	(c) the worker still publishes F as its authentication retry intent, and
-//	    can carry the retry through a Move (core.RelayLoginRecoveryMoveProtocol).
+//	    can carry the retry through a Move (core.HarnessKind.LoginRecoveryMoveProtocol).
 //
 // Any other verdict (still deciding, renewed, a retry owed on a renewed
 // login, no reconciliation) and any transient renewal failure waits. It runs
@@ -394,13 +394,14 @@ type loginResult struct {
 
 // loginIntent is the failed turn the session's worker still owes a retry
 // for: fact (c). The view's own connection is not part of it: a worker that
-// is away still owes the retry, and is decided for when it is back.
-func loginIntent(id string, view *client.ManagedSessionView) (ordinal uint64, fingerprint string, ok bool) {
+// is away still owes the retry, and is decided for when it is back. A worker
+// older than harness.LoginRecoveryMoveProtocol cannot carry the retry.
+func loginIntent(id string, harness core.HarnessKind, view *client.ManagedSessionView) (ordinal uint64, fingerprint string, ok bool) {
 	if view.Snapshot == nil {
 		return 0, "", false
 	}
 	operational := view.Snapshot.Operational.Get()
-	if version := operational.RelayProtocolVersion; version == nil || *version < core.RelayLoginRecoveryMoveProtocol {
+	if version := operational.RelayProtocolVersion; version == nil || *version < harness.LoginRecoveryMoveProtocol() {
 		return 0, "", false
 	}
 	turn := view.Snapshot.Materialized.LastTurnOutcome
@@ -458,7 +459,17 @@ func (s *continuationService) followLogin(id string, view *client.ManagedSession
 	}
 	entry := s.login[id]
 	profile, hasProfile := s.environment.profile(id)
-	ordinal, fingerprint, intent := loginIntent(id, view)
+	var harness core.HarnessKind
+	var known bool
+	if hasProfile {
+		harness, known = login.harness(profile)
+		if !known && entry != nil {
+			// The profile left the configuration while its failover runs:
+			// the entry still knows the harness the failed turn ran on.
+			harness = entry.harness
+		}
+	}
+	ordinal, fingerprint, intent := loginIntent(id, harness, view)
 	if !hasProfile || !intent {
 		s.dropLogin(id)
 		return
@@ -473,7 +484,6 @@ func (s *continuationService) followLogin(id string, view *client.ManagedSession
 		entry = nil
 	}
 	if entry == nil {
-		harness, known := login.harness(profile)
 		if !known {
 			return
 		}

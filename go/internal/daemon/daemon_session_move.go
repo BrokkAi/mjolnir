@@ -449,6 +449,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			}
 			fingerprint, err := controller.QuotaMoveFingerprint(
 				preparation.Selection.SessionID,
+				facts.harness,
 				preparation.Fingerprint,
 				operational,
 			)
@@ -539,7 +540,8 @@ func (r *RuntimeState) prepareAutomaticMove(ctx context.Context, sessionID strin
 
 // checkLoginRecoveryDestination refuses a destination that could not run the
 // retry the worker owes: after the in-place Move the worker submits it only
-// once it holds the destination profile's own stored Claude login and that
+// once it holds the destination profile's own stored login (Claude or Codex
+// ChatGPT; a Codex API-key file is not one) and that
 // login differs from the refused one (worker recoverAuthentication,
 // core.RetryOwner). A profile that authenticates another way, holds no login,
 // or holds the refused one is a lasting refusal; an unreadable store is a
@@ -577,19 +579,19 @@ func (r *RuntimeState) checkLoginRecoveryDestination(ctx context.Context, sessio
 	if err != nil {
 		return err
 	}
-	if found.profile.Kind != core.HarnessKindClaude {
+	if !found.profile.Kind.CopiesOmitRefreshToken() {
 		return nil
 	}
 	var fingerprint string
 	var expiresAtMs *int64
 	var signedIn bool
 	if found.storedAuth {
-		fingerprint, expiresAtMs, signedIn, err = sessionruntime.StoredClaudeAccessToken(ctx, &found.profile)
+		fingerprint, expiresAtMs, signedIn, err = sessionruntime.StoredRecoveryAccessToken(ctx, &found.profile)
 		if err != nil {
 			return fmt.Errorf("read the destination profile's login: %w", err)
 		}
 	}
-	return controller.CheckClaudeRecoveryLogin(found.storedAuth, fingerprint, signedIn, login.RejectedLogin, expiresAtMs, core.EpochMillis())
+	return controller.CheckRecoveryLogin(found.storedAuth, fingerprint, signedIn, login.RejectedLogin, expiresAtMs, core.EpochMillis())
 }
 
 func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {

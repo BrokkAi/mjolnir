@@ -2211,17 +2211,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// mid-outage.
 	presence := openDaemonPresence(root)
 	projectMemory.history.setPresence(presence)
+	dispatchWake := newDispatchWakeChannel()
 	if credentials.err == nil && credentials.endpoint.Harness != core.HarnessKindClaude {
 		endpoint := credentials.endpoint
 		writers.run(func(ctx context.Context) {
-			identity := RelayReadValue(relay, func(observer *DurableRelay) *ClaudeLoginIdentity {
-				return observer.loginIdentity
-			})
-			if err := observeInitialLogin(ctx, &endpoint, identity); err != nil {
-				slog.Warn("could not read the session's staged login", "error", err)
-			}
-			// Make the new observation visible to a relay change waiter.
-			relay.Write(func(*DurableRelay) {})
+			publishInitialLogin(ctx, relay, endpoint, dispatchWake)
 		})
 	}
 	// Client tasks are detached, so a durable failure they cannot recover
@@ -2357,7 +2351,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	defer relay.terminals.Close()
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
-	dispatchWake := newDispatchWakeChannel()
 	signal.Notify(stopSignals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stopSignals)
 	// Interrupt and terminate stop the worker gracefully; so does the
@@ -6750,4 +6743,17 @@ func restartHarnessInPlaceResponseWith(ctx context.Context, envelope core.RelayR
 	}
 	sweepRetired()
 	return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}})
+}
+
+func publishInitialLogin(ctx context.Context, relay *RelayCell, endpoint CredentialEndpoint, dispatchWake *dispatchWakeChannel) {
+	identity := RelayReadValue(relay, func(observer *DurableRelay) *ClaudeLoginIdentity {
+		return observer.loginIdentity
+	})
+	if err := observeInitialLogin(ctx, &endpoint, identity); err != nil {
+		slog.Warn("could not read the session's staged login", "error", err)
+	}
+	// Wake both relay clients and dispatch. A restarted worker may already
+	// owe a retry on this staged login.
+	relay.Write(func(*DurableRelay) {})
+	_ = dispatchWake.trySend()
 }

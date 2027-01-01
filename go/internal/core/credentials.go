@@ -2192,7 +2192,6 @@ func (LoginFailureVerdictRetryOwed) isLoginFailureVerdict() {}
 func (LoginFailureVerdictUnrefused) isLoginFailureVerdict() {}
 
 type loginFailure struct {
-	claude      bool
 	profileID   string
 	fingerprint *string
 	// conclusion is nil until a sync concludes this failure.
@@ -2731,7 +2730,6 @@ func (r *RejectedLogins) Conclude(result *CredentialSyncResult, profile *Harness
 		return nil
 	}
 	verdict := conclusion.verdict()
-	failure.claude = profile != nil && profile.Kind == HarnessKindClaude
 	failure.conclusion = conclusion
 	changed = true
 	return verdict
@@ -2783,8 +2781,18 @@ func (r *RejectedLogins) syncConclusion(result *CredentialSyncResult, cause *Cre
 		return unrefused("credential reconciliation found no unchanged login")
 	}
 	if profile.Kind != HarnessKindClaude {
-		// Codex has no native lock spanning renewal. As for file logins,
-		// the unchanged observation itself names the refusal.
+		// A failed token says nothing about an untried replacement login.
+		// Without a token, the unchanged file itself is the evidence.
+		if cause.LoginFingerprint != nil {
+			switch login := reached.UnchangedLogin.(type) {
+			case LoginFingerprintAccessToken:
+				if login.Value != *cause.LoginFingerprint {
+					return loginConclusionRenewed{}
+				}
+			case LoginFingerprintFile:
+				return unrefused("the failed access token was replaced by a file login")
+			}
+		}
 		return loginConclusionRefused{identity: reached.UnchangedLogin}
 	}
 	if cause.LoginFingerprint != nil && verdict == AuthenticationVerdictCurrentLoginRefused {
@@ -2804,7 +2812,6 @@ func (r *RejectedLogins) FailureVerdict(profileID string, cause *CredentialSyncC
 		return LoginFailureVerdictUnrefused{Reason: "credential reconciliation has no result for this turn"}
 	}
 	facts := holdFacts{
-		claude:         failure.claude,
 		failed:         failure.fingerprint,
 		conclusion:     failure.conclusion,
 		delivery:       r.DeliveryState(profileID, cause.SessionID),

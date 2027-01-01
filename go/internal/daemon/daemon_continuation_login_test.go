@@ -123,10 +123,13 @@ func (l *loginMoveLog) startedMoves() []string {
 	return append([]string(nil), l.begun...)
 }
 
-// loginFixture is a daemon with a Claude session "one" on profile "alpha",
-// whose last turn failed authentication on the login alpha holds.
+// loginFixture is a daemon with a session "one" of a harness whose session
+// copies omit the refresh token (Claude, unless the fixture is built for
+// another) on profile "alpha", whose last turn failed authentication on the
+// login alpha holds.
 type loginFixture struct {
 	t       *testing.T
+	harness core.HarnessKind
 	state   *RuntimeState
 	reports *async.Mutex[accounts.QuotaReportMap]
 	config  core.Config
@@ -171,33 +174,56 @@ const (
 	loginFixtureOrdinal = uint64(9)
 )
 
-func writeClaudeLogin(t *testing.T, home, token string) string {
+// loginHarnesses are the harnesses whose failed turns the failover handles.
+var loginHarnesses = []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindCodex}
+
+// writeLogin writes home's login of harness with an expired access token that
+// carries token and no refresh token, as a session's copy holds it, and returns
+// its fingerprint.
+func writeLogin(t *testing.T, harness core.HarnessKind, home, token string) string {
 	t.Helper()
-	encoded, err := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": token, "expiresAt": 1}})
-	if err != nil {
+	var encoded []byte
+	if harness == core.HarnessKindCodex {
+		encoded = codexLoginFile(t, token, 1_700_000_000_000, "")
+	} else {
+		var err error
+		encoded, err = json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": token, "expiresAt": 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(core.HarnessAuthenticationMarker(harness, home), encoded, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), encoded, 0600); err != nil {
-		t.Fatal(err)
-	}
-	fingerprint, ok := core.ClaudeAccessTokenFingerprint(encoded)
+	identity, ok := core.LoginIdentity(harness, encoded).(core.LoginFingerprintAccessToken)
 	if !ok {
 		t.Fatal("no fingerprint for the login")
 	}
-	return fingerprint
+	return identity.Value
 }
 
 // newLoginFixture builds the daemon: alpha and each destination are Claude
 // profiles that offer the session's model, and each destination has quota.
 func newLoginFixture(t *testing.T, destinations ...string) *loginFixture {
 	t.Helper()
-	return newLoginFixtureWhereDiscoveryFails(t, nil, destinations...)
+	return newLoginFixtureFor(t, core.HarnessKindClaude, destinations...)
+}
+
+// newLoginFixtureFor is newLoginFixture for the profiles and session of harness.
+func newLoginFixtureFor(t *testing.T, harness core.HarnessKind, destinations ...string) *loginFixture {
+	t.Helper()
+	return newLoginFixtureForWhereDiscoveryFails(t, harness, nil, destinations...)
 }
 
 // newLoginFixtureWhereDiscoveryFails is newLoginFixture whose catalog fails
 // the model discovery of each profile in failing, as a probe that cannot run
 // does: the catalog keeps the failure and retries it on its own.
 func newLoginFixtureWhereDiscoveryFails(t *testing.T, failing []string, destinations ...string) *loginFixture {
+	t.Helper()
+	return newLoginFixtureForWhereDiscoveryFails(t, core.HarnessKindClaude, failing, destinations...)
+}
+
+func newLoginFixtureForWhereDiscoveryFails(t *testing.T, harness core.HarnessKind, failing []string, destinations ...string) *loginFixture {
 	t.Helper()
 	root := t.TempDir()
 	config := core.DefaultConfig()
@@ -209,12 +235,19 @@ func newLoginFixtureWhereDiscoveryFails(t *testing.T, failing []string, destinat
 		if err := os.MkdirAll(home, 0700); err != nil {
 			t.Fatal(err)
 		}
-		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
+		config.Profiles[id] = core.NewHarnessProfile(harness, home)
+		if id != "alpha" && harness == core.HarnessKindCodex {
+			// A Codex profile with no login is not a candidate. Claude's
+			// destinations hold none and stay candidates.
+			if err := os.WriteFile(core.HarnessAuthenticationMarker(harness, home), codexLoginFile(t, id+"-token", 4_102_444_800_000, ""), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	alphaLogin := failedLogin{profile: "alpha", token: "alpha-expired-token", ordinal: loginFixtureOrdinal}
-	alphaLogin.fingerprint = writeClaudeLogin(t, config.Profiles["alpha"].Home, alphaLogin.token)
+	alphaLogin.fingerprint = writeLogin(t, harness, config.Profiles["alpha"].Home, alphaLogin.token)
 	session := runtimeTestSession(loginFixtureSession, core.DefaultWorkspaceID, core.SessionStateRunning)
-	session.HarnessKind = core.HarnessKindClaude
+	session.HarnessKind = harness
 	session.LastProfile = "alpha"
 	session.Target = quotaChildPlacement(session.ID)
 	session.ProjectDirectory = &root
@@ -263,7 +296,7 @@ func newLoginFixtureWhereDiscoveryFails(t *testing.T, failing []string, destinat
 		percent := uint8(60)
 		profile := config.Profiles[id]
 		request := accounts.QuotaRefreshRequestForProfile(id, &profile, cwd)
-		report := wiretypes.ProfileQuota{ProfileID: id, Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &percent, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
+		report := wiretypes.ProfileQuota{ProfileID: id, Harness: harness, Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &percent, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
 		reports[id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), Report: &report}
 	}
 	guarded := async.NewMutex(reports)
@@ -279,13 +312,13 @@ func newLoginFixtureWhereDiscoveryFails(t *testing.T, failing []string, destinat
 		t.Fatal("the failover must not need quota recovery (Jev) to be on")
 	}
 	log.structural = map[string]bool{}
-	return &loginFixture{t: t, state: state, reports: guarded, config: config, moves: log, remote: continuationRemote(t), alpha: alphaLogin, catalog: catalog, discoveryFails: discoveryFails}
+	return &loginFixture{t: t, harness: harness, state: state, reports: guarded, config: config, moves: log, remote: continuationRemote(t), alpha: alphaLogin, catalog: catalog, discoveryFails: discoveryFails}
 }
 
 // fail writes profile's login with token and returns the failed turn.
 func (f *loginFixture) fail(profile, token string, ordinal uint64) failedLogin {
 	f.t.Helper()
-	return failedLogin{profile: profile, token: token, ordinal: ordinal, fingerprint: writeClaudeLogin(f.t, f.config.Profiles[profile].Home, token)}
+	return failedLogin{profile: profile, token: token, ordinal: ordinal, fingerprint: writeLogin(f.t, f.harness, f.config.Profiles[profile].Home, token)}
 }
 
 // refuse is what a credential reconciliation of the failed turn concludes
@@ -294,15 +327,21 @@ func (f *loginFixture) fail(profile, token string, ordinal uint64) failedLogin {
 func (f *loginFixture) refuse(turn failedLogin) {
 	f.t.Helper()
 	profile := f.config.Profiles[turn.profile]
-	login, err := os.ReadFile(filepath.Join(profile.Home, ".credentials.json"))
+	login, err := os.ReadFile(core.HarnessAuthenticationMarker(f.harness, profile.Home))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	fingerprint := turn.fingerprint
 	cause := &core.CredentialSyncCause{SessionID: loginFixtureSession, Ordinal: turn.ordinal, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &fingerprint}
-	snapshot := core.LoginIdentity(core.HarnessKindClaude, login)
+	snapshot := core.LoginIdentity(f.harness, login)
+	// Only Claude's sync reads the locked access token; Codex's outcome names
+	// the failed token through the staged login alone.
+	var current *string
+	if f.harness == core.HarnessKindClaude {
+		current = &fingerprint
+	}
 	result := core.CredentialSyncResult{ProfileID: turn.profile, Trigger: cause, Outcomes: []core.CredentialSyncOutcome{{
-		SessionID: loginFixtureSession, UnchangedLogin: snapshot, CurrentAccessToken: &fingerprint,
+		SessionID: loginFixtureSession, UnchangedLogin: snapshot, CurrentAccessToken: current,
 		Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{},
 	}}}
 	registry := f.state.rejectedLogins.Lock()
@@ -319,7 +358,7 @@ func (f *loginFixture) grant(turn failedLogin, check accounts.GrantCheck) {
 	f.t.Helper()
 	reports := f.reports.Lock()
 	publication := (*reports)[turn.profile]
-	publication.ObserveGrant(turn.profile, core.HarnessKindClaude, check, map[string]struct{}{turn.fingerprint: {}})
+	publication.ObserveGrant(turn.profile, f.harness, check, map[string]struct{}{turn.fingerprint: {}})
 	(*reports)[turn.profile] = publication
 	f.reports.Unlock()
 	// The policy notes the publication; so does this.
@@ -356,14 +395,20 @@ func (f *loginFixture) moveSession(profile string) {
 // view is the session's view after the failed turn: connected, on a worker
 // that offers login-recovery Moves, still owing its authentication retry.
 func (f *loginFixture) view(turn failedLogin) client.ManagedSessionView {
-	return loginViewFor(turn)
+	return loginViewForHarness(f.harness, turn)
 }
 
-// loginViewFor is the view of the session after turn failed.
+// loginViewFor is the view of a Claude session after turn failed.
 func loginViewFor(turn failedLogin) client.ManagedSessionView {
+	return loginViewForHarness(core.HarnessKindClaude, turn)
+}
+
+// loginViewForHarness is the view of a session of harness after turn failed,
+// on the oldest worker that can carry its retry through a Move.
+func loginViewForHarness(harness core.HarnessKind, turn failedLogin) client.ManagedSessionView {
 	view := continuationTestView(loginFixtureSession, true)
 	operational := view.Snapshot.Operational.Mut()
-	protocol := core.RelayLoginRecoveryMoveProtocol
+	protocol := harness.LoginRecoveryMoveProtocol()
 	operational.RelayProtocolVersion = &protocol
 	operational.Config = map[string]string{"model": loginFixtureModel}
 	fingerprint := turn.fingerprint
@@ -549,18 +594,26 @@ func TestAConfirmedExpiredLoginMovesTheSessionToAHealthyProfile(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	f := newLoginFixture(t, "bravo")
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused, Detail: "the refresh token was refused"})
-	view := f.view(f.alpha)
-	publish := f.run(view)
-	f.requireOneMove("bravo", f.alpha)
-	// The same failed turn, seen again, is not decided again.
-	publish(view)
-	f.state.noteLoginEvidence()
-	f.requireNoMove("a second view of the same failed turn")
-	if got := f.moves.startedMoves(); len(got) != 1 {
-		t.Fatalf("started Moves = %v, want one", got)
+	for _, harness := range loginHarnesses {
+		// Both kinds of final evidence: a refused renewal, and an expired
+		// login with no refresh token to renew it.
+		for _, cause := range []string{accounts.GrantCauseRefused, accounts.GrantCauseExpired} {
+			t.Run(string(harness)+"/"+cause, func(t *testing.T) {
+				f := newLoginFixtureFor(t, harness, "bravo")
+				f.refuse(f.alpha)
+				f.grant(f.alpha, accounts.GrantCheckFailed{Cause: cause, Detail: "the login cannot be renewed"})
+				view := f.view(f.alpha)
+				publish := f.run(view)
+				f.requireOneMove("bravo", f.alpha)
+				// The same failed turn, seen again, is not decided again.
+				publish(view)
+				f.state.noteLoginEvidence()
+				f.requireNoMove("a second view of the same failed turn")
+				if got := f.moves.startedMoves(); len(got) != 1 {
+					t.Fatalf("started Moves = %v, want one", got)
+				}
+			})
+		}
 	}
 }
 
@@ -718,16 +771,24 @@ func TestAnUnconfirmedLoginIsNotFailedOver(t *testing.T) {
 			f.refuse(f.alpha)
 			f.grant(f.alpha, refusedForGood)
 			view := f.view(f.alpha)
+			// Claude's retry is carried from 137, Codex's from 138: a Codex
+			// worker at 137 names its login by a file hash the retry cannot
+			// be bound to.
 			older := core.RelayLoginRecoveryMoveProtocol - 1
+			if f.harness == core.HarnessKindCodex {
+				older = core.RelayCodexTokenIdentityProtocol - 1
+			}
 			view.Snapshot.Operational.Mut().RelayProtocolVersion = &older
 			return view
 		}},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			f := newLoginFixture(t, "bravo")
-			f.run(scenario.setup(f))
-			f.requireNoMove(scenario.name)
-		})
+		for _, harness := range loginHarnesses {
+			t.Run(string(harness)+"/"+scenario.name, func(t *testing.T) {
+				f := newLoginFixtureFor(t, harness, "bravo")
+				f.run(scenario.setup(f))
+				f.requireNoMove(scenario.name)
+			})
+		}
 	}
 }
 
@@ -737,13 +798,17 @@ func TestATransientRenewalFailureWaitsForTheFinalRefusal(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	f := newLoginFixture(t, "bravo")
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: "refresh"})
-	f.run(f.view(f.alpha))
-	f.requireNoMove("a transient renewal failure")
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	f.requireOneMove("bravo", f.alpha)
+	for _, harness := range loginHarnesses {
+		t.Run(string(harness), func(t *testing.T) {
+			f := newLoginFixtureFor(t, harness, "bravo")
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: "refresh"})
+			f.run(f.view(f.alpha))
+			f.requireNoMove("a transient renewal failure")
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+			f.requireOneMove("bravo", f.alpha)
+		})
+	}
 }
 
 // With no healthy destination the session settles: one report, no Move, no
@@ -753,22 +818,26 @@ func TestWithNoHealthyProfileTheSessionSettlesBlockedAndMovesWhenOneRecovers(t *
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	f := newLoginFixture(t, "bravo")
-	f.quota("bravo", 0)
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	f.run(f.view(f.alpha))
-	if got := f.awaitBlocked(); got != "alpha:one" {
-		t.Fatalf("blocked report = %q, want alpha:one", got)
-	}
-	f.requireNoMove("no profile has quota")
-	if extra := f.blockedReports(); len(extra) != 0 {
-		t.Fatalf("a settled session reported again: %v", extra)
-	}
-	f.quota("bravo", 60)
-	f.requireOneMove("bravo", f.alpha)
-	if got := f.awaitBlocked(); got != "alpha:" {
-		t.Fatalf("blocked report after the Move = %q, want alpha with none", got)
+	for _, harness := range loginHarnesses {
+		t.Run(string(harness), func(t *testing.T) {
+			f := newLoginFixtureFor(t, harness, "bravo")
+			f.quota("bravo", 0)
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+			f.run(f.view(f.alpha))
+			if got := f.awaitBlocked(); got != "alpha:one" {
+				t.Fatalf("blocked report = %q, want alpha:one", got)
+			}
+			f.requireNoMove("no profile has quota")
+			if extra := f.blockedReports(); len(extra) != 0 {
+				t.Fatalf("a settled session reported again: %v", extra)
+			}
+			f.quota("bravo", 60)
+			f.requireOneMove("bravo", f.alpha)
+			if got := f.awaitBlocked(); got != "alpha:" {
+				t.Fatalf("blocked report after the Move = %q, want alpha with none", got)
+			}
+		})
 	}
 }
 
@@ -776,22 +845,26 @@ func TestANewLoginFreesABlockedSession(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	f := newLoginFixture(t, "bravo")
-	f.quota("bravo", 0)
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	f.run(f.view(f.alpha))
-	if got := f.awaitBlocked(); got != "alpha:one" {
-		t.Fatalf("blocked report = %q, want alpha:one", got)
+	for _, harness := range loginHarnesses {
+		t.Run(string(harness), func(t *testing.T) {
+			f := newLoginFixtureFor(t, harness, "bravo")
+			f.quota("bravo", 0)
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+			f.run(f.view(f.alpha))
+			if got := f.awaitBlocked(); got != "alpha:one" {
+				t.Fatalf("blocked report = %q, want alpha:one", got)
+			}
+			// The user signs in again: the renewal succeeds on the new login.
+			f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
+			f.grant(f.alpha, accounts.GrantCheckWaiting{DueAtMs: new(int64)})
+			if got := f.awaitBlocked(); got != "alpha:" {
+				t.Fatalf("blocked report after the new login = %q, want alpha with none", got)
+			}
+			f.quota("bravo", 60)
+			f.requireNoMove("the login was replaced")
+		})
 	}
-	// The user signs in again: the renewal succeeds on the new login.
-	f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
-	f.grant(f.alpha, accounts.GrantCheckWaiting{DueAtMs: new(int64)})
-	if got := f.awaitBlocked(); got != "alpha:" {
-		t.Fatalf("blocked report after the new login = %q, want alpha with none", got)
-	}
-	f.quota("bravo", 60)
-	f.requireNoMove("the login was replaced")
 }
 
 // A cancellation or a newer turn ends what the worker owes: the failover is
@@ -880,36 +953,40 @@ func TestARefusedProfileIsNotACandidateUntilItsLoginChanges(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	f := newLoginFixture(t, "bravo")
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	backend := f.state.quotaReportBackend()
-	offered := func() []string {
-		t.Helper()
-		candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{SessionID: loginFixtureSession}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{core.HarnessKindClaude}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ids []string
-		for _, candidate := range candidates.Offered {
-			ids = append(ids, candidate.ProfileID)
-		}
-		slices.Sort(ids)
-		return ids
-	}
-	if reason, refused := backend.accountRefusal("alpha"); !refused || reason.English() == "" {
-		t.Fatalf("alpha is not refused as an account: %q", reason.English())
-	}
-	if got := offered(); !slices.Equal(got, []string{"bravo"}) {
-		t.Fatalf("offered = %v, want [bravo]", got)
-	}
-	// The user signs in again before any grant check runs.
-	f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
-	if _, refused := backend.accountRefusal("alpha"); refused {
-		t.Fatal("alpha is still refused after its login changed")
-	}
-	if got := offered(); !slices.Equal(got, []string{"alpha", "bravo"}) {
-		t.Fatalf("offered after the new login = %v, want [alpha bravo]", got)
+	for _, harness := range loginHarnesses {
+		t.Run(string(harness), func(t *testing.T) {
+			f := newLoginFixtureFor(t, harness, "bravo")
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+			backend := f.state.quotaReportBackend()
+			offered := func() []string {
+				t.Helper()
+				candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{SessionID: loginFixtureSession}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{harness}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for _, candidate := range candidates.Offered {
+					ids = append(ids, candidate.ProfileID)
+				}
+				slices.Sort(ids)
+				return ids
+			}
+			if reason, refused := backend.accountRefusal("alpha"); !refused || reason.English() == "" {
+				t.Fatalf("alpha is not refused as an account: %q", reason.English())
+			}
+			if got := offered(); !slices.Equal(got, []string{"bravo"}) {
+				t.Fatalf("offered = %v, want [bravo]", got)
+			}
+			// The user signs in again before any grant check runs.
+			f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
+			if _, refused := backend.accountRefusal("alpha"); refused {
+				t.Fatal("alpha is still refused after its login changed")
+			}
+			if got := offered(); !slices.Equal(got, []string{"alpha", "bravo"}) {
+				t.Fatalf("offered after the new login = %v, want [alpha bravo]", got)
+			}
+		})
 	}
 }
 
@@ -930,27 +1007,31 @@ func TestALoginReplacedWhileTheMoveIsPreparedDoesNotStartTheMove(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	f := newLoginFixture(t, "bravo")
-	f.refuse(f.alpha)
-	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
-	var replaced atomic.Bool
-	f.moves.mu.Lock()
-	f.moves.onPrepare = func() {
-		if replaced.CompareAndSwap(false, true) {
-			f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
-		}
-	}
-	f.moves.mu.Unlock()
-	f.run(f.view(f.alpha))
-	f.requireNoMoveStarted("the login was replaced while the Move was prepared")
-	if !replaced.Load() {
-		t.Fatal("the Move was never prepared")
-	}
-	if got := f.reservations(); got != 0 {
-		t.Fatalf("reservations held after the Move was dropped = %d", got)
-	}
-	if got := f.blockedReports(); len(got) != 0 {
-		t.Fatalf("a session on a usable login was reported blocked: %v", got)
+	for _, harness := range loginHarnesses {
+		t.Run(string(harness), func(t *testing.T) {
+			f := newLoginFixtureFor(t, harness, "bravo")
+			f.refuse(f.alpha)
+			f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
+			var replaced atomic.Bool
+			f.moves.mu.Lock()
+			f.moves.onPrepare = func() {
+				if replaced.CompareAndSwap(false, true) {
+					f.fail("alpha", "alpha-new-token", loginFixtureOrdinal)
+				}
+			}
+			f.moves.mu.Unlock()
+			f.run(f.view(f.alpha))
+			f.requireNoMoveStarted("the login was replaced while the Move was prepared")
+			if !replaced.Load() {
+				t.Fatal("the Move was never prepared")
+			}
+			if got := f.reservations(); got != 0 {
+				t.Fatalf("reservations held after the Move was dropped = %d", got)
+			}
+			if got := f.blockedReports(); len(got) != 0 {
+				t.Fatalf("a session on a usable login was reported blocked: %v", got)
+			}
+		})
 	}
 }
 
@@ -1943,7 +2024,7 @@ func TestConfirmingAFailoverReportsALoginThatCannotBeRead(t *testing.T) {
 	f.refuse(f.alpha)
 	f.grant(f.alpha, accounts.GrantCheckFailed{Cause: accounts.GrantCauseRefused})
 	input, _ := f.decider()
-	login := filepath.Join(f.config.Profiles["alpha"].Home, ".credentials.json")
+	login := core.HarnessAuthenticationMarker(f.harness, f.config.Profiles["alpha"].Home)
 	saved, err := os.ReadFile(login)
 	if err != nil {
 		t.Fatal(err)

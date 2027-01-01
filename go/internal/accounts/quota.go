@@ -1354,6 +1354,13 @@ func codexGrantFacts(expiry, refreshed *int64, refreshable bool) core.GrantFacts
 	return facts
 }
 
+// codexLoginExpired: the login holds no refresh token and its access token has
+// expired, so nothing renews it until the person signs in again. Without an
+// expiry (no file, API-key mode, a token that names none) it is never expired.
+func codexLoginExpired(facts *core.GrantFacts, nowMs int64) bool {
+	return !facts.Refreshable && facts.ExpiresAtMs != nil && *facts.ExpiresAtMs <= nowMs
+}
+
 func codexLoginNeedsRefresh(facts *core.GrantFacts, now int64) bool {
 	rule, _ := core.HarnessKindCodex.RefreshRule()
 	_, exchange := core.RefreshDecisionOf(rule, facts, now, core.RefreshAdmissionOpen, facts).(core.RefreshDecisionExchange)

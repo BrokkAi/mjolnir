@@ -1189,6 +1189,18 @@ func RelayRequestMethodName(request RelayRequest) string {
 	panic(fmt.Sprintf("unknown relay request %T", request))
 }
 
+// LoginRecoveryMoveProtocol is the oldest relay protocol whose worker can carry
+// this harness's owed authentication retry through a login_recovery Move.
+// 137 understands the purpose (MovePurpose.MinimumProtocol is that wire
+// capability); a Codex worker names its ChatGPT login by access token only from
+// 138, before that it reports a file hash the retry cannot be bound to.
+func (k HarnessKind) LoginRecoveryMoveProtocol() uint32 {
+	if k == HarnessKindCodex {
+		return RelayCodexTokenIdentityProtocol
+	}
+	return RelayLoginRecoveryMoveProtocol
+}
+
 // RelayRequestMinimumProtocol is the oldest protocol that understands this
 // method or command payload. Form answers landed in protocol 2, hidden
 // context in 3, project-memory sync in 4, user shell commands in 5, the

@@ -1426,7 +1426,7 @@ func recoverAuthentication(relay *RelayCell) error {
 		if !ok {
 			return nil
 		}
-		if _, login := guard.loginIdentity.snapshot(); login != nil {
+		if login := guard.loginIdentity.heldFingerprint(); login != nil {
 			_, err := guard.submitAuthenticationRetry(ordinal, *login)
 			return err
 		}

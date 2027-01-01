@@ -114,12 +114,22 @@ func TestAStaleLoginStaysQuietAndEveryOtherAuthFailureReachesThePerson(t *testin
 		t.Fatalf("%s", claude)
 	}
 
-	codex, ok := notice(result, core.HarnessKindCodex)
+	// Codex has no locked evidence: the staged login itself names the token.
+	codexLogin := func(token string) core.CredentialSyncResult {
+		return withOutcome(result, func(outcome *core.CredentialSyncOutcome) {
+			outcome.UnchangedLogin = core.LoginFingerprintAccessToken{Value: token}
+			outcome.CurrentAccessToken = nil
+		})
+	}
+	codex, ok := notice(codexLogin("failed-token"), core.HarnessKindCodex)
 	if !ok {
 		t.Fatal("a refused Codex login reaches the person")
 	}
 	if !strings.HasSuffix(codex, "Run `mj login --profile claude-max`.") {
 		t.Fatalf("%s", codex)
+	}
+	if text, ok := notice(codexLogin("renewed-token"), core.HarnessKindCodex); ok {
+		t.Fatalf("a renewed Codex login produced a notice: %s", text)
 	}
 
 	// A stale login that the renewed one replaces needs nothing from the person.

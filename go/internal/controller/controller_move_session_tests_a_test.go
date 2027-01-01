@@ -71,12 +71,12 @@ func TestQuotaMovePreflightRefusesARecordedHandback(t *testing.T) {
 	ready := true
 	operational.ACPReady = &ready
 	operational.BackgroundCommands = []core.BackgroundCommand{{ID: "terminal:1"}}
-	if _, err := QuotaMoveFingerprint("child", "base", &operational); !errors.Is(err, ErrQuotaMoveBusy) {
+	if _, err := QuotaMoveFingerprint("child", core.HarnessKindClaude, "base", &operational); !errors.Is(err, ErrQuotaMoveBusy) {
 		t.Fatalf("quota stop with a running command should defer: %v", err)
 	}
 	unneeded := false
 	operational.BackgroundNeeded = &unneeded
-	if _, err := QuotaMoveFingerprint("child", "base", &operational); err != nil {
+	if _, err := QuotaMoveFingerprint("child", core.HarnessKindClaude, "base", &operational); err != nil {
 		t.Fatalf("a quota stop with only unneeded work must fingerprint: %v", err)
 	}
 	operational.RecordedHandbacks = append(operational.RecordedHandbacks, core.SubagentHandback{
@@ -84,7 +84,7 @@ func TestQuotaMovePreflightRefusesARecordedHandback(t *testing.T) {
 		Message:      "Finished",
 		RecordedAtMs: 2,
 	})
-	if _, err := QuotaMoveFingerprint("child", "base", &operational); err == nil {
+	if _, err := QuotaMoveFingerprint("child", core.HarnessKindClaude, "base", &operational); err == nil {
 		t.Fatal("a recorded handback must refuse the quota Move")
 	}
 }

@@ -2106,32 +2106,46 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_LOGIN_MOVE_CHILD"
 	if os.Getenv(marker) == "" {
-		// The last run has work start after preparation: the worker refuses the
-		// restart as busy.
-		for _, run := range []struct {
-			protocol uint32
-			busy     string
-			unready  string
-		}{{core.RelayLoginRecoveryMoveProtocol - 1, "", ""}, {core.RelayProtocolVersion, "", ""}, {core.RelayProtocolVersion, "1", ""}, {core.RelayProtocolVersion, "superseded", ""}, {core.RelayProtocolVersion, "", "1"}, {core.RelayProtocolVersion, "", "gone"}} {
-			protocol := run.protocol
-			runIsolatedChild(t, moveSessionChild(t).
-				Env(marker, "1").
-				Env("MJ_LOGIN_MOVE_BUSY", run.busy).
-				Env("MJ_LOGIN_MOVE_UNREADY", run.unready).
-				Env(core.LatchRelayMaxProtocol, strconv.Itoa(int(protocol))).
-				Env("MJ_TEST_CLAUDE_RELAY", "1").
-				Env("MJ_TEST_FENCED_RELAY", "1").
-				Env("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS", "purpose"))
+		// The first run of each harness is a worker one protocol before the
+		// one that can carry the harness's retry: Claude's is 137, Codex's 138,
+		// so Codex at 137 is refused. The last has work start after
+		// preparation: the worker refuses the restart as busy.
+		for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindCodex} {
+			beforeLoginRecovery := core.RelayLoginRecoveryMoveProtocol - 1
+			if harness == core.HarnessKindCodex {
+				beforeLoginRecovery = core.RelayCodexTokenIdentityProtocol - 1
+			}
+			for _, run := range []struct {
+				protocol uint32
+				busy     string
+				unready  string
+			}{{beforeLoginRecovery, "", ""}, {core.RelayProtocolVersion, "", ""}, {core.RelayProtocolVersion, "1", ""}, {core.RelayProtocolVersion, "superseded", ""}, {core.RelayProtocolVersion, "", "1"}, {core.RelayProtocolVersion, "", "gone"}} {
+				child := moveSessionChild(t).
+					Env(marker, "1").
+					Env("MJ_LOGIN_MOVE_HARNESS", string(harness)).
+					Env("MJ_LOGIN_MOVE_BUSY", run.busy).
+					Env("MJ_LOGIN_MOVE_UNREADY", run.unready).
+					Env(core.LatchRelayMaxProtocol, strconv.Itoa(int(run.protocol))).
+					Env("MJ_TEST_FENCED_RELAY", "1").
+					Env("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS", "purpose")
+				if harness == core.HarnessKindClaude {
+					child.Env("MJ_TEST_CLAUDE_RELAY", "1")
+				}
+				runIsolatedChild(t, child)
+			}
 		}
 		return
 	}
+	harness := core.HarnessKind(os.Getenv("MJ_LOGIN_MOVE_HARNESS"))
 	installIsolatedWriter(t)
 	ctx := t.Context()
-	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	fixture := controller.TestFixturesInPlaceFixture(harness, harness)
 	defer fixture.Drop()
-	native := filepath.Join(fixture.WorkerRoot, "profile/projects/fixture/native-session.jsonl")
-	moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
-	moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\"}\n"), 0o666))
+	if harness == core.HarnessKindClaude {
+		native := filepath.Join(fixture.WorkerRoot, "profile/projects/fixture/native-session.jsonl")
+		moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
+		moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\"}\n"), 0o666))
+	}
 	ctl := &fixture.Controller
 	moveSessionMust(t, ctl.Config.Save())
 	root := worker.SeedSourceRelay(fixture.WorkerRoot)
@@ -2139,33 +2153,58 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 		moveSessionMust(t, os.WriteFile(filepath.Join(root, "test-native-not-ready"), []byte("x"), 0o666))
 	}
 	relay := moveSessionOpenRelay(t, root)
-	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	relay.SetTurnVerdictHarness(harness)
 	const id = "user-turn"
 	moveSessionRelayOk(t, relay.Handle(core.RelayRequestEnvelope{RequestID: id, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestSubmit{CommandID: id, Command: core.RelayCommandPrompt{Prompt: core.PromptBlocks()}}}))
 	_, err := relay.ClaimPendingCommands(true)
 	moveSessionMust(t, err)
 	// The access token the provider refused, and the destination's own login G.
 	const refusedToken, destinationToken = "refused-access-token", "destination-access-token"
-	login := core.CredentialFingerprint([]byte(refusedToken))
-	destinationLogin := core.HarnessAuthenticationMarker(core.HarnessKindClaude, fixture.DestinationHome)
-	// expiresAt is a JSON fragment: empty writes a login that names no expiry,
-	// which the check allows (the default here).
-	writeDestinationLoginExpiring := func(token, expiresAt string) {
-		moveSessionMust(t, os.WriteFile(destinationLogin, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r"%s}}`, token, expiresAt)), 0o600))
+	destinationLogin := core.HarnessAuthenticationMarker(harness, fixture.DestinationHome)
+	// A login that holds no refresh token, as a session's copy does:
+	// namesNoExpiry is one the check allows (a Codex token that expires in 2100),
+	// expiredAt one already past, expiredAtText Claude's past expiry as the
+	// numeric string some stores hold.
+	type loginExpiry int
+	const (
+		namesNoExpiry loginExpiry = iota
+		expiredAt
+		expiredAtText
+	)
+	loginBody := func(token string, expiry loginExpiry) []byte {
+		past := core.EpochMillis() - 60_000
+		if harness == core.HarnessKindCodex {
+			// Fixed, so the same token names the same login every time.
+			expiresAtMs := int64(4_102_444_800_000)
+			if expiry != namesNoExpiry {
+				expiresAtMs = past
+			}
+			return codexLoginFile(t, token, expiresAtMs, "")
+		}
+		fragment := ""
+		switch expiry {
+		case namesNoExpiry:
+		case expiredAt:
+			fragment = fmt.Sprintf(`,"expiresAt":%d`, past)
+		case expiredAtText:
+			fragment = fmt.Sprintf(`,"expiresAt":"%d"`, past)
+		}
+		return []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r"%s}}`, token, fragment))
 	}
-	writeDestinationLogin := func(token string) { writeDestinationLoginExpiring(token, "") }
+	writeDestinationLoginExpiring := func(token string, expiry loginExpiry) {
+		moveSessionMust(t, os.WriteFile(destinationLogin, loginBody(token, expiry), 0o600))
+	}
+	writeDestinationLogin := func(token string) { writeDestinationLoginExpiring(token, namesNoExpiry) }
 	writeDestinationLogin(destinationToken)
-	// An expiry already past, as a number and as the numeric string some
-	// stores hold.
-	expiredAt := fmt.Sprintf(`,"expiresAt":%d`, core.EpochMillis()-60_000)
-	expiredAtText := fmt.Sprintf(`,"expiresAt":"%d"`, core.EpochMillis()-60_000)
+	// What the failed turn names is the hash of the login the worker held.
+	login := core.LoginIdentity(harness, loginBody(refusedToken, namesNoExpiry)).Hash()
 	// A Mac keeps the login in the Keychain: stand in for `security` with the
 	// same file, so the destination's login is the test's on every platform.
 	programs := t.TempDir()
 	moveSessionMust(t, os.WriteFile(filepath.Join(programs, "security"), []byte("#!/bin/sh\n[ -d \"$MJ_TEST_KEYCHAIN_FILE\" ] && exit 1\n[ -f \"$MJ_TEST_KEYCHAIN_FILE\" ] || exit 44\ncat \"$MJ_TEST_KEYCHAIN_FILE\"\n"), 0o700))
 	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("MJ_TEST_KEYCHAIN_FILE", destinationLogin)
-	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
+	diagnostic := core.TurnDiagnosticFromACP(harness, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
 	diagnostic.LoginFingerprint = &login
 	_, err = relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &diagnostic})
 	moveSessionMust(t, err)
@@ -2199,7 +2238,7 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 		}
 		return
 	}
-	if os.Getenv(core.LatchRelayMaxProtocol) == strconv.Itoa(int(core.RelayLoginRecoveryMoveProtocol-1)) {
+	if maxProtocol, _ := strconv.Atoi(os.Getenv(core.LatchRelayMaxProtocol)); uint32(maxProtocol) < harness.LoginRecoveryMoveProtocol() {
 		if err == nil || !strings.Contains(err.Error(), "predates the login recovery Move check") {
 			t.Fatalf("old worker preparation: %v", err)
 		}
@@ -2223,41 +2262,77 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 			})
 			moveSessionMust(t, err)
 		}
-		for _, refused := range []struct {
+		destinationConfig := filepath.Join(fixture.DestinationHome, "config.toml")
+		type refusedDestination struct {
 			name       string
 			setup      func()
 			structural bool
-		}{
-			{"an API key in the profile's environment", func() { setDestinationEnvironment(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-x"}) }, true},
-			{"the refused login", func() { writeDestinationLogin(refusedToken) }, true},
-			{"an expired login", func() { writeDestinationLoginExpiring(destinationToken, expiredAt) }, true},
-			{"an expired login whose expiry is a string", func() { writeDestinationLoginExpiring(destinationToken, expiredAtText) }, true},
-			{"no stored login", func() { moveSessionMust(t, os.Remove(destinationLogin)) }, true},
-			{"a stored login that cannot be read", func() {
-				moveSessionMust(t, os.Remove(destinationLogin))
-				moveSessionMust(t, os.Mkdir(destinationLogin, 0o700))
-			}, false},
-		} {
+			// contains is a text a refusal that may pass names.
+			contains string
+		}
+		var refusedDestinations []refusedDestination
+		if harness == core.HarnessKindClaude {
+			refusedDestinations = append(refusedDestinations,
+				refusedDestination{"an API key in the profile's environment", func() { setDestinationEnvironment(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-x"}) }, true, ""},
+				refusedDestination{"an expired login whose expiry is a string", func() { writeDestinationLoginExpiring(destinationToken, expiredAtText) }, true, ""})
+		} else {
+			// A custom provider that signs in with its own API key, a login file
+			// in API-key mode, and one that holds no login at all.
+			refusedDestinations = append(refusedDestinations,
+				refusedDestination{"a custom provider's API key", func() {
+					moveSessionMust(t, os.WriteFile(destinationConfig, []byte("model_provider = 'acme'\n[model_providers.acme]\nname = 'Acme'\nbase_url = 'https://acme.invalid/v1'\nwire_api = 'responses'\nenv_key = 'ACME_API_KEY'\n"), 0o600))
+					setDestinationEnvironment(map[string]string{"ACME_API_KEY": "sk-acme"})
+				}, true, ""},
+				refusedDestination{"an API-key login file", func() {
+					moveSessionMust(t, os.WriteFile(destinationLogin, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-from-login"}`), 0o600))
+				}, true, ""},
+				refusedDestination{"a signed-out login file", func() { moveSessionMust(t, os.WriteFile(destinationLogin, []byte(`{}`), 0o600)) }, true, ""})
+		}
+		// A Claude profile without a login still launches, and the recovery
+		// check refuses it; a Codex profile without one is refused earlier, by
+		// the launch check, which asks the person to sign in.
+		noLogin := refusedDestination{"no stored login", func() { moveSessionMust(t, os.Remove(destinationLogin)) }, true, ""}
+		unreadable := refusedDestination{"a stored login that cannot be read", func() {
+			moveSessionMust(t, os.Remove(destinationLogin))
+			moveSessionMust(t, os.Mkdir(destinationLogin, 0o700))
+		}, false, "read the destination profile's login"}
+		if harness == core.HarnessKindCodex {
+			noLogin.structural, noLogin.contains = false, "auth.json is missing"
+			unreadable.contains = "auth.json is missing"
+		}
+		for _, refused := range append(refusedDestinations, []refusedDestination{
+			{"the refused login", func() { writeDestinationLogin(refusedToken) }, true, ""},
+			{"an expired login", func() { writeDestinationLoginExpiring(destinationToken, expiredAt) }, true, ""},
+			noLogin,
+			unreadable,
+		}...) {
 			refused.setup()
 			_, err := state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
 			if err == nil || structuralMoveRefusal(err) != refused.structural || errors.Is(err, controller.ErrLoginRecoveryMoveBusy) ||
-				(!refused.structural && !strings.Contains(err.Error(), "read the destination profile's login")) {
+				!strings.Contains(err.Error(), refused.contains) {
 				t.Fatalf("a destination with %s: prepared with %v, want a structural refusal (%v)", refused.name, err, refused.structural)
 			}
 			setDestinationEnvironment(nil)
+			moveSessionMust(t, os.RemoveAll(destinationConfig))
 			moveSessionMust(t, os.RemoveAll(destinationLogin))
 			writeDestinationLogin(destinationToken)
 		}
 		// Change the destination after preparation. Neither candidate can
 		// resume the turn. A fresh Move with the restored login must still work.
-		for _, replacement := range []struct {
+		type replacementLogin struct {
 			name  string
 			write func()
-		}{
-			{"removed", func() { moveSessionMust(t, os.Remove(destinationLogin)) }},
+		}
+		replacements := []replacementLogin{
 			{"the refused login", func() { writeDestinationLogin(refusedToken) }},
 			{"an expired login", func() { writeDestinationLoginExpiring("expired-destination-token", expiredAt) }},
-		} {
+		}
+		if harness == core.HarnessKindClaude {
+			// A Codex profile without its login is refused by the launch check
+			// before the recovery check runs (see noLogin above).
+			replacements = append([]replacementLogin{{"removed", func() { moveSessionMust(t, os.Remove(destinationLogin)) }}}, replacements...)
+		}
+		for _, replacement := range replacements {
 			request, err = state.prepareLoginRecoveryMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, binding)
 			moveSessionMust(t, err)
 			replacement.write()

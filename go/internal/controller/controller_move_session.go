@@ -712,12 +712,12 @@ var errQuotaMoveSuperseded = errors.New("quota Move assessment was superseded")
 const QuotaMoveDeferred = "deferred"
 
 // Bind automatic Move confirmation to the turn that stopped for quota.
-func QuotaMoveFingerprint(sessionID string, base string, operational *core.RelayOperationalState) (string, error) {
+func QuotaMoveFingerprint(sessionID string, harness core.HarnessKind, base string, operational *core.RelayOperationalState) (string, error) {
 	var protocol uint32
 	if operational.RelayProtocolVersion != nil {
 		protocol = *operational.RelayProtocolVersion
 	}
-	if err := EnsureWorkerSupportsInPlaceMove(sessionID, protocol, core.MovePurposeQuotaRetry); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove(sessionID, harness, protocol, core.MovePurposeQuotaRetry); err != nil {
 		return "", core.RefusalPrecondition(err.Error()).WithCode(QuotaMoveSafetyRefusal)
 	}
 	if !core.QuotaRecoveryIsCurrent(operational) {
@@ -765,7 +765,7 @@ func LoginRecoveryMoveFingerprint(sessionID string, base string, binding *core.M
 	if operational.RelayProtocolVersion != nil {
 		protocol = *operational.RelayProtocolVersion
 	}
-	if err := EnsureWorkerSupportsInPlaceMove(sessionID, protocol, core.MovePurposeLoginRecovery); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove(sessionID, harness, protocol, core.MovePurposeLoginRecovery); err != nil {
 		return "", core.RefusalPrecondition(err.Error()).WithCode(QuotaMoveSafetyRefusal)
 	}
 	if err := checkLoginRecoveryMove(binding, operational); err != nil {
@@ -851,22 +851,23 @@ func ReplaceQueuedImagesWithPlaceholders(queuedCommands []core.MaterializedQueue
 	}
 }
 
-// CheckClaudeRecoveryLogin checks both the proposed and the staged Claude login.
+// CheckRecoveryLogin checks both the proposed and the staged login of a harness
+// whose copies omit the refresh token (Claude, Codex ChatGPT).
 // It guarantees the worker submits the retry with a distinct, unexpired stored
 // login (expiresAtMs nil is an expiry the login does not name, which is
 // allowed). Whether the provider accepts that login is the provider's answer:
 // a refusal is a new failed turn, which the failover handles.
-func CheckClaudeRecoveryLogin(storedAuth bool, fingerprint string, signedIn bool, rejected string, expiresAtMs *int64, nowMs int64) error {
+func CheckRecoveryLogin(storedAuth bool, fingerprint string, signedIn bool, rejected string, expiresAtMs *int64, nowMs int64) error {
 	refuse := func(reason string) error {
 		return core.RefusalPreconditionf("Cannot switch profiles automatically: %s", reason).
 			WithCode(QuotaMoveSafetyRefusal)
 	}
 	if !storedAuth {
-		return refuse("the profile does not sign in with its own Claude login")
+		return refuse("the profile does not sign in with its own login")
 	}
 	switch {
 	case !signedIn:
-		return refuse("the profile is not signed in")
+		return refuse("the profile is not signed in with a login that can run the retry")
 	case fingerprint == rejected:
 		return refuse("the profile holds the refused login")
 	case expiresAtMs != nil && *expiresAtMs <= nowMs:

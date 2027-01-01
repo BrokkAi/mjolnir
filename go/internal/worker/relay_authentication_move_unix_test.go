@@ -12,12 +12,16 @@ import (
 	"testing"
 	"weak"
 
+	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// A Claude turn that failed on login F is still owed its retry after an
+const codexF = `{"auth_mode":"chatgpt","tokens":{"access_token":"token-F","refresh_token":""}}`
+const codexG = `{"auth_mode":"chatgpt","tokens":{"access_token":"token-G","refresh_token":""}}`
+
+// A turn that failed on login F is still owed its retry after an
 // in-place Move to a profile holding login G: the move does not withdraw the
 // intent, and once the hold is released the worker submits the generated
 // authentication retry once. A destination that holds F again retries nothing.
@@ -25,14 +29,19 @@ import (
 // owed; a login recovery Move is the idle-checked Move that carries it, so its
 // bridge retirement, reload request and release all go through.
 func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
+	const claudeF = `{"claudeAiOauth":{"accessToken":"token-F","expiresAt":1000}}`
 	const operationID = "move-auth"
 	for _, test := range []struct {
 		name        string
+		kind        core.HarnessKind
+		source      string
 		destination string
 		wantRetry   bool
 	}{
-		{"destination holds a new login", `{"claudeAiOauth":{"accessToken":"token-G","expiresAt":2000}}`, true},
-		{"destination holds the rejected login again", `{"claudeAiOauth":{"accessToken":"token-F","expiresAt":2000}}`, false},
+		{"Claude new login", core.HarnessKindClaude, claudeF, `{"claudeAiOauth":{"accessToken":"token-G","expiresAt":2000}}`, true},
+		{"Claude same login", core.HarnessKindClaude, claudeF, `{"claudeAiOauth":{"accessToken":"token-F","expiresAt":2000}}`, false},
+		{"Codex new login", core.HarnessKindCodex, codexF, codexG, true},
+		{"Codex same login", core.HarnessKindCodex, codexF, codexF, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -42,19 +51,19 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 				if err := os.MkdirAll(home, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(core.HarnessAuthenticationMarker(core.HarnessKindClaude, home), []byte(body), 0o600); err != nil {
+				if err := os.WriteFile(core.HarnessAuthenticationMarker(test.kind, home), []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			const sourceLogin = `{"claudeAiOauth":{"accessToken":"token-F","expiresAt":1000}}`
+			sourceLogin := test.source
 			login(sourceHome, sourceLogin)
 			login(destinationHome, test.destination)
 			fingerprintOf := func(body string) string {
-				fingerprint, ok := core.ClaudeAccessTokenFingerprint([]byte(body))
+				fingerprint, ok := core.LoginIdentity(test.kind, []byte(body)).(core.LoginFingerprintAccessToken)
 				if !ok {
 					t.Fatalf("no access token in %s", body)
 				}
-				return fingerprint
+				return fingerprint.Value
 			}
 			rejected, destinationFingerprint := fingerprintOf(sourceLogin), fingerprintOf(test.destination)
 
@@ -62,9 +71,13 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 				launch := launchConfig(root)
 				prepareReloadLaunch(t, root, &launch)
 				launch.Cwd = root
-				launch.Harness = core.HarnessKindClaude
+				launch.Harness = test.kind
 				launch.HarnessHome = home
-				launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": home}
+				key := "CLAUDE_CONFIG_DIR"
+				if test.kind == core.HarnessKindCodex {
+					key = "CODEX_HOME"
+				}
+				launch.Environment = map[string]string{key: home}
 				return launch
 			}
 			source, destination := launchFor(sourceHome), launchFor(destinationHome)
@@ -73,7 +86,7 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			setVerdictHarness(t, durable, core.HarnessKindClaude)
+			setVerdictHarness(t, durable, test.kind)
 			relay := NewRelayCell(durable)
 			endpoint, endpointErr := credentialEndpoint(&source)
 			if endpointErr != nil {
@@ -89,9 +102,12 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 					t.Fatal(err)
 				}
 				guard.setAcpReady(true)
+				if test.kind == core.HarnessKindCodex {
+					guard.snapshot.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Version: 1, Status: "idle"}}
+				}
 				storeID = *guard.OperationalState().StoreID
 				// The worker holds F, as its startup read of the login records.
-				path := core.HarnessAuthenticationMarker(core.HarnessKindClaude, sourceHome)
+				path := core.HarnessAuthenticationMarker(test.kind, sourceHome)
 				guard.authenticationLoginPath = &path
 				if err := observeInitialLogin(context.Background(), &endpoint, guard.loginIdentity); err != nil {
 					t.Fatal(err)
@@ -105,7 +121,7 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 				}
 			})
 			retryID := core.GeneratedPromptAuthenticationRetry.CommandID(ordinal)
-			const notice = "Claude's login changed after an authentication failure. Automatically continuing the interrupted work."
+			const notice = "The login changed after an authentication failure. Automatically continuing the interrupted work."
 			retries := func() (submitted, notices int) {
 				relay.Read(func(guard *DurableRelay) {
 					_, found := guard.snapshot.Dispatches[retryID]
@@ -146,10 +162,10 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 			}
 			for _, purpose := range []core.MovePurpose{core.MovePurposeManual, core.MovePurposeQuotaRetry} {
 				relay.Read(func(guard *DurableRelay) {
-					if guard.safeToMove(core.HarnessKindClaude, purpose, nil, nil) {
+					if guard.safeToMove(test.kind, purpose, nil, nil) {
 						t.Errorf("%s Move is allowed while the authentication retry is owed", purpose)
 					}
-					idle := core.NewMoveIdleContext(core.HarnessKindClaude, purpose)
+					idle := core.NewMoveIdleContext(test.kind, purpose)
 					state := guard.OperationalState()
 					if reasons := state.IdleFor(&idle).Reasons(); !slices.ContainsFunc(reasons, func(reason string) bool {
 						return strings.Contains(reason, "an authentication retry is waiting")
@@ -160,7 +176,7 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 			}
 
 			relay.Read(func(guard *DurableRelay) {
-				if !guard.safeToMove(core.HarnessKindClaude, core.MovePurposeLoginRecovery, nil, nil) {
+				if !guard.safeToMove(test.kind, core.MovePurposeLoginRecovery, nil, nil) {
 					t.Error("login recovery Move is refused while the authentication retry is owed")
 				}
 			})
@@ -176,7 +192,7 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 			})
 			events, _ := newRuntimeEventChannel(1)
 			owner := weak.Make(relay)
-			bridge := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
+			bridge := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: test.kind}, events: events.forBridge()}
 			for _, purpose := range []core.MovePurpose{core.MovePurposeManual, core.MovePurposeQuotaRetry} {
 				if bridge.tryRetireBridge(purpose, nil) == bridgeRetired {
 					t.Fatalf("%s Move retired the bridge while the authentication retry is owed", purpose)
@@ -230,6 +246,9 @@ func TestAuthenticationRetryContinuesTurnAfterInPlaceProfileMove(t *testing.T) {
 					}
 				}
 				guard.setAcpReady(true)
+				if test.kind == core.HarnessKindCodex {
+					guard.snapshot.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Version: 1, Status: "idle"}}
+				}
 			})
 
 			// The Move left the intent alone and the worker reads the staged login.
@@ -520,6 +539,87 @@ func TestLoginRecoveryReloadIsRefusedWhenANewerPromptWasAcceptedBehindTheHold(t 
 					t.Fatalf("claimed after the refusal = %v, want the newer prompt", claimed)
 				}
 			})
+		})
+	}
+}
+
+func TestCodexAuthenticationRetryAfterLoginChange(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		name, login := "API key", `{"auth_mode":"apikey","OPENAI_API_KEY":"key"}`
+		if restart {
+			name, login = "startup", codexG
+		}
+		t.Run(name, func(t *testing.T) {
+			root := relayTempDir(t)
+			open := func() *DurableRelay {
+				r, err := openRelayForHarness(t, root, session, "test", core.HarnessKindCodex, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.SetTurnVerdictHarness(core.HarnessKindCodex)
+				if _, err := r.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			r := open()
+			submitRelay(r, "original", prompt("finish this task"))
+			authenticationClaim(t, r)
+			authenticationFailure(t, r, "original", core.LoginIdentity(core.HarnessKindCodex, []byte(codexF)).Hash())
+			if restart {
+				r.Shutdown()
+				r = open()
+			}
+			ordinal, _, owed := r.authenticationRetryIntent()
+			if !owed {
+				t.Fatal("missing retry intent")
+			}
+			relay := NewRelayCell(r)
+			defer relay.Close()
+			home := t.TempDir()
+			endpoint := CredentialEndpoint{Harness: core.HarnessKindCodex, Home: home, Marker: core.HarnessAuthenticationMarker(core.HarnessKindCodex, home)}
+			if err := os.WriteFile(endpoint.Marker, []byte(login), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if restart {
+				// Let the coordinator check for work before the startup read finishes.
+				if err := recoverAuthentication(relay); err != nil {
+					t.Fatal(err)
+				}
+				wakes := newDispatchWakeChannel()
+				publishInitialLogin(t.Context(), relay, endpoint, wakes)
+				select {
+				case <-wakes.receive():
+				default:
+					t.Fatal("startup login observation did not wake dispatch")
+				}
+			} else if err := observeInitialLogin(t.Context(), &endpoint, r.loginIdentity); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := recoverAuthentication(relay); err != nil {
+					t.Fatal(err)
+				}
+			}
+			claimed := authenticationClaim(t, r)
+			if len(claimed) != 1 || claimed[0].CommandID != core.GeneratedPromptAuthenticationRetry.CommandID(ordinal) {
+				t.Fatalf("claimed %v, want one retry", claimed)
+			}
+			if _, _, owed := r.authenticationRetryIntent(); owed {
+				t.Fatal("retry still owed")
+			}
+			if restart {
+				return
+			}
+			_, token := r.loginIdentity.snapshot()
+			diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindCodex, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
+			diagnostic.LoginFingerprint = token
+			if _, err := r.RecordCommandCompleted(claimed[0].CommandID, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &diagnostic}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, owed := r.authenticationRetryIntent(); owed {
+				t.Fatal("API key failure created a retry")
+			}
 		})
 	}
 }
