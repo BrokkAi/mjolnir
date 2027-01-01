@@ -1399,6 +1399,17 @@ func TestConfiguredApprovalsPreserveOtherProfilesAndSelectGuardians(t *testing.T
 		t.Fatalf("staged setting %+v", setting)
 	}
 
+	// Reviewers must pass permission requests back for refusal, even
+	// when the primary harness automatically approves some requests.
+	agyReviewer := HarnessKindAntigravity.GuardianReviewerEnforcement(DefaultApprovalChoices())
+	mode, ok = agyReviewer.ACPMode()
+	configTestAssertOptional(t, mode, ok, configTestPtr("default"))
+	museReviewer := HarnessKindMuse.GuardianReviewerEnforcement(DefaultApprovalChoices())
+	mode, ok = museReviewer.ACPMode()
+	configTestAssertOptional(t, mode, ok, configTestPtr("promptUnmatched"))
+	key, value, ok = museReviewer.ACPSetting()
+	configTestAssertPair(t, key, value, ok, &[2]string{"auto_review", "off"})
+
 	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindGrok} {
 		if _, ok := kind.ExecutionEnforcement(ExecutionPolicyConfiguredApprovals); ok {
 			t.Fatalf("%v enforces configured approvals", kind)

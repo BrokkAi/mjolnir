@@ -3121,7 +3121,6 @@ func acceptedFixture(noOrigin bool, operationID string) MoveOperation {
 		Fingerprint: "f",
 		Queue:       ResumeQueueDispositionStart,
 		Timestamp:   "now",
-		CarriedKeys: []GrantedMoveKey{},
 	})
 	MoveMachineStep(&op, MoveMachineEventAccepted(&preparation, true))
 	return op

@@ -1,6 +1,7 @@
 // Titles and Back targets for routes. The shell asks here so no screen
 // repeats the mapping.
 
+import { sessionTitle } from '../../api/types';
 import type { SessionRow } from '../../api/types';
 import { t } from '../../l10n';
 import type { Route } from '../../stores/useUiStore';
@@ -15,7 +16,7 @@ export function routeTitle(route: Route, rowById: RowById): string {
       if (route.subagentParentId) return route.childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents');
       return t('Workspaces');
     case 'conversation':
-      return rowById(route.sessionId)?.title || t('Conversation');
+      return sessionTitle(rowById(route.sessionId), t('Conversation'));
     case 'new':
       return t('New session');
     case 'resume':

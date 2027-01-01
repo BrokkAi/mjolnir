@@ -7643,8 +7643,7 @@
     "Conversation": {
       "in": [
         "internal/chat/chat_transcript_render.go",
-        "internal/tui/combined.go",
-        "internal/tui/go.go"
+        "internal/tui/combined.go"
       ]
     },
     "Conversation %d": {
@@ -18136,6 +18135,17 @@
     "SSH key file": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "SSH machine %s was removed. %d expired snapshot copy may remain on it.": {
+      "in": [
+        "internal/controller/controller_checkpoint_leftovers.go"
+      ],
+      "other": "SSH machine %s was removed. %d expired snapshot copies may remain on it."
+    },
+    "SSH machine %s was removed. The Move key %s may still be in authorized_keys.": {
+      "in": [
+        "internal/controller/controller_move_session_finish.go"
       ]
     },
     "SSH server limits for target %s": {
@@ -34177,6 +34187,11 @@
     "writing a relation brief for the reviewers…": {
       "in": [
         "internal/review/driver.go"
+      ]
+    },
+    "writing the session launch baseline made no progress for %ds": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
       ]
     },
     "wrote %d bytes to %s": {

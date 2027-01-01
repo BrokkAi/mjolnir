@@ -154,11 +154,10 @@ func renderFooter(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardStat
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(prefixBannerLine(dashboard))).WithStyle(rowStyle), area)
 		return
 	}
-	notice, hasNotice := dashboard.notices.Current()
+	notice, hasNotice := dashboard.notices.Fitted(area.Dx(), dashboard.noticeHint())
 	groups := fittedFooterGroups(dashboard, area.Dx())
 	var line chat.Line
 	if hasNotice {
-		notice = chat.FitNotice(notice, area.Dx(), dashboard.noticeHint())
 		line = chat.StyledLine(notice, chat.Style{}.Foreground(chat.ThemePalette().Warning))
 	} else {
 		line = chat.Hints(combinedFooterText(dashboard, area.Dx()))

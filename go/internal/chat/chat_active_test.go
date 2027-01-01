@@ -284,7 +284,7 @@ func TestCaptureChatPreview(t *testing.T) {
 	columns := dimension("MJ_CHAT_CAPTURE_COLUMNS", 110)
 	rows := dimension("MJ_CHAT_CAPTURE_ROWS", 40)
 	chat := activeTestSnapshotChat()
-	chat.SetHeaderSummary("local / mjolnir", "Claude · Sonnet", "")
+	chat.SetHeaderSummary("local / mjolnir", "Claude · Sonnet", SessionName{})
 	chat.markPromptSubmitted("Make the terminal feel beautifully crafted.")
 	started := core.EpochSeconds() - min(42, core.EpochSeconds())
 	chat.turnStartedAtEpochSeconds = &started
@@ -641,7 +641,7 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)
-	chat.SetHeaderSummary("host", "profile", "session")
+	chat.SetHeaderSummary("host", "profile", SessionName{Title: "session"})
 	applySessionView(chat, preparedView{})
 	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Connecting") {
 		t.Fatalf("initial title = %q", title)
@@ -682,7 +682,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 // notice goes when a sync works again, even one that brings nothing new.
 func TestAStoreFailureIsNotShownAsAnUnreachableWorker(t *testing.T) {
 	chat := activeTestSnapshotChat()
-	chat.SetHeaderSummary("host", "profile", "session")
+	chat.SetHeaderSummary("host", "profile", SessionName{Title: "session"})
 	healthy := managedView(core.MaterializedSessionEmpty("session"))
 	applySessionView(chat, preparedView{view: healthy})
 	failed := healthy
@@ -1194,7 +1194,7 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 
 	reloaded := core.DefaultConfig()
 	reloaded.Review.Reviewers = []core.SubagentChoice{{Model: "gpt-6-sol", Effort: nil}}
-	chat.RefreshContext(&reloaded, nil, nil)
+	chat.RefreshContext(&reloaded, nil, nil, SessionName{})
 
 	if got := chat.ReviewConfig(); !reflect.DeepEqual(got, reloaded.Review) {
 		t.Fatalf("review config = %#v", got)
@@ -1298,7 +1298,7 @@ func TestARefreshedConfigUpdatesContextForReview(t *testing.T) {
 		{"claude-1", core.HarnessKindClaude},
 	})
 	moved := contextSessionRecord("session-refresh", "workspace-moved")
-	chat.RefreshContext(&reloaded, &moved, &moved)
+	chat.RefreshContext(&reloaded, &moved, &moved, SessionName{Title: "Moved"})
 
 	profiles := make([]string, 0, len(chat.context.Config.Profiles))
 	for id := range chat.context.Config.Profiles {
@@ -1314,7 +1314,10 @@ func TestARefreshedConfigUpdatesContextForReview(t *testing.T) {
 
 	// Another session's record is not this session's, so it is ignored.
 	other := contextSessionRecord("session-other", "workspace-other")
-	chat.RefreshContext(&reloaded, &other, &other)
+	chat.RefreshContext(&reloaded, &other, &other, SessionName{Title: "Other"})
+	if got := chat.HeaderTitle(); got != "Moved" {
+		t.Fatalf("unrelated record replaced the chat title with %q", got)
+	}
 	if chat.context.Session.WorkspaceID != "workspace-moved" {
 		t.Fatalf("workspace = %q", chat.context.Session.WorkspaceID)
 	}
@@ -1322,7 +1325,7 @@ func TestARefreshedConfigUpdatesContextForReview(t *testing.T) {
 	// A chat opened without a context has nothing to refresh.
 	fixture = client.NewReplacementSessionTestFixture("session-bare", 86)
 	bare := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
-	bare.RefreshContext(&reloaded, nil, nil)
+	bare.RefreshContext(&reloaded, nil, nil, SessionName{})
 	if bare.context != nil {
 		t.Fatal("a bare chat stays without a context")
 	}
@@ -1337,7 +1340,7 @@ func TestASameSessionContextRefreshUpdatesTheVisibleHeaderWithoutLosingChatState
 	chat := activeOpenChat(t, fixture.Stopped, initial, fixture.Control, SessionHeaderIdentity{
 		Target:        "localhost",
 		Profile:       "codex-1",
-		Title:         "Original session title",
+		Title:         SessionName{Title: "Original session title"},
 		HarnessKind:   &codex,
 		SubagentCount: 0,
 		Reviewers:     ReviewerCounts{},
@@ -1356,7 +1359,7 @@ func TestASameSessionContextRefreshUpdatesTheVisibleHeaderWithoutLosingChatState
 	renamed := "Renamed session"
 	moved.ACPSessionTitle = &harnessTitle
 	moved.SessionTitleOverride = &renamed
-	chat.RefreshContext(&reloaded, &moved, &moved)
+	chat.RefreshContext(&reloaded, &moved, &moved, SessionName{Title: renamed})
 
 	if draft := chat.Draft(); draft != "keep this draft" {
 		t.Fatalf("draft = %q", draft)
@@ -1398,7 +1401,7 @@ func TestAnUnnamedSessionSHeaderUsesItsListedTitleNotItsID(t *testing.T) {
 	unnamed.Title = "project via fake"
 	unnamed.ACPSessionTitle = nil
 	unnamed.SessionTitleOverride = nil
-	chat.RefreshContext(&reloaded, &unnamed, &unnamed)
+	chat.RefreshContext(&reloaded, &unnamed, &unnamed, SessionName{Title: unnamed.ListedTitle()})
 
 	rendered := activeBufferText(activeDraw(120, 24, func(frame *Frame) {
 		renderFullFrame(frame, chat.ChatState, false)

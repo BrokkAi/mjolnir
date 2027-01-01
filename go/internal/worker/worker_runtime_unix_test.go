@@ -1181,6 +1181,25 @@ func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T
 	})
 }
 
+func rawReviewLaunch(t *testing.T, root string) core.WorkerLaunchConfig {
+	t.Helper()
+	launch := launchConfig(root)
+	launch.Cwd = gitRepository(t, root)
+	launch.ReviewTrigger = core.ReviewTriggerPush
+	launch.SessionID = "preparation-test"
+	launch.Environment = map[string]string{core.SessionRawLaunchRecordEnv: "1", "HOME": root, "CODEX_HOME": root}
+	return launch
+}
+
+func requireNoRawLaunch(t *testing.T, launch core.WorkerLaunchConfig) {
+	t.Helper()
+	dir := filepath.Join(launch.Cwd, ".git", "mj", "sessions", launch.SessionID)
+	entries, err := os.ReadDir(dir)
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || len(entries) != 0) {
+		t.Fatalf("expected no launch record or temporary file in %s, got %v, %v", dir, entries, err)
+	}
+}
+
 // A Close accepted during preparation and the Started publication are
 // decided under the relay lock, in one order or the other: a sealed relay
 // never gets a bridge, and a started bridge's coordinator owns lifecycle
@@ -1242,6 +1261,13 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if cursor.State.CheckpointReady == nil {
 				t.Fatal("the handler did not complete the checkpoint during preparation")
 			}
+			launch := rawReviewLaunch(t, root)
+			record, err := prepareRawLaunchBase(cancellation, root, &launch, relay, nil, launchPreparationReads())
+			if err != nil || record == nil {
+				t.Fatalf("prepare launch record: %v", err)
+			}
+			relay.Write(func(guard *DurableRelay) { guard.rawLaunch = &pendingRawLaunch{write: record.WriteIfAbsent} })
+			setup := preparedAcpSetup{commandsTx: commands, reviewer: services().reviewer}
 			closeRequest := core.RelayRequestSubmit{
 				CommandID: "close-during-preparation",
 				Command: core.RelayCommandClose{
@@ -1275,10 +1301,8 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 					t.Fatal("preparation was cancelled before the handler took the lock again")
 				}
 			}
-			fakeServices := services()
-			_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(context.Context) (struct{}, error) {
-				_, err := publishStarted(cancellation, cancel, relay, status, &dispatchWakes, fakeServices)
-				return struct{}{}, err
+			_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(context.Context) (*startedBridgeTasks, error) {
+				return startBridge(cancellation, cancel, &setup, nil, relay, &dispatchWakes, nil, nil, nil, status)
 			})
 			if stop == nil {
 				t.Fatal("a bridge started for a relay a Close had sealed")
@@ -1286,6 +1310,8 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if _, cancelled := stop.(preparationStopCancelled); !cancelled {
 				t.Fatalf("%s: %#v", order, stop)
 			}
+			<-relay.preparationWriter.close()
+			requireNoRawLaunch(t, launch)
 			snapshot := status.Borrow()
 			if !snapshot.isPending() {
 				t.Fatal("a sealed relay published Started")

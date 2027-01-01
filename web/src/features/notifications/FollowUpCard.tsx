@@ -1,4 +1,5 @@
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { sessionTitle } from '../../api/types';
 import type { PriorityItem, SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { t, tc, tf } from '../../l10n';
@@ -40,7 +41,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, re
   const text = draft?.draft ?? '';
   const error = draft?.error;
   const replyPending = Boolean(draft?.pending);
-  const sessionName = row.title || row.id;
+  const sessionName = sessionTitle(row);
   const { label } = followUpLabel(item);
   const canReply = item.actions.quick_reply === true || (activity && keepEditor);
   const showEditor = canReply && (!reply || reply.selected);

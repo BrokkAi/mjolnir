@@ -17,7 +17,7 @@ import { t } from '../../l10n';
 
 export interface OverlaySheetProps {
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;

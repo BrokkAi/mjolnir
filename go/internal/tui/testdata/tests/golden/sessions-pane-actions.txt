@@ -881,12 +881,12 @@ monochrome Enter action: None
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│› · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -923,12 +923,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│› · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -966,12 +966,12 @@ action focus: None; Create enabled: true; Open enabled: true
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│› · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -1009,12 +1009,12 @@ action focus: None; Create enabled: true; Open enabled: true
 │› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -1052,12 +1052,12 @@ action focus: None; Create enabled: true; Open enabled: true
 │› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -1095,12 +1095,12 @@ action focus: None; Create enabled: true; Open enabled: true
 │› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -1138,12 +1138,12 @@ action focus: None; Create enabled: true; Open enabled: true
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│› · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -1181,12 +1181,12 @@ action focus: None; Create enabled: true; Open enabled: true
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│› · ACP pretty name · another-      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · session-      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │

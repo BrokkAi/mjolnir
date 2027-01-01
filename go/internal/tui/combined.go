@@ -1225,7 +1225,7 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 		elapsed = now - startedAt
 	}
 	details := []chat.Line{
-		chat.StyledLine(target+" · "+session.ListedTitle(), chat.Style{}.Bold()),
+		chat.StyledLine(target+" · "+dashboard.sessionName(session).String(), chat.Style{}.Bold()),
 		chat.RawLine(l10n.F("Operation: %s", transition.Label())),
 		chat.RawLine(l10n.F("Current stage: %s", stages)),
 		chat.RawLine(l10n.F("Elapsed: %s · Profile: %s", client.FormatClock(elapsed), profile)),

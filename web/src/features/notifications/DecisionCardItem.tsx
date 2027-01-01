@@ -1,6 +1,7 @@
 import { ActionCardAbandonButton, ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS, CARD_PRIMARY_BUTTON_CLASS } from '../../components/ActionCard';
 import { newCommandId } from '../conversation/Composer';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { sessionTitle } from '../../api/types';
 import type { DecisionCard, DecisionImageRef, DecisionResponseKind, SessionRow } from '../../api/types';
 import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownContent';
 import { t, tf } from '../../l10n';
@@ -42,7 +43,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const error = stored?.error ?? '';
   // The card may be gone or scrolled away; the toast still reaches the person.
   const reportFailure = (message: string) => {
-    useUiStore.getState().pushToast('error', tf('Could not update the decision in %s: %s', row.title || row.id, message));
+    useUiStore.getState().pushToast('error', tf('Could not update the decision in %s: %s', sessionTitle(row), message));
   };
   const ask = () => {
     const requestId = stored?.askId ?? newCommandId();
@@ -78,7 +79,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       {checkin && <ActionCardBadge tone="warn">
         {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root_name ? ` · ${card.review_root_name}` : ''}
       </ActionCardBadge>}
-      {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
+      {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{sessionTitle(row)}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{liveSessionStatusLabel(row)}</span>
     </div>

@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isParkedRoot, type SessionRow } from '../../api/types';
+import { sessionTitle, isParkedRoot, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { hasRecoveryHold, RecoveryHoldNotice } from '../lifecycle/ContainerUpgradeHold';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
@@ -366,7 +366,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
           } catch (error) {
             useUiStore
               .getState()
-              .pushToast('error', tf('Could not restart %s: %s', session.title || session.id, error instanceof Error ? error.message : String(error)));
+              .pushToast('error', tf('Could not restart %s: %s', sessionTitle(session), error instanceof Error ? error.message : String(error)));
           } finally {
             setPending(null);
           }
@@ -383,7 +383,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
     }
     list.push({ id: 'copy_session_id', label: t('Copy session ID'), run: () => copySessionId(session.id) });
     return list;
-  }, [can.change_workspace, can.container_settings, can.retry_container_upgrade, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, open, openLabel, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.verdict.move_retry, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.retry_container_upgrade, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, open, openLabel, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.display_title, session.title, session.verdict.move_retry, session.workspace_id, workers]);
 
   const runAction = (run: () => Promise<void> | void) => {
     setMenuOpen(false);
@@ -403,14 +403,14 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
           className="min-h-11 min-w-0 flex-1 rounded text-left disabled:cursor-default"
         >
           <h3 className="break-words text-[15px] font-semibold leading-snug text-fg">
-            {session.title || session.id}
+            {sessionTitle(session)}
           </h3>
         </button>
         {actions.length > 0 && (
           <div ref={wrapper} className="relative shrink-0">
             <button
               type="button"
-              aria-label={tf('Actions for %s', session.title || session.id)}
+              aria-label={tf('Actions for %s', sessionTitle(session))}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen(value => !value)}

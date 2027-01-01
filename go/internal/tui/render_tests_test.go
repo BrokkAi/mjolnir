@@ -1025,12 +1025,19 @@ func TestBackgroundWorkReachesBothSessionRowForms(t *testing.T) {
 // from a count and rows never jitter as messages arrive. A session with
 // nothing to show still draws its two agent rows.
 func minimizedSessionsDashboard(projects, perProject int) *DashboardState {
+	return minimizedSessionsDashboardWithIDs(projects, perProject, "session-%02d")
+}
+
+// minimizedSessionsDashboardWithIDs names the sessions by idFormat, which takes
+// the session's index. Goldens that show duplicate titles pass a format whose
+// first 8 characters differ, so each row's suffix (the short ID) is distinct.
+func minimizedSessionsDashboardWithIDs(projects, perProject int, idFormat string) *DashboardState {
 	sessions := core.NewSnapshotMap[string, core.SessionRecord]()
 	index := 0
 	for project := range projects {
 		for range perProject {
 			session := runningSession()
-			session.ID = fmt.Sprintf("session-%02d", index)
+			session.ID = fmt.Sprintf(idFormat, index)
 			session.CreatedAt = fmt.Sprintf("2026-08-%02dT00:00:00Z", index+1)
 			directory := fmt.Sprintf("/projects/proj%02d", project)
 			session.ProjectDirectory = &directory
@@ -1770,24 +1777,25 @@ func TestReadIdleSessionDistinguishesStatusFromIdentityInExpandedAndCollapsedRow
 // Hard-won: e7eb288e: An unnamed dashboard-created session fell back to its hexadecimal ID instead of the created project/profile title.
 func TestSessionNamePrefersOverrideThenAcpTitleThenCreatedTitle(t *testing.T) {
 	session := stoppedSession()
-	if name := sessionName(&session); name != "ACP pretty name" {
+	var dashboard DashboardState
+	if name := dashboard.sessionName(&session).String(); name != "ACP pretty name" {
 		t.Fatal(name)
 	}
 
 	session.ACPSessionTitle = nil
-	if name := sessionName(&session); name != session.Title {
+	if name := dashboard.sessionName(&session).String(); name != session.Title {
 		t.Fatal(name)
 	}
 
 	mine := "My name"
 	session.SessionTitleOverride = &mine
-	if name := sessionName(&session); name != "My name" {
+	if name := dashboard.sessionName(&session).String(); name != "My name" {
 		t.Fatal(name)
 	}
 
 	session.SessionTitleOverride = nil
 	session.Title = " "
-	if name := sessionName(&session); name != "session-1" {
+	if name := dashboard.sessionName(&session).String(); name != "session-1" {
 		t.Fatal(name)
 	}
 }
@@ -3727,7 +3735,7 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := &chat.ChatSessionContext{Config: config(), Session: *parkState.Sessions.Index(id)}
-	prepared := chat.ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, chat.SessionHeaderIdentity{Target: "podman", Profile: "codex-1", Title: "ACP pretty name"}, "saved draft", chat.NewNotices(), nil)
+	prepared := chat.ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, chat.SessionHeaderIdentity{Target: "podman", Profile: "codex-1", Title: chat.SessionName{Title: "ACP pretty name"}}, "saved draft", chat.NewNotices(), nil)
 	tail := materializedSessionFor(id, numberedConversation(2))
 	active := prepared.WithStoredTail(&tail).Open()
 	defer active.Close()
@@ -3862,7 +3870,7 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 	dashboard.ApplySessionsText(refresh, nil, fmt.Errorf("final index read failed"))
 	renderAppendDashboardGolden(&output, "Minimized Sessions filter final read failure", 120, 44, dashboard)
 
-	dashboard = minimizedSessionsDashboard(3, 2)
+	dashboard = minimizedSessionsDashboardWithIDs(3, 2, "%08x")
 	renderAppendDashboardGolden(&output, "minimized session summaries", 120, 44, dashboard)
 
 	dashboard = dashboardWithSession(runningSession())
@@ -3950,7 +3958,7 @@ func TestGoldenDashboardLayoutRender(t *testing.T) {
 		return renderRectDebug(area)
 	}
 	for _, height := range []int{32, 44} {
-		dashboard := minimizedSessionsDashboard(3, 2)
+		dashboard := minimizedSessionsDashboardWithIDs(3, 2, "%08x")
 		if err := dashboard.RestorePaneSizes(core.NewPaneSizes()); err != nil {
 			t.Fatal(err)
 		}
@@ -4483,7 +4491,7 @@ func TestFailedTransitionSummaryDoesNotRenderControls(t *testing.T) {
 	line := sessionTransitionLine(
 		"",
 		&session,
-		"session",
+		chat.SessionName{Title: "session"},
 		"",
 		core.SessionTransitionKindResuming,
 		nil,
@@ -4530,7 +4538,7 @@ func TestContainerSessionBadgeUsesRecordedPolicyAfterSettingChanges(t *testing.T
 func TestRoleBadgeNeverCostsSiblingsTheirNames(t *testing.T) {
 	titleText := func(role, name string, cpu *CpuShare, width int) string {
 		var text strings.Builder
-		for _, span := range sessionTitleSpans("", role, name, chat.Style{}, nil, cpu, width) {
+		for _, span := range sessionTitleSpans("", role, chat.SessionName{Title: name}, chat.Style{}, nil, cpu, width) {
 			text.WriteString(span.Content)
 		}
 		return text.String()

@@ -131,23 +131,23 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority — nothing needs you        ▐│                               ✦  M J O L N I R                               │
 │                                      ▐│                                                                              │
 │[1] proj00 ───────────────────────────▐│                  Select a session to open its conversation.                  │
-│  · ACP pretty name                 ⋯ ▐│                                                                              │
+│  · ACP pretty name · 00000000      ⋯ ▐│                                                                              │
 │  Idle  podman [1]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐│                                                                              │
 │                                      ▐│                                                                              │
-│  · ACP pretty name                 ⋯ ▐│                                                                              │
+│  · ACP pretty name · 00000001      ⋯ ▐│                                                                              │
 │  Idle  podman [2]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      ▐╭ No conversation open ────────────────────────────────────────────────────────╮
 │[2] proj01 ───────────────────────────▐│No conversation open.                                                         │
-│  · ACP pretty name                 ⋯ ▐│Press Tab for Sessions, then Enter on the one to open.                        │
+│  · ACP pretty name · 00000002      ⋯ ▐│Press Tab for Sessions, then Enter on the one to open.                        │
 │  Idle  podman [1]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │ No messages yet                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  │                                   ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  · ACP pretty name                 ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  · ACP pretty name · 00000003      ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  Idle  podman [2]  codex-1           ││ANTHROPIC                                                                     │
 │  │ No messages yet                   ││ + refreshing…                                                                │
 │  │                                   ││OPENAI                                                                        │
@@ -164,21 +164,21 @@ compact pane preset action: None
 │ Create   Open    ││                                                                                                  │
 │  Priority — noth…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000000││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000001││                                                                                                  │
 │  Idle            ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
 │[2] proj01 ───────││                            Select a session to open its conversation.                            │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000002││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000003││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │[3] proj02 ───────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000004││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000005││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -201,23 +201,23 @@ restore pane preset action: None
 │  Priority — nothing needs you        ▐│                               ✦  M J O L N I R                               │
 │                                      ▐│                                                                              │
 │[1] proj00 ───────────────────────────▐│                  Select a session to open its conversation.                  │
-│  · ACP pretty name                 ⋯ ▐│                                                                              │
+│  · ACP pretty name · 00000000      ⋯ ▐│                                                                              │
 │  Idle  podman [1]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐│                                                                              │
 │                                      ▐│                                                                              │
-│  · ACP pretty name                 ⋯ ▐│                                                                              │
+│  · ACP pretty name · 00000001      ⋯ ▐│                                                                              │
 │  Idle  podman [2]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      ▐╭ No conversation open ────────────────────────────────────────────────────────╮
 │[2] proj01 ───────────────────────────▐│No conversation open.                                                         │
-│  · ACP pretty name                 ⋯ ▐│Press Tab for Sessions, then Enter on the one to open.                        │
+│  · ACP pretty name · 00000002      ⋯ ▐│Press Tab for Sessions, then Enter on the one to open.                        │
 │  Idle  podman [1]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │ No messages yet                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  │                                   ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  · ACP pretty name                 ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  · ACP pretty name · 00000003      ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  Idle  podman [2]  codex-1           ││ANTHROPIC                                                                     │
 │  │ No messages yet                   ││ + refreshing…                                                                │
 │  │                                   ││OPENAI                                                                        │
@@ -235,34 +235,34 @@ restored transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │[1] proj00 ───────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · 00000000      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│  · ACP pretty name · 00000001      ⋯ ││                  Select a session to open its conversation.                  │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] proj01 ───────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · 00000002      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · 00000003      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │[3] proj02 ───────────────────────────│╭ No conversation open ────────────────────────────────────────────────────────╮
-│  · ACP pretty name                 ⋯ ││No conversation open.                                                         │
+│  · ACP pretty name · 00000004      ⋯ ││No conversation open.                                                         │
 │  Idle  podman [1]  codex-1           ││Press Tab for Sessions, then Enter on the one to open.                        │
 │  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  · ACP pretty name                 ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  · ACP pretty name · 00000005      ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │ No messages yet                   ││ANTHROPIC                                                                     │
 │  │                                   ││ + refreshing…                                                                │
@@ -280,21 +280,21 @@ compact pane preset action: None
 │ Create   Open    ││                                                                                                  │
 │  Priority — noth…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000000││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000001││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │[2] proj01 ───────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000002││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000003││                                                                                                  │
 │  Idle            ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
 │[3] proj02 ───────││                            Select a session to open its conversation.                            │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000004││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · AC… · 00000005││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -329,34 +329,34 @@ restore pane preset action: None
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │[1] proj00 ───────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · 00000000      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│  · ACP pretty name · 00000001      ⋯ ││                  Select a session to open its conversation.                  │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] proj01 ───────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · 00000002      ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · 00000003      ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │[3] proj02 ───────────────────────────│╭ No conversation open ────────────────────────────────────────────────────────╮
-│  · ACP pretty name                 ⋯ ││No conversation open.                                                         │
+│  · ACP pretty name · 00000004      ⋯ ││No conversation open.                                                         │
 │  Idle  podman [1]  codex-1           ││Press Tab for Sessions, then Enter on the one to open.                        │
 │  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  · ACP pretty name                 ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  · ACP pretty name · 00000005      ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │ No messages yet                   ││ANTHROPIC                                                                     │
 │  │                                   ││ + refreshing…                                                                │

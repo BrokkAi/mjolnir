@@ -1512,7 +1512,7 @@ func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
 	for index, line := range terminal.drawCombined(d, nil) {
 		check(fmt.Sprintf("Notifications cell row %d", index), line)
 	}
-	check("Priority band preview", func() string { title, _, _ := d.newestDecisionPreview(); return title }())
+	check("Priority band preview", func() string { title, _, _ := d.newestDecisionPreview(); return title.String() }())
 
 	session := runningSession()
 	session.ID = "d1"

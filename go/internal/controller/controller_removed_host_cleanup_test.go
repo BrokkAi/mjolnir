@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -248,12 +249,12 @@ func TestOnlyTheGrantsOwnMachineKeyProvesItsHostIsGone(t *testing.T) {
 		hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"box.test": false}}
 		target := core.SshTarget{Destination: "u@box.test", SSHArgs: test.args}
 		key := core.GrantedMoveKey{Host: "box.test", Comment: "mj-move-op", WorkerBin: ctlStr("/home/u/hel"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys"), SSHTarget: &target}
-		kept := len(cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{key}, nil, hosts.executor(), nil)) == 1
+		kept := len(cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{key}, nil, hosts.executor(), nil, nil)) == 1
 		if contacted := hosts.count("box.test") != 0; kept == test.want || contacted == test.want {
 			t.Errorf("%s: grant kept = %t, host contacted = %t", test.name, kept, contacted)
 		}
 
-		_, err := store.RecordHostSnapshotCacheEntry(test.name, HostCacheKey(hostCacheSSHBare(target, "/work", nil)), "sha", "/cache/archive.hel.zip", hostCacheNow())
+		_, err := store.RecordHostSnapshotCacheEntry(test.name, HostCacheKey(hostCacheSSHBare(target, "/work", nil)), "sha", "/cache/archive.hel.zip", hostCacheNow(), nil)
 		requireNoError(t, err)
 	}
 	// Destroying the host uses the same rule for its snapshot cache rows.
@@ -268,7 +269,7 @@ func TestOnlyTheGrantsOwnMachineKeyProvesItsHostIsGone(t *testing.T) {
 	namesake := transportSSHBare("u@box.test")
 	namesake.SSH.SSHArgs = ec2CleanupArgs("gone")
 	legacy := core.GrantedMoveKey{Host: "box.test", Comment: "mj-move-op", WorkerBin: ctlStr("/home/u/hel"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys")}
-	if kept := cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{legacy}, []*core.TargetsTargetLocator{&namesake}, hosts.executor(), nil); len(kept) != 1 || hosts.count("box.test") == 0 {
+	if kept := cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{legacy}, []*core.TargetsTargetLocator{&namesake}, hosts.executor(), nil, nil); len(kept) != 1 || hosts.count("box.test") == 0 {
 		t.Errorf("a grant without a target: %d kept, %d commands sent", len(kept), hosts.count("box.test"))
 	}
 }
@@ -284,7 +285,7 @@ func TestSnapshotCacheSweepForgetsOnlyTerminatedHosts(t *testing.T) {
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"live-ec2.test": false, "gone.test": false}}
 	for host, sshArgs := range map[string][]string{"live-ec2.test": ec2CleanupArgs("live", "-i", ec2CleanupKey("gone")), "gone.test": ec2CleanupArgs("gone")} {
 		for _, archive := range []string{"/cache/a.hel.zip", "/cache/b.hel.zip"} {
-			_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), archive, archive, core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
+			_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), archive, archive, core.FormatChronoRFC3339(start.Add(-49*time.Hour)), nil)
 			requireNoError(t, err)
 		}
 	}
@@ -589,5 +590,132 @@ func checkStoppedTargetDestroy(t *testing.T, refuse bool) {
 	requireNoError(t, err)
 	if !retired || c.State.Sessions.ContainsKey(id) {
 		t.Error("destroy must retire worker and remove session")
+	}
+}
+
+func TestRemovedMachineCleanupReportsOnlyStoredRetirements(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_REMOVED_MACHINE_CLEANUP_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	clearHostSweepBackoffForTest()
+	cfg := core.DefaultConfig()
+	cfg.Machines["renamed"] = core.MachineSsh{SSH: core.SshConnection{Host: "shared.test"}, WorkspacePrefix: "workspaces"}
+	requireNoError(t, cfg.Save())
+	session := boxSession(t)
+	requireNoError(t, store.SaveSession(&session))
+	op := sampleCurrentOp(core.MovePhaseCompleted)
+	op.Selection.SessionID = session.ID
+	op.QueueAdmissionFinished = true
+	start := time.Now()
+	expired := core.FormatChronoRFC3339(start.Add(-49 * time.Hour))
+	for _, item := range []struct {
+		name, host string
+		args       []string
+	}{
+		{"retired", "removed.test", nil},
+		{"original", "shared.test", nil},
+		{"legacy", "shared.test", nil},
+		{"terminated", "gone.test", ec2CleanupArgs("gone")},
+		{"unconfirmed", "live.test", ec2CleanupArgs("live")},
+	} {
+		target := core.SshTarget{Destination: "u@" + item.host, SSHArgs: item.args}
+		key := core.GrantedMoveKey{Host: item.host, Comment: "mj-move-" + item.name, SSHTarget: &target, PrivateKeyPath: ctlStr("/home/u/key"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys"), WorkerBin: ctlStr("/home/u/hel")}
+		var id *core.MachineID
+		if item.name != "legacy" {
+			machine, err := core.NewMachineID(item.name)
+			requireNoError(t, err)
+			id = &machine
+			key.MachineID = &item.name
+		}
+		op.GrantedKeys = append(op.GrantedKeys, key)
+		host := HostCacheKey(hostCacheSSHBare(target, "/work", nil))
+		for _, archive := range []string{"a", "b"} {
+			_, err := store.RecordHostSnapshotCacheEntry(item.name, host, archive, "/cache/"+item.name+archive+".hel.zip", expired, id)
+			requireNoError(t, err)
+		}
+	}
+	requireNoError(t, store.SaveMoveOperation(&op))
+	terminateEc2Operation(t, "gone")
+	for _, kind := range []string{"Move", "Cache"} {
+		t.Run(kind, func(t *testing.T) {
+			cache := kind == "Cache"
+			logs := cleanupLogs(t)
+			notices := &cleanupLogBuffer{}
+			restore := InstallRemovedHostNotice(func(words l10n.Message) { _, _ = fmt.Fprintln(notices, words.English()) })
+			defer restore()
+
+			hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"removed.test": false, "shared.test": false, "gone.test": false, "live.test": false}}
+			write := "UPDATE ON session_moves"
+			if cache {
+				write = "DELETE ON host_snapshot_cache"
+			}
+			allow := refuseWrites(t, write)
+			for pass := range 3 {
+				if pass == 1 {
+					allow()
+				}
+				want := []string{"legacy", "original", "unconfirmed"}
+				if pass == 0 {
+					want = []string{"legacy", "original", "retired", "terminated", "unconfirmed"}
+				}
+				if cache {
+					SweepExpiredHostSnapshotCache(hosts.executor(), start.Add(time.Duration(pass)*time.Hour), func() bool { return false })
+					for _, name := range []string{"retired", "original", "legacy", "terminated", "unconfirmed"} {
+						expected := 0
+						if slices.Contains(want, name) {
+							expected = 2
+						}
+						if rows := leftoverRows(t, name); rows != expected {
+							t.Fatalf("pass %d: %s has %d rows, want two each for %v", pass, name, rows, want)
+						}
+					}
+				} else {
+					remaining, err := cleanupPendingMoveKeys(hosts.executor(), nil)
+					requireNoError(t, err)
+					if got := remainingGrants(t, session.ID); remaining != len(want) || !slices.Equal(got, want) {
+						t.Fatalf("pass %d: %d grants remaining, stored %v, want %v", pass, remaining, got, want)
+					}
+				}
+				if pass == 0 && (notices.count() != 0 || logs.count("level=WARN", "removed SSH machine") != 0) {
+					t.Fatal("announced retirement before the store accepted it")
+				}
+			}
+			if hosts.count("removed.test") != 0 || hosts.count("gone.test") != 0 || hosts.count("shared.test") < 3 || hosts.count("live.test") < 3 {
+				t.Errorf("cache=%t: unexpected SSH counts %v", cache, hosts.calls)
+			}
+			message := "SSH machine retired was removed. The Move key mj-move-retired may still be in authorized_keys."
+			if cache {
+				message = "SSH machine retired was removed. 2 expired snapshot copies may remain on it."
+			}
+			if notices.count() != 1 || notices.count(message) != 1 || logs.count("level=WARN", message) != 1 {
+				t.Errorf("want one notice and warning for %q, got notices %q and %d warnings", message, notices.text.String(), logs.count("level=WARN", message))
+			}
+		})
+	}
+}
+
+// The failed SSH call for the legacy copy backs off this host before the
+// sweep reaches the tagged copy. Both were written to the very same target.
+func TestRemovedMachineCacheRetiresDespiteUnreachableLegacyCopy(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_REMOVED_MIXED_CACHE_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	clearHostSweepBackoffForTest()
+	now := time.Now()
+	host := HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@mixed.test"}, "/work", nil))
+	for _, name := range []string{"legacy", "tagged"} {
+		var machine *core.MachineID
+		if name == "tagged" {
+			machine = new(core.MachineID("removed"))
+		}
+		_, err := store.RecordHostSnapshotCacheEntry(name, host, "sha", "/cache/"+name, core.FormatChronoRFC3339(now.Add(-49*time.Hour)), machine)
+		requireNoError(t, err)
+	}
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"mixed.test": false}}
+	SweepExpiredHostSnapshotCache(hosts.executor(), now, func() bool { return false })
+	if leftoverRows(t, "legacy") != 1 || leftoverRows(t, "tagged") != 0 || len(hosts.commands) != 1 || !strings.Contains(hosts.commands[0], "/cache/legacy") {
+		t.Fatalf("only the legacy copy should have been contacted and kept, commands: %v", hosts.commands)
 	}
 }

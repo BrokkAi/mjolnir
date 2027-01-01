@@ -5,6 +5,7 @@ import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { sessionTitle } from '../../api/types';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
@@ -161,14 +162,14 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                   type="button"
                   aria-label={
                     segment.id === subagentParentId
-                      ? tf('Back to %s', segment.row?.title || segment.id)
+                      ? tf('Back to %s', sessionTitle(segment.row, segment.id))
                       : undefined
                   }
                   onClick={() => navigate({ name: 'conversation', sessionId: segment.id })}
                   className="inline-flex min-h-11 max-w-full items-center gap-1 break-words rounded px-1 text-accent hover:underline"
                 >
                   {index === 0 && <ArrowLeft className="size-3.5 shrink-0" aria-hidden />}
-                  {segment.row?.title || segment.id}
+                  {sessionTitle(segment.row, segment.id)}
                 </button>
               </span>
             ))}

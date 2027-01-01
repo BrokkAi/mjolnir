@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -85,15 +86,12 @@ func (r *RuntimeState) CloseWorkspace(ctx context.Context, workspaceID string) e
 			return err
 		}
 		names := make([]string, 0, len(open.SessionIDs))
-		loaded, loadErr := blocking(ctx, controller.ControllerLoad)
+		var labels chat.SessionNames
+		if loaded, loadErr := blocking(ctx, controller.ControllerLoad); loadErr == nil {
+			labels = chat.NewSessionNames(&loaded.State)
+		}
 		for _, id := range open.SessionIDs {
-			name := core.ShortID(id)
-			if loadErr == nil {
-				if session, ok := loaded.State.Sessions.Get(id); ok && strings.TrimSpace(session.Title) != "" {
-					name = session.Title
-				}
-			}
-			names = append(names, name)
+			names = append(names, labels.Notice(id))
 		}
 		return core.RefusalPreconditionf("This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.", strings.Join(names, "\n"))
 	}

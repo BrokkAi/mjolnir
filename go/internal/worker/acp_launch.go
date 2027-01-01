@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -787,17 +788,16 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 	if !ok {
 		return fmt.Errorf("the Antigravity launch has no %s, so its home read grant cannot be staged", homeVariable)
 	}
-	if !filepath.IsAbs(userHome) || filepath.Dir(filepath.Clean(userHome)) == filepath.Clean(userHome) {
-		return fmt.Errorf("Antigravity %s must name an absolute home directory below the filesystem root: %s", homeVariable, userHome)
+	readRule, err := antigravityDirectoryRule("read_file", userHome)
+	if err != nil {
+		return fmt.Errorf("Antigravity %s: %w", homeVariable, err)
 	}
-	path := filepath.Join(home, "config", "projects", antigravityProjectID+".json")
-	var existing *any
-	if bytes, err := os.ReadFile(path); err == nil {
-		value, err := jsonvalue.Parse(bytes)
-		if err != nil {
+	path := antigravityProjectPath(home)
+	var project antigravityProject
+	if data, err := os.ReadFile(path); err == nil {
+		if err := project.parse(data); err != nil {
 			return fmt.Errorf("parse Antigravity project file %s: %w", path, err)
 		}
-		existing = &value
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("read Antigravity project file %s: %w", path, err)
 	}
@@ -808,10 +808,6 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 	// lives outside agy's config directory, which agy reads as its own.
 	stagedPath := filepath.Join(home, "mj-home-read-grants.json")
 	stagedReads, err := readStagedRules(stagedPath)
-	if err != nil {
-		return err
-	}
-	readRule, err := homeReadRule(userHome)
 	if err != nil {
 		return err
 	}
@@ -833,17 +829,13 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 		return err
 	}
 	recorded := slices.Clone(stagedWrites)
-	allowed := antigravityAllowedRules(existing)
 	var writeRules []string
 	for _, directory := range spec.AdditionalDirectories {
-		rule, err := directoryWriteRule(directory)
+		rule, err := antigravityDirectoryRule("write_file", directory)
 		if err != nil {
-			return err
+			return fmt.Errorf("Antigravity additional directory: %w", err)
 		}
-		personsOwn := !slices.Contains(stagedWrites, rule) && slices.ContainsFunc(allowed, func(entry any) bool {
-			text, ok := entry.(string)
-			return ok && text == rule
-		})
+		personsOwn := !slices.Contains(stagedWrites, rule) && slices.Contains(project.allow, any(rule))
 		if !personsOwn && !slices.Contains(writeRules, rule) {
 			writeRules = append(writeRules, rule)
 		}
@@ -859,17 +851,28 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 		}
 		recorded = slices.Clone(stagedWrites)
 	}
-	var servers []string
-	for _, owned := range ownedACPMCPTools(spec) {
-		servers = append(servers, owned.server)
+	// Replace only the grants owned by the session. The staged lists
+	// already include this launch's read and write rules.
+	mcpRule := func(server string) string { return "mcp(" + server + "/*)" }
+	owned := make([]string, len(core.ReservedMcpServerNames))
+	for i, server := range core.ReservedMcpServerNames {
+		owned[i] = mcpRule(server)
 	}
-	project, err := withAntigravityGrants(existing, servers, readRule, stagedReads, writeRules, stagedWrites)
-	if err != nil {
-		return fmt.Errorf("update Antigravity project file %s: %w", path, err)
+	project.allow = slices.DeleteFunc(project.allow, func(entry any) bool {
+		text, ok := entry.(string)
+		return ok && (text == antigravityGhGrant || slices.Contains(stagedReads, text) ||
+			slices.Contains(stagedWrites, text) || slices.Contains(owned, text))
+	})
+	for _, registered := range ownedACPMCPTools(spec) {
+		project.allow = append(project.allow, mcpRule(registered.server))
 	}
-	project = append(project, '\n')
-	if err := core.AtomicWrite(path, project); err != nil {
-		return fmt.Errorf("write Antigravity project file %s: %w", path, err)
+	project.allow = append(project.allow, readRule)
+	for _, rule := range writeRules {
+		project.allow = append(project.allow, rule)
+	}
+	project.allow = append(project.allow, antigravityGhGrant)
+	if err := project.write(path); err != nil {
+		return err
 	}
 	if !slices.Equal(recorded, writeRules) {
 		if err := writeStagedRules(stagedWritesPath, writeRules); err != nil {
@@ -877,41 +880,6 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 		}
 	}
 	return nil
-}
-
-// antigravityAllowedRules is serde_json's
-// `pointer("/permissionGrants/permissionGrants/allow").as_array()` over the
-// existing project file: nil when any step is missing or of another type.
-func antigravityAllowedRules(existing *any) []any {
-	if existing == nil {
-		return nil
-	}
-	root, ok := (*existing).(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	grants, ok := root.Get("permissionGrants")
-	if !ok {
-		return nil
-	}
-	grantsObject, ok := grants.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	config, ok := grantsObject.Get("permissionGrants")
-	if !ok {
-		return nil
-	}
-	configObject, ok := config.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	allow, ok := configObject.Get("allow")
-	if !ok {
-		return nil
-	}
-	entries, _ := allow.([]any)
-	return entries
 }
 
 // readStagedRules is the rules a launch has staged into the profile, in
@@ -950,23 +918,19 @@ func writeStagedRules(path string, rules []string) error {
 	return nil
 }
 
-// directoryWriteRule is agy's rule for writes below an additional
-// directory, with the same trailing-separator boundary as homeReadRule. A
-// relative directory or the filesystem root fails visibly instead of
-// granting writes elsewhere.
-func directoryWriteRule(directory string) (string, error) {
-	// A root is its own parent on every platform (`/`, `C:\`).
+// The trailing separator keeps same-prefix siblings outside agy's grant.
+// Neither a relative path nor a filesystem root may grant access.
+func antigravityDirectoryRule(tool, directory string) (string, error) {
 	if clean := filepath.Clean(directory); !filepath.IsAbs(directory) || filepath.Dir(clean) == clean {
-		return "", fmt.Errorf("an Antigravity additional directory must be an absolute path below the filesystem root: %s", directory)
+		return "", fmt.Errorf("expected an absolute path below the filesystem root: %s", directory)
 	}
-	joined := directory
-	if !strings.HasSuffix(joined, string(filepath.Separator)) {
-		joined += string(filepath.Separator)
+	if !utf8.ValidString(directory) {
+		return "", errors.New("directory is not UTF-8")
 	}
-	if !utf8.ValidString(joined) {
-		return "", fmt.Errorf("Antigravity additional directory is not UTF-8: %s", strings.ToValidUTF8(directory, "\uFFFD"))
+	if !strings.HasSuffix(directory, string(filepath.Separator)) {
+		directory += string(filepath.Separator)
 	}
-	return "write_file(" + joined + ")", nil
+	return tool + "(" + directory + ")", nil
 }
 
 // acpMarshalPretty is serde_json::to_vec_pretty of a value: two spaces of
@@ -984,90 +948,62 @@ func acpMarshalPretty(value any) ([]byte, error) {
 	return pretty.Bytes(), nil
 }
 
-// homeReadRule is agy's rule for reads below userHome. The trailing
-// separator keeps same-prefix siblings such as `/home/al2` outside a grant
-// for `/home/al`.
-func homeReadRule(userHome string) (string, error) {
-	directory := userHome
-	if !strings.HasSuffix(directory, string(filepath.Separator)) {
-		directory += string(filepath.Separator)
-	}
-	if !utf8.ValidString(directory) {
-		return "", errors.New("Antigravity home is not UTF-8")
-	}
-	return "read_file(" + directory + ")", nil
+func antigravityProjectPath(home string) string {
+	return filepath.Join(home, "config", "projects", antigravityProjectID+".json")
 }
 
-// withAntigravityGrants is agy's project file with `mcp(<server>/*)` allowed
-// for servers and for no other Mjolnir server, plus readRule and writeRules
-// and none of the earlier stagedReads or stagedWrites. Other project entries
-// and grants, including a person's own `write_file` rules, are preserved.
-// existing is the decoded project file, nil when there is none (a non-nil
-// pointer to nil is a file holding JSON null).
-func withAntigravityGrants(existing *any, servers []string, readRule string, stagedReads, writeRules, stagedWrites []string) ([]byte, error) {
-	object := func(parent jsonvalue.Object, key string) (jsonvalue.Object, error) {
-		value, ok := parent.Get(key)
-		if !ok {
-			return jsonvalue.Object{}, nil
+// The primary launch preserves the person's project and edits only allow.
+// A reviewer starts from the zero value, with no inherited grants.
+type antigravityProject struct {
+	root, grants, config jsonvalue.Object
+	allow                []any
+}
+
+func (p *antigravityProject) parse(data []byte) error {
+	value, err := jsonvalue.Parse(data)
+	if err != nil {
+		return err
+	}
+	root, ok := value.(jsonvalue.Object)
+	if !ok {
+		return errors.New("the project file is not a JSON object")
+	}
+	p.root = root
+	parent := root
+	for _, target := range []*jsonvalue.Object{&p.grants, &p.config} {
+		value, exists := parent.Get("permissionGrants")
+		if !exists {
+			return nil
 		}
 		child, ok := value.(jsonvalue.Object)
 		if !ok {
-			return nil, fmt.Errorf("%s is not a JSON object", key)
+			return errors.New("permissionGrants is not a JSON object")
 		}
-		return child.Clone(), nil
+		*target = child
+		parent = child
 	}
-	rule := func(server string) string { return "mcp(" + server + "/*)" }
-	var project any = jsonvalue.Object{}
-	if existing != nil {
-		project = *existing
-	}
-	root, ok := project.(jsonvalue.Object)
-	if !ok {
-		return nil, errors.New("the project file is not a JSON object")
-	}
-	root = root.Clone()
-	grants, err := object(root, "permissionGrants")
-	if err != nil {
-		return nil, err
-	}
-	config, err := object(grants, "permissionGrants")
-	if err != nil {
-		return nil, err
-	}
-	var allow []any
-	if value, ok := config.Get("allow"); ok {
+	if value, exists := p.config.Get("allow"); exists {
 		entries, ok := value.([]any)
 		if !ok {
-			return nil, errors.New("allow is not a JSON array")
+			return errors.New("allow is not a JSON array")
 		}
-		allow = slices.Clone(entries)
+		p.allow = entries
 	}
-	owned := make([]string, len(core.ReservedMcpServerNames))
-	for i, server := range core.ReservedMcpServerNames {
-		owned[i] = rule(server)
-	}
-	allow = slices.DeleteFunc(allow, func(entry any) bool {
-		text, ok := entry.(string)
-		return ok && (text == readRule || text == antigravityGhGrant ||
-			slices.Contains(stagedReads, text) || slices.Contains(stagedWrites, text) ||
-			slices.Contains(writeRules, text) || slices.Contains(owned, text))
-	})
-	for _, server := range servers {
-		allow = append(allow, rule(server))
-	}
-	allow = append(allow, readRule)
-	for _, rule := range writeRules {
-		allow = append(allow, rule)
-	}
-	allow = append(allow, antigravityGhGrant)
-	config.Set("allow", allow)
-	grants.Set("permissionGrants", config)
-	root.Set("permissionGrants", grants)
-	encoded, err := acpMarshalPretty(root)
+	return nil
+}
+
+func (p antigravityProject) write(path string) error {
+	p.config.Set("allow", p.allow)
+	p.grants.Set("permissionGrants", p.config)
+	p.root.Set("permissionGrants", p.grants)
+	data, err := acpMarshalPretty(p.root)
 	if err != nil {
-		return nil, fmt.Errorf("serialize the project file: %w", err)
+		return fmt.Errorf("serialize Antigravity project file %s: %w", path, err)
 	}
-	return encoded, nil
+	if err := core.AtomicWrite(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("write Antigravity project file %s: %w", path, err)
+	}
+	return nil
 }
 
 func sessionMCP(spec *LaunchSpec, includeHistoryTools bool) []schema.McpServer {
@@ -1076,6 +1012,57 @@ func sessionMCP(spec *LaunchSpec, includeHistoryTools bool) []schema.McpServer {
 		servers = append(servers, projectHistoryMCP(spec)...)
 	}
 	return servers
+}
+
+// resolvedWorkspaceRoots limits reviewer grants to workspace directories.
+// The session also sees tool caches and the project-memory replica.
+func (spec *LaunchSpec) resolvedWorkspaceRoots() ([]string, error) {
+	excluded := spec.ToolCacheDirectories
+	if memory := spec.ProjectMemory; memory != nil && memory.Root != "" {
+		excluded = append(slices.Clip(excluded), memory.Root)
+	}
+	return spec.resolvedSessionRoots(excluded)
+}
+
+// resolvedSessionRoots always includes cwd. Match exclusions by spelling
+// and by destination so a symlink or Windows junction cannot add one back.
+func (spec *LaunchSpec) resolvedSessionRoots(excluded []string) ([]string, error) {
+	cwd, err := core.Canonicalize(spec.Cwd)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace %q: %w", spec.Cwd, err)
+	}
+	fromCwd := func(path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return core.Join(spec.Cwd, path)
+	}
+	var seen directorySet
+	seen.add(cwd)
+	for _, directory := range excluded {
+		path := fromCwd(directory)
+		seen.add(path)
+		if resolved, err := core.Canonicalize(path); err == nil {
+			seen.add(resolved)
+		}
+	}
+	roots := []string{cwd}
+	for _, directory := range spec.AdditionalDirectories {
+		path := fromCwd(directory)
+		if seen.contains(path) {
+			continue
+		}
+		resolved, err := core.Canonicalize(path)
+		if err != nil {
+			slog.Warn("skipping an unresolved additional workspace directory",
+				"directory", directory, "error", err)
+			continue
+		}
+		if seen.add(resolved) {
+			roots = append(roots, resolved)
+		}
+	}
+	return roots, nil
 }
 
 // toolCacheDirectoryVariables are the environment variables that name

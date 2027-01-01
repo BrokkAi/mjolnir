@@ -314,7 +314,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		subagents:   &delegation,
 		sessionID:   session.ID,
 		source:      ResumeSourceSession,
-		title:       session.ListedTitle(),
+		title:       d.sessionName(&session).String(),
 		workspaceID: workspaceID,
 		step:        WizardStepProfile,
 		picker:      profilePicker{profile: profileChoiceProfile(compatible[profile].ID)},
@@ -459,7 +459,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		subagents:          &delegation,
 		sessionID:          session.ID,
 		source:             ResumeSourceSession,
-		title:              session.ListedTitle(),
+		title:              d.sessionName(&session).String(),
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
@@ -558,7 +558,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		workspaceID = **active
 	}
 	wizard.source = ResumeSourceSession
-	wizard.title = session.ListedTitle()
+	wizard.title = d.sessionName(&session).String()
 	wizard.workspaceID = workspaceID
 	wizard.step = step
 	wizard.mounts = mountWizardWithMounts(slices.Clone(mounts))

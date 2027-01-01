@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -253,7 +254,8 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 	// waits out the per-session cooldown upstream.
 	if trigger := result.Trigger; trigger != nil {
 		sessionID := trigger.SessionID
-		session := state.SessionNoticeName(sessionID)
+		names := chat.NewSessionNames(state)
+		session := names.Notice(sessionID)
 		var syncFailure *string
 		if result.Failure != nil {
 			syncFailure = result.Failure
@@ -333,10 +335,13 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 		key := credentialFailureKeyOf(result.ProfileID, &sessionID, failure.Step)
 		details[key] = append(details[key], failure.Detail)
 	}
-	for _, key := range sortedCredentialFailureKeys(details) {
-		session := state.SessionNoticeName(key.session)
-		failures[key] = l10n.Msg("Credential sync for profile %s (session %s) failed: %s",
-			result.ProfileID, session, strings.Join(details[key], "; "))
+	if len(details) > 0 {
+		names := chat.NewSessionNames(state)
+		for _, key := range sortedCredentialFailureKeys(details) {
+			session := names.Notice(key.session)
+			failures[key] = l10n.Msg("Credential sync for profile %s (session %s) failed: %s",
+				result.ProfileID, session, strings.Join(details[key], "; "))
+		}
 	}
 	// A key that stopped failing is forgotten silently, so the same failure
 	// after a clean cycle is reported again. A result can end only the

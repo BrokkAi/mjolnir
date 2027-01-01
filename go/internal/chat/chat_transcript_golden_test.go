@@ -386,7 +386,7 @@ func TestGoldenTranscriptLinkRouting(t *testing.T) {
 func TestGoldenConversationTitle(t *testing.T) {
 	var output strings.Builder
 	chat := newTranscriptChat()
-	chat.SetHeaderSummary("podman", "codex3", "Review the build")
+	chat.SetHeaderSummary("podman", "codex3", SessionName{Title: "Review the build"})
 	draw := func(label string, chat *ChatState) {
 		buffer := uv.NewBuffer(80, 10)
 		frame := NewFrame(buffer)

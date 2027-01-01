@@ -1,3 +1,4 @@
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 import { AlertTriangle, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
@@ -132,7 +133,7 @@ export function ContainerSettingsDialog({
   return (
     <ModalFrame
       title={t('Container settings')}
-      subtitle={session.title}
+      subtitle={<ClippedSessionTitle row={session} />}
       onClose={onClose}
       wide
       footer={

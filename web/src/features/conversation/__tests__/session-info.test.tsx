@@ -2,7 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { liveRow, snapshot } from '../../../test-utils';
-import { SessionInfoBody } from '../SessionInfoSheet';
+import { SessionInfoBody, SessionInfoSheet } from '../SessionInfoSheet';
 
 afterEach(() => {
   cleanup();
@@ -40,4 +40,17 @@ it.each([
     }
   }
   expect(drawn.filter(element => element.closest('li'))).toHaveLength(2);
+});
+
+it('keeps the generated ID suffix visible in the Session info subtitle', () => {
+  render(<SessionInfoSheet session={liveRow('s1', { title: 'Task', display_title: 'Task · abcdef01' })} onClose={() => {}} />);
+  const suffix = screen.getByText('· abcdef01', { exact: false });
+  expect(suffix).toHaveClass('shrink-0');
+  expect(suffix.previousElementSibling).toHaveClass('truncate');
+  expect(suffix.previousElementSibling).toHaveTextContent('Task');
+});
+
+it('draws an unsuffixed title as plain Session info subtitle text', () => {
+  render(<SessionInfoSheet session={liveRow('s1', { title: 'Task' })} onClose={() => {}} />);
+  expect(screen.getByText('Task', { selector: 'p' }).children).toHaveLength(0);
 });

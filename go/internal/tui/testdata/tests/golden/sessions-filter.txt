@@ -2178,12 +2178,12 @@ filter row: "| Create   Open   Filter: q _________________|"; ASCII: true
 │                                            ││                                                                                            │
 │  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · branchy-            ⋯ ││                                                                                            │
 │  Idle  podman [1]  codex-1                 ││                                                                                            │
 │  │ No messages yet                         ││                                      ✦  M J O L N I R                                      │
 │  │                                         ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
-│› · ACP pretty name                       ⋯ ││                                                                                            │
+│› · ACP pretty name · session-            ⋯ ││                                                                                            │
 │  Idle  podman [2]  codex-1                 ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -2221,7 +2221,7 @@ hidden sessions: 0
 │                                            ││                                                                                            │
 │  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
-│› · ACP pretty name                       ⋯ ││                                                                                            │
+│› · ACP pretty name · session-            ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                      ✦  M J O L N I R                                      │
 │  │                                         ││                                                                                            │

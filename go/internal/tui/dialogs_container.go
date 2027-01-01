@@ -26,7 +26,7 @@ type ContainerEditor struct {
 	sessionID string
 	// sessionName is what the header calls the session: its title, as the
 	// row and the other session dialogs do, not its id.
-	sessionName string
+	sessionName chat.SessionName
 	cpus        chat.TextInput
 	// limits is the host's CPUs and memory bytes; nil when unknown.
 	limits *HostLimits
@@ -295,7 +295,7 @@ func (e *ContainerEditor) rows() []containerRow {
 		rows = append(rows, containerRowText{chat.RawLine("")})
 	}
 	rows = append(rows,
-		containerRowText{chat.RawLine(l10n.F("Session: %s", FitSessionName(e.sessionName, 58)))},
+		containerRowText{chat.RawLine(l10n.F("Session: %s", e.sessionName.Fit(58, TruncateSummary)))},
 		containerRowText{chat.StyledLine(containerEditScope.T(), muted)},
 		containerRowText{chat.RawLine("")},
 		containerRowField{ContainerEditFocusCpus, l10n.T("CPUs:"), &e.cpus},
@@ -623,7 +623,7 @@ func (d *DashboardState) beginContainerEdit() DashboardAction {
 	}
 	editor := &ContainerEditor{
 		sessionID:          session.ID,
-		sessionName:        session.ListedTitle(),
+		sessionName:        d.sessionName(session),
 		limits:             (*HostLimits)(d.containerLimits(session.TargetTemplateID)),
 		originalAllocation: session.ResourceAllocation,
 		cpus:               chat.TextInputFromValue(cpus),

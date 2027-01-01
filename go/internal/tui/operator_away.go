@@ -270,7 +270,7 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		limit := min(max(inner.Dy()/4, 1), 5)
 		for _, session := range waiting[:min(limit, len(waiting))] {
 			block = append(block, chat.StyledLine(
-				truncateToCells("  "+session.ListedTitle(), inner.Dx(), TruncatePlain),
+				"  "+dashboard.sessionName(session).Fit(max(inner.Dx()-2, 0), TruncatePlain),
 				chat.Muted(),
 			))
 		}

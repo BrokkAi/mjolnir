@@ -354,11 +354,7 @@ func (d *DashboardState) standbyPromptHeader(sessionID string) chat.SessionHeade
 	header.Target = d.state.Get().ProjectIdentitySession(session).
 		ProjectTarget(d.config.Get(), session.TargetTemplateID)
 	header.Profile = session.LastProfile
-	if d.goMode != nil {
-		header.Title = d.GoConversationTitle(session.ID)
-	} else {
-		header.Title = session.ListedTitle()
-	}
+	header.Title = d.ListedSessionName(session)
 	harness := session.HarnessKind
 	header.HarnessKind = &harness
 	return header

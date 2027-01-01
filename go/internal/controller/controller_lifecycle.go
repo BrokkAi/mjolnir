@@ -5013,16 +5013,10 @@ func (c *Controller) revokeMoveCredentialsForDestroy(id, templateID string, envi
 			}
 		}
 	}
-	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor, nil)
-	var revoked []core.GrantedMoveKey
-	for _, key := range grantedKeys {
-		if !slices.ContainsFunc(remaining, func(left core.GrantedMoveKey) bool { return reflect.DeepEqual(left, key) }) {
-			revoked = append(revoked, key)
-		}
-	}
+	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor, nil, &c.Config)
 	// Commit successful revocations before retiring hosts. A later teardown
 	// retry may no longer be able to reach them.
-	if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, now()); err != nil {
+	if err := c.retireMoveGrants(id, grantedKeys, remaining, now(), false); err != nil {
 		return err
 	}
 	if len(remaining) != 0 {
@@ -5279,7 +5273,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err := removeSessionCheckpointArchives(sessionID, session.Checkpoint); err != nil {
 			return DestroyOutcome{}, err
 		}
-		if warnings, err := CleanupSessionHostSnapshotCache(sessionID, executor); err != nil {
+		if warnings, err := CleanupSessionHostSnapshotCache(sessionID, executor, &c.Config); err != nil {
 			slog.Warn("could not list host snapshot cache entries during Destroy",
 				"session_id", sessionID, "error", alternateErrorText(err))
 		} else {

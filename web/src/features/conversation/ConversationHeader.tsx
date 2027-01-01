@@ -1,3 +1,4 @@
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
@@ -19,7 +20,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { isParkedRoot, type ControllerAction, type SessionRow } from '../../api/types';
+import { sessionTitle, isParkedRoot, type ControllerAction, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
 import { refreshSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
@@ -175,6 +176,7 @@ export function ConversationHeader({
   onOpenInfo,
 }: ConversationHeaderProps) {
   const parent = useSessionStore(state => (subagentParentId ? selectSessionRow(state, subagentParentId) : undefined));
+  const parentTitle = sessionTitle(parent, '');
   const status = statusOf(session);
   const capabilities = session.capabilities;
   const nativeSubagentCount = session.detail === false ? 0 : (session.native_subagents?.length ?? 0);
@@ -403,7 +405,7 @@ export function ConversationHeader({
             <ChevronLeft className="size-3.5 shrink-0" aria-hidden />
             <Users className="size-3.5 shrink-0" aria-hidden />
             <span className="max-w-60 truncate">
-              {parent?.title || (childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents'))}
+              <ClippedSessionTitle row={parent} fallback={childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents')} />
             </span>
           </button>
         </nav>
@@ -415,11 +417,11 @@ export function ConversationHeader({
               type="button"
               onClick={() => navigate({ name: 'conversation', sessionId: subagentParentId })}
               className="inline-flex min-h-8 min-w-0 items-center gap-1 rounded-lg px-1.5 text-xs text-muted hover:bg-raised hover:text-fg"
-              aria-label={parent?.title ? tf('Back to parent conversation: %s', parent.title) : t('Back to parent conversation')}
+              aria-label={parentTitle ? tf('Back to parent conversation: %s', parentTitle) : t('Back to parent conversation')}
             >
               <ChevronLeft className="size-3.5 shrink-0" aria-hidden />
               <Users className="size-3.5 shrink-0" aria-hidden />
-              <span className="max-w-48 truncate">{parent?.title || (childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents'))}</span>
+              <span className="max-w-48 truncate"><ClippedSessionTitle row={parent} fallback={childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents')} /></span>
             </button>
             <ChevronLeft className="size-3.5 shrink-0 rotate-180 text-muted" aria-hidden />
           </>
@@ -427,7 +429,7 @@ export function ConversationHeader({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="min-w-0 truncate text-[13.5px] font-semibold tracking-tight text-fg">
-              {session.title || sessionId}
+              <ClippedSessionTitle row={session} fallback={sessionId} />
             </h2>
             <span className={`inline-flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-[10.5px] text-muted ${session.verdict.waiting_for ? 'min-w-0' : 'shrink-0'}`}>
               <span className={`size-1.5 shrink-0 rounded-full ${status.dot}`} aria-hidden />
