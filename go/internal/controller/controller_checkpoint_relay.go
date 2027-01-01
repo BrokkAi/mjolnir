@@ -209,13 +209,6 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 					return struct{}{}, nil
 				case !operation.SourceCheckpointOnly && state.NativeSessionIsReady():
 					return struct{}{}, nil
-				case !operation.SourceCheckpointOnly && capture != nil:
-					// An interrupting Move can use its normal live stop even
-					// during preparation. It checks capability and waits for
-					// exit before starting the scoped capture worker.
-					if pending, err := c.pendingSourceBoot(sessionID); err != nil || pending {
-						return struct{}{}, err
-					}
 				}
 			}
 			if executor.CancellationRequested() || operation.CancellationRequested {

@@ -670,13 +670,6 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if err != nil {
 								return err
 							}
-							// The agent may have become ready while the Move
-							// prepared its stop. Observe the last sync before exit.
-							if attempt.move != nil {
-								if err := c.observePendingWorker(ctx, sessionID, snapshot); err != nil {
-									return err
-								}
-							}
 							if snapshot.Operational.Get().Execution == core.RelayExecutionStateRunning {
 								commandID, err := core.NewCommandID("suspend-interrupt")
 								if err != nil {
