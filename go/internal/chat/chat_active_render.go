@@ -206,13 +206,13 @@ func renderChatFooter(frame *Frame, footer ChatFooter, chat *ChatState, promptFo
 		text := historySearchFooter(chat.historySearch)
 		searchFooter = &text
 	}
-	notice, hasNotice := chat.notices.Current()
+	notice, hasNotice := chat.notices.Fitted(footerArea.Dx(), footer.NoticeHint)
 	shown := defaultFooter
 	switch {
 	case searchFooter != nil:
 		shown = *searchFooter
 	case hasNotice:
-		shown = FitNotice(notice, footerArea.Dx(), footer.NoticeHint)
+		shown = notice
 	}
 	chat.footerCommandAreas = chat.footerCommandAreas[:0]
 	if searchFooter == nil && !hasNotice {

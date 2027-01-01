@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -87,6 +88,7 @@ type runtimeHistory struct {
 	lastInputs     *runtimeCaptureInputs
 	full           wiretypes.RuntimeProjection
 	messageDeps    messageDependencies
+	sessionNames   chat.SessionNames
 	// The open cards in full were read from this store at this card change
 	// sequence. While no decision write commits (decisionCardsStoreRev) and
 	// no session changes state or archival, they are still the open cards;
@@ -1463,15 +1465,12 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 // database in the terminal, whose runtime feed omits out-of-scope children.
 type messageNames struct {
 	state *core.StateState
+	names *chat.SessionNames
 	err   error
 }
 
-func messageLabel(record *core.SessionRecord) string {
-	return core.BoundedOneLine(record.NoticeName(), core.MessageNameChars)
-}
-
 func sameMessageName(a, b *core.SessionRecord) bool {
-	return a.CreatedAt == b.CreatedAt && messageLabel(a) == messageLabel(b)
+	return a.CreatedAt == b.CreatedAt && a.ListedTitle() == b.ListedTitle()
 }
 
 func sameMessageVisibility(a, b *core.SubagentMetadata) bool {
@@ -1479,7 +1478,7 @@ func sameMessageVisibility(a, b *core.SubagentMetadata) bool {
 }
 
 func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *core.TranscriptItem {
-	return transcript.WithMessageNames(item, func(requested string) string {
+	return transcript.WithMessageNames(item, func(requested string, limit int) string {
 		if m.state == nil {
 			var state core.StateState
 			state, m.err = store.LoadState()
@@ -1506,7 +1505,20 @@ func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *
 				return ""
 			}
 		}
-		return messageLabel(record)
+		if m.names == nil {
+			names := chat.NewSessionNames(m.state)
+			m.names = &names
+		}
+		name := m.names.NoticeName(record)
+		if name.Suffix == "" {
+			return name.Bounded(core.MessageNameChars)
+		}
+		// Reserving room for the ID can cut a credential into a fragment
+		// that no longer looks secret. Screen the original title first.
+		if transcript.SafeSessionTitle(name.Title, core.MessageNameChars) == "" {
+			return ""
+		}
+		return name.Bounded(min(limit, core.MessageNameChars))
 	})
 }
 
@@ -1605,6 +1617,12 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) message
 	for id := range before.Transcripts.Changes(full.Transcripts, wiretypes.SessionTailEqual) {
 		dirty[id] = nil
 	}
+	h.sessionNames.Update(&state)
+	full.SessionNameSuffixes = h.sessionNames.Suffixes
+	// Compare with the last successful publication, even after a failed retain.
+	for id := range h.full.SessionNameSuffixes.Changes(full.SessionNameSuffixes, deepEqualValues[string]) {
+		changed[id] = struct{}{}
+	}
 	if len(changed) > 0 {
 		for sender, rows := range h.messageDeps.All() {
 			for key, requests := range rows.All() {
@@ -1619,7 +1637,7 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) message
 		}
 	}
 
-	names := messageNames{state: &state}
+	names := messageNames{state: &state, names: &h.sessionNames}
 	nextDeps := h.messageDeps
 	for sender, renamed := range dirty {
 		tail := full.Transcripts.GetShared(sender)

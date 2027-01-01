@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -37,8 +38,8 @@ const (
 	suspendInvocationIdleParked     suspendInvocation = "IdleParked"
 )
 
-// checkpointRetry is what the stop's refusal offers when the worker cannot be
-// upgraded for the final checkpoint. Only a standalone Suspend carries the
+// checkpointRetry is what the stop's refusal offers when the final checkpoint
+// cannot be saved. Only a standalone Suspend carries the
 // consent a person gave, and `mj suspend` takes --without-checkpoint for a
 // sub-agent too; every other invocation stops with a consent the daemon
 // fixed.
@@ -390,6 +391,16 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 }
 
 func (r *RuntimeState) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error) {
+	return r.stopPreflight(ctx, sessionID, func(c *controller.Controller, id string, executor core.CommandExecutor) (core.SuspendPreflight, error) {
+		return c.SuspendPreflight(id, dryRun, withoutCheckpoint, historyOnly, executor)
+	})
+}
+
+func (r *RuntimeState) ClosePreflight(ctx context.Context, sessionID string) (core.SuspendPreflight, error) {
+	return r.stopPreflight(ctx, sessionID, (*controller.Controller).ClosePreflight)
+}
+
+func (r *RuntimeState) stopPreflight(ctx context.Context, sessionID string, probe func(*controller.Controller, string, core.CommandExecutor) (core.SuspendPreflight, error)) (core.SuspendPreflight, error) {
 	loaded, err := blocking(ctx, controller.ControllerLoad)
 	if err != nil {
 		return core.SuspendPreflight{}, err
@@ -402,7 +413,7 @@ func (r *RuntimeState) SuspendPreflight(ctx context.Context, sessionID string, d
 		if err != nil {
 			return core.SuspendPreflight{}, err
 		}
-		preflight, err := loaded.SuspendPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, executor)
+		preflight, err := probe(&loaded, sessionID, executor)
 		if err != nil {
 			return core.SuspendPreflight{}, err
 		}
@@ -521,7 +532,7 @@ func permanentChildCloseConsent() core.SuspendConsent {
 	return core.SuspendConsent{Interrupt: true}
 }
 
-var errNoPendingSuspension = errors.New("no pending suspension to recover")
+var errNoPendingSuspension = errors.New("no pending stop to recover")
 
 // recoverSuspension resumes an interrupted close from its durable Closing
 // record. It returns true if preparation or admission found nothing to recover.
@@ -549,12 +560,18 @@ func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string, 
 	return false, err
 }
 
+// Older sessions store these refusal formats in their failure messages.
+const (
+	_ = l10n.Text("The session's interrupted close was settled before this suspension started; retry the suspension.")
+	_ = l10n.Text("The session placement changed during suspension preparation; retry the suspension.")
+)
+
 // noPendingSuspension is how a recovery that finds, under session admission,
 // that its close was already settled ends. Anyone who joined the recovery's
 // lifecycle asked for a suspend that did not happen, so it is a refusal, not
 // a success; the recovery itself reads errNoPendingSuspension.
 func noPendingSuspension() error {
-	return core.RefusalPreconditionf("The session's interrupted close was settled before this suspension started; retry the suspension.").Wrap(errNoPendingSuspension)
+	return core.RefusalPreconditionf("The session's interrupted close finished before this request started. Try again.").Wrap(errNoPendingSuspension)
 }
 
 // rollbackRecoveredAutoSuspend puts an interrupted idle auto-suspend's child
@@ -768,7 +785,7 @@ func prepareSuspendBeforeAdmission(ctx context.Context, loaded *controller.Contr
 	entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
 	if err != nil {
 		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+			return nil, core.RefusalPreconditionf("The session placement changed while preparing to stop. Try again.")
 		}
 		return nil, err
 	}
@@ -916,7 +933,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (recovery != nil && !recovery.autoSuspended)
 	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned, invocation); err != nil {
 		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.").Final()
+			return nil, core.RefusalPreconditionf("The session placement changed while preparing to stop. Try again.").Final()
 		}
 		return nil, err
 	}
@@ -991,12 +1008,13 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			}
 		}
 	}
+	retry := invocation.checkpointRetry()
 	// History-only skips the live Git inventory. Reject it before recording
 	// Closing, but let an interrupted close choose among its existing copies.
 	if consent.HistoryOnly && controller.CloseRouteFor(record, ownsEnvironment) == controller.CloseRouteGraceful {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		if err := resumableOffWorker(&executor, "check history-only suspend", func() error {
-			return controller.ValidateHistoryOnlySuspend(record, &loaded.Config, &executor)
+			return retry.ValidateHistoryOnlySuspend(record, &loaded.Config, &executor)
 		}); err != nil {
 			return nil, err
 		}
@@ -1085,7 +1103,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		// not at all, so a person's cancel must not cut it
 		// short (shutdown-only view); shutdown still does,
 		// and the next daemon recovers a leftover record.
-		origins, preflightErr := loaded.PreflightOriginDeltaSuspension(ctx, sessionAdmission, sessionID, &consent, &executor)
+		origins, preflightErr := loaded.PreflightOriginDeltaSuspension(ctx, sessionAdmission, sessionID, &consent, retry, &executor)
 		if preflightErr != nil {
 			return nil, preflightErr
 		}
@@ -1231,7 +1249,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 					return loaded.ClearOriginDeltaSuspendAcceptance(sessionID, core.NewShutdownOnly(&executor))
 				})
 				if cleared != nil {
-					return nil, fmt.Errorf("failed to clear target Suspend acceptance; session remains Closing: %s: %w", errorChainText(cleared), recorded)
+					return nil, fmt.Errorf("failed to clear target checkpoint acceptance; session remains Closing: %s: %w", errorChainText(cleared), recorded)
 				}
 				if executor.ShutdownInterrupted() {
 					return nil, recorded
@@ -1243,7 +1261,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 					}
 					return struct{}{}, store.RollbackSuspensionAcceptance(&previous, invocation == suspendInvocationParent)
 				}); rollback != nil {
-					return nil, fmt.Errorf("failed to restore session after Suspend acceptance failed: %s: %w", errorChainText(rollback), recorded)
+					return nil, fmt.Errorf("failed to restore session after checkpoint acceptance failed: %s: %w", errorChainText(rollback), recorded)
 				}
 				if err := state.ReloadController(ctx); err != nil {
 					return nil, err
@@ -1256,7 +1274,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
 	return state.withSuspendUpgrade(ctx, sessionAdmission, sessionID, control, heldReservation, func(ctx context.Context, admission *core.SessionAdmission, reservation *controller.SuspendRelayReservation, settling bool) (daemonLifecycleResult, error) {
 		outcome, outcomeErr := state.suspendAdmitted(ctx, admission, sessionID, control, consent, &acceptedRecord,
-			cascadeOwned, reservation, closeKind, invocation.checkpointRetry())
+			cascadeOwned, reservation, closeKind, retry)
 		if isSuspendPreparationRequest(outcomeErr) {
 			return nil, outcomeErr
 		}
@@ -1419,14 +1437,14 @@ func (r *RuntimeState) stopBorrowedWorkers(ctx context.Context, parentSessionID 
 		return result, nil
 	})
 	if err != nil {
-		return fmt.Errorf("list the sub-agents this suspend stops: %w", err)
+		return fmt.Errorf("list the sub-agents to stop: %w", err)
 	}
 	if len(listed.roots) == 0 {
 		return nil
 	}
 	slog.Info("stopping sub-agents before suspending their parent", "session_id", parentSessionID, "child_roots", len(listed.roots), "not_handed_back", listed.notHandedBack)
 	if err := r.stopSubagents(ctx, listed.roots, lifecycleKindStopSubagent, nil); err != nil {
-		return fmt.Errorf("stop sub-agents before suspending their parent: %w", err)
+		return fmt.Errorf("stop sub-agents before stopping their parent: %w", err)
 	}
 	return nil
 }
@@ -1462,7 +1480,7 @@ func (r *RuntimeState) suspendOwnedChildren(ctx context.Context, sessionID strin
 			return struct{}{}
 		})
 	if len(failures) > 0 {
-		r.pushPublicNoticef(sessionID, "Some child sessions could not suspend. %s", strings.Join(failures, "; "))
+		r.pushPublicNoticef(sessionID, "Some child sessions could not stop. %s", strings.Join(failures, "; "))
 	}
 	return nil
 }

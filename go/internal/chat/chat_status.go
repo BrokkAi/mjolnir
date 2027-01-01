@@ -156,7 +156,7 @@ func (c *ChatState) AdoptSessionID(sessionID string) {
 
 // SetHeaderSummary installs the stable session-list columns used by the
 // conversation title.
-func (c *ChatState) SetHeaderSummary(target string, profile string, title string) {
+func (c *ChatState) SetHeaderSummary(target string, profile string, title SessionName) {
 	if c.headerTarget != target || c.headerProfile != profile || c.headerTitle != title {
 		c.headerTarget = target
 		c.headerProfile = profile
@@ -166,7 +166,7 @@ func (c *ChatState) SetHeaderSummary(target string, profile string, title string
 
 // HeaderTitle is the session name the conversation's title shows.
 func (c *ChatState) HeaderTitle() string {
-	return c.headerTitle
+	return c.headerTitle.String()
 }
 
 // setPromptInFlight records whether the session has a prompt of ours in

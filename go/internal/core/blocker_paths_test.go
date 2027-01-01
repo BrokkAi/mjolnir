@@ -16,7 +16,7 @@ func TestBlockerPathsVisible(t *testing.T) {
 		}
 	}
 	b := []SuspendBlocker{{Kind: SuspendBlockerUncopyableKeepFiles, Paths: []string{name}, Remedy: name}}
-	for _, got := range []string{SuspendBlockedRefusal(b).Error(), MoveBlockedRefusal(b).Error(), FormatBlockerCleanupPrompt(b)} {
+	for _, got := range []string{SuspendBlockedRefusal(b).Error(), StopBlockedRefusal(b).Error(), MoveBlockedRefusal(b).Error(), FormatBlockerCleanupPrompt(b)} {
 		check(got)
 	}
 }

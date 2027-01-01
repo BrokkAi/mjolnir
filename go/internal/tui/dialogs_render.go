@@ -526,7 +526,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 	if len(groups) > 0 {
 		longest := 0
 		for _, group := range groups {
-			longest = max(longest, len(group.lines))
+			longest = max(longest, len(group.rows))
 		}
 		popupH = min(max(longest+8, 9), 30)
 	}
@@ -581,7 +581,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		chat.ChoiceListRenderWithRows(
 			frame,
 			listArea,
-			group.lines,
+			group.lines(listArea.Dx()),
 			dialog.selectedRow,
 			group.listKind(dialog.selectedRow).Identity,
 			group.rowMap,
@@ -637,13 +637,13 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	form := &dialog.form
 	form.BeginFrame()
-	name := dialog.sessionID
-	if session, ok := dashboard.state.Get().Sessions.Get(dialog.sessionID); ok {
-		name = sessionName(&session)
+	name := chat.SessionName{Title: dialog.sessionID}
+	if session := dashboard.state.Get().Sessions.GetShared(dialog.sessionID); session != nil {
+		name = dashboard.sessionName(session)
 	}
 	// The name gets what the title's own words and the border leave.
-	name = FitSessionName(name, max(popup.Dx()-8-chat.RawLine(l10n.F("Changed files · %s", "")).Width(), 0))
-	title := dismissibleModalTitle(&form.Form, popup, l10n.F("Changed files · %s", name), chat.Title(true), true)
+	shown := name.Fit(max(popup.Dx()-8-chat.RawLine(l10n.F("Changed files · %s", "")).Width(), 0), TruncateSummary)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.F("Changed files · %s", shown), chat.Title(true), true)
 	modal := chat.Modal().WithTitle(title)
 	footer := uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1)
 	if message != nil {
@@ -723,7 +723,7 @@ func changedFileLine(file *core.ChangedFile, listWidth int) chat.Line {
 }
 
 func renderRenameEditor(frame *chat.Frame, area uv.Rectangle, editor *RenameEditor, surfaces *chat.FrameSurfaces) {
-	renderTextPrompt(frame, area, &editor.form, &editor.title, l10n.F("Session: %s", editor.sessionName), l10n.T("Rename session"), surfaces)
+	renderTextPrompt(frame, area, &editor.form, &editor.title, sessionLine(editor.sessionID, &editor.sessionName, popupInnerWidth(60, area)).String(), l10n.T("Rename session"), surfaces)
 }
 
 func renderConfigIDEditor(frame *chat.Frame, area uv.Rectangle, editor *ConfigIdEditor, surfaces *chat.FrameSurfaces) {
@@ -1526,13 +1526,13 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 // sessionLine is the line that says which session a dialog is about: its
 // name when the caller knows one (sessionName non-nil and not empty), else
 // its id.
-func sessionLine(sessionID string, sessionName *string, width int) chat.Line {
-	name := sessionID
-	if sessionName != nil && *sessionName != "" {
+func sessionLine(sessionID string, sessionName *chat.SessionName, width int) chat.Line {
+	name := chat.SessionName{Title: sessionID}
+	if sessionName != nil && sessionName.Title != "" {
 		name = *sessionName
 	}
-	name = FitSessionName(name, max(width-chat.RawLine(l10n.F("Session: %s", "")).Width(), 0))
-	return chat.RawLine(l10n.F("Session: %s", name))
+	shown := name.Fit(max(width-chat.RawLine(l10n.F("Session: %s", "")).Width(), 0), TruncateSummary)
+	return chat.RawLine(l10n.F("Session: %s", shown))
 }
 
 // confirmationBody is the title and body of one confirmation, without its
@@ -1540,7 +1540,7 @@ func sessionLine(sessionID string, sessionName *string, width int) chat.Line {
 //
 // Split out so the wording a dialog shows can be asserted without rendering
 // a frame and reading cells back.
-func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, sessionName *string, width int) (string, []chat.Line) {
+func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, sessionName *chat.SessionName, width int) (string, []chat.Line) {
 	warning := dialogsWarningStyle()
 	switch c := confirmation.(type) {
 	case ConfirmationRepairRepositoryRemotes:
@@ -1886,7 +1886,7 @@ func untrackedPathLines(paths []string, all bool) []chat.Line {
 }
 
 // suspendSessionBody is the body of the suspend confirmation.
-func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width int) []chat.Line {
+func suspendSessionBody(c ConfirmationSuspendSession, sessionName *chat.SessionName, width int) []chat.Line {
 	warning := dialogsWarningStyle()
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight

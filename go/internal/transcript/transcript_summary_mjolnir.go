@@ -587,7 +587,8 @@ func ghSubscribeOutputTarget(objects []map[string]any) string {
 }
 
 // WithMessageNames refreshes recipient names for display without changing the recorded call.
-func WithMessageNames(item *core.TranscriptItem, resolve func(string) string) *core.TranscriptItem {
+// The resolver receives the recipient ID and its label budget in runes.
+func WithMessageNames(item *core.TranscriptItem, resolve func(string, int) string) *core.TranscriptItem {
 	const verb = "mj_send_message"
 	if item == nil || resolve == nil {
 		return item
@@ -721,12 +722,13 @@ func collectRecipients(object map[string]any, results []any, args map[string]any
 	return r, titled
 }
 
-func formatMessageRecipients(r core.MessageRecipients, resolve func(string) string) (target string, live bool) {
+func formatMessageRecipients(r core.MessageRecipients, resolve func(string, int) string) (target string, live bool) {
+	limit := recipientLabelLimit(r.Batch)
 	var names []string
 	for _, recipient := range r.First {
 		name := recipient.Fallback
 		if recipient.ID != "" && resolve != nil {
-			if current := safeLabel(resolve(recipient.ID), recipientLabelLimit(r.Batch)); current != "" {
+			if current := safeLabel(resolve(recipient.ID, limit), limit); current != "" {
 				name, live = current, true
 			}
 		}

@@ -232,7 +232,8 @@ func awaitSessionLifecycle(admission lifecycleSubmission, request client.Session
 }
 
 func startSuspension(c *dashboardContext, sessionID string, consent core.SuspendConsent) {
-	notice := c.dashboard.SetNotice(l10n.F("Suspending %s…", c.sessionNoticeName(sessionID)))
+	name := c.sessionNoticeLabel(sessionID)
+	notice := c.dashboard.SetNotice(l10n.F("Suspending %s…", name), name)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindSuspending)
 	if operation := c.lifecycleOperations[sessionID]; operation != nil {
 		kept := consent
@@ -769,7 +770,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 	case tui.DashboardActionNotificationReply:
 		c.startupPrompts.enqueue(
-			namedSession{name: sessionNoticeName(&c.controller.State, action.Card.SessionID), id: action.SessionID},
+			namedSession{name: c.sessionNoticeLabel(action.Card.SessionID), id: action.SessionID},
 			action.Prompt,
 			nil,
 			c.dashboardIoTx,
@@ -784,7 +785,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			inheritedDraft = &draft
 		}
 		c.startupPrompts.enqueue(
-			namedSession{name: sessionNoticeName(&c.controller.State, action.SessionID), id: action.SessionID},
+			namedSession{name: c.sessionNoticeLabel(action.SessionID), id: action.SessionID},
 			action.Prompt,
 			inheritedDraft,
 			c.dashboardIoTx,
@@ -792,7 +793,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		)
 	case tui.DashboardActionWithdrawStartupPrompt:
 		c.startupPrompts.withdraw(
-			namedSession{name: sessionNoticeName(&c.controller.State, action.SessionID), id: action.SessionID},
+			namedSession{name: c.sessionNoticeLabel(action.SessionID), id: action.SessionID},
 			action.Prompt,
 			c.dashboard,
 			c.chats,
@@ -801,10 +802,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		)
 	case tui.DashboardActionRenameSession:
 		c.dashboard.SetNotice(l10n.T("Renaming session…"))
-		sessionName := c.sessionNoticeName(action.SessionID)
+		sessionName := c.sessionNoticeLabel(action.SessionID)
 		spawnDashboardRename(action.SessionID, sessionName, action.Title, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSetSessionNotificationsIgnored:
-		sessionName := c.sessionNoticeName(action.SessionID)
+		sessionName := c.sessionNoticeLabel(action.SessionID)
 		spawnDashboardNotificationsIgnored(action.SessionID, sessionName, action.NotificationIgnoreChange, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
@@ -812,11 +813,11 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.pressQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
 	case tui.DashboardActionChangeWorkspace:
 		c.dashboard.SetNotice(l10n.T("Moving session…"))
-		sessionName := c.sessionNoticeName(action.SessionID)
+		sessionName := c.sessionNoticeLabel(action.SessionID)
 		spawnDashboardChangeWorkspace(action.SessionID, sessionName, action.WorkspaceID, action.WorkspaceName, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSaveContainerSettings:
 		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Saving container size and mounts…"))}
-		sessionName := c.sessionNoticeName(action.SessionID)
+		sessionName := c.sessionNoticeLabel(action.SessionID)
 		// A nil allocation is Rust's None, which the request keeps as a nil
 		// pointer rather than a pointer to a nil allocation.
 		var resourceAllocation *core.SessionResourceAllocation
@@ -895,7 +896,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		submittedRepositoryID := action.RepositoryID
 		generation := c.dashboard.SessionPreflightGeneration()
 		sessionID, repositoryID, replacement, launch := action.SessionID, action.RepositoryID, action.Replacement, action.Launch
-		spawnCancellableIO(jobSaves, c.criticalOperations, l10n.F("updating repository for %s", c.sessionNoticeName(sessionID)), c.dashboardIoTx,
+		repositoryOwner := c.sessionNoticeLabel(sessionID)
+		spawnCancellableIO(jobSaves, trackSession(c.criticalOperations, repositoryOwner), l10n.F("updating repository for %s", repositoryOwner), c.dashboardIoTx,
 			func(*atomic.Bool) (resumeRepositoryPreflightApply, error) {
 				ctx := context.Background()
 				preflight, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ResumeRepositorySourcePreflight, error) {
@@ -1027,7 +1029,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 		startPreparedMove(c, action)
 	case tui.DashboardActionCancelMove:
-		c.dashboard.SetNotice(l10n.F("Cancelling the move for %s…", c.sessionNoticeName(action.SessionID)))
+		name := c.sessionNoticeLabel(action.SessionID)
+		c.dashboard.SetNotice(l10n.F("Cancelling the move for %s…", name), name)
 		updates := c.dashboardIoTx
 		sessionID, operationID := action.SessionID, action.OperationID
 		core.Spawn(func() struct{} {
@@ -1129,7 +1132,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return daemonfeed.LifecycleSuccessForceDestroyed{}, nil
 		})
 	case tui.DashboardActionCancelOperation:
-		progress := progressNotice{c.dashboard.SetNotice(l10n.F("Cancelling %s for %s…", strings.ToLower(action.Kind.Label()), c.sessionNoticeName(action.SessionID)))}
+		name := c.sessionNoticeLabel(action.SessionID)
+		progress := progressNotice{c.dashboard.SetNotice(l10n.F("Cancelling %s for %s…", strings.ToLower(action.Kind.Label()), name), name)}
 		if operation := c.lifecycleOperations[action.SessionID]; operation != nil {
 			operation.cancelled.Store(true)
 			// The operation's end takes the notice down. Without a local
@@ -1164,10 +1168,11 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 		spawnDashboardContainerSettings(progress, containerSettingsRequest{
 			sessionID: sessionID,
 			resize:    &core.MoveSessionRequest{Preparation: *preparation, ExpectedProvider: action.ExpectedProvider},
-		}, c.sessionNoticeName(sessionID), c.dashboardIoTx, c.criticalOperations)
+		}, c.sessionNoticeLabel(sessionID), c.dashboardIoTx, c.criticalOperations)
 		return
 	}
-	c.dashboard.SetNotice(l10n.F("Moving %s…", c.sessionNoticeName(sessionID)))
+	name := c.sessionNoticeLabel(sessionID)
+	c.dashboard.SetNotice(l10n.F("Moving %s…", name), name)
 	operationID := preparation.OperationID
 	c.startupPrompts.beginMove(sessionID, &operationID)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
@@ -1246,7 +1251,8 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 		c.dashboard.BeginMoveRecovery(operation)
 		return
 	}
-	c.dashboard.SetNotice(l10n.F("Retrying move for %s…", c.sessionNoticeName(sessionID)))
+	name := c.sessionNoticeLabel(sessionID)
+	c.dashboard.SetNotice(l10n.F("Retrying move for %s…", name), name)
 	c.startupPrompts.beginMove(sessionID, nil)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
@@ -1594,7 +1600,8 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 		}
 		spawnDashboardCreateSession(launch, goSave, notice, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
 	case tui.DashboardActionResumeSession:
-		c.dashboard.SetNotice(resumeProgressNotice(c.sessionNoticeName(launch.SessionID), launch.ProfileID, launch.TargetTemplateID))
+		name := c.sessionNoticeLabel(launch.SessionID)
+		c.dashboard.SetNotice(resumeProgressNotice(name, launch.ProfileID, launch.TargetTemplateID), name)
 		// Resume places historical work in the workspace where the explicit
 		// request began, even if another tab is selected later.
 		request := c.beginLifecycleOperation(launch.SessionID, tui.SessionOperationKindResuming)
@@ -1640,7 +1647,7 @@ func (c *dashboardContext) beginLifecycleOperation(sessionID string, kind tui.Se
 		}
 	}
 	cancelled := new(atomic.Bool)
-	noticeName := c.sessionNoticeName(sessionID)
+	noticeName := c.sessionNoticeLabel(sessionID)
 	retirement := chatRetirementCapture(sessionID, c.chats, c.attachments)
 	c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
 		retirement:     &retirement,
@@ -1654,7 +1661,7 @@ func (c *dashboardContext) beginLifecycleOperation(sessionID string, kind tui.Se
 	c.syncChatRetirement()
 	return lifecycleOperationRequest{
 		sessionID:   sessionID,
-		sessionName: c.sessionNoticeName(sessionID),
+		sessionName: noticeName,
 		kind:        kind,
 		cancelled:   cancelled,
 		updates:     c.lifecycleUpdatesTx,

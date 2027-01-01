@@ -1635,7 +1635,7 @@ func rawHistoryOnlyMirrorMetadata(session *core.SessionRecord, config *core.Conf
 
 // ValidateHistoryOnlySuspend checks attached Git checkouts only. A nil
 // executor limits the decision to recorded evidence.
-func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
+func (retry CheckpointRetry) ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
 	checkout, attached := session.RecordCheckout().(core.CheckoutAttached)
 	if !attached || session.Project.PrimaryIsPlainDirectory() {
 		return nil
@@ -1666,7 +1666,10 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 			}
 		}
 	}
-	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use %s or %s.", core.MjCommand("suspend --without-checkpoint --yes"), core.MjCommand("destroy")).Final().Wrap(err)
+	if !retry.explicitSuspend() {
+		return core.RefusalPreconditionf("This checkout has no recorded network origin, so Mjolnir cannot rebuild it from the conversation alone. Restore the checkout and try again.").Final().Wrap(err)
+	}
+	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use %s or %s.", core.MjCommand("suspend --session "+session.ID+" --without-checkpoint --yes"), core.MjCommand("destroy --session "+session.ID)).Final().Wrap(err)
 }
 
 func lostHistoryOnlyCheckoutRefusal() core.Refusal {

@@ -2346,7 +2346,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		if session == nil {
 			return DashboardActionNone{}
 		}
-		sessionID, name := session.ID, sessionName(session)
+		sessionID, name := session.ID, d.sessionName(session)
 		if _, upgrade := d.containerUpgradeSessions[sessionID]; upgrade {
 			return DashboardActionPreviewContainerUpgrade{SessionID: sessionID, UpgradeOnly: false}
 		}
@@ -2457,7 +2457,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		case AvailabilityReady:
 			if session := d.commandSession(); session != nil {
 				sessionID := session.ID
-				name := sessionName(session)
+				name := d.sessionName(session)
 				verdict := d.verdict(sessionID)
 				parentRunning := verdict.InterruptMember
 				subagentsRunning := verdict.InterruptCount
@@ -2506,7 +2506,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			return DashboardActionNone{}
 		}
 		dialog := newConfirmDialog(ConfirmationForceDestroy{SessionID: session.ID}).
-			namingSession(sessionName(session))
+			namingSession(d.sessionName(session))
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	case CommandIdGoAfk:
@@ -2689,7 +2689,7 @@ func (d *DashboardState) beginSuspendSession(sessionID string) DashboardAction {
 		return DashboardActionNone{}
 	}
 	requestID := d.nextSuspendPreflightRequestID + 1
-	dialog := newConfirmDialog(ConfirmationSuspendSession{SessionID: sessionID, RequestID: requestID, ChildWarningTitles: []string{}, CanPrompt: session.State != core.SessionStateStopped && session.State != core.SessionStateLost}).namingSession(sessionName(session))
+	dialog := newConfirmDialog(ConfirmationSuspendSession{SessionID: sessionID, RequestID: requestID, ChildWarningTitles: []string{}, CanPrompt: session.State != core.SessionStateStopped && session.State != core.SessionStateLost}).namingSession(d.sessionName(session))
 	d.mode = ModeConfirm{&dialog}
 	d.nextSuspendPreflightRequestID = requestID
 	return DashboardActionSuspendPreflight{SessionID: sessionID, RequestID: requestID}

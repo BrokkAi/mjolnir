@@ -270,7 +270,7 @@ func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = waitStartedLifecycle(t.Context(), started)
-	if err == nil || !strings.Contains(err.Error(), "placement changed during suspension preparation") {
+	if err == nil || !strings.Contains(err.Error(), "placement changed while preparing to stop") {
 		t.Fatalf("unprepared Windows suspend = %v", err)
 	}
 	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {

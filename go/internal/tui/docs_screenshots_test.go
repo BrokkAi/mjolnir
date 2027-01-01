@@ -327,7 +327,7 @@ func docsScreenshotsCapture(path, title, description string, dashboard *Dashboar
 	)
 	conversation := documentationConversation()
 	active.ChatState = chat.ChatStateFromMaterialized(&conversation, nil, nil)
-	active.SetHeaderSummary("podman", "codex-1", docsScreenshotConversationTitle)
+	active.SetHeaderSummary("podman", "codex-1", chat.SessionName{Title: docsScreenshotConversationTitle})
 	active.SetHarnessKind(core.HarnessKindCodex)
 	active.SetDraft("Check the narrow-terminal layout and the light theme next.")
 	chats := map[string]*chat.ActiveChat{docsScreenshotConversationID: active}

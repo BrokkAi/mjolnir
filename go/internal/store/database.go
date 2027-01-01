@@ -105,7 +105,8 @@ const resumeIntentRevision int64 = sourceStateRevision + 1
 const configResultWordsRevision int64 = resumeIntentRevision + 1
 const carriedCommandsRevision int64 = configResultWordsRevision + 1
 const loginRecoveryMoveRevision int64 = carriedCommandsRevision + 1
-const schemaVersion int64 = loginRecoveryMoveRevision
+const snapshotMachineRevision int64 = loginRecoveryMoveRevision + 1
+const schemaVersion int64 = snapshotMachineRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

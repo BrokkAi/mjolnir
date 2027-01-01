@@ -47,14 +47,12 @@ func renderTranscript(frame *Frame, area uv.Rectangle, chat *ChatState, gestureA
 	chat.anchor = window.anchor
 	atTail := anchorIsBottom(window.anchor)
 	top := window.top
-	title := transcriptTitle(chat, core.EpochSeconds())
+	titleRoom := max(max(area.Dx()-2, 0)-titleControls, 0)
+	title := transcriptTitleFitting(chat, core.EpochSeconds(), max(titleRoom-titleLead, 0))
 	if titleLead > 0 {
 		title.Spans = slices.Insert(title.Spans, 0, RawSpan(strings.Repeat(" ", titleLead)))
 	}
-	block = block.WithTitle(TruncateLineToWidth(
-		title,
-		max(max(area.Dx()-2, 0)-titleControls, 0),
-	))
+	block = block.WithTitle(TruncateLineToWidth(title, titleRoom))
 	frame.RenderWidget(block, area)
 	visible := window.rows[:min(len(window.rows), inner.Dy())]
 	visibleRows := len(visible)
@@ -110,6 +108,12 @@ func renderTranscript(frame *Frame, area uv.Rectangle, chat *ChatState, gestureA
 }
 
 func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
+	return transcriptTitleFitting(chat, nowEpochSeconds, -1)
+}
+
+// A negative room means the full title. When space is tight, the hints
+// and finally the host columns yield to the short ID.
+func transcriptTitleFitting(chat *ChatState, nowEpochSeconds uint64, room int) Line {
 	separator := ThemeGlyphs().FooterSeparator
 	reviewActivity, hasReviewActivity := wiretypes.CombinedActivityLabel(chat.reviewViews())
 	var summary string
@@ -163,10 +167,6 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 	if chat.headerTarget == "" || chat.headerProfile == "" {
 		style = Title(false)
 	}
-	spans := []Span{StyledSpan(" "+summary, style)}
-	if chat.headerTitle != "" {
-		spans = append(spans, StyledSpan("  ", style), StyledSpan(chat.headerTitle, Title(false)))
-	}
 	var suffix string
 	switch anchor := chat.anchor.(type) {
 	case TranscriptAnchorRestoring:
@@ -181,8 +181,33 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 			suffix = " "
 		}
 	}
-	spans = append(spans, StyledSpan(suffix, style))
-	return Line{Spans: spans}
+	lead := StyledSpan(" "+summary, style)
+	name := chat.headerTitle
+	if name.Title == "" && name.Suffix == "" {
+		return Line{Spans: []Span{lead, StyledSpan(suffix, style)}}
+	}
+	gap := StyledSpan("  ", style)
+	tail := StyledSpan(suffix, style)
+	var text string
+	if idWidth := name.ShortIDWidth(); room >= 0 && idWidth > 0 {
+		fixed := lead.Width() + gap.Width()
+		nameRoom := room - fixed - tail.Width()
+		if nameRoom < idWidth {
+			tail = StyledSpan("", style)
+			nameRoom = room - fixed
+		}
+		if nameRoom < idWidth {
+			lead.Content = TruncateToCells(lead.Content, max(room-gap.Width()-idWidth, 0), TruncatePlain)
+			if lead.Content == "" {
+				gap = StyledSpan("", style)
+			}
+			nameRoom = room - lead.Width() - gap.Width()
+		}
+		text = name.Fit(nameRoom, TruncatePlain)
+	} else {
+		text = name.String()
+	}
+	return Line{Spans: []Span{lead, gap, StyledSpan(text, Title(false)), tail}}
 }
 
 // roleGutter is the gutter before every transcript body row, in the symbol

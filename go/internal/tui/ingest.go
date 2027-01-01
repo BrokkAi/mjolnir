@@ -1811,17 +1811,17 @@ func (d *DashboardState) ShareNotices(notices chat.Notices) {
 
 // SetNotice puts notice on the shared bar. An operation that clears or replaces
 // its notice later keeps the id; zero means a fresh failure kept the bar.
-func (d *DashboardState) SetNotice(notice string) chat.NoticeID {
-	return d.notices.Set(notice)
+func (d *DashboardState) SetNotice(notice string, names ...chat.SessionName) chat.NoticeID {
+	return d.notices.Set(notice, names...)
 }
 
-func (d *DashboardState) SetFailureNotice(notice string) {
-	d.notices.SetFailure(notice)
+func (d *DashboardState) SetFailureNotice(notice string, names ...chat.SessionName) {
+	d.notices.SetFailure(notice, names...)
 }
 
 // ReplaceNotice changes the text of the notice id names, if it still shows.
-func (d *DashboardState) ReplaceNotice(id chat.NoticeID, replacement string) bool {
-	return d.notices.Replace(id, replacement)
+func (d *DashboardState) ReplaceNotice(id chat.NoticeID, replacement string, names ...chat.SessionName) bool {
+	return d.notices.Replace(id, replacement, names...)
 }
 
 // ClearNotice withdraws the notice id names, if it still shows.

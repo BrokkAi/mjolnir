@@ -21,7 +21,7 @@ export function ModalFrame({
   wide = false,
 }: {
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer: ReactNode;

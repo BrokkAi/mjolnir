@@ -333,9 +333,8 @@ func (m *moveKeyCleanupGuard) Drop() {
 }
 
 // cleanupPendingMoveKeys tries once to revoke every key left on a finished Move
-// and returns how many remain. A key is forgotten only when it was revoked, or
-// when its EC2 instance is confirmed terminated. A host that left the
-// configuration can still be running with the key installed, so it is retried.
+// and returns how many remain. Each pass reloads the configuration so a
+// removed SSH machine can be recognized even while retries are in progress.
 func cleanupPendingMoveKeys(executor core.CommandExecutor, failures *core.FailureLog) (int, error) {
 	operations, err := store.LoadMoveOperations()
 	if err != nil {

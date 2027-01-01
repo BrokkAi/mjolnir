@@ -37,7 +37,7 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 	refused := refusal.Wrap(errors.New("git rev-parse: /srv/origin/.git: not a git repository"))
 	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), "move-missing")
 	ctl.State.Sessions.IndexMut("move-missing").ProjectDirectory = ctlStr("/gone")
-	missingErr := ctl.missingCheckoutRefusal("move-missing", &missingDirectory{path: "/gone"}, true, nil)
+	missingErr := ctl.missingCheckoutRefusal("move-missing", &missingDirectory{path: "/gone"}, true, CheckpointRetryAfterRepair, nil)
 	missing, _ := core.RefusalOf(missingErr)
 	internal := fmt.Errorf("verify destination: %w", errors.New("git: /srv/secret/host-path: permission denied"))
 	for _, test := range []struct {

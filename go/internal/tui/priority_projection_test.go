@@ -250,7 +250,7 @@ func TestProjectionSkipFIFOAndLeadingPreview(t *testing.T) {
 	items := []core.PriorityItem{{ID: "a", SessionID: s.ID, Kind: core.PriorityKindUpdate, Headline: "first", CreatedAtMs: 7, Actions: core.PriorityActions{Skip: true}}, {ID: "b", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}, {ID: "c", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}}
 	d := projectionDashboard(items[0], PriorityTabNotifications)
 	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Items: items}, nil)
-	if title, ms, ok := d.newestDecisionPreview(); !ok || title != "first" || ms != 7 {
+	if title, ms, ok := d.newestDecisionPreview(); !ok || title.String() != "first" || ms != 7 {
 		t.Fatalf("preview = %q, %d, %v", title, ms, ok)
 	}
 	for _, id := range []string{"a", "b", "a"} {

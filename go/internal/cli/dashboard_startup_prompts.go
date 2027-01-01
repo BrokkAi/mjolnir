@@ -510,7 +510,7 @@ func (p *startupPrompts) heldPrompts() []heldPrompt {
 // flushHeld queues the held prompts whose move lets them go and refuses those
 // whose move ended without them. It reports whether it refused any, which
 // leaves something new to draw.
-func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) bool {
+func (p *startupPrompts) flushHeld(sessionNoticeName func(string) chat.SessionName, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) bool {
 	refused := false
 	for _, entry := range p.heldPrompts() {
 		waiting := entry.waiting
@@ -518,7 +518,7 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unboun
 		case originAdmissionSend:
 			delete(p.pending[entry.sessionID], waiting.prompt.CommandID)
 			p.enqueue(
-				namedSession{name: sessionNoticeName(state, entry.sessionID), id: entry.sessionID},
+				namedSession{name: sessionNoticeName(entry.sessionID), id: entry.sessionID},
 				waiting.prompt,
 				waiting.inheritedDraft,
 				updates,
@@ -645,7 +645,7 @@ func (p *startupPrompts) mailbox(sessionID string) *sessionMailbox {
 func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, recovering bool) {
 	sessionID := session.id
 	label := l10n.F("queueing a prompt for session %s", session.name)
-	guard := tracker.Begin(label)
+	guard := trackSession(tracker, session.name).Begin(label)
 	encodedDraft := prompt.Payload.EncodeDraft()
 	settlement, settle := newSettlement()
 	if !recovering && p.originAdmission(sessionID, prompt.MoveOperationID) != originAdmissionSend {
@@ -731,7 +731,7 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 	case trackedPromptSettled:
 	}
 	label := l10n.F("withdrawing a prompt for session %s", session.name)
-	guard := tracker.Begin(label)
+	guard := trackSession(tracker, session.name).Begin(label)
 	commandID := prompt.CommandID
 	mailbox := p.mailbox(sessionID)
 	if err := mailbox.admit(func(worker context.Context) {
@@ -1001,7 +1001,8 @@ func (p *startupPrompts) refuse(sessionID string, waiting *trackedPromptWaiting,
 // notice names the session, which need not be the one on screen.
 func (p *startupPrompts) settleReturned(sessionID, commandID, reason string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	p.settleInComposer(sessionID, commandID, dashboard, chats)
-	dashboard.SetFailureNotice(l10n.F("Queued prompt for session %s returned to the draft: %s", dashboard.SessionNoticeTitle(sessionID), reason))
+	name := dashboard.SessionNoticeLabel(sessionID)
+	dashboard.SetFailureNotice(l10n.F("Queued prompt for session %s returned to the draft: %s", name, reason), name)
 }
 
 // restoreRefused puts a refused prompt back into its composer, which settles
@@ -1024,7 +1025,8 @@ func (p *startupPrompts) restoreRefused(sessionID string, refused *trackedPrompt
 		return false
 	}
 	refused.shown = append(refused.shown, failure)
-	dashboard.SetFailureNotice(l10n.F("Could not restore the queued prompt for session %s yet; it remains saved: %s", dashboard.SessionNoticeTitle(sessionID), failure))
+	name := dashboard.SessionNoticeLabel(sessionID)
+	dashboard.SetFailureNotice(l10n.F("Could not restore the queued prompt for session %s yet; it remains saved: %s", name, failure), name)
 	return true
 }
 

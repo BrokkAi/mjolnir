@@ -1050,6 +1050,9 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 	if _, ok := acpTestsGet(initialized, "params", "clientCapabilities", "elicitation", "form").(map[string]any); !ok {
 		t.Fatalf("the client must advertise form elicitation: %v", initialized)
 	}
+	if authTerminal := acpTestsGet(initialized, "params", "clientCapabilities", "auth", "terminal"); authTerminal == true {
+		t.Fatalf("the client must not advertise terminal auth: %v", initialized)
+	}
 
 	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "plan it"))
 	promptFinished := false

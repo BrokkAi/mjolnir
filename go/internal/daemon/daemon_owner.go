@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -831,7 +832,7 @@ func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
 	// One-shot browser reads can share a render across transcript ticks,
 	// but only while recipient resolution has the same inputs.
 	state := &r.controllerField.State
-	if !before.Sessions.Equal(state.Sessions, sameMessageName) || !before.Subagents.Equal(state.Subagents, sameMessageVisibility) {
+	if chat.SessionNameInputsChanged(before, state) || !before.Sessions.Equal(state.Sessions, sameMessageName) {
 		r.messageNamesRevision++
 	}
 	r.indexes.apply(before, state)

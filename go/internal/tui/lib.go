@@ -1493,6 +1493,8 @@ type DashboardState struct {
 	// reconciliationVisits counts reconciliation passes for tests.
 	reconciliationVisits  int
 	rowIndex              RowIndex
+	sessionNamesField     chat.SessionNames
+	sessionNamesRevision  uint64
 	presentedRecords      core.SnapshotMap[string, core.SessionRecord]
 	durableRecords        core.SnapshotMap[string, core.SessionRecord]
 	nativeRunningByParent map[string]map[string]struct{}

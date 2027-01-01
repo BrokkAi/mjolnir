@@ -387,7 +387,7 @@ func TestAnEmptyConversationIdentifiesInitialRelayLoading(t *testing.T) {
 
 func TestConversationTitleIncludesTheSessionNameAfterTheDashboardSummary(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.SetHeaderSummary("precision-3260/bifrost-fuzz", "kimi", "Fix the build")
+	chat.SetHeaderSummary("precision-3260/bifrost-fuzz", "kimi", SessionName{Title: "Fix the build"})
 	chat.turnStartedAtEpochSeconds = transcriptPtr(uint64(7_847))
 	chat.setCurrentStepStart(transcriptPtr(int64(20_000_000)))
 
@@ -458,7 +458,7 @@ func bufferSymbol(buffer *uv.Buffer, x, y int) string {
 // chat how many columns to stay clear of, and the title stops short of them.
 func TestALongTitleStopsShortOfTheColumnsTheHostReserved(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.SetHeaderSummary("podman", "profile", strings.Repeat("t", 200))
+	chat.SetHeaderSummary("podman", "profile", SessionName{Title: strings.Repeat("t", 200)})
 	reserve := 4
 	buffer := uv.NewBuffer(60, 10)
 	frame := NewFrame(buffer)
@@ -476,7 +476,7 @@ func TestALongTitleStopsShortOfTheColumnsTheHostReserved(t *testing.T) {
 
 func TestLongConversationTitlesUseTheHeaderWidthWhileWorking(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.SetHeaderSummary("podman", "profile", strings.Repeat("界", 80))
+	chat.SetHeaderSummary("podman", "profile", SessionName{Title: strings.Repeat("界", 80)})
 	chat.markPromptSubmitted("continue")
 	for _, width := range []int{32, 48, 80} {
 		buffer := uv.NewBuffer(width, 10)
@@ -542,7 +542,7 @@ func TestHeaderClocksAgreeWhateverTheWorkersClock(t *testing.T) {
 		session := core.MaterializedSessionEmpty("session-clock")
 		session.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: *at(600 - skew)}
 		chat := ChatStateFromMaterialized(&session, nil, nil)
-		chat.SetHeaderSummary("podman", "profile", "title")
+		chat.SetHeaderSummary("podman", "profile", SessionName{Title: "title"})
 		chat.SetDetailedActivityClocks(true)
 		chat.setCurrentStepStart(at(300))
 		live := core.RelayOperationalState{
@@ -560,7 +560,7 @@ func TestHeaderClocksAgreeWhateverTheWorkersClock(t *testing.T) {
 	// A prompt sent while an earlier turn's background work runs starts its own
 	// clock before the worker reports it.
 	chat := newTranscriptChat()
-	chat.SetHeaderSummary("podman", "profile", "title")
+	chat.SetHeaderSummary("podman", "profile", SessionName{Title: "title"})
 	chat.SetDetailedActivityClocks(true)
 	started := core.EpochMillis() - time.Hour.Milliseconds()
 	live := core.RelayOperationalState{Execution: core.RelayExecutionStateIdle, ActivityTurnStartedAtMs: &started,
@@ -2811,5 +2811,55 @@ func TestHeadToolStaysAnchoredWhenLeadingThoughtStreams(t *testing.T) {
 	stillInThought := drawnTranscript(chat, 60, 14)
 	if !strings.Contains(stillInThought[1], "thought-line 01") {
 		t.Fatalf("expected thought-line 01 to stay anchored when scrolled inside thought, got %q", stillInThought[1])
+	}
+}
+
+// The short ID that tells two same-named sessions apart survives a row that
+// is too narrow for the whole title. The clock and the host's columns yield
+// before it does.
+func TestANarrowConversationTitleKeepsTheShortIDOfASuffixedSessionName(t *testing.T) {
+	name := SessionName{Title: strings.Repeat("a long session title ", 6), Suffix: sessionSeparator + "1a2b3c4d"}
+	for _, test := range []struct {
+		width, controls, lead int
+	}{
+		{width: 100, controls: 0, lead: 0},
+		{width: 60, controls: 0, lead: 0},
+		{width: 60, controls: 12, lead: 0},
+		{width: 40, controls: 14, lead: 6},
+		{width: 24, controls: 0, lead: 0},
+		{width: 22, controls: 6, lead: 4},
+	} {
+		chat := newTranscriptChat()
+		chat.SetHeaderSummary("precision-3260/bifrost-fuzz", "kimi", name)
+		chat.markPromptSubmitted("continue")
+		buffer := uv.NewBuffer(test.width, 10)
+		frame := NewFrame(buffer)
+		renderTranscript(frame, frame.Area(), chat, false, test.controls, test.lead, false)
+		// The border corners take a cell at each end, and the controls sit at the right.
+		header := strings.TrimRight(bufferRowSymbols(buffer, 0), " ")
+		if !strings.Contains(header, "1a2b3c4d") {
+			t.Errorf("%+v: the short ID is cut from %q", test, header)
+		}
+		if strings.Contains(header, "message ") && strings.Contains(header, "…") && test.width <= 40 {
+			t.Errorf("%+v: hints outlive the short ID in %q", test, header)
+		}
+	}
+}
+
+// A session name that fits, or has no suffix, is drawn as before.
+func TestAConversationTitleThatFitsOrHasNoSuffixIsUnchanged(t *testing.T) {
+	chat := newTranscriptChat()
+	chat.SetHeaderSummary("podman", "profile", SessionName{Title: "Fix the build", Suffix: sessionSeparator + "1a2b3c4d"})
+	if got, want := transcriptTitleFitting(chat, 20_000, 200).String(), transcriptTitle(chat, 20_000).String(); got != want {
+		t.Fatalf("fitted %q, unfitted %q", got, want)
+	}
+	if got := transcriptTitle(chat, 20_000).String(); !strings.Contains(got, "Fix the build · 1a2b3c4d") {
+		t.Fatalf("title %q", got)
+	}
+	plain := newTranscriptChat()
+	plain.SetHeaderSummary("podman", "profile", SessionName{Title: strings.Repeat("t", 200)})
+	width := 60
+	if got, want := TruncateLineToWidth(transcriptTitleFitting(plain, 20_000, width), width), TruncateLineToWidth(transcriptTitle(plain, 20_000), width); got.String() != want.String() {
+		t.Fatalf("fitted %q, clipped %q", got.String(), want.String())
 	}
 }
