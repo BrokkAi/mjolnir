@@ -346,56 +346,137 @@ func grokNotifyParams(t *testing.T, sessionID string, update map[string]any) jso
 }
 
 // Grok 2.0 reports turn_completed on _x.ai/session_notification alongside
-// other session notifications. Only the live prompt's turn_completed is
-// evidence of agent output; the rest must not keep an empty turn alive.
-func TestGrokSessionNotificationOnlyCountsLiveTurnCompletionAsOutput(t *testing.T) {
-	completed := func(promptID string) map[string]any {
-		return map[string]any{"sessionUpdate": "turn_completed", "prompt_id": promptID,
-			"usage": grokUsageTestsReport(), "elapsed_ms": 2000}
+// other session notifications. Neither non-completion notifications nor a
+// late turn_completed carrying a previous prompt's ID may mark an unanswered
+// prompt as succeeded; only a notification whose prompt_id matches the
+// finished prompt counts as output.
+func TestGrokSessionNotificationOnlyCountsMatchedPromptCompletionAsOutput(t *testing.T) {
+	completed := func(method, promptID string) map[string]any {
+		return map[string]any{
+			"jsonrpc": "2.0",
+			"method":  method,
+			"params": map[string]any{
+				"sessionId": "grok-test",
+				"update": map[string]any{
+					"sessionUpdate": "turn_completed",
+					"prompt_id":     promptID,
+					"usage":         grokUsageTestsReport(),
+					"elapsed_ms":    2000,
+				},
+			},
+		}
 	}
 	for _, method := range []string{grokUsageNotificationMethod, grokSessionNotificationMethod} {
 		t.Run(method, func(t *testing.T) {
-			driver, collector := grokNotifyDriver(t)
-			for _, update := range []map[string]any{
-				{"sessionUpdate": "background_tasks", "tasks": []any{}},
-				{"sessionUpdate": "last_turn_summary", "summary": "done"},
-				{"sessionUpdate": "session_summary_generated", "summary": "done"},
-			} {
-				collector.Begin("grok-test")
-				if err := driver.notify(method, grokNotifyParams(t, "grok-test", update)); err != nil {
-					t.Fatal(err)
+			client, bridgeEnd := net.Pipe()
+			go func() {
+				defer bridgeEnd.Close()
+				lines := bufio.NewReader(bridgeEnd)
+				prompts := 0
+				for {
+					line, err := lines.ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					var request map[string]any
+					if err := json.Unmarshal(line, &request); err != nil {
+						t.Errorf("request %s: %v", line, err)
+						return
+					}
+					id := request["id"]
+					var result any
+					switch request["method"] {
+					case "initialize":
+						result = map[string]any{"protocolVersion": 1}
+					case "session/new":
+						result = map[string]any{"sessionId": "grok-test"}
+					case "session/prompt":
+						prompts++
+						switch prompts {
+						case 1:
+							// Non-completion notifications plus a late report
+							// for an earlier prompt must not satisfy prompt 1.
+							for _, update := range []map[string]any{
+								{"sessionUpdate": "background_tasks", "tasks": []any{}},
+								{"sessionUpdate": "last_turn_summary", "summary": "done"},
+								{"sessionUpdate": "session_summary_generated", "summary": "done"},
+							} {
+								msg := map[string]any{"jsonrpc": "2.0", "method": method, "params": map[string]any{"sessionId": "grok-test", "update": update}}
+								if grokUsageTestsWrite(t, bridgeEnd, msg) != nil {
+									return
+								}
+							}
+							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "previous-prompt")) != nil {
+								return
+							}
+							result = map[string]any{
+								"stopReason": "end_turn",
+								"_meta":      map[string]any{"promptId": "native-1", "usage": grokUsageTestsReport()},
+							}
+						case 2:
+							// A matching turn_completed on this prompt counts as output.
+							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "native-2")) != nil {
+								return
+							}
+							result = map[string]any{
+								"stopReason": "end_turn",
+								"_meta":      map[string]any{"promptId": "native-2"},
+							}
+						}
+					default:
+						continue
+					}
+					if grokUsageTestsWrite(t, bridgeEnd, map[string]any{"jsonrpc": "2.0", "id": id, "result": result}) != nil {
+						return
+					}
+				}
+			}()
+			transport := NewByteStreams(client, client)
+			requests := newCommandChannel(4)
+			eventsQueue := newRuntimeEventQueue(16)
+			events := eventsQueue.rx
+			driver := make(chan error, 1)
+			go func() {
+				_, err := drive(context.Background(), transport, spec("fake", map[string]string{}, t.TempDir()), requests, eventsQueue,
+					NewShared[*OpenedSession](nil), false)
+				driver <- err
+			}()
+			waitFinish := func(requestID string) core.RuntimeEventPromptFinished {
+				t.Helper()
+				sendTestCommand(requests, CommandRequestPrompt{
+					RequestID: requestID,
+					Prompt:    []schema.ContentBlock{acpFeaturesText("test")},
+				})
+				for {
+					select {
+					case <-events.Ready():
+						event, _, _ := events.TryRecv()
+						if finished, ok := event.(core.RuntimeEventPromptFinished); ok {
+							return finished
+						}
+					case <-time.After(10 * time.Second):
+						t.Fatal("timed out waiting for prompt completion")
+					}
 				}
 			}
-			// A report for no live prompt, and one for another session, are stale.
-			collector.Clear()
-			if err := driver.notify(method, grokNotifyParams(t, "grok-test", completed("late"))); err != nil {
+			first := waitFinish("prompt-1")
+			if first.StopReason != core.PromptUnansweredStopReason {
+				t.Fatalf("prompt 1 stop reason = %q, want %q", first.StopReason, core.PromptUnansweredStopReason)
+			}
+			second := waitFinish("prompt-2")
+			if second.StopReason != "EndTurn" || second.Usage == nil || second.Usage.TotalTokens != 130 {
+				t.Fatalf("prompt 2 finished = %+v", second)
+			}
+			requests.rx.Close()
+			if err := <-driver; err != nil {
 				t.Fatal(err)
-			}
-			collector.Begin("grok-test")
-			if err := driver.notify(method, grokNotifyParams(t, "other-session", completed("other"))); err != nil {
-				t.Fatal(err)
-			}
-			if got := driver.agentOutputCount.get(); got != 0 {
-				t.Fatalf("notifications that are not the live turn's completion marked output %d times", got)
-			}
-			if err := driver.notify(method, grokNotifyParams(t, "grok-test", completed("native-1"))); err != nil {
-				t.Fatal(err)
-			}
-			if got := driver.agentOutputCount.get(); got != 1 {
-				t.Fatalf("live turn completion marked output %d times, want 1", got)
-			}
-			id := "native-1"
-			usage := collector.pending.Finish(&id)
-			if usage == nil || usage.TotalTokens != 130 {
-				t.Fatalf("recorded usage %+v", usage)
 			}
 		})
 	}
 }
 
-// Grok 2.0 sends one turn_completed per step of a multi-step turn's prompt
-// with the same prompt_id; identical reports reconcile and a differing one
-// is refused rather than picked.
+// Grok 2.0 sends identical turn_completed notifications cleanly and refuses
+// conflicting reports for the same prompt_id.
 func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
 	driver, collector := grokNotifyDriver(t)
 	collector.Begin("grok-test")
@@ -411,14 +492,11 @@ func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := driver.agentOutputCount.get(); got != 2 {
-		t.Fatalf("identical reports marked output %d times, want 2", got)
-	}
 	if err := driver.notify(grokSessionNotificationMethod, params(31)); err != nil {
 		t.Fatal(err)
 	}
-	if got := driver.agentOutputCount.get(); got != 2 {
-		t.Fatalf("a conflicting report marked output; count %d", got)
+	if got := driver.agentOutputCount.get(); got != 0 {
+		t.Fatalf("notification arrival must not mark output before response correlation, got %d", got)
 	}
 	id := "p"
 	if usage := collector.pending.Finish(&id); usage != nil {

@@ -2868,7 +2868,13 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 			}
 		}
 		if harness == core.HarnessKindGrok {
-			reported, err := s.grokUsage.Complete(s.ctx, response.Meta, usage)
+			reported, matched, err := s.grokUsage.Complete(s.ctx, response.Meta, usage)
+			if matched {
+				// Grok can report a completed turn through its extension
+				// notification rather than standard message chunks; count it
+				// as output only once matched to this prompt's ID.
+				s.agentOutputCount.mark()
+			}
 			if err == nil {
 				usage = reported
 			} else if err := s.emit(core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))); err != nil {

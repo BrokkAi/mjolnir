@@ -1274,16 +1274,13 @@ func (d *bridgeDriver) notify(method string, params json.RawMessage) error {
 }
 
 // observeGrokUsageNotification hands a Grok notification to the usage
-// collector. Only the live prompt's turn-completed report is evidence that the
-// agent worked; the other notifications Grok sends on these methods
-// (background_tasks, last_turn_summary, a previous turn's late report) are
-// not, so they do not count as output.
+// collector. Output is counted in acp_session.go only once Collector.Complete
+// correlates a turn_completed notification's prompt_id with the finished
+// prompt, so non-completion notifications (background_tasks,
+// last_turn_summary) and late reports from an earlier prompt never mark the
+// live prompt as answered.
 func (d *bridgeDriver) observeGrokUsageNotification(notification GrokUsageNotification) error {
-	observed, err := d.grokUsage.Observe(string(notification.SessionID), notification.Update)
-	if observed {
-		d.agentOutputCount.mark()
-	}
-	if err != nil {
+	if err := d.grokUsage.Observe(string(notification.SessionID), notification.Update); err != nil {
 		warning := core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))
 		if emitRuntimeEvent(d.bridgeCtx, d.events, warning) != nil {
 			return relayEventChannelError()

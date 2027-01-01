@@ -232,20 +232,17 @@ func (c *Collector) Begin(sessionID string) {
 	c.pending.Begin(sessionID)
 }
 
-// Observe records a notification for the live prompt and reports whether it
-// was that prompt's turn-completed report. Other notifications, and reports
-// for another session or after the prompt ended, return false.
-func (c *Collector) Observe(sessionID string, update any) (bool, error) {
+func (c *Collector) Observe(sessionID string, update any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	observed, err := c.pending.Observe(sessionID, update)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if observed {
 		c.changedWatch().SendReplace(struct{}{})
 	}
-	return observed, nil
+	return nil
 }
 
 func (c *Collector) Clear() {
@@ -254,10 +251,11 @@ func (c *Collector) Clear() {
 	c.pending.Finish(nil)
 }
 
-// Complete returns the prompt's usage: the response's `_meta` report, the
-// notification for its prompt, or standard when Grok reported neither. A nil
-// meta is an absent `_meta`; a nil standard is no standard usage.
-func (c *Collector) Complete(ctx context.Context, meta schema.Meta, standard *core.TokenUsage) (*core.TokenUsage, error) {
+// Complete returns the prompt's usage (the response's `_meta` report, the
+// notification for its prompt, or standard when Grok reported neither) and
+// whether a turn-completed notification matched this prompt's ID. A nil meta
+// is an absent `_meta`; a nil standard is no standard usage.
+func (c *Collector) Complete(ctx context.Context, meta schema.Meta, standard *core.TokenUsage) (*core.TokenUsage, bool, error) {
 	var id *string
 	var reported *core.TokenUsage
 	var reportErr error
@@ -286,8 +284,9 @@ func (c *Collector) Complete(ctx context.Context, meta schema.Meta, standard *co
 	c.mu.Lock()
 	notification := c.pending.Finish(id)
 	c.mu.Unlock()
+	matched := notification != nil
 	if reportErr != nil {
-		return nil, reportErr
+		return nil, matched, reportErr
 	}
 	switch {
 	case reported != nil && notification != nil:
@@ -301,15 +300,15 @@ func (c *Collector) Complete(ctx context.Context, meta schema.Meta, standard *co
 			reported.ProviderDetails = &details
 		}
 		if !grokUsageEqual(reported, notification) {
-			return nil, errors.New("Grok response and notification disagree about turn usage")
+			return nil, matched, errors.New("Grok response and notification disagree about turn usage")
 		}
-		return reported, nil
+		return reported, true, nil
 	case reported != nil:
-		return reported, nil
+		return reported, false, nil
 	case notification != nil:
-		return notification, nil
+		return notification, true, nil
 	}
-	return standard, nil
+	return standard, false, nil
 }
 
 // awaitNotification waits up to limit for the notification of prompt id,
