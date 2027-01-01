@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,22 +72,63 @@ type catalogEntry struct {
 	profile, key string
 }
 
+// catalogValue is a cached body and the environment whose retirement removes
+// it. An empty env is never removed.
+type catalogValue struct {
+	body, env string
+}
+
 var catalogs = struct {
 	sync.Mutex
-	entries map[catalogEntry]string
-}{entries: make(map[catalogEntry]string)}
+	entries map[catalogEntry]catalogValue
+}{entries: make(map[catalogEntry]catalogValue)}
 
 func (c SharedCatalogCache) Load(profileID string, key string) (string, bool) {
 	catalogs.Lock()
 	defer catalogs.Unlock()
-	body, ok := catalogs.entries[catalogEntry{c, profileID, key}]
-	return body, ok
+	value, ok := catalogs.entries[catalogEntry{c, profileID, key}]
+	return value.body, ok
 }
 
 func (c SharedCatalogCache) Store(profileID string, key string, body string) {
+	c.store(profileID, key, body, "")
+}
+
+func (c SharedCatalogCache) store(profileID, key, body, env string) {
 	catalogs.Lock()
 	defer catalogs.Unlock()
-	catalogs.entries[catalogEntry{c, profileID, key}] = body
+	catalogs.entries[catalogEntry{c, profileID, key}] = catalogValue{body, env}
+}
+
+// WithEnvironment returns a cache whose stores are removed by
+// ForgetCatalogCacheForEnvironment(envID). Only a container, Nitro or EC2
+// runtime is tagged, because its identity dies with the environment; a local
+// or SSH bare target, or an empty envID, keeps entries for good.
+func (c SharedCatalogCache) WithEnvironment(envID string) CatalogCache {
+	if envID == "" || (c.containerID == "" && c.instanceID == "") {
+		return c
+	}
+	return environmentCatalogCache{SharedCatalogCache: c, env: envID}
+}
+
+type environmentCatalogCache struct {
+	SharedCatalogCache
+	env string
+}
+
+func (c environmentCatalogCache) Store(profileID string, key string, body string) {
+	c.store(profileID, key, body, c.env)
+}
+
+// ForgetCatalogCacheForEnvironment removes every catalog stored through
+// WithEnvironment(envID). An empty envID removes nothing.
+func ForgetCatalogCacheForEnvironment(envID string) {
+	if envID == "" {
+		return
+	}
+	catalogs.Lock()
+	defer catalogs.Unlock()
+	maps.DeleteFunc(catalogs.entries, func(_ catalogEntry, value catalogValue) bool { return value.env == envID })
 }
 
 // StageCodexCatalog gives a staged Codex home the model catalog its provider

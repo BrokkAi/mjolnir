@@ -52,13 +52,12 @@ func (e *CodexCatalogUnavailableError) Error() string { return e.Reason }
 // Fetch GETs the catalog. It sends the key as a bearer token, asks for JSON
 // and follows no redirect: a 3xx answer and its body are returned like a 200.
 // A 4xx or 5xx status and a network or read failure are a
-// *CodexCatalogUnavailableError. An unparseable or hostless URL returns
-// ErrCodexCatalogInvalidURL.
+// *CodexCatalogUnavailableError. The URL must name an HTTP or HTTPS host.
 func (r CodexCatalogRequest) Fetch() ([]byte, error) { return r.fetch(codexCatalogFetchTimeout) }
 
 func (r CodexCatalogRequest) fetch(timeout time.Duration) ([]byte, error) {
 	request, err := http.NewRequest(http.MethodGet, r.URL, nil)
-	if err != nil || request.URL.Host == "" {
+	if err != nil || (request.URL.Scheme != "http" && request.URL.Scheme != "https") || request.URL.Hostname() == "" {
 		// The parse error would quote the URL.
 		return nil, ErrCodexCatalogInvalidURL
 	}

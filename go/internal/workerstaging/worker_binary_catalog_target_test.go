@@ -87,23 +87,23 @@ type catalogTestExecutor struct {
 func (e *catalogTestExecutor) ShutdownInterrupted() bool { return e.shutdown }
 
 func TestCatalogInvalidURLBypassesWarmCache(t *testing.T) {
-	profile := zaiProfile(t, t.TempDir())
-	const baseURL = "https://a b/private"
-	writeFixture(t, filepath.Join(profile.Home, "config.toml"), []byte(strings.Replace(zaiConfig, "https://api.z.ai/api/v1", baseURL, 1)))
+	remote := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshDocker, SSH: &core.SshTarget{Destination: "host"}, ContainerID: "guest"}
+	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
 	executor := &catalogTestExecutor{}
 	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
-		return core.CommandOutput{Status: 65, Stdout: []byte("private stdout"), Stderr: []byte("private stderr")}, nil
+		return core.CommandOutput{Status: core.CodexCatalogInvalidURLExitCode, Stdout: []byte("private stdout"), Stderr: []byte("private stderr")}, nil
 	}
-	for _, target := range []core.TargetsTargetLocator{
-		{Kind: core.TargetsTargetLocatorLocalBare},
-		{Kind: core.TargetsTargetLocatorSshDocker, SSH: &core.SshTarget{Destination: "host"}, ContainerID: "guest"},
-	} {
-		cache := CatalogCacheFor(&target)
-		cache.Store(t.Name(), CatalogCacheKey(baseURL, "coding-plan-key"), zaiCatalog)
-		fetch := (WorkerFilePreparation{}).CatalogFetcher(executor, &target, "/session")
-		err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.ProfileOnlySite(target.HostOS()), fetch, cache)
-		if !errors.Is(err, core.ErrCodexCatalogInvalidURL) || err.Error() != `profile "`+t.Name()+`": the model catalog URL is not valid` {
-			t.Fatalf("%v: error=%v", target.Kind, err)
+	for _, baseURL := range []string{"https://a b/private", "ftp://provider.example/v1", "//provider.example", "http://:8080"} {
+		profile := zaiProfile(t, t.TempDir())
+		writeFixture(t, filepath.Join(profile.Home, "config.toml"), []byte(strings.Replace(zaiConfig, "https://api.z.ai/api/v1", baseURL, 1)))
+		for _, target := range []core.TargetsTargetLocator{local, remote} {
+			cache := CatalogCacheFor(&target)
+			cache.Store(t.Name(), CatalogCacheKey(baseURL, "coding-plan-key"), zaiCatalog)
+			fetch := (WorkerFilePreparation{}).CatalogFetcher(executor, &target, "/session")
+			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.ProfileOnlySite(target.HostOS()), fetch, cache)
+			if !errors.Is(err, core.ErrCodexCatalogInvalidURL) || err.Error() != `profile "`+t.Name()+`": the model catalog URL is not valid` {
+				t.Fatalf("%q on %v: error=%v", baseURL, target.Kind, err)
+			}
 		}
 	}
 }
@@ -200,15 +200,15 @@ func TestCatalogPrewarmUsesOnlyTargetCache(t *testing.T) {
 	if _, ok := (SharedCatalogCache{}).Load("glm", key); !ok {
 		t.Fatal("discovery did not share local catalog")
 	}
-	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}})
-	session := core.SessionRecord{Target: core.TargetLocatorSshBare{Host: "builder", Workspace: "/repo"}, TargetRuntime: &runtime}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}})
+	session := core.SessionRecord{Target: core.TargetLocatorSshDocker{Host: "builder", ContainerID: "guest"}, TargetRuntime: &runtime}
 	backend, err := core.RecordedBackendLocator(session.Target, "", "", &runtime, nil, &config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, warm := range []bool{false, true} {
 		if warm {
-			CatalogCacheFor(&backend).Store("glm", key, zaiCatalog)
+			CatalogCacheFor(&backend).WithEnvironment(t.Name()).Store("glm", key, zaiCatalog)
 		}
 		offered := false
 		stop := errors.New("inspected offer")
@@ -270,6 +270,31 @@ func TestCatalogFetchRequiresACompatibleCandidateHelper(t *testing.T) {
 		fetch := prep.CatalogFetcher(&workerTestExecutor{}, tc.target, "root")
 		if _, err := fetch("https://example.invalid/models", "unused"); !errors.Is(err, errCatalogHelper) {
 			t.Fatalf("invalid preparation was not refused: %v", err)
+		}
+	}
+}
+
+func TestCatalogRetirementOnlyTagsEphemeralNetworks(t *testing.T) {
+	ssh := &core.SshTarget{Destination: "host"}
+	for _, tc := range []struct {
+		target core.TargetsTargetLocator
+		keep   bool
+	}{
+		{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, true},
+		{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}, true},
+		{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshDocker, SSH: ssh, ContainerID: "guest"}, false},
+		{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshNitro, SSH: ssh, ContainerID: "enclave"}, false},
+		{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAwsEc2, SSH: ssh, Region: "west", InstanceID: "i-1"}, false},
+	} {
+		cache := CatalogCacheFor(&tc.target)
+		cache.WithEnvironment(t.Name()).Store(t.Name(), "key", "catalog")
+		ForgetCatalogCacheForEnvironment("")
+		if body, _ := cache.Load(t.Name(), "key"); body != "catalog" {
+			t.Fatalf("%v: missing catalog before retirement", tc.target.Kind)
+		}
+		ForgetCatalogCacheForEnvironment(t.Name())
+		if _, ok := cache.Load(t.Name(), "key"); ok != tc.keep {
+			t.Fatalf("%v: cache hit after retirement = %v, want %v", tc.target.Kind, ok, tc.keep)
 		}
 	}
 }

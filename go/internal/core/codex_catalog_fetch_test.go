@@ -64,6 +64,7 @@ func TestCodexCatalogFetchReportsErrorStatusesWithoutTheBodyKeyOrURL(t *testing.
 	for status, want := range map[int]string{
 		http.StatusUnauthorized:        "HTTP status 401 Unauthorized",
 		http.StatusInternalServerError: "HTTP status 500 Internal Server Error",
+		http.StatusServiceUnavailable:  "HTTP status 503 Service Unavailable",
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Echo", catalogTestKey)
@@ -125,10 +126,22 @@ func TestCodexCatalogFetchTimesOutBeforeAndDuringTheBody(t *testing.T) {
 }
 
 func TestCodexCatalogFetchInvalidURL(t *testing.T) {
-	for _, url := range []string{"http://a b/private", "/private"} {
+	for _, url := range []string{
+		"http://a b/private", "/private", "ftp://provider.example/v1/models",
+		"//provider.example/models", "http://:8080/models",
+	} {
 		body, err := CodexCatalogRequest{URL: url, APIKey: catalogTestKey}.Fetch()
 		if body != nil || !errors.Is(err, ErrCodexCatalogInvalidURL) || err.Error() != "the model catalog URL is not valid" {
-			t.Fatalf("body=%q error=%v", body, err)
+			t.Fatalf("%q: body=%q error=%v", url, body, err)
 		}
+	}
+}
+
+func TestCodexCatalogFetchAcceptsHTTPSAndIPv6(t *testing.T) {
+	// A valid URL with an unreachable provider is still eligible for fallback.
+	_, err := CodexCatalogRequest{URL: "https://[::1]:0/models"}.Fetch()
+	var unavailable *CodexCatalogUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("expected a provider outage, got %v", err)
 	}
 }

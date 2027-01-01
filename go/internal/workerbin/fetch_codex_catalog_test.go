@@ -78,10 +78,15 @@ func TestFetchCodexCatalogHelperReportsProviderErrorsAsUnavailableWithOnlyTheSta
 }
 
 func TestFetchCodexCatalogInvalidURL(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := runFetchCodexCatalog(strings.NewReader(fetchCatalogRequestJSON("http://a b/private")), &stdout, &stderr)
-	if status != 65 || stdout.Len() != 0 || stderr.Len() != 0 {
-		t.Fatalf("status=%d stdout=%q stderr=%q", status, stdout.String(), stderr.String())
+	for _, url := range []string{
+		"http://a b/private", "ftp://provider.example/v1/models",
+		"//provider.example/models", "http://:8080/models",
+	} {
+		var stdout, stderr bytes.Buffer
+		status := runFetchCodexCatalog(strings.NewReader(fetchCatalogRequestJSON(url)), &stdout, &stderr)
+		if status != 65 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("%q: status=%d stdout=%q stderr=%q", url, status, stdout.String(), stderr.String())
+		}
 	}
 }
 

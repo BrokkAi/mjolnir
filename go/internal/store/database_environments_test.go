@@ -787,7 +787,11 @@ func TestReopenKeptEnvironmentReturnsTheStoppedSessionAndItsEnvironmentToService
 	if after.ID != environment.ID || after.Phase != EnvironmentPhaseActive {
 		t.Fatalf("environment = %+v, want %s active", after, environment.ID)
 	}
-	mailboxTestMust(t, AdmitEnvironmentWorker(id, stopped.Target))
+	admitted, err := AdmitEnvironmentWorkerID(id, stopped.Target)
+	mailboxTestMust(t, err)
+	if admitted != environment.ID {
+		t.Fatalf("admitted environment = %s, want %s", admitted, environment.ID)
+	}
 	mailboxTestMust(t, mailboxTestOpenDefault(t).QueryRow("SELECT close_kind, closing_consent FROM sessions WHERE session_id=?1", id).Scan(&closeKind, &consent))
 	if closeKind.Valid || consent.Valid {
 		t.Fatalf("close_kind = %v, closing_consent = %v; want both cleared", closeKind, consent)

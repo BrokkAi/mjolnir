@@ -206,36 +206,38 @@ func RequestGoalResume(session *core.SessionRecord, launch *core.WorkerLaunchCon
 
 // AdmitWorkerProfile checks placement and profile eligibility even when a
 // live replacement retains the profile already on the target.
-func AdmitWorkerProfile(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator) (core.LaunchSite, error) {
+// The environment ID belongs to the owner even when this worker borrows it.
+func AdmitWorkerProfile(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator) (core.LaunchSite, string, error) {
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
-		return core.LaunchSite{}, err
+		return core.LaunchSite{}, "", err
 	}
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
-		return core.LaunchSite{}, fmt.Errorf("unknown session %s", sessionID)
+		return core.LaunchSite{}, "", fmt.Errorf("unknown session %s", sessionID)
 	}
 	target := session.Target
 	if target == nil {
-		return core.LaunchSite{}, errors.New("worker preparation has no committed placement")
+		return core.LaunchSite{}, "", errors.New("worker preparation has no committed placement")
 	}
 	if err := owner.VerifyTarget(target); err != nil {
-		return core.LaunchSite{}, err
+		return core.LaunchSite{}, "", err
 	}
-	if err := store.AdmitEnvironmentWorker(sessionID, target); err != nil {
-		return core.LaunchSite{}, err
+	environmentID, err := store.AdmitEnvironmentWorkerID(sessionID, target)
+	if err != nil {
+		return core.LaunchSite{}, "", err
 	}
 	profile, ok := config.Profiles[session.LastProfile]
 	if !ok {
-		return core.LaunchSite{}, errors.New("session profile is missing")
+		return core.LaunchSite{}, "", errors.New("session profile is missing")
 	}
 	runtime, err := session.TargetRuntimeSettings(config)
 	if err != nil {
-		return core.LaunchSite{}, err
+		return core.LaunchSite{}, "", err
 	}
 	targetEnvironment, err := runtime.LaunchEnvironment()
 	if err != nil {
-		return core.LaunchSite{}, err
+		return core.LaunchSite{}, "", err
 	}
 	// The launch's own site: the target's environment is part of what the
 	// harness reads, so it can supply what the profile needs, and the
@@ -243,9 +245,9 @@ func AdmitWorkerProfile(ctx context.Context, config *core.Config, state *core.St
 	// from it.
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
 	if reason, refused := profile.RefusalAt(session.LastProfile, site); refused {
-		return core.LaunchSite{}, core.ProfileRefusal(session.LastProfile, reason)
+		return core.LaunchSite{}, "", core.ProfileRefusal(session.LastProfile, reason)
 	}
-	return site, nil
+	return site, environmentID, nil
 }
 
 // StageWorkerFilesFor returns the pending harness preflight (the launch
@@ -258,7 +260,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	fail := func(err error) (*core.WorkerLaunchConfig, StagedWorkerProfile, error) {
 		return nil, StagedWorkerProfile{}, err
 	}
-	site, err := AdmitWorkerProfile(ctx, config, state, sessionID, backend)
+	site, environmentID, err := AdmitWorkerProfile(ctx, config, state, sessionID, backend)
 	if err != nil {
 		return fail(err)
 	}
@@ -407,7 +409,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		profileStage,
 		site,
 		preparation.CatalogFetcher(executor, backend, workerRoot),
-		workerstaging.CatalogCacheFor(backend),
+		workerstaging.CatalogCacheFor(backend).WithEnvironment(environmentID),
 	)
 	stagingTiming.End()
 	if err != nil {
