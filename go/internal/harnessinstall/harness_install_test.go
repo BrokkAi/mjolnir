@@ -4111,26 +4111,32 @@ func TestVibeRuntimeArchiveKeepsPyInstallerCompanions(t *testing.T) {
 
 func TestACPShellLaunchArguments(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
-	const recorder = `#!/bin/sh
-tool=${0##*/}
-{ printf '%s' "${tool%.script}"; for arg do printf '<%s>' "$arg"; done; printf '\n'; } >> "$RECORD"
-`
+	// Image discovery resolves the symlink, so the recorder's own name
+	// must also identify it as OpenCode.
+	recorder, err := filepath.Abs(filepath.Join("testdata", "harness_install", "opencode.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"managed-opencode", "image-opencode", "muse-acp", "npx"} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "with spaces")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			install := func(tool string) {
+				t.Helper()
+				if err := os.Symlink(recorder, filepath.Join(dir, tool)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			env := map[string]string{"PATH": dir}
 			kind := core.HarnessKindMuse
 			want := "muse-acp"
 			switch name {
 			case "managed-opencode", "image-opencode":
 				kind = core.HarnessKindOpenCode
+				install("opencode")
 				logins := filepath.Join(dir, "home", kind.ID(), kind.CredentialFileName())
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(recorder), 0o700); err != nil {
-					t.Fatal(err)
-				}
 				if err := os.MkdirAll(filepath.Dir(logins), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -4139,10 +4145,10 @@ tool=${0##*/}
 				}
 				want = "opencode<auth><import><--standalone><" + logins + ">\nopencode<acp>"
 			case "muse-acp":
-				harnessTestExecutable(t, filepath.Join(dir, name), recorder)
+				install(name)
 			case "npx":
 				for _, tool := range []string{"node", "npm", "npx"} {
-					harnessTestExecutable(t, filepath.Join(dir, tool), recorder)
+					install(tool)
 				}
 				want = "npx<-y><" + core.MuseACPPackage + "@" + core.MuseACPVersion + ">"
 			}
