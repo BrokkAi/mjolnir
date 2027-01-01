@@ -3625,11 +3625,6 @@
         "internal/setup/doctor.go"
       ]
     },
-    "%s keeps the directories a resumed session was created with, so this session continues without these additional directories: %s. The agent may not be able to read or write them.": {
-      "in": [
-        "internal/worker/acp_launch.go"
-      ]
-    },
     "%s leaves the session workspace": {
       "in": [
         "internal/checkpoint/archive.go"
@@ -3758,21 +3753,6 @@
     "%s refused execution mode %s for this session (%s), so the session continues in its own mode.": {
       "in": [
         "internal/worker/acp_session_config.go"
-      ]
-    },
-    "%s refuses additional directories that are the same as, inside, or around the working directory or another additional directory, so this session starts without: %s. The agent may not be able to read or write these directories.": {
-      "in": [
-        "internal/worker/acp_launch.go"
-      ]
-    },
-    "%s refuses additional directories when the working directory and all of them sit directly in the same parent directory, so this session starts without: %s. The agent may not be able to read or write these directories.": {
-      "in": [
-        "internal/worker/acp_launch.go"
-      ]
-    },
-    "%s refuses overlapping additional directories (%s) and additional directories that all share the working directory's parent (%s), so this session starts without them. The agent may not be able to read or write these directories.": {
-      "in": [
-        "internal/worker/acp_launch.go"
       ]
     },
     "%s reported %s for image %s": {

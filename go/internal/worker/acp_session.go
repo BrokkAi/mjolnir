@@ -611,13 +611,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		return nil, err
 	}
 
-	// Grok Build 2.0 says `grokShell: false`; a missing or non-boolean value
-	// is unknown, and unknown is treated as an agent that takes no directories.
-	var grokShell *bool
-	if value, ok := jsonPath(initialized.Meta, "grokShell").(bool); ok {
-		grokShell = &value
-	}
-	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities, grokShell)
+	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities)
 	if directories.Notice != nil {
 		if err := emit(core.RuntimeWarningOf(*directories.Notice)); err != nil {
 			return nil, err
