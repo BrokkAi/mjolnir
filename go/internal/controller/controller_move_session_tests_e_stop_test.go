@@ -154,6 +154,8 @@ func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //no
 		"pending_in_place",
 		"pending_direct",
 		"pending_reject",
+		"pending_reserved",
+		"pending_actor_attach",
 		"late_request",
 		"late_reject",
 		"reject",

@@ -633,6 +633,13 @@ func ConnectStartedWorker(ctx context.Context, spec *core.CommandSpec, sessionID
 // ConnectStartedWorkerStatus connects for Create readiness without attaching
 // a durable projection.
 func ConnectStartedWorkerStatus(ctx context.Context, spec *core.CommandSpec, sessionID string, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*RelayClient, error) {
+	return ConnectStartedWorkerStatusWithTimeout(ctx, spec, sessionID, executor, locator, workerRoot, workerStartupConnectTimeout)
+}
+
+// ConnectStartedWorkerStatusWithTimeout waits for a control socket without
+// attaching the projection. A restart can need longer than Create to replay
+// the worker's journal.
+func ConnectStartedWorkerStatusWithTimeout(ctx context.Context, spec *core.CommandSpec, sessionID string, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, timeout time.Duration) (*RelayClient, error) {
 	connection := &startingWorkerConnection[*RelayClient]{
 		connect: func(ctx context.Context, spec core.CommandSpec, sessionID string) (*RelayClient, error) {
 			return ConnectRelayClient(ctx, &spec, sessionID)
@@ -642,7 +649,7 @@ func ConnectStartedWorkerStatus(ctx context.Context, spec *core.CommandSpec, ses
 		locator:    locator,
 		workerRoot: workerRoot,
 	}
-	return connectToStartingWorker[*RelayClient](ctx, connection, executor, workerStartupConnectTimeout)
+	return connectToStartingWorker[*RelayClient](ctx, connection, executor, timeout)
 }
 
 // ConnectStartedWorkerWithTimeout is ConnectStartedWorker with an explicit

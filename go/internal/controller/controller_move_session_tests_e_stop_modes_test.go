@@ -429,7 +429,15 @@ func (s *teSourceStop) pendingBoot() {
 	requireNoError(t, err)
 	defer witness.Close()
 	unavailable := filepath.Join(s.root, "proxy-not-ready")
-	if s.mode == "pending_direct" || reject {
+	observe := s.mode == "pending_reserved" || s.mode == "pending_actor_attach"
+	if s.mode == "pending_direct" || reject || observe {
+		if observe {
+			var attach *sessionruntime.SessionManagerChannels
+			if s.mode == "pending_actor_attach" {
+				attach = s.channels
+			}
+			checkBootRelayOwner(t, ctx, &s.admission, s.root+"/hel", target, attach)
+		}
 		requireNoError(t, s.channels.Targets.Send([]sessiontypes.RelaySessionTarget{}))
 		teWaitForActorGone(t, ctx, s.channels, id)
 		proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))

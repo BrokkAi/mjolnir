@@ -783,29 +783,26 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 		if len(plan.Commands) == 0 {
 			return sourceStopRelay{}, errors.New("reconnect plan is empty")
 		}
-		conn, err := c.connectPendingWorker(ctx, id, executor, &attempt.backend, attempt.root, &plan.Commands[0])
+		ready, err := c.connectPendingWorker(ctx, id, executor, &attempt.backend, attempt.root, &plan.Commands[0])
 		if err != nil {
 			return sourceStopRelay{err: err}, nil
 		}
-		if conn == nil {
+		if !ready {
 			return sourceStopRelay{err: relay.err}, nil
 		}
-		defer conn.Close()
-		// Take the same reservation as LeaseConnection before deciding
-		// whether the startup connection is ours to use directly.
-		reservation, err := admission.Lease(ctx, id)
-		if err != nil {
-			return sourceStopRelay{err: err}, nil
-		}
-		defer reservation.Release()
-		handle, err := manager.FindSession(ctx, id)
+		reservation, handle, err := reservePendingWorkerRelay(ctx, admission, id, manager)
 		if err != nil {
 			return sourceStopRelay{err: err}, nil
 		}
 		if handle != nil {
-			reservation.Release()
 			return inspectManagedSourceStop(ctx, handle, admission)
 		}
+		defer reservation.Release()
+		conn, err := sessionruntime.ConnectCommand(ctx, &plan.Commands[0], id)
+		if err != nil {
+			return sourceStopRelay{err: err}, nil
+		}
+		defer conn.Close()
 		return inspectSourceStop(ctx, conn)
 	})
 	if err != nil {

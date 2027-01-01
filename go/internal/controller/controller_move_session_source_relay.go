@@ -64,16 +64,19 @@ func (m *MoveSourceRelay) owner() *store.WorkerPermit {
 }
 
 // Probe either end of a Move without syncing its journal or projection.
-func probeMoveWorkerStatus(ctx context.Context, spec *core.CommandSpec, id string) (core.RelayOperationalState, error) {
+func probeMoveWorkerStatus(ctx context.Context, spec *core.CommandSpec, id string) (*core.ManagedSessionSnapshot, error) {
 	client, err := sessionruntime.ConnectRelayClient(ctx, spec, id)
 	if err != nil {
-		return core.RelayOperationalState{}, err
+		return nil, err
 	}
 	state, err := client.Status(ctx)
 	if detach := client.Detach(ctx); detach != nil {
-		return core.RelayOperationalState{}, detach
+		return nil, detach
 	}
-	return state, err
+	if err != nil {
+		return nil, err
+	}
+	return &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(state), WorkerBuild: client.WorkerBuild()}, nil
 }
 
 // Take the source's connection from its session actor, which syncs it

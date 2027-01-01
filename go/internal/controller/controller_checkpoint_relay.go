@@ -185,11 +185,11 @@ func requireUnleasedSourceRepair(ctx context.Context, executor core.CommandExecu
 		if output.Status != 0 || moveFinishLivenessAnswer(output) != "alive" {
 			return refused
 		}
-		state, err := probeMoveWorkerStatus(ctx, reconnect, id)
+		snapshot, err := probeMoveWorkerStatus(ctx, reconnect, id)
 		if err != nil {
 			return refused.Wrap(err)
 		}
-		return check(&state)
+		return check(snapshot.Operational.Get())
 	})
 }
 
@@ -217,7 +217,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			}
 			if !held {
 				// A source worker that is still replaying its journal is not unavailable.
-				observed, err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect)
+				observed, err := c.settlePendingCheckpointBoot(ctx, admission, sessionID, executor, manager, &backend, workerRoot, &reconnect)
 				if err != nil {
 					return struct{}{}, err
 				}

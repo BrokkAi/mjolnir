@@ -205,7 +205,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		if err != nil {
 			return nil, err
 		}
-		if err := pinStore(operation, probed.StoreID); err != nil {
+		if err := pinStore(operation, probed.Operational.Get().StoreID); err != nil {
 			return nil, err
 		}
 		relay, err := sessionruntime.ConnectCommand(ctx, &spec, id)
