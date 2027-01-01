@@ -1262,7 +1262,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 				t.Fatal("the handler did not complete the checkpoint during preparation")
 			}
 			launch := rawReviewLaunch(t, root)
-			record, err := prepareRawLaunchBase(cancellation, root, &launch, nil, launchPreparationReads())
+			record, err := prepareRawLaunchBase(cancellation, root, &launch, relay, nil, launchPreparationReads())
 			if err != nil || record == nil {
 				t.Fatalf("prepare launch record: %v", err)
 			}

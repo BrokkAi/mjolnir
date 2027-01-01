@@ -1807,6 +1807,7 @@ func (r *DurableRelay) setAcpReady(ready bool) {
 		return
 	}
 	if !ready {
+		r.harnessLaunchPending.ReadyMs = 0
 		r.harnessLaunch.Store(nil)
 		return
 	}

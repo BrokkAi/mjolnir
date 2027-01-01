@@ -3673,9 +3673,61 @@ func launchPreparationReads() harnessPreparationReads {
 	}
 }
 
+// SessionOpened persists the native ID before the harness can fail during
+// configuration. Only a complete journal can prove this is still the first
+// launch. The controller's startup probe does not acknowledge events. A
+// pruned or transferred history may hide even an empty configuration.
+func beforeFirstConfiguration(ctx context.Context, relay *RelayCell) (bool, error) {
+	// Most attempts still have their entire journal in the hot window.
+	configured := func(events []core.RelayEvent) bool {
+		for _, event := range events {
+			if _, ok := event.Observation.(core.RelayObservationSessionConfigured); ok {
+				return true
+			}
+		}
+		return false
+	}
+	type history struct {
+		established   bool
+		replayThrough uint64
+	}
+	prior := RelayReadValue(relay, func(r *DurableRelay) history {
+		if r.snapshot.RetainedThrough() != 0 || r.NewestAcceptedWorkOrdinal() != 0 || len(r.snapshot.ConfigOptions) != 0 {
+			return history{established: true}
+		}
+		if uint64(len(r.hotEvents)) == r.LatestOrdinal() {
+			return history{established: configured(r.hotEvents)}
+		}
+		return history{replayThrough: r.LatestOrdinal()}
+	})
+	if prior.established {
+		return false, nil
+	}
+	// A configuration older than the hot window still counts. Read one
+	// page per writer visit and decode off the writer, as for attach.
+	ordinal, digest := uint64(0), core.RelayEventGenesisDigest
+	for ordinal < prior.replayThrough {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		raw, err := RelayReadResult(relay, func(r *DurableRelay) (relayRawOutboxPage, error) {
+			return r.db.readRawOutboxPageFor(ordinal, digest, r.snapshot.RetainedThrough(), r.snapshot.RetainedDigest(), core.RelayReplayByteBudget)
+		})
+		if err != nil {
+			return false, err
+		}
+		page, err := raw.decode(ordinal, digest)
+		if err != nil || configured(page.events) {
+			return false, err
+		}
+		ordinal, digest = page.throughOrdinal, page.throughDigest
+	}
+	return true, nil
+}
+
 // prepareRawLaunchBase captures the checkout before preparation changes it.
 // Only the coordinator of a configured harness may publish the result.
-func prepareRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) (*checkpoint.PreparedLaunchRecord, error) {
+func prepareRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, relay *RelayCell, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) (*checkpoint.PreparedLaunchRecord, error) {
 	budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
 	if err != nil {
 		return nil, err
@@ -3684,6 +3736,14 @@ func prepareRawLaunchBase(ctx context.Context, root string, config *core.WorkerL
 	return boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (*checkpoint.PreparedLaunchRecord, error) {
 		if err := stepCtx.Err(); err != nil {
 			return nil, err
+		}
+		first, err := beforeFirstConfiguration(stepCtx, relay)
+		if err != nil {
+			slog.Warn("could not confirm raw launch history; continuing without baseline", "session_id", sessionID, "error", err)
+			return nil, nil
+		}
+		if !first {
+			return nil, nil
 		}
 		git := reads.git(stepCtx)
 		_, repository, err := workerreview.RepositoryRoot(git, cwd)
@@ -3956,12 +4016,9 @@ func prepareHarnessPrivateWith(
 			return nil, err
 		}
 	}
-	// A failed preparation can leave a relay database. Only a native
-	// session establishes an earlier launch, even if it cannot be resumed.
 	var launchRecord *checkpoint.PreparedLaunchRecord
-	if recordRawLaunch && recordLaunchBaseline && config.NativeSessionID == nil &&
-		RelayReadValue(relay, func(guard *DurableRelay) bool { return guard.snapshot.NativeSessionID == nil }) {
-		launchRecord, err = prepareRawLaunchBase(ctx, root, config, status, reads)
+	if recordRawLaunch && recordLaunchBaseline && config.NativeSessionID == nil {
+		launchRecord, err = prepareRawLaunchBase(ctx, root, config, relay, status, reads)
 		if err != nil {
 			return nil, err
 		}

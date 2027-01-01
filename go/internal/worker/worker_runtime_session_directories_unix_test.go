@@ -190,19 +190,31 @@ func TestPrepareManagedHarnessPreservesLiveMbxLink(t *testing.T) {
 	}
 }
 
-// A retained root reopened after an earlier worker records the launch base on
-// the retry, unless the session already has a native session: then it has run,
-// and a base taken now would be later than its launch.
-func TestRetainedRootRetryRecordsRawLaunchBaseOnlyBeforeANativeSession(t *testing.T) {
+// SessionOpened alone can survive a failed launch. Only a configured
+// session or an explicit resume rules out taking a fresh base on retry.
+func TestRetainedRootRetryRecordsRawLaunchBaseBeforeSessionReady(t *testing.T) {
 	native := "native"
+	opened := core.RelayObservationSessionOpened{NativeSessionID: native}
+	configured := []core.RelayObservation{opened, rtSessionConfigured()}
+	// A later failed reopen cannot undo the first configuration, even
+	// when none of that first launch remains in the hot window.
+	reopened := []core.RelayObservation{opened, rtSessionConfigured(), opened}
+	for range core.RelayHotEventCapacity {
+		reopened = append(reopened, core.RelayObservationWarning{Message: "while reopening"})
+	}
 	for _, tc := range []struct {
 		name    string
-		relay   bool
+		history []core.RelayObservation
+		ack     bool
 		config  bool
 		capture bool
 	}{
 		{name: "no native session", capture: true},
-		{name: "native session in relay", relay: true},
+		{name: "opened only", history: []core.RelayObservation{opened}, capture: true},
+		{name: "configured without options", history: configured},
+		{name: "configured and acknowledged", history: configured, ack: true},
+		{name: "configured before a failed reopen", history: reopened},
+		{name: "failed open beyond hot window", history: reopened[2:], capture: true},
 		{name: "native session in launch config", config: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,8 +229,12 @@ func TestRetainedRootRetryRecordsRawLaunchBaseOnlyBeforeANativeSession(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.relay {
-				if _, err := first.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: native}); err != nil {
+			for _, observation := range tc.history {
+				journalTestRecord(t, first, observation)
+			}
+			if tc.ack {
+				acknowledgeRelay(first, "ack", first.LatestOrdinal())
+				if err := first.flushForCleanShutdown(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -227,9 +243,13 @@ func TestRetainedRootRetryRecordsRawLaunchBaseOnlyBeforeANativeSession(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.ack && len(retainedEvents(reopened)) != 0 {
+				t.Fatal("reopened relay still retains acknowledged events")
+			}
 			if tc.config {
 				launch.NativeSessionID = &native
 			}
+			testSupportGit(launch.Cwd, "commit", "--allow-empty", "-qm", "advance before retry")
 			want := testSupportGit(launch.Cwd, "rev-parse", "HEAD")
 			prepared, err := prepareHarnessPrivateWith(context.Background(), root, &launch, newTestRelayCell(t, reopened), async.NewWatchCell(preparationSnapshot{}), true, launchPreparationReads())
 			if err != nil {
@@ -240,7 +260,7 @@ func TestRetainedRootRetryRecordsRawLaunchBaseOnlyBeforeANativeSession(t *testin
 			requireNoRawLaunch(t, launch)
 			if !tc.capture {
 				if prepared.rawLaunch != nil {
-					t.Fatal("a session with a native session captured a launch base")
+					t.Fatal("retry captured a new base for an existing session")
 				}
 				return
 			}

@@ -1576,7 +1576,7 @@ func (r *DurableRelay) DispatchCheckpointOnly() error {
 	if !r.checkpointOnly {
 		return fmt.Errorf("worker is not in checkpoint-only mode")
 	}
-	return r.dispatchRelayLocalLifecycle()
+	return r.dispatchRelayLocalLifecycle(r.LatestOrdinal())
 }
 
 // DispatchPreparationLifecycle advances checkpoint and close commands while
@@ -1586,11 +1586,14 @@ func (r *DurableRelay) DispatchPreparationLifecycle() error {
 	if r.checkpointOnly {
 		return fmt.Errorf("checkpoint-only workers use dispatch_checkpoint_only")
 	}
-	return r.dispatchRelayLocalLifecycle()
+	return r.dispatchRelayLocalLifecycle(r.LatestOrdinal())
 }
 
-func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
+func (r *DurableRelay) dispatchRelayLocalLifecycle(through uint64) error {
 	for _, id := range r.snapshot.LocalLifecycleIDs() {
+		if r.snapshot.HandledCommands[id].AcceptedOrdinal > through {
+			break
+		}
 		machine := core.DispatchMachineBorrowed(&r.snapshot)
 		event := core.DispatchEventLocalLifecycle{CommandID: id}
 		decision := dispatchLastEffect(core.DispatchStep(&machine, event)).(core.DispatchEffectLocalLifecycle)

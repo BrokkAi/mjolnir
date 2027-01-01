@@ -321,10 +321,9 @@ func toolCallFinished(event core.RuntimeEvent) bool {
 }
 
 // recordedRuntimeEvent is what recording one runtime event decided: whether
-// the worker must stop, any launch baseline to publish before readiness,
-// and any turn that may report itself to a colocated parent.
+// the worker must stop, and the turn (if any) that may report itself to a
+// colocated parent.
 type recordedRuntimeEvent struct {
-	rawLaunch  func(context.Context) error
 	stopped    bool
 	reportable *ReportableLocalFinish
 }
@@ -566,6 +565,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 	}
 	inFlight := map[string]core.RelayCommand{}
 	configuration := sessionConfigurationOpening
+	var publication rawLaunchPublication
+	defer publication.stop()
 	// An in-place harness reload can replace the monitors, so both tickers
 	// run and each arm waits only while its monitor exists.
 	kimiTicker := time.NewTicker(kimiTaskPollInterval)
@@ -649,11 +650,24 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		// again then. The open deadline waits only for a held cut: a pending
 		// Close is claimed only once the session is configured, so waiting
 		// for it would wait forever on a harness that never opens.
-		type holds struct{ cutHeld, held bool }
+		type holds struct {
+			cutHeld, held bool
+			write         func(context.Context) error
+		}
 		current := RelayReadValue(relay, func(guard *DurableRelay) holds {
 			cutHeld := guard.WorkerWritesHeld()
-			return holds{cutHeld, cutHeld || guard.ClosePending()}
+			h := holds{cutHeld: cutHeld, held: cutHeld || guard.ClosePending()}
+			if configuration.isReady() && guard.deferReadyForRawLaunch() {
+				h.write = guard.rawLaunch
+			}
+			return h
 		})
+		if publication.done == nil && current.write != nil {
+			publication = beginRawLaunchPublication(ctx, current.write)
+		} else if publication.done != nil && current.write == nil {
+			// Close or a bridge restart overtook the write.
+			publication.stop()
+		}
 		cutHeld, held := current.cutHeld, current.held
 		if held && monitors.antigravity != nil {
 			monitors.antigravity.failIdleWaiters()
@@ -1160,6 +1174,9 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				case outcome.attempt == nil:
 					return false, nil
 				case !outcome.attempt.drainMore:
+					if outcome.attempt.accepted != nil || outcome.attempt.parked {
+						publication.stop()
+					}
 					request.reply.send(quiesceAnswer{body: outcome.attempt.answer, guard: outcome.guard})
 					// Either way the relay is sealed, and nothing is journaled
 					// behind the seal.
@@ -1215,8 +1232,16 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			}
 		}
 
+		onPublished := func(err error) (bool, error) {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			publication.finish(relay, configuration, startup, err)
+			return false, dispatch()
+		}
+
 		// Rust's select is biased: the ACP exit and quiesce requests, then
-		// the startup deadline, then wakes, then an expired text flush, then
+		// launch completion, the startup deadline, wakes, an expired text flush and
 		// events come first when several are ready.
 		var action func() (bool, error)
 		select {
@@ -1239,6 +1264,13 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			select {
 			case <-quiesceReady:
 				action = takeQuiesce
+			default:
+			}
+		}
+		if action == nil && publication.done != nil {
+			select {
+			case err := <-publication.done:
+				action = func() (bool, error) { return onPublished(err) }
 			default:
 			}
 		}
@@ -1281,6 +1313,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				action = onACPExited
 			case <-quiesceReady:
 				action = takeQuiesce
+			case err := <-publication.done:
+				action = func() (bool, error) { return onPublished(err) }
 			case <-startupC:
 				action = onStartup
 			case <-dispatchWakes.receive():
@@ -1630,11 +1664,6 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	}
 	trackUserShellCompletion(userShells, event)
 	recorded, err := recordRuntimeEventWithStartup(relay, inFlight, event, sessionConfiguration, workFacts, startup)
-	if recorded.rawLaunch != nil {
-		if err := publishRawLaunch(ctx, relay, recorded.rawLaunch, startup); err != nil {
-			return false, err
-		}
-	}
 	if reload != nil {
 		if transition, applied, ok := reload.take(); ok {
 			var runtime *AppliedReloadRuntime
@@ -1680,39 +1709,52 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	return recorded.stopped, nil
 }
 
-// publishRawLaunch runs between recording the first configuration and
-// advertising readiness. The coordinator owns dispatch and its startup timer
-// throughout, but the relay writer remains free to answer requests.
-func publishRawLaunch(ctx context.Context, relay *RelayCell, write func(context.Context) error, startup *harnessStartup) error {
-	// The process scan uses the configuration instant, even on a slow disk.
-	configuredMs := core.EpochMillis()
+// rawLaunchPublication belongs to the coordinator. The relay keeps the
+// pending write until completion, gating readiness and dispatch even when a
+// second configuration arrives in the same batch.
+type rawLaunchPublication struct {
+	done   <-chan error
+	cancel context.CancelFunc
+}
+
+func beginRawLaunchPublication(ctx context.Context, write func(context.Context) error) rawLaunchPublication {
 	writeCtx, cancel := context.WithTimeout(ctx, localPreparationStepTimeout)
-	defer cancel()
-	// Like a filesystem read, this operation can be left to the process
-	// without holding up shutdown. It owns only the immutable record and
-	// its temporary file, checks cancellation before linking, and cannot
-	// replace a winner even if the link itself finishes late.
-	_, err := fileReadOffRuntime(writeCtx, "publish raw launch baseline", func() (struct{}, error) {
-		return struct{}{}, write(writeCtx)
-	})
-	if ctx.Err() != nil {
-		return ctx.Err()
+	done := make(chan error, 1)
+	go func() {
+		// A stalled syscall may outlive the worker. It owns only the
+		// immutable record and its scratch, never the relay or its writer.
+		_, err := fileReadOffRuntime(writeCtx, "publish raw launch baseline", func() (struct{}, error) {
+			return struct{}{}, write(writeCtx)
+		})
+		done <- err
+	}()
+	return rawLaunchPublication{done: done, cancel: cancel}
+}
+
+func (p *rawLaunchPublication) stop() {
+	if p.cancel != nil {
+		p.cancel()
 	}
-	if err != nil {
+}
+
+func (p *rawLaunchPublication) finish(relay *RelayCell, configuration sessionConfiguration, startup *harnessStartup, err error) {
+	p.stop()
+	if err != nil && !errors.Is(err, context.Canceled) {
 		slog.Warn("could not publish raw launch baseline; continuing without baseline", "session_id", relay.sessionID, "error", err)
 	}
 	relay.Write(func(guard *DurableRelay) {
+		promote := configuration.isReady() && guard.deferReadyForRawLaunch()
 		guard.rawLaunch = nil
-		if guard.SealedByClose() || guard.isQuiesced() {
+		if !promote {
 			return
 		}
-		guard.promoteHarnessLaunch(configuredMs)
+		guard.promoteHarnessLaunch(guard.harnessLaunchPending.ReadyMs)
 		if startup != nil {
 			state := guard.OperationalState()
 			startup.observeEvent(false, nil, state.NativeSessionIsReady())
 		}
 	})
-	return nil
+	*p = rawLaunchPublication{}
 }
 
 // deliverLocalFinish hands off a completed turn's local report without
@@ -2063,9 +2105,10 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 			return recordedRuntimeEvent{}, err
 		}
 		*sessionConfiguration = sessionConfigurationReady
-		if relay.deferReadyForRawLaunch() {
-			recorded.rawLaunch = relay.rawLaunch
-			return recorded, nil
+		// The process scan needs the first configuration instant, even
+		// when another event in this batch delays publication.
+		if relay.deferReadyForRawLaunch() && relay.harnessLaunchPending.ReadyMs == 0 {
+			relay.harnessLaunchPending.ReadyMs = max(core.EpochMillis(), 1)
 		}
 	} else if (restarting || (promptFinished && !relay.isAcpReady())) && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures
@@ -2077,7 +2120,9 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 		ready := false
 		if sessionConfiguration.isReady() {
 			state := relay.OperationalState()
-			ready = state.NativeSessionIsReady()
+			// Configuration ends the harness deadline. Publication has
+			// its own budget and withholds externally visible readiness.
+			ready = state.NativeSessionIsReady() || relay.deferReadyForRawLaunch()
 		}
 		startup.observeEvent(restarting, milestone, ready)
 	}
@@ -2690,6 +2735,14 @@ type claimedACPCommand struct {
 // but not ready, or a claimed command with no outcome.
 func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum int, maxCheckpointOrdinal *uint64) (dispatchClaim, error) {
 	return RelayWriteResult(relay, func(guard *DurableRelay) (dispatchClaim, error) {
+		if sessionConfigured && guard.deferReadyForRawLaunch() {
+			// Suspend and Close need a checkpoint cut even while the launch
+			// write holds back ACP dispatch. Respect the same drained prefix.
+			if maxCheckpointOrdinal == nil || guard.snapshot.EffectfulCommandInProgress() || guard.snapshot.TurnInProgress() {
+				return dispatchClaim{}, nil
+			}
+			return dispatchClaim{}, guard.dispatchRelayLocalLifecycle(*maxCheckpointOrdinal)
+		}
 		claimed, err := guard.ClaimPendingCommandsWithCheckpointLimit(sessionConfigured, maximum, maxCheckpointOrdinal)
 		if err != nil {
 			return dispatchClaim{}, err

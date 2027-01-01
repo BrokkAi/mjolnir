@@ -248,13 +248,13 @@ func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
 				}
 				attempt := launch
 				err := preparationWriterTrack(context.Background(), writer, func(ctx context.Context) error {
+					relay := preparationTestRelay(t, root)
+					defer relay.Close()
 					if stalled == "update-ref" {
-						relay := preparationTestRelay(t, root)
-						defer relay.Close()
 						_, err := prepareHarnessPrivateWith(ctx, root, &attempt, relay, async.NewWatchCell(preparationSnapshot{}), true, reads)
 						return err
 					}
-					record, err := prepareRawLaunchBase(ctx, root, &attempt, nil, reads)
+					record, err := prepareRawLaunchBase(ctx, root, &attempt, relay, nil, reads)
 					if record != nil {
 						t.Error("timeout returned a launch record")
 					}
