@@ -2058,6 +2058,10 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	if spec.StallPolicy != nil {
 		stallPolicy = *spec.StallPolicy
 	}
+	// Capture at turn start for Claude and Codex so a mid-turn renewal can
+	// recover the turn without blaming an untried replacement. If the provider
+	// refused the replacement too, the one retry fails before doing work
+	// and names the new token.
 	_, loginFingerprint := spec.LoginIdentity.snapshot()
 	if err := recordPromptUse(ctx, s.opened, s.events); err != nil {
 		return nil, true, err

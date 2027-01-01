@@ -580,36 +580,32 @@ func TestCodexAuthenticationRetryAfterLoginChange(t *testing.T) {
 			defer relay.Close()
 			home := t.TempDir()
 			endpoint := CredentialEndpoint{Harness: core.HarnessKindCodex, Home: home, Marker: core.HarnessAuthenticationMarker(core.HarnessKindCodex, home)}
-			wakes := newDispatchWakeChannel()
 			if name == "CredentialState" {
-				publishInitialLogin(t.Context(), relay, endpoint, wakes)
-				wakes = newDispatchWakeChannel()
+				if err := observeInitialLogin(t.Context(), &endpoint, r.loginIdentity); err != nil {
+					t.Fatal(err)
+				}
+				if err := recoverAuthentication(relay); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := os.WriteFile(endpoint.Marker, []byte(login), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if restart {
-				// Let the coordinator check for work before the startup read finishes.
-				if err := recoverAuthentication(relay); err != nil {
-					t.Fatal(err)
+			if name == "CredentialState" {
+				wakes := newDispatchWakeChannel()
+				server, client := runtimeUnixStreamPair(t)
+				credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint})
+				handler := core.Spawn(func() error {
+					return serveClientWithSharedCredentials(t.Context(), server, relay, wakes, credentials, defaultConnectionRuntime(), make(chan error, 1))
+				})
+				runtimeUnixSend(t, client, "state", core.RelayRequestCredentialState{})
+				response := runtimeUnixReceive(t, bufio.NewReader(client), client)
+				_ = client.CloseWrite()
+				if err, joinErr := handler.Join(t.Context()); err != nil || joinErr != nil {
+					t.Fatalf("handler: %v %v", err, joinErr)
 				}
-				if name == "startup" {
-					publishInitialLogin(t.Context(), relay, endpoint, wakes)
-				} else {
-					server, client := runtimeUnixStreamPair(t)
-					credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint})
-					handler := core.Spawn(func() error {
-						return serveClientWithSharedCredentials(t.Context(), server, relay, wakes, credentials, defaultConnectionRuntime(), make(chan error, 1))
-					})
-					runtimeUnixSend(t, client, "state", core.RelayRequestCredentialState{})
-					response := runtimeUnixReceive(t, bufio.NewReader(client), client)
-					_ = client.CloseWrite()
-					if err, joinErr := handler.Join(t.Context()); err != nil || joinErr != nil {
-						t.Fatalf("handler: %v %v", err, joinErr)
-					}
-					if state, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadCredentialState); !ok || !state.Present {
-						t.Fatalf("credential state %#v", response.Body)
-					}
+				if state, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadCredentialState); !ok || !state.Present {
+					t.Fatalf("credential state %#v", response.Body)
 				}
 				select {
 				case <-wakes.receive():
@@ -623,6 +619,9 @@ func TestCodexAuthenticationRetryAfterLoginChange(t *testing.T) {
 				if err := recoverAuthentication(relay); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if got := len(r.snapshot.Dispatches); got != 1 {
+				t.Fatalf("pending dispatches = %d after repeated recovery, want exactly one retry", got)
 			}
 			claimed := authenticationClaim(t, r)
 			if len(claimed) != 1 || claimed[0].CommandID != core.GeneratedPromptAuthenticationRetry.CommandID(ordinal) {
