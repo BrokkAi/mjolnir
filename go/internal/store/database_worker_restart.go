@@ -286,22 +286,58 @@ func AdvanceWorkerRestart(ctx context.Context, sessionID, operationID string, ph
 		return err
 	}
 	_, err := submitDatabaseWrite("advance_worker_restart", func(connection *Connection) (struct{}, error) {
-		previous, next := phase.Transition()
-		result, err := connection.Exec("UPDATE worker_restart_intents SET phase=?3 WHERE session_id=?1 AND operation_id=?2 AND phase=?4",
-			sessionID, operationID, next, previous)
-		if err != nil {
-			return struct{}{}, err
-		}
-		changed, err := result.RowsAffected()
-		if err != nil {
-			return struct{}{}, err
-		}
-		if changed != 1 {
-			return struct{}{}, errors.New("worker restart ownership changed")
-		}
-		return struct{}{}, nil
+		return struct{}{}, advanceWorkerRestartWith(connection, sessionID, operationID, phase)
 	})
 	return err
+}
+
+// SwapMoveSourceForCheckpoint records the Move's recovery mode in the same
+// transaction that authorizes the stop. A refused swap must leave the live
+// agent eligible for the normal Move stop after a daemon handoff.
+func SwapMoveSourceForCheckpoint(ctx context.Context, sessionID, bootID string, move *core.MoveOperation) error {
+	if _, err := Require(ctx, sessionID); err != nil {
+		return err
+	}
+	if move.Selection.SessionID != sessionID {
+		return errors.New("checkpoint source belongs to a different session")
+	}
+	source := *move
+	source.SourceCheckpointOnly = true
+	_, err := submitDatabaseWrite("swap Move source for checkpoint", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.Begin()
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := advanceWorkerRestartWith(tx, sessionID, bootID, WorkerRestartPhaseSwapping); err != nil {
+			return struct{}{}, err
+		}
+		if err := saveMoveOperationWith(tx, &source); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	if err == nil {
+		move.SourceCheckpointOnly = true
+	}
+	return err
+}
+
+func advanceWorkerRestartWith(connection Queryer, sessionID, operationID string, phase WorkerRestartPhase) error {
+	previous, next := phase.Transition()
+	result, err := connection.Exec("UPDATE worker_restart_intents SET phase=?3 WHERE session_id=?1 AND operation_id=?2 AND phase=?4",
+		sessionID, operationID, next, previous)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return errors.New("worker restart ownership changed")
+	}
+	return nil
 }
 
 // WorkerReadinessPending is the actor's cheap admission check. Include

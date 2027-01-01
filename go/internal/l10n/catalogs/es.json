@@ -2945,6 +2945,7 @@
     "Mjolnir is waiting for another client to finish the daemon handoff.": "Mjolnir está esperando a que otro cliente termine el traspaso del daemon.",
     "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": "Mjolnir está esperando a que otro cliente termine el traspaso del daemon; el daemon en ejecución está terminando: %s.",
     "Mjolnir looked for a worker that the session left behind: %s": "Mjolnir buscó algún worker que la sesión haya dejado: %s",
+    "Mjolnir lost its connection to the source worker. Reconnect and retry Move.": "Mjolnir perdió la conexión con el worker de origen. Vuelve a conectarte e intenta Mover de nuevo.",
     "Mjolnir never destroys a harness's own session.": "Mjolnir nunca destruye la sesión propia de un harness.",
     "Mjolnir pins the Copilot CLI version it runs": "Mjolnir fija la versión de Copilot CLI que ejecuta",
     "Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>": "Mjolnir requiere [subagents.straightforward] o --subagent-straightforward <MODEL>",

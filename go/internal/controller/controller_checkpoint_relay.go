@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -185,7 +184,8 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			}
 			if !held {
 				// A source worker that is still replaying its journal is not unavailable.
-				if err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect); err != nil {
+				observed, err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect)
+				if err != nil {
 					return struct{}{}, err
 				}
 				lease, err := moveSourceRelayLease(ctx, admission, manager, sessionID)
@@ -195,6 +195,15 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				sourceRelay.Drop()
 				*sourceRelay = lease
 				snapshot, held = sourceRelay.snapshot()
+				// A lost actor transport cannot overturn a direct observation
+				// that the agent is ready or already sealing its journal.
+				if !held && observed != nil {
+					state := observed.Operational.Get()
+					if state != nil && !state.CheckpointOnly && (state.NativeSessionIsReady() ||
+						state.Execution == core.RelayExecutionStateClosing || state.Execution == core.RelayExecutionStateClosed) {
+						return struct{}{}, core.RefusalPreconditionf("Mjolnir lost its connection to the source worker. Reconnect and retry Move.")
+					}
+				}
 			}
 			if held {
 				if err := c.observePendingWorker(ctx, sessionID, snapshot); err != nil {
@@ -216,8 +225,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			}
 			// A running sync reads the worker over its own connection, which
 			// the relay lease does not end. Join it before the replacement
-			// stops the worker; the replacement happens once, because the
-			// checkpoint-only source is recorded before it.
+			// stops the worker.
 			if manager != nil && heldSync == nil {
 				var guard *core.ProjectMemorySyncGuard
 				err := suspendResumableWork(executor, syncHeldAdmissionLabel, func() error {
@@ -233,22 +241,15 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 					return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
 				}
 			}
-			operation.SourceCheckpointOnly = true
-			if err := store.SaveMoveOperation(operation); err != nil {
-				return struct{}{}, err
-			}
-			executor.NotifyNotice(l10n.Msg("Recovering source data without starting its old harness"))
 			launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
 			if err != nil {
 				return struct{}{}, err
 			}
-			if capture != nil {
-				launch.RunMode = core.WorkerRunModeCheckpointOnly
-				launch.SuspendCapture = capture
-			}
+			launch.RunMode = core.WorkerRunModeCheckpointOnly
+			launch.SuspendCapture = capture
 			connection, err := c.connectSuspendWorker(ctx, sessionID, executor, installedWorkerRestart{
 				Backend: &backend, WorkerRoot: workerRoot, Reconnect: &reconnect,
-				Launch: &launch, Messages: &restartForCheckpoint,
+				Launch: &launch, Messages: &restartForCheckpoint, CheckpointSource: operation,
 			}, false)
 			if err != nil {
 				return struct{}{}, err

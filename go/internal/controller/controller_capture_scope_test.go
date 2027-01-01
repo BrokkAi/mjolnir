@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,8 +29,9 @@ import (
 // refused capture restores, which this fixture does not have.
 type scopeExecutor struct {
 	teProcessBase
-	id        string
-	interrupt context.CancelFunc
+	id            string
+	interrupt     context.CancelFunc
+	probeCommands *[]string
 	// refuseStart refuses every start, for a rollback with no refused capture.
 	refuseStart bool
 	hold        workerBootHold
@@ -49,14 +51,22 @@ type workerBootHold interface {
 
 var errScopeHarnessStart = errors.New("the fixture has no harness to restore")
 
+const (
+	scopeStop  = "stop Mjolnir worker daemon"
+	scopeStart = "start detached Mjolnir worker"
+)
+
 func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	start := command.Purpose == "start detached Mjolnir worker"
-	if start {
+	start := command.Purpose == scopeStart
+	if start || e.probeCommands != nil && command.Purpose == scopeStop {
 		move, err := store.LoadMoveOperation(e.id)
 		if err != nil {
 			return core.CommandOutput{}, err
 		}
-		if e.refuseStart || move != nil && move.Error != nil {
+		if e.probeCommands != nil && move != nil && move.SourceCheckpointOnly {
+			*e.probeCommands = append(*e.probeCommands, command.Purpose)
+		}
+		if start && (e.refuseStart || move != nil && move.Error != nil) {
 			return core.CommandOutput{}, errScopeHarnessStart
 		}
 	}
@@ -171,7 +181,8 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	defer firstWorker.Close()
 	first := daemon()
 	admission := store.SessionAdmission(id)
-	probe := scopeExecutor{id: id}
+	var probeCommands []string
+	probe := scopeExecutor{id: id, probeCommands: &probeCommands}
 	var hold workerBootHold
 	if holdBoot != nil {
 		hold = holdBoot(t, root)
@@ -183,6 +194,14 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	}
 	var relay MoveSourceRelay
 	err := controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil, nil)
+	if !slices.Equal(probeCommands, []string{scopeStop, scopeStart}) {
+		t.Fatalf("probe commands with durable SourceCheckpointOnly: %v (prepare: %v)", probeCommands, err)
+	}
+	saved, loadErr := store.LoadMoveOperation(id)
+	requireNoError(t, loadErr)
+	if saved == nil || !saved.SourceCheckpointOnly {
+		t.Fatalf("lost SourceCheckpointOnly after the probe: %+v", saved)
+	}
 	pending, loadErr := store.LoadWorkerRestart(id)
 	requireNoError(t, loadErr)
 	if unsettled {

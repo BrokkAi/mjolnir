@@ -1015,3 +1015,65 @@ func startParkedMoveForTest(t *testing.T, record core.SessionRecord) (*WorkerPer
 	}
 	return owner, operation, woken, started
 }
+
+func TestSwapMoveSourceForCheckpointCommitsPhaseAndMarkerTogether(t *testing.T) {
+	const child = "MJ_TEST_SWAP_MOVE_SOURCE"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestSwapMoveSourceForCheckpointCommitsPhaseAndMarkerTogether")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("swap-session", "project")
+	record.State = core.SessionStateRunning
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(SaveSession(&record))
+	permit, err := WorkerTestPermit(t.Context(), record.ID, "swap Move source")
+	must(err)
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(t.Context())
+	id := record.ID
+	move := core.MoveOperation{
+		OperationID:     "move-" + id,
+		Selection:       core.MoveSelection{SessionID: id, ProfileID: new("destination")},
+		SourceProfileID: record.LastProfile,
+		Phase:           core.MovePhaseCapturing,
+		Queue:           core.ResumeQueueDispositionStart,
+	}
+	must(SaveMoveOperation(&move))
+	must(permit.BeginRestart(ctx, record.Target, ""))
+	op := permit.BootID()
+
+	check := func(phase WorkerRestartPhase, marker bool, when string) {
+		t.Helper()
+		got, err := WorkerRestartPhaseOf(id)
+		if err != nil || got == nil || *got != phase {
+			t.Fatalf("%s: restart phase = %v, %v; want %v", when, got, err, phase)
+		}
+		if move.SourceCheckpointOnly != marker {
+			t.Fatalf("%s: in-memory marker = %v, want %v", when, move.SourceCheckpointOnly, marker)
+		}
+		stored, err := LoadMoveOperation(id)
+		if err != nil || stored == nil || stored.SourceCheckpointOnly != marker {
+			t.Fatalf("%s: stored Move = %+v, %v; want marker %v", when, stored, err, marker)
+		}
+	}
+	check(WorkerRestartPhasePrepared, false, "before")
+
+	connection := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, connection, "CREATE TRIGGER fail_move_write BEFORE UPDATE ON session_moves BEGIN SELECT RAISE(ABORT,'injected'); END")
+	if err := SwapMoveSourceForCheckpoint(ctx, id, op, &move); err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("failed Move write = %v", err)
+	}
+	check(WorkerRestartPhasePrepared, false, "after failed Move write")
+	mailboxTestExec(t, connection, "DROP TRIGGER fail_move_write")
+
+	must(SwapMoveSourceForCheckpoint(ctx, id, op, &move))
+	check(WorkerRestartPhaseSwapping, true, "after success")
+}

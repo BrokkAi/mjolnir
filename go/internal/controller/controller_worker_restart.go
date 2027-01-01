@@ -241,6 +241,9 @@ type installedWorkerRestart struct {
 	// launch and waits for readiness holding nothing, so it leaves the
 	// restart intent for the caller to retire after EndResumableWork.
 	SwapAdmission *core.UpgradeWork
+	// An interrupting Move commits to checkpoint-only recovery only when
+	// the replacement is admitted, before stopping the source.
+	CheckpointSource *core.MoveOperation
 	// Checkout recovery publishes this private replacement only after stop.
 	Replacement *PreparedWorker
 	// Refresh restages the profile once the stop and the replacement install
@@ -1321,9 +1324,9 @@ func (c *Controller) connectPendingWorker(ctx context.Context, id string, execut
 	return nil, fmt.Errorf("wait for the worker that is still booting: %w", err)
 }
 
-func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) error {
+func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (*core.ManagedSessionSnapshot, error) {
 	if pending, err := c.pendingSourceBoot(id); err != nil || !pending {
-		return err
+		return nil, err
 	}
 	var snapshot *core.ManagedSessionSnapshot
 	err := suspendResumableWork(executor, "settle the pending worker boot", func() error {
@@ -1337,9 +1340,9 @@ func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, id string,
 		return nil
 	})
 	if err != nil || snapshot == nil {
-		return err
+		return nil, err
 	}
-	return c.observePendingWorker(ctx, id, *snapshot)
+	return snapshot, c.observePendingWorker(ctx, id, *snapshot)
 }
 
 // The permit spans the observation and its publication, including waits
@@ -1406,26 +1409,29 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 		if target == nil {
 			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
 		}
-		if target != nil {
-			if err := owner.VerifyTarget(target); err != nil {
+		if err := owner.VerifyTarget(target); err != nil {
+			return sessionruntime.StandaloneSession{}, err
+		}
+		pending, err := store.LoadWorkerRestart(sessionID)
+		if err != nil {
+			return sessionruntime.StandaloneSession{}, err
+		}
+		if pending != nil {
+			if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
-			pending, err := store.LoadWorkerRestart(sessionID)
-			if err != nil {
+		}
+		if restart.DiscardQueuedPrompts == nil {
+			if err := owner.BeginRestart(ctx, target, ""); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
-			if pending != nil {
-				if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
+			if move := restart.CheckpointSource; move != nil {
+				if err := store.SwapMoveSourceForCheckpoint(ctx, sessionID, owner.BootID(), move); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
-			}
-			if restart.DiscardQueuedPrompts == nil {
-				if err := owner.BeginRestart(ctx, target, ""); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-				if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
+				executor.NotifyNotice(l10n.Msg("Recovering source data without starting its old harness"))
+			} else if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
+				return sessionruntime.StandaloneSession{}, err
 			}
 		}
 		// A failed stop may leave the old worker alive, so it stays outside the
