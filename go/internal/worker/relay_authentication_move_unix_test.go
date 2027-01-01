@@ -16,11 +16,9 @@ import (
 	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-const codexF = `{"auth_mode":"chatgpt","tokens":{"access_token":"token-F","refresh_token":""}}`
-const codexG = `{"auth_mode":"chatgpt","tokens":{"access_token":"token-G","refresh_token":""}}`
 
 // A turn that failed on login F is still owed its retry after an
 // in-place Move to a profile holding login G: the move does not withdraw the
@@ -581,7 +579,7 @@ func TestCodexAuthenticationRetryAfterLoginChange(t *testing.T) {
 			home := t.TempDir()
 			endpoint := CredentialEndpoint{Harness: core.HarnessKindCodex, Home: home, Marker: core.HarnessAuthenticationMarker(core.HarnessKindCodex, home)}
 			if name == "CredentialState" {
-				if err := observeInitialLogin(t.Context(), &endpoint, r.loginIdentity); err != nil {
+				if err := prepareLogin(t.Context(), root, async.NewWatchCell(preparationSnapshot{}), relay, endpoint, core.ReadCredentialFile); err != nil {
 					t.Fatal(err)
 				}
 				if err := recoverAuthentication(relay); err != nil {
@@ -612,7 +610,7 @@ func TestCodexAuthenticationRetryAfterLoginChange(t *testing.T) {
 				default:
 					t.Fatal("login observation did not wake dispatch")
 				}
-			} else if err := observeInitialLogin(t.Context(), &endpoint, r.loginIdentity); err != nil {
+			} else if err := prepareLogin(t.Context(), root, async.NewWatchCell(preparationSnapshot{}), relay, endpoint, core.ReadCredentialFile); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {

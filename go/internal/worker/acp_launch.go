@@ -59,10 +59,14 @@ func (c *ClaudeLoginIdentity) snapshot() (uint64, *string) {
 }
 
 func (c *ClaudeLoginIdentity) observe(expected uint64, fingerprint *string) {
+	c.observeLogin(expected, tokenIdentity(fingerprint))
+}
+
+func (c *ClaudeLoginIdentity) observeLogin(expected uint64, identity core.LoginFingerprint) {
 	c.state.observedMu.Lock()
 	defer c.state.observedMu.Unlock()
 	if c.state.observedRevision == expected {
-		c.state.observed = tokenIdentity(fingerprint)
+		c.state.observed = identity
 	}
 }
 

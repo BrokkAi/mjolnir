@@ -678,6 +678,7 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
+	credentials     credentialEndpointResult
 	dispatchWake    *dispatchWakeChannel
 	sharedSubagents *sharedSubagents
 	// antigravityRefresh is the receiving side of the idle reservations'
@@ -2211,17 +2212,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// mid-outage.
 	presence := openDaemonPresence(root)
 	projectMemory.history.setPresence(presence)
-	// A queued prompt can start as soon as dispatch opens. Its turn must
-	// already be able to name the staged login if authentication fails.
-	if credentials.err == nil && credentials.endpoint.Harness != core.HarnessKindClaude {
-		endpoint := credentials.endpoint
-		identity := RelayReadValue(relay, func(observer *DurableRelay) *ClaudeLoginIdentity {
-			return observer.loginIdentity
-		})
-		if err := observeInitialLogin(ctx, &endpoint, identity); err != nil {
-			slog.Warn("could not read the session's staged login", "error", err)
-		}
-	}
 	// Client tasks are detached, so a durable failure they cannot recover
 	// from has to travel back here to stop the daemon.
 	fatal := make(chan error, 1)
@@ -2465,6 +2455,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	}
 
 	preparationSetup := harnessPreparationSetup{
+		credentials:          credentials,
 		dispatchWake:         dispatchWake,
 		sharedSubagents:      sharedSubagents,
 		antigravityRefresh:   antigravityRefresh,
@@ -4398,6 +4389,36 @@ func boundedACPSetup(ctx context.Context, budget *preparationStepBudget, build f
 	return setup, nil
 }
 
+// Observe before the first prompt, without holding the installation lock:
+// a stalled read must leave credential requests free to advance the revision.
+func prepareLogin(ctx context.Context, root string, status *async.WatchCell[preparationSnapshot], relay *RelayCell, endpoint CredentialEndpoint, read func(core.HarnessKind, string) (core.CredentialSnapshot, []byte, error)) error {
+	budget, err := preparationStep(ctx, root, status, "login-observe", localPreparationStepTimeout)
+	if err != nil {
+		return err
+	}
+	login := RelayReadValue(relay, func(r *DurableRelay) *ClaudeLoginIdentity { return r.loginIdentity })
+	revision, _ := login.snapshot()
+	_, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+		identity, err := fileReadOffRuntime(stepCtx, "staged login", func() (core.LoginFingerprint, error) {
+			snapshot, data, err := read(endpoint.Harness, endpoint.Marker)
+			if err != nil || !snapshot.Present {
+				return nil, err
+			}
+			return core.LoginIdentity(endpoint.Harness, data), nil
+		})
+		if stepCtx.Err() != nil {
+			return struct{}{}, stepCtx.Err()
+		}
+		if err != nil {
+			slog.Warn("could not read the session's staged login", "error", err)
+		} else {
+			login.observeLogin(revision, identity)
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
 // prepareAndStartHarness prepares the session's harness and starts its
 // bridge. ctx and cancel are the preparation's cancellation token.
 func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *async.WatchCell[preparationSnapshot]) (*runningHarness, error) {
@@ -4436,6 +4457,12 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			heldGitSetup.remove()
 		}
 	}()
+	if setup.credentials.err == nil && config.Harness != core.HarnessKindClaude {
+		if err := prepareLogin(ctx, root, status, relay, setup.credentials.endpoint, core.ReadCredentialFile); err != nil {
+			return nil, err
+		}
+	}
+	// This write also wakes attached clients to see the observed login.
 	{
 		relay.Write(func(guard *DurableRelay) {
 			guard.SetSteeringDeliveryMode(config.Harness, environment.boundaryMailboxHookAvailable)

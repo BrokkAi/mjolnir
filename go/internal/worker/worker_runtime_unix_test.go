@@ -746,7 +746,16 @@ func preparationStartedServices(t *testing.T, root string, relay *RelayCell, com
 	}
 }
 
-func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T) {
+const codexF = `{"auth_mode":"chatgpt","tokens":{"access_token":"token-F","refresh_token":""}}`
+const codexG = `{"auth_mode":"chatgpt","tokens":{"access_token":"token-G","refresh_token":""}}`
+
+func TestLoginObservationDuringPreparation(t *testing.T) {
+	for _, mode := range []string{"startup", "CredentialState", "Close"} {
+		t.Run(mode, func(t *testing.T) { testLoginObservationDuringPreparation(t, mode) })
+	}
+}
+
+func testLoginObservationDuringPreparation(t *testing.T, mode string) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	status := async.NewWatchCell(preparationSnapshot{})
@@ -755,24 +764,43 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	dispatchWake := newDispatchWakeChannel()
 	commands := newCommandChannel(8)
 	services := preparationStartedServices(t, root, relay, commands)
-	prepared := preparationSnapshot{state: core.HarnessPreparationStarted{}, services: &services}
-	preparationStarted := make(chan struct{}, 1)
-	releasePreparation := make(chan struct{})
+	home := t.TempDir()
+	endpoint := CredentialEndpoint{Harness: core.HarnessKindCodex, Home: home, Marker: core.HarnessAuthenticationMarker(core.HarnessKindCodex, home)}
+	login := codexF
+	if err := os.WriteFile(endpoint.Marker, []byte(login), 0600); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{}, 1)
+	defer close(release)
+	read := func(kind core.HarnessKind, path string) (core.CredentialSnapshot, []byte, error) {
+		snapshot, data, err := core.ReadCredentialFile(kind, path)
+		close(started)
+		<-release
+		return snapshot, data, err
+	}
+	runtime := defaultConnectionRuntime()
+	runtime.preparation = status
+	runtime.preparationCancel = cancel
+	server := startControlServer(t, root, relay, dispatchWake, runtime, newSharedCredentials(credentialEndpointResult{endpoint: endpoint}))
 	prep := core.Spawn(func() preparationStop {
-		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
-			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
+		_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(ctx context.Context) (struct{}, error) {
+			if err := prepareLogin(ctx, root, status, relay, endpoint, read); err != nil {
 				return struct{}{}, err
 			}
-			preparationStarted <- struct{}{}
-			<-releasePreparation
-			status.SendReplace(prepared)
-			return struct{}{}, nil
+			wakes := dispatchWake
+			_, err := publishStarted(ctx, cancel, relay, status, &wakes, services)
+			return struct{}{}, err
 		})
 		return stop
 	})
-	<-preparationStarted
-	server := preparationStartControlServer(t, root, relay, dispatchWake, status, cancel)
-
+	select {
+	case <-started:
+	case <-prep.Done():
+		t.Fatal("login read never started")
+	case <-time.After(ioTimeout):
+		t.Fatal("login read stalled before sampling")
+	}
 	hello := server.request(t, "hello", preparationHello())
 	if _, ok := runtimeUnixPayload(t, hello).(core.RelayResponsePayloadHello); !ok {
 		t.Fatalf("%#v", hello)
@@ -786,10 +814,41 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	if !ok {
 		t.Fatalf("attach failed before preparation completed: %#v", attach.Payload)
 	}
-	if preparing, ok := attachedState.State.HarnessPreparation.(core.HarnessPreparationPreparing); !ok || preparing.Step != "harness-resolve" {
+	if preparing, ok := attachedState.State.HarnessPreparation.(core.HarnessPreparationPreparing); !ok || preparing.Step != "login-observe" {
 		t.Fatalf("preparation %#v", attachedState.State.HarnessPreparation)
 	}
 
+	if mode == "CredentialState" {
+		login = codexG
+		if err := os.WriteFile(endpoint.Marker, []byte(login), 0600); err != nil {
+			t.Fatal(err)
+		}
+		resp := server.request(t, "state", core.RelayRequestCredentialState{})
+		if state, ok := runtimeUnixPayload(t, resp).(core.RelayResponsePayloadCredentialState); !ok || !state.Present {
+			t.Fatalf("credential state %#v", resp.Body)
+		}
+	}
+	if mode == "Close" {
+		server.request(t, "checkpoint", core.RelayRequestSubmit{CommandID: "close-barrier", Command: core.RelayCommandBeginCheckpoint{}})
+		cursor, ok := runtimeUnixPayload(t, server.request(t, "cursor", core.RelayRequestStatus{})).(core.RelayResponsePayloadStatus)
+		if !ok || cursor.State.CheckpointReady == nil {
+			t.Fatal("checkpoint unavailable")
+		}
+		closed := server.request(t, "close", core.RelayRequestSubmit{CommandID: "close-during-preparation", Command: core.RelayCommandClose{BarrierCommandID: "close-barrier", Expected: *cursor.State.CheckpointReady}})
+		if _, ok := closed.Body.(core.RelayResponseBodyOk); !ok {
+			t.Fatalf("%#v", closed)
+		}
+		select {
+		case <-prep.Done():
+		case <-time.After(ioTimeout):
+			t.Fatal("Close waited on login read")
+		}
+		stop, err := prep.Join(t.Context())
+		if _, ok := stop.(preparationStopCancelled); !ok || err != nil {
+			t.Fatalf("Close: %#v %v", stop, err)
+		}
+		return
+	}
 	submitted := server.request(t, "prompt-submit", core.RelayRequestSubmit{
 		CommandID: "prompt-during-preparation",
 		Command:   core.RelayCommandPrompt{Prompt: preparationPrompt("queued prompt")},
@@ -816,9 +875,14 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	default:
 	}
 
-	close(releasePreparation)
+	release <- struct{}{}
 	if stop, err := prep.Join(context.Background()); err != nil || stop != nil {
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
+	}
+	want := core.LoginIdentity(endpoint.Harness, []byte(login)).Hash()
+	after, ok := runtimeUnixPayload(t, server.request(t, "after", core.RelayRequestStatus{})).(core.RelayResponsePayloadStatus)
+	if !ok || after.State.HeldLoginFingerprint == nil || *after.State.HeldLoginFingerprint != want {
+		t.Fatal("attached client did not see latest staged login")
 	}
 	eventsQueue := newRuntimeEventQueue(16)
 	events := eventsQueue
@@ -835,6 +899,10 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		prompt, ok := command.(CommandRequestPrompt)
 		if !ok || prompt.RequestID != "prompt-during-preparation" {
 			t.Fatalf("dispatched %#v", command)
+		}
+		identity := RelayReadValue(relay, func(r *DurableRelay) *ClaudeLoginIdentity { return r.loginIdentity })
+		if _, token := identity.snapshot(); token == nil || *token != want {
+			t.Fatal("first prompt missing staged token")
 		}
 	case <-time.After(ioTimeout):
 		t.Fatal("the queued prompt was not dispatched")
