@@ -2496,6 +2496,46 @@ func TestMessageNamesPreserveShortIDsWithinRecipientLimits(t *testing.T) {
 	check("batch", "recorded")
 }
 
+func TestMessageNamesScreenTitlesBeforeReservingShortIDs(t *testing.T) {
+	// This synthetic JWT's third segment starts at character 75. The
+	// 80-character screen sees it only before reserving the 11-character ID.
+	const recipient = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const peer = "cccccccccccccccccccccccccccccccc"
+	secret := "eyJ.eyJ" + strings.Repeat("A", 66) + ".test"
+	var raw wiretypes.RuntimeProjection
+	add := func(id, title string) {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = title
+		raw.Records.Insert(id, record)
+	}
+	add(recipient, secret)
+	add("dddddddddddddddddddddddddddddddd", "東京")
+	raw.Transcripts.Insert("single", messageTailForTest("single", `{"session_id":"bbbbbbbb"}`))
+	raw.Transcripts.Insert("batch", messageTailForTest("batch", `{"session_ids":["bbbbbbbb","cccccccc"]}`))
+	raw.Transcripts.Insert("mixed", messageTailForTest("mixed", `{"session_ids":["bbbbbbbb","dddddddd"]}`))
+
+	var history runtimeHistory
+	check := func() {
+		t.Helper()
+		publishMessageTails(&history, raw)
+		for sender, want := range map[string]string{
+			"single": "recorded",
+			"batch":  "recorded",
+			"mixed":  "bbbbbbbb, 東京",
+		} {
+			item := history.full.Transcripts.Index(sender).Materialized().Transcript[0]
+			if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message "+want {
+				t.Errorf("%s summary = %q, want recipient %q", sender, got, want)
+			}
+		}
+	}
+	check()
+	add(peer, secret)
+	check()
+	raw.Records.Remove(peer)
+	check()
+}
+
 func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const second = "cccccccccccccccccccccccccccccccc"

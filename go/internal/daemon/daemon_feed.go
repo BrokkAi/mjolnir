@@ -1510,16 +1510,15 @@ func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *
 			m.names = &names
 		}
 		name := m.names.NoticeName(record)
-		full := name.Bounded(core.MessageNameChars)
-		if name.Suffix == "" || limit >= core.MessageNameChars {
-			return full
+		if name.Suffix == "" {
+			return name.Bounded(core.MessageNameChars)
 		}
-		// Screen the same text as before. Fitting the title around the ID
-		// first could leave a partial token that no longer looks secret.
-		if transcript.SafeSessionTitle(full, core.MessageNameChars) == "" {
+		// Reserving room for the ID can cut a credential into a fragment
+		// that no longer looks secret. Screen the original title first.
+		if transcript.SafeSessionTitle(name.Title, core.MessageNameChars) == "" {
 			return ""
 		}
-		return name.Bounded(limit)
+		return name.Bounded(min(limit, core.MessageNameChars))
 	})
 }
 
