@@ -50,7 +50,10 @@ type WorkerFilePreparation struct {
 	ExpectedStoreID    string
 	CandidateID        string
 	WorkerProtocol     uint32
-	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
+	// CatalogWorker is the verified POSIX executable for a live reload.
+	CatalogWorker string
+	// WindowsMemorySeedRunner also serves catalog requests during a live reload.
+	// It is published before the session permit for refresh or candidate staging.
 	WindowsMemorySeedRunner *WindowsStoreRunner
 }
 

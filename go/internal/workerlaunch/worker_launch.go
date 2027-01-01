@@ -384,6 +384,17 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		return fail(err)
 	}
 
+	refresh := preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile
+	// The current worker goes in before any live file changes. It reads the
+	// settings an earlier build wrote, but an earlier worker refuses settings
+	// with fields it does not know, so a failure at any point below leaves a
+	// worker that can read the settings beside it (#2185).
+	if !candidate && !preparation.BinaryInstalled {
+		if err := installCurrentWorker(executor, backend, sessionID, refresh); err != nil {
+			return fail(err)
+		}
+	}
+
 	// Every session runs from a staged copy of its profile, on every target,
 	// so targetProfileHome is always a home the session owns and the stage
 	// is always installed there.
@@ -395,8 +406,8 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		core.CanonicalSkillSources(profile.Kind),
 		profileStage,
 		site,
-		workerstaging.FetchCatalogOverHTTPS,
-		workerstaging.SharedCatalogCache{},
+		preparation.CatalogFetcher(executor, backend, workerRoot),
+		workerstaging.CatalogCacheFor(backend),
 	)
 	stagingTiming.End()
 	if err != nil {
@@ -546,7 +557,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err := profile.EnsureStagedInstructionsDeliverable(session.LastProfile, profileStage); err != nil {
 		return fail(err)
 	}
-	refresh := preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile
 	if refresh || candidate {
 		// Only a copied login identifies the credentials staged for this
 		// specific launch.
@@ -604,15 +614,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			}
 		}
 		return &launch, stagedProfile, nil
-	}
-	// The current worker goes in before any live file changes. It reads the
-	// settings an earlier build wrote, but an earlier worker refuses settings
-	// with fields it does not know, so a failure at any point below leaves a
-	// worker that can read the settings beside it (#2185).
-	if !preparation.BinaryInstalled {
-		if err := installCurrentWorker(executor, backend, sessionID, refresh); err != nil {
-			return fail(err)
-		}
 	}
 	if refresh {
 		// Keep the previous settings until launch publication can recover

@@ -1,0 +1,133 @@
+package core
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const catalogTestKey = "sk-catalog-secret-4471"
+
+// codexCatalogLargeBody is well over a 64 KiB pipe buffer.
+func codexCatalogLargeBody() []byte {
+	return []byte(`{"models":[` + strings.Repeat(`{"slug":"m"},`, 10000) + `{"slug":"last"}]}`)
+}
+
+func TestCodexCatalogFetchReturnsALargeBodyAndSendsBearerKeyAndAccept(t *testing.T) {
+	body := codexCatalogLargeBody()
+	var method, authorization, accept string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, authorization, accept = r.Method, r.Header.Get("Authorization"), r.Header.Get("Accept")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	got, err := CodexCatalogRequest{URL: server.URL + "/v1/models", APIKey: catalogTestKey}.Fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(body) || len(got) < 64*1024 {
+		t.Fatalf("got %d bytes, want the %d-byte body unchanged", len(got), len(body))
+	}
+	if method != http.MethodGet || authorization != "Bearer "+catalogTestKey || accept != "application/json" {
+		t.Fatalf("request: %s authorization=%q accept=%q", method, authorization, accept)
+	}
+}
+
+func TestCodexCatalogFetchFollowsNoRedirectAndKeepsTheRedirectBody(t *testing.T) {
+	var sinkHits atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sinkHits.Add(1) }))
+	defer sink.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", sink.URL)
+		w.WriteHeader(http.StatusFound)
+		_, _ = w.Write([]byte(`{"models":[{"slug":"moved"}]}`))
+	}))
+	defer server.Close()
+	got, err := CodexCatalogRequest{URL: server.URL, APIKey: catalogTestKey}.Fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"models":[{"slug":"moved"}]}` {
+		t.Fatalf("body = %q", got)
+	}
+	if sinkHits.Load() != 0 {
+		t.Fatal("the redirect target received a request, which would carry the key")
+	}
+}
+
+func TestCodexCatalogFetchReportsErrorStatusesWithoutTheBodyKeyOrURL(t *testing.T) {
+	for status, want := range map[int]string{
+		http.StatusUnauthorized:        "HTTP status 401 Unauthorized",
+		http.StatusInternalServerError: "HTTP status 500 Internal Server Error",
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Echo", catalogTestKey)
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("provider said: " + catalogTestKey + " " + r.URL.Path))
+		}))
+		_, err := CodexCatalogRequest{URL: server.URL + "/secret-path?token=" + catalogTestKey, APIKey: catalogTestKey}.Fetch()
+		server.Close()
+		var unavailable *CodexCatalogUnavailableError
+		if !errors.As(err, &unavailable) || unavailable.Reason != want || err.Error() != want {
+			t.Fatalf("status %d: error = %v, want unavailable %q", status, err, want)
+		}
+	}
+}
+
+func TestCodexCatalogFetchNetworkErrorsNameNeitherURLNorKey(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	_, err = CodexCatalogRequest{
+		URL:    "http://user:" + catalogTestKey + "@" + address + "/secret-path?token=" + catalogTestKey,
+		APIKey: catalogTestKey,
+	}.Fetch()
+	var unavailable *CodexCatalogUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("error = %v, want unavailable", err)
+	}
+	for _, leaked := range []string{catalogTestKey, "secret-path", "token=", "http://", "Get "} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("error %q contains %q", err, leaked)
+		}
+	}
+}
+
+func TestCodexCatalogFetchTimesOutBeforeAndDuringTheBody(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"no answer": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		"stalled body": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(`{"models":`))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		},
+	} {
+		server := httptest.NewServer(handler)
+		_, err := CodexCatalogRequest{URL: server.URL, APIKey: catalogTestKey}.fetch(100 * time.Millisecond)
+		server.Close()
+		var unavailable *CodexCatalogUnavailableError
+		if !errors.As(err, &unavailable) || !strings.Contains(unavailable.Reason, "timed out") {
+			t.Fatalf("%s: error = %v, want unavailable, timed out", name, err)
+		}
+		if strings.Contains(err.Error(), catalogTestKey) || strings.Contains(err.Error(), server.URL) {
+			t.Fatalf("%s: error %q leaks", name, err)
+		}
+	}
+}
+
+func TestCodexCatalogFetchRefusesAnUnparsableURLAsAnOrdinaryErrorWithoutQuotingIt(t *testing.T) {
+	_, err := CodexCatalogRequest{URL: "http://a b/" + catalogTestKey, APIKey: catalogTestKey}.Fetch()
+	var unavailable *CodexCatalogUnavailableError
+	if err == nil || errors.As(err, &unavailable) || strings.Contains(err.Error(), catalogTestKey) {
+		t.Fatalf("error = %v, want an ordinary error without the URL", err)
+	}
+}

@@ -534,11 +534,12 @@ What changes for such a profile:
   `config.toml` exists, so `mj doctor` reports it authenticated with no
   remediation line. There is no credential file to expire, refresh, or sync into
   a running session.
-- **Models come from the provider.** Mjolnir fetches the provider's model catalog
-  from `{base_url}/models` before each launch and stages it as `models.json`
-  beside the staged `config.toml`. Without it Codex would offer OpenAI's built-in
-  model names and send them to your provider. If the provider is unreachable, the
-  last catalog Mjolnir fetched for the profile is staged instead. If
+- **Models come from the provider.** Before launching Codex, Mjolnir requests
+  `{base_url}/models` from the session's computer or container and stages
+  `models.json` beside `config.toml`. During an outage the daemon can reuse a
+  catalog fetched on that same target for the same profile, provider URL and
+  API key. A new container starts without a cached catalog. Model and effort
+  selection before launch still uses local discovery on the daemon host. If
   `config.toml` sets `model_catalog_json`, Mjolnir ignores the file it names and
   points the staged configuration at its own catalog; your file is never
   modified. Use `models.json` to shape the catalog.

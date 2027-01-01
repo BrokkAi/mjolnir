@@ -648,8 +648,8 @@ type inPlacePostHoldState struct {
 	// worker is the Move's lifecycle preparation, asked for the Windows
 	// helper once the worker reports its reload status.
 	worker LifecycleWorker
-	// memorySeed is that helper, nil until prepared or when none is needed.
-	memorySeed *workerstaging.WindowsStoreRunner
+	// The target helpers, empty until prepared or when none is needed.
+	inPlaceStagingHelpers
 }
 
 // The in-place swap once the worker holds dispatch: settle a committed
@@ -708,11 +708,11 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	}
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
-			seed, err := c.inPlaceMemorySeed(id, state.worker)
+			helpers, err := c.inPlaceStagingHelpers(id, state.destProfile, state.worker)
 			if err != nil {
 				return err
 			}
-			state.memorySeed = seed
+			state.inPlaceStagingHelpers = helpers
 			sourceHarness := state.destProfile.Kind
 			if session := c.State.Sessions.GetShared(id); session != nil {
 				sourceHarness = session.HarnessKind
@@ -784,8 +784,12 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 			return err
 		}
 		var utilityHandoff *string
+		// A fresh Move that only yielded for preparation has not read the
+		// source's native summary yet. A committed reload has left the source.
+		includeNativePrior := !state.hadPriorExpectedStoreID ||
+			(state.worker.FreshMove && *state.reloadProgress == inPlaceReloadProgressBeforeCommit)
 		if !nativeContinuity {
-			handoff, err := c.prepareInPlaceHandoff(ctx, id, &previousSession, &sourceBackend, state.destProfile, !state.hadPriorExpectedStoreID, executor)
+			handoff, err := c.prepareInPlaceHandoff(ctx, id, &previousSession, &sourceBackend, state.destProfile, includeNativePrior, executor)
 			if err != nil {
 				return err
 			}
@@ -944,6 +948,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			WorkerProtocol:  state.protocolVersion,
 			// Prepared before the session permit, as a refresh's is.
 			WindowsMemorySeedRunner: state.memorySeed,
+			CatalogWorker:           state.catalogWorker,
 		}, workerstaging.LaunchHistoryStored{}, nil)
 	if err != nil {
 		c.State.Sessions.Insert(id, *previousSession)

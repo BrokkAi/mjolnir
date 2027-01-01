@@ -10,6 +10,8 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +33,35 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// The probe runs locally, even for a profile also used by remote sessions.
+// Stop at an HTTP error so the test needs no installed harness.
+func TestCodexProfileDiscoveryFetchesTheCatalogLocally(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer discovery-key" {
+			t.Error("unexpected catalog request")
+		}
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"PROVIDER_KEY": "discovery-key"})
+	config := fmt.Sprintf(`model_provider = "example"
+[model_providers.example]
+base_url = "%s/v1"
+env_key = "PROVIDER_KEY"
+wire_api = "responses"
+`, server.URL)
+	if err := os.WriteFile(filepath.Join(profile.Home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := probeProfile(t.Name(), &profile, nil, &atomic.Bool{})
+	if requests.Load() != 1 || err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("local requests=%d, probe error=%v", requests.Load(), err)
+	}
+}
 
 // resolveCached is the `#[cfg(test)]` wrapper of resolveCachedDiscovery:
 // serve current cached choices, or probe. An out-of-date entry is still

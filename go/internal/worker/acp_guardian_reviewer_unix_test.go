@@ -117,7 +117,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		}
 		switch harness {
 		case core.HarnessKindCodex:
-			write(filepath.Join(home, "config.toml"), "[hooks]\n[mcp_servers.mj-agents]\n")
+			write(filepath.Join(home, "config.toml"), "model_catalog_json = \"models.json\"\n[hooks]\n[mcp_servers.mj-agents]\n")
 		case core.HarnessKindClaude:
 			write(filepath.Join(home, "settings.json"), `{"hooks":{"PostToolBatch": []},"remoteControlAtStartup":false,"env":{"CLAUDE_MODEL":"custom"}}`)
 			write(filepath.Join(home, ".claude.json"), `{"mcpServers":{"mj-agents": {}}}`)
@@ -293,6 +293,9 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			}
 			if _, ok := config["mcp_servers"]; ok {
 				t.Fatal("MCP servers kept")
+			}
+			if got := config["model_catalog_json"]; got != core.Text(filepath.Join(home, "models.json")) {
+				t.Fatalf("reviewer lost the session's catalog: %v", got)
 			}
 			if config["default_permissions"] != ":read-only" {
 				t.Fatalf("permissions %v", config["default_permissions"])

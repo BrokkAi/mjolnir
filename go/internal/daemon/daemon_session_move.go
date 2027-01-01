@@ -638,8 +638,9 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 	return r.admitMoveSession(ctx, request, &control, nil)
 }
 
-// moveWorker stages a parked wake, checkpoint upgrade or Windows memory
-// helper between passes. Keep the accepted configuration and original
+// moveWorker prepares a parked wake, checkpoint upgrade or an in-place Move's
+// target helpers (the Windows helper or a POSIX worker for the catalog fetch)
+// between passes. Keep the accepted configuration and original
 // source (nil for recovery), but reload the records after each yield.
 func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord) controller.LifecycleWorker {
 	accepted := func() (controller.Controller, error) {
@@ -684,6 +685,7 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 					next = state.moveWorker(loaded, id, operationID, control, source)
 				}
 				next.Prepared = prepared
+				next.FreshMove = source != nil
 				outcome, err := current.RecoverMoveManagedControlled(ctx, &admission, *operation, executor, manager, next)
 				if err == nil && source != nil && outcome.Outcome == "completed" {
 					state.noticeMoveDelegationDowngrade(&current, source)
