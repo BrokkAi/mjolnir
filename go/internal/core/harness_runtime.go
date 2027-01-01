@@ -544,6 +544,11 @@ func NodeVersionCheckForScript(executable, minimum string) string {
 // error because standard output is the ACP stream, and a failed import fails
 // the launch rather than starting a session without the logins.
 func OpencodeACPScript() string {
+	return opencodeFallbackScript() + ` "$@"`
+}
+
+// Keep the persisted fallback byte-for-byte stable for IsFallbackLaunch.
+func opencodeFallbackScript() string {
 	kind := HarnessKindOpenCode
 	return fmt.Sprintf(
 		"logins=\"${%s:?}/%s/%s\"; if [ -f \"$logins\" ]; then \"$opencode\" auth import --standalone \"$logins\" >&2 || exit; fi; exec \"$opencode\" %s",
@@ -1049,7 +1054,7 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 		acp := strings.Join(harness.BridgeArgs(policy), " ")
 		return "sh", []string{"-c", fmt.Sprintf("if command -v grok >/dev/null 2>&1; then exec grok %s; elif [ -x \"$GROK_HOME/bin/grok\" ]; then exec \"$GROK_HOME/bin/grok\" %s; elif [ -x \"$HOME/.grok/bin/grok\" ]; then exec \"$HOME/.grok/bin/grok\" %s; else echo 'Mjolnir needs compatible Grok Build on PATH or a Mjolnir-managed installation' >&2; exit 127; fi", acp, acp, acp)}
 	case HarnessKindOpenCode:
-		return "sh", []string{"-c", "if command -v opencode >/dev/null 2>&1; then opencode=opencode; elif [ -x \"$HOME/.opencode/bin/opencode\" ]; then opencode=\"$HOME/.opencode/bin/opencode\"; else echo 'Mjolnir needs compatible OpenCode on PATH or a Mjolnir-managed installation' >&2; exit 127; fi; " + OpencodeACPScript()}
+		return "sh", []string{"-c", "if command -v opencode >/dev/null 2>&1; then opencode=opencode; elif [ -x \"$HOME/.opencode/bin/opencode\" ]; then opencode=\"$HOME/.opencode/bin/opencode\"; else echo 'Mjolnir needs compatible OpenCode on PATH or a Mjolnir-managed installation' >&2; exit 127; fi; " + opencodeFallbackScript()}
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
@@ -1197,7 +1202,7 @@ func (b NpmBridge) MatchesLauncher(command string, args []string) bool {
 // including reviewers on a busy worker that cannot upgrade yet. New workers
 // resolve this before ACP.
 func (b NpmBridge) BootstrapScript() string {
-	return b.scriptForVersion(b.Version)
+	return b.scriptForVersion(b.Version, "")
 }
 
 // IsLegacyLauncher recognizes persisted launch descriptions from before
@@ -1221,21 +1226,26 @@ func (b NpmBridge) IsLegacyLauncher(command string, args []string) bool {
 			return false
 		}
 	}
-	return args[1] == b.scriptForVersion(version)
+	return args[1] == b.scriptForVersion(version, "")
 }
 
 func harnessRuntimeIsASCIIAlphanumeric(c byte) bool {
 	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
-func (b NpmBridge) scriptForVersion(version string) string {
+// BootstrapScriptWithArgs forwards positional arguments to either adapter.
+func (b NpmBridge) BootstrapScriptWithArgs() string {
+	return b.scriptForVersion(b.Version, ` "$@"`)
+}
+
+func (b NpmBridge) scriptForVersion(version, suffix string) string {
 	check := ""
 	if b.Package == CodexACPPackage {
 		check = fmt.Sprintf(" && [ \"$(codex-acp --version 2>/dev/null)\" = \"%s %s\" ]", b.Package, version)
 	}
 	nodeCheck := "if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1; then echo 'Mjolnir needs Node.js, npm, and npx on PATH; install Node in the target environment' >&2; exit 127; fi"
-	return fmt.Sprintf("if command -v %s >/dev/null 2>&1%s; then exec %s; fi; %s; exec npx -y %s@%s",
-		b.Command, check, b.Command, nodeCheck, b.Package, version)
+	return fmt.Sprintf("if command -v %s >/dev/null 2>&1%s; then exec %s%s; fi; %s; exec npx -y %s@%s%s",
+		b.Command, check, b.Command, suffix, nodeCheck, b.Package, version, suffix)
 }
 
 type HarnessPin struct {

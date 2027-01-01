@@ -7164,6 +7164,7 @@
     "write the installer: %w": "écrire le programme d'installation: %w",
     "write the session diff: %w": "écrire le diff de la session: %w",
     "writing a relation brief for the reviewers…": "rédaction d'une note de relations pour les relecteurs…",
+    "writing the session launch baseline made no progress for %ds": "l’écriture du point de départ de la session n’a pas progressé pendant %d s",
     "wrote %d bytes to %s": "%d octets écrits dans %s",
     "z zoom · v browser": "z zoom · v navigateur",
     "zone %s is outside the requested regions": "la zone %s est en dehors des régions demandées",

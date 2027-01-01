@@ -6,11 +6,10 @@
 //
 // Mjolnir already installs an exact pinned harness for sessions. This module
 // starts that same harness as an ACP agent, reads the authentication methods
-// it advertises, and performs the one the person picks. A `terminal` method
-// names a command the client is expected to run (Muse does this); a method
-// without a command is either handled by ACP `authenticate` (Codex) or by a
-// known terminal fallback for bridges that only describe the command in text
-// (OpenCode).
+// it advertises, and performs the one the person picks. A terminal method
+// relaunches the configured adapter with extra arguments and environment,
+// or names a separate command via legacy metadata. Some older bridges only
+// describe a terminal action in text. Other methods use ACP authenticate.
 //
 // The command runs with inherited standard input and output because it is an
 // interactive browser or device-code flow. That is why this belongs to the
@@ -191,17 +190,13 @@ func signIn(ctx context.Context, kind core.HarnessKind, home string, command str
 		}
 		method = *selected
 	}
-	if kind == core.HarnessKindCodex && !hasDesktopSession(environment) &&
+	if method.terminal == nil && kind == core.HarnessKindCodex && !hasDesktopSession(environment) &&
 		core.ASCIILowercase(method.id) == "chat-gpt" && !apiKeyPresent(environment) {
 		session.shutdown()
 		return acpLoginOutcomeDeviceAuth{}, nil
 	}
 	fmt.Printf("Signing in with %s (%s).\n", method.name, method.id)
-	terminal, err := method.terminalCommand(kind, home, entrypoint, environment)
-	if err != nil {
-		session.shutdown()
-		return nil, err
-	}
+	terminal := method.terminalCommand(kind, home, command, args, entrypoint, environment)
 	if terminal != nil {
 		session.shutdown()
 		restoreDefaultSIGINT()
@@ -289,7 +284,7 @@ type authMethod struct {
 	id          string
 	name        string
 	description *string
-	terminal    *terminalHint
+	terminal    *terminalCommand
 	// envVars are the variables an `env_var` method needs the agent to
 	// receive.
 	envVars []authEnvVar
@@ -300,36 +295,21 @@ type authEnvVar struct {
 	optional bool
 }
 
-// terminalHint is what a bridge says about a `terminal` auth method.
-type terminalHint struct {
-	command *string
-	args    []string
-	env     map[string]string
-}
-
 type terminalCommand struct {
-	command string
+	command string // Empty in a standard terminal descriptor until resolved against the adapter.
 	args    []string
 	env     map[string]string
 }
 
-// terminalCommand is the command that performs this method interactively,
-// or nil when the method is completed by ACP `authenticate`.
-func (m *authMethod) terminalCommand(kind core.HarnessKind, home string, entrypoint string, environment map[string]string) (*terminalCommand, error) {
+// terminalCommand resolves a terminal method against the same launch used
+// for initialize. Only methods without a descriptor need an ID-based fallback.
+func (m *authMethod) terminalCommand(kind core.HarnessKind, home, command string, args []string, entrypoint string, environment map[string]string) *terminalCommand {
 	var resolved *terminalCommand
 	if hint := m.terminal; hint != nil {
-		switch {
-		case hint.command != nil:
-			resolved = &terminalCommand{command: *hint.command, args: slices.Clone(hint.args), env: maps.Clone(hint.env)}
-		default:
-			if fallback := knownTerminalFallback(kind, m.id, entrypoint, environment); fallback != nil {
-				resolved = fallback
-			} else if len(hint.args) == 0 {
-				return nil, fmt.Errorf("the %s ACP bridge advertised a terminal login method %s without a command", kind.DisplayName(), m.id)
-			} else {
-				resolved = &terminalCommand{command: entrypoint, args: slices.Clone(hint.args), env: maps.Clone(hint.env)}
-			}
+		if hint.command != "" {
+			command, args = hint.command, nil
 		}
+		resolved = &terminalCommand{command: command, args: slices.Concat(args, hint.args), env: hint.env}
 	} else {
 		resolved = knownTerminalFallback(kind, m.id, entrypoint, environment)
 	}
@@ -337,7 +317,7 @@ func (m *authMethod) terminalCommand(kind core.HarnessKind, home string, entrypo
 		!slices.ContainsFunc(resolved.args, func(arg string) bool { return arg == "--gemini-dir" || arg == "--gemini_dir" }) {
 		resolved.args = append(resolved.args, kind.HomeCLIArgs(home)...)
 	}
-	return resolved, nil
+	return resolved
 }
 
 // knownTerminalFallback covers bridges whose terminal action is named only
@@ -544,7 +524,9 @@ func acpSessionStart(ctx context.Context, kind core.HarnessKind, cwd string, com
 func (s *acpSession) initialize(ctx context.Context) error {
 	params := jsonvalue.Object{
 		{Key: "protocolVersion", Value: int64(1)},
-		{Key: "clientCapabilities", Value: jsonvalue.Object{}},
+		{Key: "clientCapabilities", Value: jsonvalue.Object{
+			{Key: "auth", Value: jsonvalue.Object{{Key: "terminal", Value: true}}},
+		}},
 		{Key: "clientInfo", Value: jsonvalue.Object{
 			{Key: "name", Value: "mj"},
 			{Key: "title", Value: "Mjolnir"},
@@ -715,29 +697,27 @@ func parseMethod(value any) *authMethod {
 		method.description = &description
 	}
 	kind, _ := quotaJSONGetString(value, "type")
-	if kind == "terminal" {
-		hint := &terminalHint{env: map[string]string{}}
-		meta, hasMeta := quotaJSONPointer(value, "/_meta/terminal-auth")
-		if hasMeta {
-			if command, ok := quotaJSONGetString(meta, "command"); ok {
-				hint.command = &command
-			}
+	meta, _ := quotaJSONPointer(value, "/_meta/terminal-auth")
+	command, _ := quotaJSONGetString(meta, "command")
+	if kind == "terminal" || command != "" {
+		// A legacy command is a complete invocation, regardless of type.
+		// Its own arguments and environment take precedence over the
+		// top-level defaults. Standard methods use only the v1 fields.
+		hint := &terminalCommand{command: command, env: map[string]string{}}
+		sources := []any{value}
+		if command != "" {
+			sources = append(sources, meta)
 		}
-		args, hasArgs := any(nil), false
-		if hasMeta {
-			args, hasArgs = quotaJSONGet(meta, "args")
-		}
-		if !hasArgs {
-			args, hasArgs = quotaJSONGet(value, "args")
-		}
-		if items, ok := args.([]any); hasArgs && ok {
-			for _, item := range items {
-				if arg, ok := item.(string); ok {
-					hint.args = append(hint.args, arg)
+		for _, source := range sources {
+			if items, ok := quotaJSONIndex(source, "args").([]any); ok {
+				hint.args = nil
+				for _, item := range items {
+					if arg, ok := item.(string); ok {
+						hint.args = append(hint.args, arg)
+					}
 				}
 			}
-		}
-		if env, ok := quotaJSONIndex(value, "env").(jsonvalue.Object); ok {
+			env, _ := quotaJSONIndex(source, "env").(jsonvalue.Object)
 			for _, member := range env {
 				if text, ok := member.Value.(string); ok {
 					hint.env[member.Key] = text

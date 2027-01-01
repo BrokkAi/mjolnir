@@ -7164,6 +7164,7 @@
     "write the installer: %w": "gravar o instalador: %w",
     "write the session diff: %w": "escrever o diff da sessão: %w",
     "writing a relation brief for the reviewers…": "redigindo um resumo de relações para os revisores…",
+    "writing the session launch baseline made no progress for %ds": "a gravação do ponto de partida da sessão não avançou por %d s",
     "wrote %d bytes to %s": "%d bytes gravados em %s",
     "z zoom · v browser": "z zoom · v navegador",
     "zone %s is outside the requested regions": "a zona %s está fora das regiões solicitadas",
