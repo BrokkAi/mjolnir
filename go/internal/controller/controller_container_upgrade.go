@@ -287,9 +287,19 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err != nil {
 		return false, err
 	}
+	// After control state is restored Replace only reconnects to the
+	// existing replacement. Keep catalogs staged there by an earlier attempt.
+	var envID string
+	if !plan.ControlStateRestored {
+		envID, err = store.AdmitEnvironmentWorkerID(sessionID, target)
+		if err != nil {
+			return false, err
+		}
+	}
 	if err := plan.Replace(sessionID, identity.String(), executor); err != nil {
 		return false, err
 	}
+	workerstaging.ForgetCatalogCacheForEnvironment(envID)
 	if err := executor.BeginResumableWork(); err != nil {
 		return false, err
 	}
@@ -678,6 +688,10 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 			return err
 		}
 	}
+	envID, err := store.AdmitEnvironmentWorkerID(sessionID, canonical)
+	if err != nil {
+		return err
+	}
 	restoreRepositories, err := targets.RecoverRemovedContainer(
 		&locator,
 		template,
@@ -691,6 +705,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if err != nil {
 		return err
 	}
+	workerstaging.ForgetCatalogCacheForEnvironment(envID)
 	if forResume {
 		if err := executor.EndResumableWork("recover removed container"); err != nil {
 			return err

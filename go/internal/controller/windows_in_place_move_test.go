@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -25,14 +28,23 @@ import (
 // host reached over SSH, and an unfenced in-place Move of it.
 func windowsInPlaceMoveFixture(t *testing.T) (Controller, core.MoveOperation, core.TargetsTargetLocator, string) {
 	t.Helper()
+	return sshInPlaceMoveFixture(t, core.SshHostOsWindows)
+}
+
+// sshInPlaceMoveFixture is that Move of a session on a bare host of hostOS.
+func sshInPlaceMoveFixture(t *testing.T, hostOS core.SshHostOs) (Controller, core.MoveOperation, core.TargetsTargetLocator, string) {
+	t.Helper()
 	installIsolatedWriter(t)
 	const id = core.LatchRelaySession
-	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: hostOS}, WorkspacePrefix: ".local/share/hel/workspaces"}
 	runtime := core.TargetRuntimeSettingsFromTemplate(template)
 	config := core.DefaultConfig()
 	config.Targets["windows"] = template
 	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	project := `C:\work\repo`
+	if hostOS != core.SshHostOsWindows {
+		project = "/home/dev/repo"
+	}
 	session := store.CheckpointTestSession(id)
 	session.TargetTemplateID, session.TargetRuntime = "windows", &runtime
 	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: "workspace/" + id}
@@ -76,7 +88,7 @@ func TestWindowsInPlaceReloadStagesWithThePreparedMemoryHelper(t *testing.T) {
 	requireNoError(t, err)
 	previous := *controller.State.Sessions.GetShared(id)
 	reload := func(seed *workerstaging.WindowsStoreRunner) error {
-		state := &inPlacePostHoldState{id: id, expectedStoreID: "store", protocolVersion: core.RelayProtocolVersion, memorySeed: seed}
+		state := &inPlacePostHoldState{id: id, expectedStoreID: "store", protocolVersion: core.RelayProtocolVersion, inPlaceStagingHelpers: inPlaceStagingHelpers{memorySeed: seed}}
 		var candidate *string
 		state.candidateID = &candidate
 		return store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
@@ -93,7 +105,10 @@ func TestWindowsInPlaceReloadStagesWithThePreparedMemoryHelper(t *testing.T) {
 
 type windowsMoveCase struct {
 	started, missing, noMemory, fresh, fail, cancel bool
-	quotaTurn                                       string
+	// catalog moves to a custom Codex provider, whose model catalog the
+	// staging fetches through the prepared helper on the target.
+	catalog   bool
+	quotaTurn string
 }
 
 func TestWindowsInPlaceRecoveryStarted(t *testing.T) {
@@ -101,6 +116,9 @@ func TestWindowsInPlaceRecoveryStarted(t *testing.T) {
 }
 func TestWindowsInPlaceRecoveryMissingHelper(t *testing.T) {
 	windowsRecovery(t, windowsMoveCase{started: true, missing: true})
+}
+func TestWindowsInPlaceRecoveryStartedWithCatalogFetchesNothing(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{started: true, catalog: true})
 }
 func TestWindowsInPlaceRecoveryMissingHelperWithoutMemory(t *testing.T) {
 	windowsRecovery(t, windowsMoveCase{started: true, missing: true, noMemory: true})
@@ -113,11 +131,37 @@ func TestWindowsInPlacePreparationFailure(t *testing.T) {
 func TestWindowsInPlacePreparationCancellation(t *testing.T) {
 	windowsRecovery(t, windowsMoveCase{cancel: true})
 }
+
+// The catalog fetch needs the helper even when no project memory is staged.
+func TestWindowsInPlaceCatalogFreshHoldWithoutProjectMemory(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{fresh: true, noMemory: true, catalog: true})
+}
+func TestWindowsInPlaceCatalogRecoveryBeforeCommitWithoutProjectMemory(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{noMemory: true, catalog: true})
+}
 func TestWindowsInPlaceRecoveryQuotaTurnReplaced(t *testing.T) {
 	windowsRecovery(t, windowsMoveCase{quotaTurn: "quota-turn-b"})
 }
 func TestWindowsInPlaceRecoveryQuotaAssessmentSuperseded(t *testing.T) {
 	windowsRecovery(t, windowsMoveCase{quotaTurn: "quota-turn-a"})
+}
+
+const (
+	catalogTestKey  = "catalog-test-key"
+	catalogTestBody = `{"models":[{"slug":"acme-1","supported_reasoning_levels":["low"]}]}`
+)
+
+// customCatalogProfile is a Codex profile on a provider of its own, whose
+// listener counts the requests the daemon itself makes.
+func customCatalogProfile(t *testing.T, requests *atomic.Int32) core.HarnessProfile {
+	t.Helper()
+	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	t.Cleanup(provider.Close)
+	home := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = \"acme\"\n\n[model_providers.acme]\nbase_url = \""+provider.URL+"/v1\"\nenv_key = \"ACME_API_KEY\"\nwire_api = \"responses\"\n"), 0o600))
+	profile := loggedInCodexProfile(t, home)
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"ACME_API_KEY": catalogTestKey})
+	return profile
 }
 
 func windowsSubmit(t *testing.T, relay *worker.DurableRelay, id string) {
@@ -188,6 +232,12 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 	ctx := t.Context()
 	c, _, _, _ := windowsInPlaceMoveFixture(t)
 	c.Config.Profiles["other"] = loggedInCodexProfile(t, t.TempDir())
+	// The daemon never reaches a provider whose catalog a Windows target
+	// fetches; a hit here would be the daemon's own request.
+	var daemonRequests atomic.Int32
+	if tc.catalog {
+		c.Config.Profiles["other"] = customCatalogProfile(t, &daemonRequests)
+	}
 	c.State.Sessions.IndexMut(core.LatchRelaySession).NoProjectMemory = tc.noMemory
 	op := InPlaceOperation(&c, "other")
 	op.Phase = core.MovePhaseCapturing
@@ -244,7 +294,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
 	missing := tc.missing
-	readLaunch, seeded := false, false
+	readLaunch, seeded, fetched := false, false, false
 	executor := &checkpointTestsExecutor{executeWithStdin: func(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 		// Mirror candidate files into the local stand-in worker root.
 		line := cmd.Args[len(cmd.Args)-1]
@@ -280,6 +330,17 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 			if tc.fail {
 				return core.CommandOutput{}, errors.New("publication failed")
 			}
+		}
+		if cmd.Purpose == "fetch Codex model catalog" {
+			fetched = true
+			input, _ := cmd.SensitiveStdin()
+			var request core.CodexCatalogRequest
+			requireNoError(t, json.Unmarshal(input, &request))
+			if !strings.HasSuffix(request.URL, "/v1/models") || request.APIKey != catalogTestKey ||
+				strings.Contains(strings.Join(cmd.Args, " "), catalogTestKey) || !strings.Contains(strings.Join(cmd.Args, " "), "fetch-codex-catalog") {
+				t.Fatalf("catalog request %+v command %v", request, cmd.Args)
+			}
+			return core.CommandOutput{Stdout: []byte(catalogTestBody)}, nil
 		}
 		if cmd.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
@@ -321,7 +382,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 		saved := tcLoadMove(t)
 		snap = tcRelaySnapshot(t, root)
 		hold := snap.OperationalState().InPlaceMoveHold
-		if expected, ok := saved.InPlaceState.ExpectedStoreIDOf(); seeded || !errors.Is(err, request) || tcLoadSession(t).LastProfile != "codex" ||
+		if expected, ok := saved.InPlaceState.ExpectedStoreIDOf(); seeded || fetched || !errors.Is(err, request) || tcLoadSession(t).LastProfile != "codex" ||
 			!ok || expected != storeID || hold == nil || hold.OperationID != op.OperationID || stagedSubagentAdmissionOpen(t, root) {
 			t.Fatalf("suspension: %+v %v state=%+v hold=%+v", outcome, err, saved.InPlaceState, hold)
 		}
@@ -372,7 +433,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 	if !started && !strings.Contains(string(tbReadFile(t, filepath.Join(root, "in-place-move-requests.log"))), "discard_held_move_commands") {
 		t.Fatal("missing discard of held queue")
 	}
-	if seeded == started || (started && !readLaunch) || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" ||
+	if seeded != (!started && !tc.noMemory) || fetched != (tc.catalog && !started) || daemonRequests.Load() != 0 || (started && !readLaunch) || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" ||
 		snap.OperationalState().InPlaceMoveHold != nil || !stagedSubagentAdmissionOpen(t, root) ||
 		len(snap.QueuedPrompts) != 0 || (snap.ActivePrompt != nil && snap.ActivePrompt.CommandID == "queued-turn") {
 		t.Fatalf("settled: %+v %v queued=%v active=%v", outcome, err, snap.QueuedPrompts, snap.ActivePrompt)

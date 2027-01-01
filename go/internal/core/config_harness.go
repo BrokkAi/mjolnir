@@ -2359,7 +2359,7 @@ func codexQuotaSourceResolve(profile HarnessProfile) (CodexQuotaSource, QuotaPro
 	}
 	attribution := quotaProviderFromEndpoint(provider.ID(), endpoint)
 	if provider.Custom() != nil {
-		apiKey, hasKey := profile.codexProviderAPIKeyFrom(*provider, ProfileOnlySite(ThisMachineOS()))
+		apiKey, hasKey := profile.CodexProviderAPIKeyFrom(*provider, ProfileOnlySite(ThisMachineOS()))
 		host, hasHost := provider.Host()
 		if hasKey && hasHost {
 			return CodexQuotaSourceProvider{Value: ProviderCredential{ID: provider.ID(), Host: host, APIKey: apiKey}}, attribution
@@ -2989,10 +2989,11 @@ func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	if err != nil || provider == nil {
 		return "", false
 	}
-	return h.codexProviderAPIKeyFrom(*provider, site)
+	return h.CodexProviderAPIKeyFrom(*provider, site)
 }
 
-func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider, site LaunchSite) (string, bool) {
+// CodexProviderAPIKeyFrom binds the key to the same provider snapshot as the URL.
+func (h HarnessProfile) CodexProviderAPIKeyFrom(provider CodexProvider, site LaunchSite) (string, bool) {
 	custom := provider.Custom()
 	if custom == nil {
 		return "", false

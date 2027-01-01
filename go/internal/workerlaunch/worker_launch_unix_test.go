@@ -799,6 +799,33 @@ type windowsLaunchHost struct {
 	launch  []byte
 	peer    []byte
 	notices []string
+	// Called under mu, in command order.
+	reply func(*core.CommandSpec) (core.CommandOutput, bool)
+}
+
+func (host *windowsLaunchHost) unpackProfile(t *testing.T) map[string]string {
+	t.Helper()
+	// The profile arrives as one archive, unpacked into the session's
+	// profile home.
+	if host.archive == nil {
+		t.Fatal("a profile archive")
+	}
+	unpacked := map[string]string{}
+	gz, err := gzip.NewReader(bytes.NewReader(host.archive))
+	workerLaunchMust(t, err)
+	defer gz.Close()
+	entries := tar.NewReader(gz)
+	for {
+		header, err := entries.Next()
+		if err == io.EOF {
+			break
+		}
+		workerLaunchMust(t, err)
+		body, err := io.ReadAll(entries)
+		workerLaunchMust(t, err)
+		unpacked[strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")] = string(body)
+	}
+	return unpacked
 }
 
 // ownedWorkspace is the workspace the written peer metadata names, "" when it
@@ -818,6 +845,14 @@ func (h *windowsLaunchHost) NotifyNotice(message l10n.Message) {
 }
 
 func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if h.reply != nil {
+		h.mu.Lock()
+		output, ok := h.reply(command)
+		h.mu.Unlock()
+		if ok {
+			return output, nil
+		}
+	}
 	if command.Purpose == "inspect worker launch state" {
 		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	}
@@ -969,24 +1004,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 		if got := host.ownedWorkspace(t); got != workspace {
 			t.Fatalf("%v: the peer metadata names workspace %q, want %q", kind, got, workspace)
 		}
-		// The profile arrives as one archive, unpacked into the session's
-		// profile home.
-		if host.archive == nil {
-			t.Fatal("a profile archive")
-		}
-		unpacked := map[string]string{}
-		gz, err := gzip.NewReader(bytes.NewReader(host.archive))
-		workerLaunchMust(t, err)
-		entries := tar.NewReader(gz)
-		for {
-			header, err := entries.Next()
-			if err == io.EOF {
-				break
-			}
-			workerLaunchMust(t, err)
-			body, _ := io.ReadAll(entries)
-			unpacked[strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")] = string(body)
-		}
+		unpacked := host.unpackProfile(t)
 		if kind == core.HarnessKindClaude {
 			settings := unpacked["settings.json"]
 			if !strings.Contains(settings, "mailbox-hook") || !strings.Contains(settings, "hel.exe") {

@@ -33,9 +33,15 @@ func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 	return installWindowsMemorySeed(executor, locator, sessionID, source, seed, destination, nil, attempt)
 }
 
+// preparedFor reports whether a helper published before session ownership
+// can run on this placement without another store operation.
+func (r *WindowsStoreRunner) preparedFor(locator *core.TargetsTargetLocator) bool {
+	return r != nil && r.readOnly && reflect.DeepEqual(r.locator, locator)
+}
+
 // InstallPreparedWindowsMemorySeed installs a seed using a prepublished helper.
 func InstallPreparedWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string, prepared *WindowsStoreRunner, attempt core.MemorySeedAttempt) error {
-	if windows, ok := targets.WindowsTargetOf(locator); !ok || (!windows.Local() && (prepared == nil || !prepared.readOnly || !reflect.DeepEqual(prepared.locator, locator))) {
+	if windows, ok := targets.WindowsTargetOf(locator); !ok || (!windows.Local() && !prepared.preparedFor(locator)) {
 		return ErrWindowsWorkerNeedsPreparation
 	}
 	return installWindowsMemorySeed(executor, locator, sessionID, "", seed, destination, prepared, attempt)

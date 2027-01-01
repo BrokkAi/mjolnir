@@ -472,7 +472,9 @@ func (r *reclamation) removeTargets(ctx context.Context, executor core.CommandEx
 			}
 		}
 	}
-	// An environment may have a checkout before its first worker target.
+	// Confirmed loss can leave no workers to visit. Forget the runtime
+	// while its launch permits still exclude reuse.
+	workerstaging.ForgetCatalogCacheForEnvironment(r.environment.ID)
 	return nil
 }
 

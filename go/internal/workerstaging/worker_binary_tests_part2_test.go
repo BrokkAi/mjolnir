@@ -60,7 +60,7 @@ func TestFailedClaudeProfileStageOmitsRefreshToken(t *testing.T) {
 	stage := t.TempDir()
 	writeFixture(t, filepath.Join(profile.Home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"access","refreshToken":"private"}}`))
 	makeFixtureDir(t, filepath.Join(profile.Home, "CLAUDE.md"))
-	if _, err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil); err == nil {
+	if _, err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, core.ProfileOnlySite(core.ThisMachineOS()), CatalogNetwork{}, nil, nil); err == nil {
 		t.Fatal("staging a directory as Claude instructions succeeded")
 	}
 	login, err := os.ReadFile(filepath.Join(stage, ".credentials.json"))
@@ -554,7 +554,7 @@ func TestAMatchingDigestNeverAuthorizesAStaleWorker(t *testing.T) {
 // connection.
 func TestFetchCatalogOverHTTPSDoesNotPanicInsideARuntimeContext(t *testing.T) {
 	// Port 1 refuses the connection at once, so no network is needed.
-	result, err := FetchCatalogOverHTTPS("http://127.0.0.1:1/models", "unused-key")
+	result, err := FetchCatalogOverHTTPS(core.CodexCatalogRequest{URL: "http://127.0.0.1:1/models", APIKey: "unused-key"})
 	if err == nil {
 		t.Fatalf("expected a connection error, got %q", result)
 	}

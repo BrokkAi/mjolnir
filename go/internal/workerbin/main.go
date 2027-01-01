@@ -223,6 +223,10 @@ type workerCommandIdentityAlive struct {
 // read from stdin (hidden).
 type workerCommandGitCache struct{}
 
+// workerCommandFetchCodexCatalog fetches a provider's Codex model catalog from
+// this host's network. It reads a core.CodexCatalogRequest from stdin (hidden).
+type workerCommandFetchCodexCatalog struct{}
+
 // workerCommandPublicationRefs verifies a repository's origin and returns
 // its publication refs (hidden).
 type workerCommandPublicationRefs struct{ core.PublicationProbe }
@@ -609,6 +613,7 @@ func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
 func (workerCommandGitCache) isWorkerCommand()               {}
+func (workerCommandFetchCodexCatalog) isWorkerCommand()      {}
 func (workerCommandPublicationRefs) isWorkerCommand()        {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
@@ -936,6 +941,9 @@ func workerMain(argv []string) int {
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
 		return runInspectRoot(inspect)
 	}
+	if _, ok := args.command.(workerCommandFetchCodexCatalog); ok {
+		return runFetchCodexCatalog(os.Stdin, os.Stdout, os.Stderr)
+	}
 	ctx := context.Background()
 	var owner *worker.WorkerRootOwner
 	if run, ok := args.command.(workerCommandRun); ok {
@@ -1186,6 +1194,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 	switch command := args.command.(type) {
 	case workerCommandInspectRoot, workerCommandWindowsProbe, workerCommandWindowsGit:
 		panic("inspection is handled before runtime startup")
+	case workerCommandFetchCodexCatalog:
+		panic("the catalog fetch is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()
 		if err := startOrphanReaper(); err != nil {
