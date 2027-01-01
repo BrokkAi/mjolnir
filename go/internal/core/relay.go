@@ -434,7 +434,9 @@ const (
 	RelayLoginRecoveryMoveProtocol uint32 = 137
 	// 138 names a Codex ChatGPT login by its access token in held_login_fingerprint.
 	RelayCodexTokenIdentityProtocol uint32 = 138
-	RelayProtocolVersion                   = RelayCodexTokenIdentityProtocol
+	// From 139 a Codex worker owes a retry after an authentication failure.
+	RelayCodexLoginRetryProtocol uint32 = 139
+	RelayProtocolVersion                = RelayCodexLoginRetryProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

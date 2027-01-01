@@ -1492,6 +1492,28 @@ func TestCodexDeliveryAcrossWorkerUpgrade(t *testing.T) {
 	}
 }
 
+func TestCodexTokenReplacedByAPIKeyWhileRetryOwed(t *testing.T) {
+	target := deliveryTarget("helper", "home", false)
+	profile := NewHarnessProfile(HarnessKindCodex, target.ProfileHome)
+	failed := "failed"
+	cause := &CredentialSyncCause{SessionID: target.SessionID, Ordinal: 1, Reason: CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failed}
+	key := LoginIdentity(HarnessKindCodex, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"key"}`))
+	held := key.Hash()
+	var r RejectedLogins
+	r.Accept(target.ProfileID, cause)
+	r.Conclude(&CredentialSyncResult{ProfileID: target.ProfileID, Trigger: cause, Outcomes: []CredentialSyncOutcome{{SessionID: target.SessionID, UnchangedLogin: key}}}, &profile)
+	for _, step := range []struct {
+		intent *string
+		want   LoginFailureVerdict
+	}{{&failed, LoginFailureVerdictRetryOwed{}}, {nil, LoginFailureVerdictRenewed{}}} {
+		view := NewWorkerPublication(&held, step.intent, cause.Ordinal)
+		r.ObserveWorker(target.ProfileID, target.SessionID, &view)
+		if got := r.FailureVerdict(target.ProfileID, cause, key, true); got != step.want {
+			t.Fatalf("verdict %T want %T", got, step.want)
+		}
+	}
+}
+
 func deliveryTarget(profile, home string, skipsLogin bool) CredentialSyncTarget {
 	return CredentialSyncTarget{
 		SessionID:          "child",

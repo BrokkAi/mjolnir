@@ -2107,14 +2107,10 @@ func TestLoginRecoveryMoveCarriesWorkerRetryInPlace(t *testing.T) {
 	const marker = "MJ_LOGIN_MOVE_CHILD"
 	if os.Getenv(marker) == "" {
 		// The first run of each harness is a worker one protocol before the
-		// one that can carry the harness's retry: Claude's is 137, Codex's 138,
-		// so Codex at 137 is refused. The last has work start after
-		// preparation: the worker refuses the restart as busy.
+		// one that can carry its retry. In the last run work starts after
+		// preparation and the worker refuses the restart as busy.
 		for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindCodex} {
-			beforeLoginRecovery := core.RelayLoginRecoveryMoveProtocol - 1
-			if harness == core.HarnessKindCodex {
-				beforeLoginRecovery = core.RelayCodexTokenIdentityProtocol - 1
-			}
+			beforeLoginRecovery := harness.LoginRecoveryMoveProtocol() - 1
 			for _, run := range []struct {
 				protocol uint32
 				busy     string

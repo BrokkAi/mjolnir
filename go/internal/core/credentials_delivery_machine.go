@@ -498,11 +498,9 @@ func holdVerdict(facts *holdFacts) LoginFailureVerdict {
 		}
 		return LoginFailureVerdictUnrefused{Reason: reason}
 	}
-	// Compare the current access token with the one the turn actually used.
-	if facts.failed != nil {
-		if token, ok := facts.current.(LoginFingerprintAccessToken); ok && *facts.failed != token.Value {
-			return renewed()
-		}
+	// Any current login other than the failed token is a renewal.
+	if facts.failed != nil && facts.current != nil && facts.current != LoginFingerprint(LoginFingerprintAccessToken{Value: *facts.failed}) {
+		return renewed()
 	}
 	var verdict LoginFailureVerdict
 	if refused, ok := facts.conclusion.(loginConclusionRefused); ok {

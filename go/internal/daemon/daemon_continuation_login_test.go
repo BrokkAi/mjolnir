@@ -771,13 +771,7 @@ func TestAnUnconfirmedLoginIsNotFailedOver(t *testing.T) {
 			f.refuse(f.alpha)
 			f.grant(f.alpha, refusedForGood)
 			view := f.view(f.alpha)
-			// Claude's retry is carried from 137, Codex's from 138: a Codex
-			// worker at 137 names its login by a file hash the retry cannot
-			// be bound to.
-			older := core.RelayLoginRecoveryMoveProtocol - 1
-			if f.harness == core.HarnessKindCodex {
-				older = core.RelayCodexTokenIdentityProtocol - 1
-			}
+			older := f.harness.LoginRecoveryMoveProtocol() - 1
 			view.Snapshot.Operational.Mut().RelayProtocolVersion = &older
 			return view
 		}},

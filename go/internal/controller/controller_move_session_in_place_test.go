@@ -67,13 +67,12 @@ func TestLoginRecoveryMoveBindsTheFailedTurnAndNeedsItsProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A Codex worker names its ChatGPT login by access token only from
-	// protocol 138, so 137 carries Claude's retry but not Codex's.
-	err = EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayLoginRecoveryMoveProtocol, core.MovePurposeLoginRecovery)
-	if err == nil || !strings.Contains(err.Error(), "relay protocol 138 required") {
+	// Protocol 138 identifies Codex tokens but only retries Claude logins.
+	err = EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayCodexTokenIdentityProtocol, core.MovePurposeLoginRecovery)
+	if err == nil || !strings.Contains(err.Error(), "relay protocol 139 required") {
 		t.Fatalf("a Codex worker at the Claude-only protocol was accepted: %v", err)
 	}
-	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayCodexTokenIdentityProtocol, core.MovePurposeLoginRecovery); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove("sess-42", core.HarnessKindCodex, core.RelayCodexLoginRetryProtocol, core.MovePurposeLoginRecovery); err != nil {
 		t.Fatal(err)
 	}
 	// The harness decides nothing for other purposes.

@@ -1191,12 +1191,11 @@ func RelayRequestMethodName(request RelayRequest) string {
 
 // LoginRecoveryMoveProtocol is the oldest relay protocol whose worker can carry
 // this harness's owed authentication retry through a login_recovery Move.
-// 137 understands the purpose (MovePurpose.MinimumProtocol is that wire
-// capability); a Codex worker names its ChatGPT login by access token only from
-// 138, before that it reports a file hash the retry cannot be bound to.
+// Protocol 137 understands the move purpose. Codex workers identify
+// tokens from 138 and owe authentication retries from 139.
 func (k HarnessKind) LoginRecoveryMoveProtocol() uint32 {
 	if k == HarnessKindCodex {
-		return RelayCodexTokenIdentityProtocol
+		return RelayCodexLoginRetryProtocol
 	}
 	return RelayLoginRecoveryMoveProtocol
 }

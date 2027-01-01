@@ -5395,7 +5395,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 					return ctx.Err()
 				}
 				_, ok := response.Body.(core.RelayResponseBodyOk)
-				if loginInstalled && ok {
+				// A read can discover a replacement login without an install.
+				if loginObserved && ok {
 					if err := wakeDispatch(relay, dispatchWake); err != nil {
 						return err
 					}

@@ -2781,17 +2781,10 @@ func (r *RejectedLogins) syncConclusion(result *CredentialSyncResult, cause *Cre
 		return unrefused("credential reconciliation found no unchanged login")
 	}
 	if profile.Kind != HarnessKindClaude {
-		// A failed token says nothing about an untried replacement login.
-		// Without a token, the unchanged file itself is the evidence.
-		if cause.LoginFingerprint != nil {
-			switch login := reached.UnchangedLogin.(type) {
-			case LoginFingerprintAccessToken:
-				if login.Value != *cause.LoginFingerprint {
-					return loginConclusionRenewed{}
-				}
-			case LoginFingerprintFile:
-				return unrefused("the failed access token was replaced by a file login")
-			}
+		// Any login other than the failed token is a renewal. Without a
+		// token, the unchanged file itself is the evidence.
+		if cause.LoginFingerprint != nil && reached.UnchangedLogin != LoginFingerprint(LoginFingerprintAccessToken{Value: *cause.LoginFingerprint}) {
+			return loginConclusionRenewed{}
 		}
 		return loginConclusionRefused{identity: reached.UnchangedLogin}
 	}
