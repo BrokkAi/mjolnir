@@ -219,6 +219,10 @@ type ProfileQuota struct {
 	// behind the reading, when known. A shared home is only a grouping
 	// hint and does not identify the owner of a cached allowance.
 	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
+	// BorrowedAccountIdentityHash guards reuse of windows from an older
+	// account when the current probe did not identify one. It is never
+	// evidence of the current login for display or usage attribution.
+	BorrowedAccountIdentityHash *string `json:"-"`
 	// BlockedSessions is how many sessions wait on this profile's confirmed
 	// expired login. Absent (zero) when the login is not confirmed expired.
 	// Only QuotaReportPublication.EffectiveReport sets it; older readers
@@ -226,13 +230,24 @@ type ProfileQuota struct {
 	BlockedSessions int `json:"blocked_sessions,omitzero"`
 }
 
-// ConflictsWithAccount reports whether both readings identify different accounts.
+// ConflictsWithAccount reports whether carrying data between these
+// readings would cross a known account boundary.
 func (q *ProfileQuota) ConflictsWithAccount(other *ProfileQuota) bool {
-	if q == nil || other == nil {
-		return false
+	a, b := q.windowOwner(), other.windowOwner()
+	return a != "" && b != "" && a != b
+}
+
+func (q *ProfileQuota) windowOwner() string {
+	if q == nil {
+		return ""
 	}
-	a, b := q.AccountIdentityHash, other.AccountIdentityHash
-	return a != nil && b != nil && *a != "" && *b != "" && *a != *b
+	if id := q.AccountIdentityHash; id != nil && *id != "" {
+		return *id
+	}
+	if id := q.BorrowedAccountIdentityHash; id != nil {
+		return *id
+	}
+	return ""
 }
 
 // HashAccountIdentity hashes a provider account identifier into the PII-free

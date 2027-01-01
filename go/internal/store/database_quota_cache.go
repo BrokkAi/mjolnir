@@ -65,6 +65,39 @@ func quotaCacheLoad(conn Queryer, identity string) (*wiretypes.ProfileQuota, err
 	return &quota, nil
 }
 
+// LoadQuotaPublication returns the merged cache windows but distinguishes
+// an account observed by the probe from the owner of borrowed windows.
+func LoadQuotaPublication(identity string) (*wiretypes.ProfileQuota, error) {
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	cached, err := quotaCacheLoad(tx, identity)
+	if err != nil || cached == nil || cached.Error != nil || cached.AccountVerificationURL != nil ||
+		cached.AccountIdentityHash == nil || *cached.AccountIdentityHash == "" {
+		return cached, err
+	}
+
+	// A failure can follow the cache-writing success in the same second.
+	// Walk just that second in reverse insertion order on quota_history_profile_time.
+	var observed string
+	found, err := valuesOptional(tx.QueryRow(`SELECT coalesce(json_extract(body, '$.account_identity_hash'), '')
+		FROM quota_history
+		WHERE profile_id = ?1 AND sampled_at_epoch_seconds = ?2 AND identity = ?3
+		  AND json_extract(body, '$.error') IS NULL
+		ORDER BY id DESC LIMIT 1`, cached.ProfileID, cached.RefreshedAtEpochSeconds, identity).Scan(&observed))
+	if err != nil {
+		return nil, err
+	}
+	// Caches predating history retain their original account.
+	if found && observed == "" {
+		cached.BorrowedAccountIdentityHash = cached.AccountIdentityHash
+		cached.AccountIdentityHash = nil
+	}
+	return cached, nil
+}
+
 // LoadQuotaHistorySince is the probes saved for one configuration of a
 // profile at or after since, newest first, failed ones included.
 func LoadQuotaHistorySince(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error) {
@@ -282,39 +315,37 @@ type QuotaReportSource struct {
 
 // SaveQuotaReport saves a fresh probe and, on success, its reset cache in one transaction.
 func SaveQuotaReport(identity string, report *wiretypes.ProfileQuota) error {
-	return SaveQuotaReportWithSource(identity, report, QuotaReportSource{})
-}
-
-// SaveQuotaReportWithSource also accounts for windows borrowed before the save.
-func SaveQuotaReportWithSource(identity string, report *wiretypes.ProfileQuota, source QuotaReportSource) error {
-	// The writer runs the job before this returns, so the caller's report
-	// stays unchanged while it does.
-	_, err := submitDatabaseWrite("save_quota_report", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, quotaCacheSaveReport(connection, identity, report, source)
-	})
+	_, err := SaveQuotaReportWithSource(identity, report, QuotaReportSource{})
 	return err
 }
 
-// quotaCacheSaveReport is Rust's quota_cache::save_report.
-func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.ProfileQuota, source QuotaReportSource) error {
+// SaveQuotaReportWithSource returns the owner of borrowed windows, if
+// known, so a live publication can enforce the same boundary as a restart.
+func SaveQuotaReportWithSource(identity string, report *wiretypes.ProfileQuota, source QuotaReportSource) (*string, error) {
+	return submitDatabaseWrite("save_quota_report", func(connection *Connection) (*string, error) {
+		return quotaCacheSaveReport(connection, identity, report, source)
+	})
+}
+
+func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.ProfileQuota, source QuotaReportSource) (*string, error) {
 	transaction, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer transaction.Rollback()
 	body, err := databaseMarshalJSON(report)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if report.RefreshedAtEpochSeconds > 1<<63-1 {
-		return fmt.Errorf("integer %d is too large to fit into an SQLite INTEGER", report.RefreshedAtEpochSeconds)
+		return nil, fmt.Errorf("integer %d is too large to fit into an SQLite INTEGER", report.RefreshedAtEpochSeconds)
 	}
 	// Preserve the observation before the reset cache fills missing fields.
 	// Distinct probes can have identical values and timestamps.
 	if _, err := transaction.Exec(`INSERT INTO quota_history(identity, profile_id, harness, sampled_at_epoch_seconds, body)
          VALUES (?1, ?2, ?3, ?4, ?5)`,
 		identity, report.ProfileID, report.Harness.ID(), int64(report.RefreshedAtEpochSeconds), string(body)); err != nil {
-		return err
+		return nil, err
 	}
 	// An identified account change invalidates the old resets even when
 	// the new probe failed. Verification refusals themselves are durable.
@@ -323,7 +354,7 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 	if !report.IsUsagePriced() && (!failed || report.AccountIdentityHash != nil) {
 		previous, err = quotaCacheLoad(transaction, identity)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// The legacy Muse home hash is not provider account evidence.
@@ -334,11 +365,12 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 	if failed {
 		if conflict {
 			if _, err := transaction.Exec("DELETE FROM quota_reset_cache WHERE identity = ?1", identity); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return transaction.Commit()
+		return nil, transaction.Commit()
 	}
+	var borrowed *string
 	merged := *report
 	merged.Windows = append([]wiretypes.QuotaWindow(nil), report.Windows...)
 	if previous != nil && !conflict {
@@ -348,16 +380,17 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 		if (restored || source.BorrowedWeek || len(merged.Windows) != len(report.Windows)) &&
 			(merged.AccountIdentityHash == nil || *merged.AccountIdentityHash == "") &&
 			previous.AccountIdentityHash != nil && *previous.AccountIdentityHash != "" {
-			merged.AccountIdentityHash = previous.AccountIdentityHash
+			borrowed = previous.AccountIdentityHash
+			merged.AccountIdentityHash = borrowed
 		}
 	}
 	mergedBody, err := databaseMarshalJSON(&merged)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := transaction.Exec("INSERT INTO quota_reset_cache(identity, body) VALUES (?1, ?2) ON CONFLICT(identity) DO UPDATE SET body = excluded.body",
 		identity, string(mergedBody)); err != nil {
-		return err
+		return nil, err
 	}
-	return transaction.Commit()
+	return borrowed, transaction.Commit()
 }

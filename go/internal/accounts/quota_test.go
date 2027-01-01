@@ -688,13 +688,32 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 		if got.Error != nil || got.AccountIdentityHash != nil || !reflect.DeepEqual(got.Windows, []wiretypes.QuotaWindow{week}) {
 			t.Fatalf("%s anonymous idle report = %+v", id, got)
 		}
+		// The borrowed owner guards reuse in memory only: the provider
+		// hash stays nil, display grouping still falls back to the
+		// shared home, and the owner is absent from the JSON form.
+		if got.BorrowedAccountIdentityHash == nil || *got.BorrowedAccountIdentityHash != accountA {
+			t.Fatalf("%s borrowed owner = %v, want %s", id, got.BorrowedAccountIdentityHash, accountA)
+		}
+		if group := QuotaAccountIdentity(&core.HarnessProfile{Kind: core.HarnessKindMuse, Home: home}, &got); !quotaEqualOptional(group, legacyHome) {
+			t.Fatalf("%s display group = %v, want %v", id, group, legacyHome)
+		}
+		withoutOwner := got
+		withoutOwner.BorrowedAccountIdentityHash = nil
+		encoded, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := json.Marshal(withoutOwner)
+		if err != nil || string(encoded) != string(plain) {
+			t.Fatalf("%s owner changed the wire form: %s vs %s (%v)", id, encoded, plain, err)
+		}
 		req := request(id)
 		cached, err := store.LoadQuotaCache(req.CacheIdentity())
 		if err != nil || cached == nil || !quotaEqualOptional(cached.AccountIdentityHash, &accountA) || !reflect.DeepEqual(cached.Windows, initial) {
 			t.Fatalf("%s reset cache = %+v, %v", id, cached, err)
 		}
 		history, err := store.LoadQuotaHistorySince(req.CacheIdentity(), id, now)
-		if err != nil || len(history) != 1 || history[0].AccountIdentityHash != nil {
+		if err != nil || len(history) != 1 || history[0].AccountIdentityHash != nil || history[0].BorrowedAccountIdentityHash != nil {
 			t.Fatalf("%s anonymous history = %+v, %v", id, history, err)
 		}
 	}

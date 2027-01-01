@@ -1183,7 +1183,10 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	// display. Only the daemon owns the writer; other callers leave
 	// persistence to it.
 	if store.DatabaseWriterInstalled() {
-		if err := store.SaveQuotaReportWithSource(cacheIdentity, &report, reportSource); err != nil {
+		owner, err := store.SaveQuotaReportWithSource(cacheIdentity, &report, reportSource)
+		if err == nil {
+			report.BorrowedAccountIdentityHash = owner
+		} else {
 			slog.Warn("could not preserve quota history and reset times",
 				"profile_id", quotaDisplay(report.ProfileID),
 				"error", quotaDisplay(err.Error()),

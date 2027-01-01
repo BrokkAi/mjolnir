@@ -84,7 +84,7 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	}
 	save := func(identity string) {
 		t.Helper()
-		if err := quotaCacheSaveReport(connection, identity, &report, QuotaReportSource{}); err != nil {
+		if _, err := quotaCacheSaveReport(connection, identity, &report, QuotaReportSource{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -199,7 +199,7 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 		t.Fatal(err)
 	}
 	report.RefreshedAtEpochSeconds += 600
-	if err := quotaCacheSaveReport(connection, "account-a", &report, QuotaReportSource{}); err == nil {
+	if _, err := quotaCacheSaveReport(connection, "account-a", &report, QuotaReportSource{}); err == nil {
 		t.Fatal("the failing cache write must fail the save")
 	}
 	if got := load(); quotaTestJSON(t, got) != quotaTestJSON(t, cached) {
@@ -278,7 +278,7 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 		{"b", 205, 'w'},
 	} {
 		report := probe(entry.at, entry.kind)
-		if err := quotaCacheSaveReport(connection, entry.identity, &report, QuotaReportSource{}); err != nil {
+		if _, err := quotaCacheSaveReport(connection, entry.identity, &report, QuotaReportSource{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -337,7 +337,7 @@ func TestQuotaAccountChangeDropsResetsEvenOnFailure(t *testing.T) {
 	fresh := wiretypes.ProfileQuota{ProfileID: "test", Harness: core.HarnessKindClaude, AccountIdentityHash: new("new"), Windows: []wiretypes.QuotaWindow{{Label: "5H"}}}
 	save := func(report *wiretypes.ProfileQuota) {
 		t.Helper()
-		dtOK(t, quotaCacheSaveReport(conn, "key", report, QuotaReportSource{}))
+		dtMust(quotaCacheSaveReport(conn, "key", report, QuotaReportSource{}))
 	}
 	save(&old)
 	save(&fresh)
@@ -386,7 +386,7 @@ func TestQuotaAnonymousSuccessKeepsOwnerOnlyForBorrowedData(t *testing.T) {
 					ProfileID: "test", Harness: core.HarnessKindMuse, AccountIdentityHash: owner,
 					Windows: []wiretypes.QuotaWindow{window}, RefreshedAtEpochSeconds: at,
 				}
-				dtOK(t, quotaCacheSaveReport(conn, "key", &report, source))
+				dtMust(quotaCacheSaveReport(conn, "key", &report, source))
 				return report
 			}
 			save(new("A"), tc.old, 1, QuotaReportSource{})

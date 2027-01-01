@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -163,6 +164,18 @@ func scanQuotaSources(held controller.Controller, reader quotaSourceReader, prob
 // Reads a profile's stored report, the rebuildable copy the daemon keeps in
 // the store. Called on a blocking thread.
 type QuotaCacheLoader = func(*accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool)
+
+func loadQuotaPublication(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
+	cached, err := store.LoadQuotaPublication(request.CacheIdentity())
+	if err != nil {
+		slog.Warn("could not read the stored quota report", "error", err)
+		return wiretypes.ProfileQuota{}, false
+	}
+	if cached == nil {
+		return wiretypes.ProfileQuota{}, false
+	}
+	return *cached, true
+}
 
 // When a profile is next due for a probe, in epoch seconds: one interval
 // after its last report, or the refused check's own next check
