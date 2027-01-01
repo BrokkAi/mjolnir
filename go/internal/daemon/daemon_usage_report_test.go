@@ -218,3 +218,43 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 		}
 	}
 }
+
+func TestUsageReportDisabledMuseAcrossHomeHashTransition(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	id := "disabled-muse"
+	profile := core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
+	profile.Enabled = false
+	config.Profiles[id] = profile
+	request := accounts.QuotaRefreshRequestForProfile(id, &profile, currentDirectory())
+	source := request.CacheIdentity()
+	now := core.EpochMillis() / 1000
+	reset, duration := now+86400, int64(604800)
+	for i, left := range []uint8{90, 87, 85} {
+		q := wiretypes.ProfileQuota{
+			ProfileID: id, Harness: profile.Kind,
+			RefreshedAtEpochSeconds: uint64(now - 900 + int64(i)*300),
+			Windows:                 []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &left, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}},
+		}
+		if i == 0 {
+			q.AccountIdentityHash = accounts.QuotaAccountIdentity(&profile, nil)
+		}
+		if err := store.SaveQuotaReport(source, &q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := profilecatalog.NewProfileCatalog(t.Context())
+	catalog.Sync(&config)
+	state := testRuntimeStateWith(t, controller.Controller{Config: config})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	report, err := backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 500 {
+		t.Fatalf("want 5%% across both intervals, got %+v", report.QuotaUsage)
+	}
+}

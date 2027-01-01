@@ -5535,8 +5535,10 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 		}
 		var profiles []accounts.QuotaUsageProfile
 		for _, id := range slices.Sorted(maps.Keys(histories)) {
-			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id], KeepUnmeasured: visible[id]}
-			if pub, ok := reports[id]; config.Profiles[id].Enabled && ok && includesProfile(id) {
+			profile := config.Profiles[id]
+			usage := accounts.NewQuotaUsageProfile(id, &profile, histories[id])
+			usage.KeepUnmeasured = visible[id]
+			if pub, ok := reports[id]; profile.Enabled && ok && includesProfile(id) {
 				usage.Current = &pub
 			}
 			profiles = append(profiles, usage)

@@ -139,6 +139,9 @@ func TestAntigravityQuotaKeyFollowsTheNormalizedEmail(t *testing.T) {
 		{"legacy token without email", "unknown", map[string]any{"id_token": quotaLoginJWT(map[string]any{"sub": "u"})}},
 		{"non-string email", "unknown", map[string]any{"id_token_email": 7}},
 		{"unreadable", "unreadable", "not json"},
+		// A removed login is neither the unidentified account nor unreadable.
+		{"signed out", "signed out", nil},
+		{"signed out again", "signed out", nil},
 		{"email A again", "A", map[string]any{"id_token_email": "person@example.invalid"}},
 	})
 }

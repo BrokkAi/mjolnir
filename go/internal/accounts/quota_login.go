@@ -24,10 +24,14 @@ func (r *QuotaRefreshRequest) usesQuotaLogin() bool {
 	}
 }
 
-// A missing file or a parsed login without a usable account gets the
-// unknown key. Never let a read or parse error select that key.
+// A missing Antigravity file means signed out. A missing Codex file keeps the
+// unknown key because Codex may use the app-server's login store. A read
+// error identifies no login, so it never selects either key.
 func quotaLoginHash(kind core.HarnessKind, body []byte) (string, error) {
 	if body == nil {
+		if kind == core.HarnessKindAntigravity {
+			return signedOutQuotaLogin, nil
+		}
 		return "", nil
 	}
 	login, err := jsonvalue.Parse(body)
@@ -56,6 +60,10 @@ func (r *QuotaRefreshRequest) readQuotaLogin() (string, error) {
 	}
 	return quotaLoginHash(r.Harness, body)
 }
+
+// signedOutQuotaLogin is the login key of an Antigravity profile whose
+// credential file is gone.
+const signedOutQuotaLogin = "signed-out"
 
 // An unreadable login names neither the unknown-account cache nor any
 // identified account. The check reports the error and writes no row.

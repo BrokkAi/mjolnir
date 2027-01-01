@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -180,5 +181,66 @@ func TestStateStoredWithoutAnAccountIsNotRestoredForANamedAntigravityAccount(t *
 	a.signIn("", "2")
 	if restored := a.restart(); restored.LastGood != nil {
 		t.Error("an unidentified account restores a reading from the old key")
+	}
+}
+
+// Removing an unidentified Antigravity login must not leave the profile on
+// that login's key, where a failed probe and a restart would restore its
+// verification refusal.
+func TestASignedOutAntigravityProfileDoesNotKeepAnUnidentifiedLoginsRefusal(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::quota_account_identity::tests") {
+		return
+	}
+	page, timeout := "https://accounts.google.com/v3/signin/continue", "timed out"
+	a := newAgyAccount(t)
+	a.signIn("", "1")
+	unidentified := a.request()
+	a.adopt()
+	a.check(wiretypes.ProfileQuota{Windows: []wiretypes.QuotaWindow{}, Error: &timeout, AccountVerificationURL: &page})
+
+	// A login that cannot be read keeps the slot of the login the last scan saw.
+	marker := core.HarnessAuthenticationMarker(core.HarnessKindAntigravity, a.home)
+	if err := os.WriteFile(marker, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := a.request()
+	if !unreadable.LoginUnreadable() {
+		t.Fatal("a malformed login was not reported as unreadable")
+	}
+	unreadable.KeepLoginOnReadError([]accounts.QuotaRefreshRequest{unidentified})
+	if unreadable.LoginUnreadable() || unreadable.CacheIdentity() != unidentified.CacheIdentity() {
+		t.Fatal("an unreadable login did not keep the slot of the unidentified login")
+	}
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	signedOut := a.request()
+	signedOut.KeepLoginOnReadError([]accounts.QuotaRefreshRequest{unidentified})
+	if signedOut.CacheIdentity() == unidentified.CacheIdentity() {
+		t.Fatal("a signed-out profile shares the key of an unidentified login")
+	}
+	a.adopt()
+	var manager accounts.QuotaManager
+	result := manager.StartProbe(signedOut)(t.Context())
+	defer result.Discard(t.Context())
+	report := result.Outcome.Report
+	if result.Outcome.SourceChanged || report.Error == nil || !strings.Contains(*report.Error, "not signed in") {
+		t.Fatalf("the signed-out probe did not fail as signed out: %+v", result.Outcome)
+	}
+	if !publishQuotaOutcome(&a.reports, &result.Outcome) {
+		t.Fatal("the signed-out probe was not published")
+	}
+	if a.reports["agy"].Report.AccountVerificationURL != nil {
+		t.Error("the failed probe of the signed-out profile carried the old verification link")
+	}
+	if restarted := a.restart(); restarted.Report != nil && restarted.Report.AccountVerificationURL != nil {
+		t.Error("a restart restored the old refusal for the signed-out profile")
+	}
+
+	// Control: the unidentified login still owns its refusal.
+	a.signIn("", "2")
+	if restarted := a.restart(); restarted.Report == nil || restarted.Report.AccountVerificationURL == nil {
+		t.Error("the unidentified login lost its refusal")
 	}
 }
