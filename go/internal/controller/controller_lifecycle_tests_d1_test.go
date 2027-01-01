@@ -840,10 +840,12 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		t.Fatal(alternateErrorText(closeErr))
 	}
 	record := lifecycleCRequireDurableState(t, sessionID, core.SessionStateError, closeErr.Error())
-	if !strings.Contains(refused.Message(), "--history-only") || record.LastCheckpointError == nil ||
+	requireRepairAdvice(t, refused.Message())
+	if record.LastError == nil || record.LastCheckpointError == nil ||
 		!strings.Contains(*record.LastCheckpointError, refusal) || !strings.Contains(*record.LastCheckpointError, "session profile is missing") {
 		t.Fatalf("lost refusal or failed restart: %s", alternateErrorText(closeErr))
 	}
+	requireRepairAdvice(t, *record.LastError)
 	if _, ok := fake.files.get(core.WorkerSuspendRestart); ok {
 		t.Fatal("failed restart left a retry record")
 	}
@@ -946,4 +948,12 @@ func TestOriginDeltaMoveCannotReuseAttachedSuspend(t *testing.T) {
 	fake.files.put(core.WorkerSuspendAccepted, lifecycleDSerdeJSON(core.SuspendCapture{Operation: original, Checkout: checkout, SkipCheckoutHolders: true}))
 	_, err = originDeltaSuspendLoad(&controller, id, fake)
 	requireErrorContains(t, err, "managed checkout")
+}
+
+// Hard-won: #3443: recovery, Close, Stop and Move offered a Suspend-only retry.
+func requireRepairAdvice(t *testing.T, text string) {
+	t.Helper()
+	if text == "" || strings.Contains(strings.ToLower(text), "suspend") || strings.Contains(text, "--history-only") {
+		t.Fatalf("want repair advice without a Suspend retry, got %q", text)
+	}
 }

@@ -134,7 +134,7 @@ func TestHistoryOnlyPublicationCancelledBeforeValidation(t *testing.T) {
 	cancel()
 	// A detached session would pass without any Git probes. Cancellation
 	// must still prevent a successful publication vote.
-	err := validateHistoryOnlyBeforePublish(ctx, &core.SessionRecord{}, &core.Config{}, core.ProcessExecutor{})
+	err := CheckpointRetryWithoutCheckpoint.validateHistoryOnlyBeforePublish(ctx, &core.SessionRecord{}, &core.Config{}, core.ProcessExecutor{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("validation after cancellation returned %v", err)
 	}

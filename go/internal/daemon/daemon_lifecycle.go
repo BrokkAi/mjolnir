@@ -1452,7 +1452,7 @@ func (t *lifecycleTask) run() {
 	var suspendCancelErr error
 	if recordSuspendCancel != nil {
 		if suspendCancelErr = recordSuspendCancel(); suspendCancelErr != nil {
-			result = failedLifecycleResult(lifecycleFailureOf(fmt.Errorf("record Suspend cancellation: %w", suspendCancelErr)))
+			result = failedLifecycleResult(lifecycleFailureOf(fmt.Errorf("record stop cancellation: %w", suspendCancelErr)))
 		}
 	}
 	var handedOff bool

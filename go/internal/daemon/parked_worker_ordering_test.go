@@ -1016,7 +1016,7 @@ func checkStalePodmanCheckpoint(t *testing.T, mode string) {
 			}
 			if mode == "transient" {
 				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
-				if _, err := ctl.PreflightOriginDeltaSuspension(ctx, &admission, id, &core.SuspendConsent{WithoutCheckpoint: true}, &executor); err != nil {
+				if _, err := ctl.PreflightOriginDeltaSuspension(ctx, &admission, id, &core.SuspendConsent{WithoutCheckpoint: true}, controller.CheckpointRetryWithoutCheckpoint, &executor); err != nil {
 					return nil, err
 				}
 				if string(read("changes")) != "stop\nstart\n" {

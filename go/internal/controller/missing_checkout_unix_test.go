@@ -40,7 +40,7 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	logs := captureSessionLog(t)
-	for _, source := range []string{"running", "parked", "managed", "archive", "subdirectory", "recorded", "pinned", "receipt"} {
+	for _, source := range []string{"running", "parked", "managed", "close", "stop", "explicit", "child", "archive", "subdirectory", "recorded", "pinned", "receipt"} {
 		t.Run(source, func(t *testing.T) {
 			logs.reset()
 			id := "missing-" + source
@@ -51,7 +51,7 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 			record.ProjectDirectory = &path
 			var edit string
 			switch source {
-			case "managed", "archive":
+			case "managed", "archive", "close", "stop", "explicit", "child":
 				path = filepath.Join(dir, ".mj", "clones", id)
 				attachLocalManagedClone(record, path, dir)
 				if source == "archive" {
@@ -73,10 +73,17 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 			requireNoError(t, err)
 			requireNoError(t, attempt.accept(executor, source == "parked" || source == "managed", true))
 			consent := core.SuspendConsent{}
-			requireNoError(t, store.SaveSuspensionIntent(ctl.State.Sessions.Index(id), nil, &consent))
+			settlement := SuspendSettlementSuspend
+			switch source {
+			case "close", "child":
+				settlement = SuspendSettlementPermanentClose
+			case "stop":
+				settlement = SuspendSettlementTemporaryStop
+			}
+			requireNoError(t, store.SaveSuspensionIntentWithOrigins(ctl.State.Sessions.Index(id), nil, &consent, nil, false, nil, settlement.CloseKind()))
 			const failure = "could not flush the relay journal"
 			switch source {
-			case "receipt", "archive", "subdirectory":
+			case "receipt", "archive", "subdirectory", "close", "stop", "explicit", "child":
 				message := failure
 				requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendReceipt, core.SuspendReceipt{Operation: attempt.operation, Error: &message}))
 			case "parked", "managed", "recorded", "pinned":
@@ -92,7 +99,12 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 			}
 			admission := store.SessionAdmission(id)
 			recoverClose := func() error {
-				_, err := ctl.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &consent, func(context.Context) error { return errors.New("unexpected teardown") }, SuspendSettlementSuspend)
+				before := func(context.Context) error { return errors.New("unexpected teardown") }
+				if source == "explicit" || source == "child" {
+					_, err := ctl.RecoverInterruptedCloseManagedReserved(ctx, &admission, id, executor, &manager.Control, &consent, before, settlement, CheckpointRetryWithoutCheckpoint, nil)
+					return err
+				}
+				_, err := ctl.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &consent, before, settlement)
 				return err
 			}
 			err = recoverClose()
@@ -119,17 +131,24 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 						t.Fatalf("missing worker failure, or the path, in %v: %v", detail, err)
 					}
 				}
-				if record.ManagedWorktree != nil {
-					if !strings.Contains(err.Error(), "workspace") || !strings.Contains(err.Error(), "--history-only") || strings.Contains(err.Error(), "mj resume --session "+id) != (source == "archive") {
-						t.Fatalf("wrong advice for %s: %v", source, err)
-					}
-				}
 				// The refusal and what is stored of it reach every client, so
 				// they name no path. A refusal that points to `mj trace` logs
 				// the path once in a line the trace shows.
 				refusal, ok := core.RefusalOf(err)
 				if !ok || strings.Contains(refusal.Error(), path) || record.LastError == nil || strings.Contains(*record.LastError, path) || strings.Contains(alternateErrorText(err), path) {
 					t.Fatalf("failure=%v, last error=%v", err, record.LastError)
+				}
+				for _, advice := range []string{err.Error(), *record.LastError} {
+					if source == "explicit" || source == "child" {
+						if !strings.Contains(advice, "workspace") || !strings.Contains(advice, "--history-only") {
+							t.Fatalf("missing Suspend retry: %s", advice)
+						}
+					} else {
+						requireRepairAdvice(t, advice)
+					}
+					if record.ManagedWorktree != nil && strings.Contains(advice, "mj resume --session "+id) != (source == "archive") {
+						t.Fatalf("wrong advice for %s: %s", source, advice)
+					}
 				}
 				pointed := source != "archive"
 				if trace := core.MjCommand("trace --session " + id); strings.Contains(refusal.Error(), trace) != pointed {
@@ -307,7 +326,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		record := ctl.State.Sessions.IndexMut(id)
 		record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar"}
 		defer func() { record.Checkpoint = nil }()
-		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, CheckpointRetryWithoutCheckpoint, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "earlier checkpoint") || strings.Contains(err.Error(), "source repository") {
 			t.Fatalf("want refusal preserving the older archive, got %v, %v", prior, err)
 		}
@@ -331,7 +350,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 				defer close(done)
 				selectErr = capture.hold(t.Context(), core.ProcessExecutor{}, id)
 				if selectErr == nil {
-					choice.Prior, selectErr = ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
+					choice.Prior, selectErr = ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, CheckpointRetryWithoutCheckpoint, core.ProcessExecutor{})
 				}
 			}()
 			select {
@@ -382,12 +401,18 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	})
 	checkRefusal := func(t *testing.T) error {
 		t.Helper()
-		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, CheckpointRetryWithoutCheckpoint, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
 			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
 		}
 		requireSavedGitRefusal(t, logs, id, err, source)
 		cause := err
+		prior, err = ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, CheckpointRetryAfterRepair, core.ProcessExecutor{})
+		if prior != nil || err == nil {
+			t.Fatalf("want saved Git refusal, got %v, %v", prior, err)
+		}
+		requireRepairAdvice(t, err.Error())
+		requireSavedGitRefusal(t, logs, id, err, source)
 		record, err := store.LoadPublishedGeneration(id)
 		requireNoError(t, err)
 		if record == nil || record.Generation != 2 {
@@ -425,7 +450,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		manifest.GitOrdinal = nil
 		publishTestGeneration(t, id, 3, "three", mustMarshalManifest(t, &manifest))
 		logs.reset()
-		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, CheckpointRetryWithoutCheckpoint, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 			t.Fatalf("checked retained source: %s", cmd.Purpose)
 			return core.CommandOutput{}, nil
 		}})
@@ -626,7 +651,7 @@ func missingMoveSourceFixture(t *testing.T, kind string) (Controller, string, co
 	if strings.HasSuffix(kind, "managed") || kind == "archive" {
 		path = filepath.Join(dir, ".mj", "clones", id)
 		attachLocalManagedClone(record, path, dir)
-		advice = "--history-only"
+		advice = core.MjCommand("trace --session " + id)
 		if kind == "archive" {
 			record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar", Sha256: strings.Repeat("a", 64), CreatedAt: record.CreatedAt}
 			advice = "mj resume --session " + id
@@ -696,6 +721,7 @@ func requireMissingMoveSourceSettled(t *testing.T, pass int, op *core.MoveOperat
 	if session.LastError != nil {
 		text = *session.LastError
 	}
+	requireRepairAdvice(t, text)
 	// The words reach every client, so they name no path.
 	if strings.Contains(text, path) || !strings.Contains(text, advice) {
 		t.Fatalf("last error names %s or lacks %q: %s", path, advice, text)
@@ -1098,6 +1124,16 @@ func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 					t.Errorf("dryRun=%v: missing French recovery instructions: %s", dryRun, remedy)
 				}
 			}
+			closePreview, err := ctl.ClosePreflight(id, core.ProcessExecutor{})
+			requireNoError(t, err)
+			if len(closePreview.Blockers) != 1 || closePreview.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout {
+				t.Fatalf("expected missing working directory blocker for Close, got %+v", closePreview.Blockers)
+			}
+			requireRepairAdvice(t, closePreview.Blockers[0].Remedy)
+			closePreview.Localize(l10n.For("fr"))
+			if remedy := closePreview.Blockers[0].Remedy; !strings.Contains(remedy, "Restaurez le répertoire") || strings.Contains(remedy, "--history-only") {
+				t.Errorf("wrong French Close advice: %s", remedy)
+			}
 			history, err := ctl.SuspendPreflight(id, false, false, true, core.ProcessExecutor{})
 			requireNoError(t, err)
 			if history.HasBlockers() {
@@ -1167,13 +1203,13 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 					t.Errorf("%s: blocked: %+v", stage, pre.Blockers)
 				}
 			}
-			_, results["actual"] = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
-			results["before publish"] = validateHistoryOnlyBeforePublish(t.Context(), ctl.State.Sessions.Index(id), &ctl.Config, executor)
+			_, results["actual"] = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, CheckpointRetryWithoutCheckpoint, executor)
+			results["before publish"] = CheckpointRetryWithoutCheckpoint.validateHistoryOnlyBeforePublish(t.Context(), ctl.State.Sessions.Index(id), &ctl.Config, executor)
 			if kind == "dangling" {
-				results["validate"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, executor)
+				results["validate"] = CheckpointRetryWithoutCheckpoint.ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, executor)
 			}
 			if kind == "plain" {
-				results["nil executor"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
+				results["nil executor"] = CheckpointRetryWithoutCheckpoint.ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
 			}
 			for stage, err := range results {
 				switch {
@@ -1197,7 +1233,7 @@ func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
 	path := CommittedRepository(t)
 	ctl, id := pinnedHistoryFixture(t, "live-history", path, acceptedRawSession(t, path).Project)
 	// The same generation would be refused for a fresh capture.
-	if err := ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
+	if err := CheckpointRetryWithoutCheckpoint.ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
 		t.Fatalf("fresh capture without a recorded origin: %v", err)
 	}
 	before, err := store.LoadPublishedGeneration(id)
@@ -1417,7 +1453,7 @@ func TestSuspendFailedRestartLegacyAdviceHandoff(t *testing.T) {
 	executor := legacySuspendProbe(t, errors.New("handoff during restart advice"))
 	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
 	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
-		capture := &suspendCapture{manager: &manager}
+		capture := &suspendCapture{manager: &manager, retry: CheckpointRetryWithoutCheckpoint}
 		defer capture.release()
 		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, capture, &attempt, session, failure)
 	})

@@ -132,6 +132,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error)
 	// (Rust provides a default body.)
+	ClosePreflight(ctx context.Context, sessionID string) (core.SuspendPreflight, error)
 	SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error)
 	// (Rust provides a default body.)
 	PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error)
@@ -1938,7 +1939,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			}
 			switch route {
 			case controller.CloseRouteGraceful:
-				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
+				preflight, err := a.exports.ClosePreflight(ctx, childSessionID)
 				if err != nil {
 					return nil, err
 				}

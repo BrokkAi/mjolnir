@@ -316,7 +316,7 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirConsent(t *testing.T) {
 		t.Fatalf("keep files must not be duplicated in untracked: %v", preflight.Untracked)
 	}
 	admission := store.SessionAdmission(sessionID)
-	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &core.SuspendConsent{}, core.ProcessExecutor{})
+	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &core.SuspendConsent{}, CheckpointRetryWithoutCheckpoint, core.ProcessExecutor{})
 	preflightRefused := lifecycleCError(t, err, "preflight_origin_delta_suspension must refuse unconsented keep files")
 	preflightRefusedText := lifecycleCLossyChain(preflightRefused)
 	if strings.Count(preflightRefusedText, ".mj/keep/") != 1 {
@@ -325,7 +325,7 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirConsent(t *testing.T) {
 	shown := preflight.ShownConsent()
 	requireNoError(t, os.WriteFile(filepath.Join(keepDir, "ignored.txt"), []byte("changed"), 0o600))
 	requireNoError(t, os.WriteFile(filepath.Join(keepDir, "added"), []byte("new"), 0o600))
-	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &shown, core.ProcessExecutor{})
+	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &shown, CheckpointRetryWithoutCheckpoint, core.ProcessExecutor{})
 	requireNoError(t, err)
 	consent := shown.CaptureConsent()
 	input, err := checkpoint.CutoffSnapshotInput(
@@ -439,7 +439,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	if !strings.Contains(blocker, "worktree unlock") {
 		t.Fatalf("%s", blocker)
 	}
-	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, core.ProcessExecutor{})
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
 	refusal := lifecycleCError(t, err, "the Move preflight accepted an unrepresented worktree")
 	if stated, ok := core.RefusalOf(refusal); !ok || !strings.HasPrefix(stated.Message(), "cannot move until") || !strings.Contains(stated.Message(), blocker) {
 		t.Fatalf("%s", lifecycleCLossyChain(refusal))
@@ -454,7 +454,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	// The preview can fail to load. The final source-side check still has
 	// to reject an invalid exclusion before accepting the stop.
 	invalid := core.MoveKeepSpec{Directory: sourceKeepDirectory, Skipped: []string{"../outside"}}
-	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{DiscardUntracked: true}, &invalid, nil, core.ProcessExecutor{})
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{DiscardUntracked: true}, &invalid, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "../outside") {
 		t.Fatalf("invalid Move exclusion: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 		t.Fatalf("lost: %v, dirs: %v", lost, preflight.KeepDirs)
 	}
 	lost = append(lost, "project:.mj/keep/")
-	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, core.ProcessExecutor{})
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
 	refusalText := lifecycleCLossyChain(lifecycleCError(t, err, "the Move preflight accepted unconsented scratch"))
 	for _, path := range lost {
 		if !strings.Contains(refusalText, path) {
@@ -490,14 +490,14 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 
 	shown := preflight.ShownConsent()
 	requireNoError(t, os.WriteFile(filepath.Join(repo, "arrived-after-consent.txt"), []byte("late work"), 0o666))
-	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, core.ProcessExecutor{})
+	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
 	requireNoError(t, err)
 	currentWorker := shown.CaptureConsent()
 	moveKeep := keep
 	currentWorker.MoveKeep = &moveKeep
 	// Files added after preview still travel.
 	requireNoError(t, os.WriteFile(filepath.Join(sourceRoot, "after-preview.txt"), []byte("also carried"), 0o666))
-	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, core.ProcessExecutor{})
+	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, CheckpointRetryAfterRepair, core.ProcessExecutor{})
 	requireNoError(t, err)
 	requireNoError(t, capture(currentWorker))
 
@@ -506,13 +506,15 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	head := lifecycleCGit(repo, "rev-parse", "HEAD")
 	requireNoError(t, os.WriteFile(filepath.Join(repo, ".git/MERGE_HEAD"), []byte(head+"\n"), 0o666))
 	for _, check := range []struct {
-		keep *core.MoveKeepSpec
-		want string
+		keep  *core.MoveKeepSpec
+		retry CheckpointRetry
+		want  string
 	}{
-		{&keep, "in-progress project: merge requires `--abort-operation` consent before moving"},
-		{nil, "in-progress project: merge requires `--abort-operation` consent before suspending"},
+		{&keep, CheckpointRetryAfterRepair, "in-progress project: merge requires `--abort-operation` consent before moving"},
+		{nil, CheckpointRetryAfterRepair, "Finish or abort the in-progress project: merge before stopping the session."},
+		{nil, CheckpointRetryWithoutCheckpoint, "in-progress project: merge requires `--abort-operation` consent before suspending"},
 	} {
-		_, err = controller.checkOriginDeltaPreflight(name, &shown, check.keep, nil, core.ProcessExecutor{})
+		_, err = controller.checkOriginDeltaPreflight(name, &shown, check.keep, nil, check.retry, core.ProcessExecutor{})
 		if stated, ok := core.RefusalOf(err); !ok || stated.Message() != check.want {
 			t.Fatalf("want %q, got %v", check.want, err)
 		}
@@ -550,26 +552,31 @@ func TestSuspendRefusalIncludesPathsForGroupedExternalWorktrees(t *testing.T) {
 	controller := lifecycleCController(core.DefaultConfig(), name, session)
 	PersistControllerFixture(&controller)
 
-	admission := store.SessionAdmission(name)
-	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, name, &core.SuspendConsent{}, core.ProcessExecutor{})
-	refusal := lifecycleCError(t, err, "the preflight accepted grouped external worktrees")
-	message := lifecycleCLossyChain(refusal)
-	if !strings.Contains(message, "Cannot suspend until these blockers are resolved:") {
-		t.Fatalf("%s", message)
-	}
-	if !strings.Contains(message, "1. External worktrees & Git state (2 items)") {
-		t.Fatalf("%s", message)
-	}
-	for _, worktree := range worktrees {
-		if !strings.Contains(message, fmt.Sprintf("\n  - %s", worktree)) {
-			t.Fatalf("refusal omitted bulleted %s: %s", worktree, message)
+	for retry, heading := range map[CheckpointRetry]string{
+		CheckpointRetryWithoutCheckpoint: "Cannot suspend until these blockers are resolved:",
+		CheckpointRetryAfterRepair:       "cannot stop the session until these blockers are resolved:",
+	} {
+		admission := store.SessionAdmission(name)
+		_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, name, &core.SuspendConsent{}, retry, core.ProcessExecutor{})
+		refusal := lifecycleCError(t, err, "the preflight accepted grouped external worktrees")
+		message := lifecycleCLossyChain(refusal)
+		if !strings.Contains(message, heading) {
+			t.Fatalf("%s", message)
 		}
-	}
-	if !strings.Contains(message, "\n  Fix:") {
-		t.Fatalf("refusal omitted Fix line: %s", message)
-	}
-	if !strings.Contains(message, "worktree remove --force <path>") {
-		t.Fatalf("refusal omitted grouped removal command: %s", message)
+		if !strings.Contains(message, "1. External worktrees & Git state (2 items)") {
+			t.Fatalf("%s", message)
+		}
+		for _, worktree := range worktrees {
+			if !strings.Contains(message, fmt.Sprintf("\n  - %s", worktree)) {
+				t.Fatalf("refusal omitted bulleted %s: %s", worktree, message)
+			}
+		}
+		if !strings.Contains(message, "\n  Fix:") {
+			t.Fatalf("refusal omitted Fix line: %s", message)
+		}
+		if !strings.Contains(message, "worktree remove --force <path>") {
+			t.Fatalf("refusal omitted grouped removal command: %s", message)
+		}
 	}
 }
 

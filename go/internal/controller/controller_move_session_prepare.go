@@ -796,7 +796,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			// A sealed retry reuses its capture. Only a fresh Move can discard
 			// files that appeared since the user reviewed the preview.
 			if retry == nil {
-				if refusal, missing := missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
+				if refusal, missing := CheckpointRetryAfterRepair.missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
 					return none, refusal.WithCode(core.MoveConsentRequiredCode)
 				}
 			}

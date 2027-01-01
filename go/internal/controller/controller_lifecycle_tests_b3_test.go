@@ -543,6 +543,13 @@ func TestRecoverMoveFinalCaptureErrorReceiptRollsBackWithoutRequest(t *testing.T
 	shutdownLatchSessionManager(ctx, t, manager)
 }
 
+// Suspend is a separate recovery command, not the action that failed.
+func requireRecoveryAdvice(t *testing.T, id, message string) {
+	t.Helper()
+	message = strings.ReplaceAll(message, "mj suspend --session "+id+" --without-checkpoint", "")
+	requireRepairAdvice(t, strings.ReplaceAll(message, id, ""))
+}
+
 func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
@@ -594,6 +601,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 		if !ok || !refusal.IsFinal() {
 			t.Fatalf("want a final refusal, got %v", err)
 		}
+		requireRecoveryAdvice(t, id, refusal.Message())
 		for _, want := range wants {
 			if !strings.Contains(refusal.Message(), want) {
 				t.Fatalf("refusal %q lacks %q", refusal.Message(), want)
@@ -652,7 +660,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	setArchive(&c, id, &archive)
 	refuses(&c, id, unconsented, commands(id)...)
 	requireNoError(t, os.Rename(archive.ArchivePath, archive.ArchivePath+".away"))
-	refuses(&c, id, withoutCheckpoint, "--yes")
+	refuses(&c, id, withoutCheckpoint, "cannot resume", "--yes")
 	kept := settles(&c, id, confirmed)
 	if kept.Checkpoint == nil || kept.PublishedMirror == nil {
 		t.Errorf("confirmed discard deleted a recovery copy: archive=%v mirror=%v", kept.Checkpoint, kept.PublishedMirror)
@@ -694,7 +702,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	// History alone requires explicit confirmation before retiring the workspace.
 	id = "recover-suspend-history-only"
 	c = fixture(id, true)
-	refuses(&c, id, withoutCheckpoint, "--yes")
+	refuses(&c, id, withoutCheckpoint, "cannot resume", "--yes")
 	c.State, err = store.LoadState()
 	requireNoError(t, err)
 	checkKeptMirror(t, &c, settles(&c, id, confirmed), "g2")
@@ -1353,6 +1361,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				if !ok || !refusal.IsFinal() {
 					t.Fatalf("no public recovery offer: %v", err)
 				}
+				requireRecoveryAdvice(t, id, refusal.Message())
 				for _, want := range []string{"mj suspend --session " + id + " --without-checkpoint", "mj destroy --session " + id} {
 					if !strings.Contains(refusal.Message(), want) {
 						t.Fatalf("recovery instructions %q lack %q", refusal.Message(), want)
@@ -1368,6 +1377,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				if record.State != core.SessionStateClosing || record.Target == nil {
 					_, resumeErr := planRawHistoryOnlyMirror(record, &c.Config, executor)
 					t.Fatalf("history-only without recorded origin: persisted state %v target %v, Suspend error %v, Resume planning error %v", record.State, record.Target, err, resumeErr)
+				}
+				if !errors.Is(err, errHistoryOnlyOrigin) || strings.Contains(alternateErrorText(err), "Restore the checkout") {
+					t.Fatalf("want missing origin without advice to restore a terminated host: %s", alternateErrorText(err))
 				}
 				if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "no recorded network origin") {
 					t.Fatalf("expected a missing origin refusal, got %v", err)
@@ -1424,6 +1436,12 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				var refusal core.Refusal
 				if called || !errors.As(err, &refusal) || !refusal.IsFinal() {
 					t.Fatalf("beforeClose called %v, expected final refusal, got %v", called, err)
+				}
+				requireRecoveryAdvice(t, id, refusal.Message())
+				for _, want := range []string{"mj suspend --session " + id + " --without-checkpoint", "--yes", "Work without a verified copy may be lost", "mj destroy --session " + id} {
+					if !strings.Contains(refusal.Message(), want) {
+						t.Fatalf("recovery instructions %q lack %q", refusal.Message(), want)
+					}
 				}
 				if err == nil || !hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) || got.State != core.SessionStateClosing {
 					t.Fatalf("state %v error %v", got.State, err)

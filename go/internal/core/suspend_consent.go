@@ -291,10 +291,13 @@ func (c *SuspendConsent) ConfirmsWorkspaceDiscard() bool {
 	return c != nil && c.WithoutCheckpoint && c.ConfirmNoCheckpoint
 }
 
+// Older sessions store these refusal formats in their failure messages.
+const _ = l10n.Text("history-only and without-checkpoint suspend are mutually exclusive")
+
 // Validate refuses a history-only suspend that also skips the checkpoint.
 func (c *SuspendConsent) Validate() error {
 	if c.WithoutCheckpoint && c.HistoryOnly {
-		return RefusalPreconditionf("history-only and without-checkpoint suspend are mutually exclusive")
+		return RefusalPreconditionf("history-only and without-checkpoint are mutually exclusive")
 	}
 	return nil
 }
@@ -521,6 +524,11 @@ func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
 // SuspendBlockedRefusal refuses a suspend whose checkout still has blockers.
 func SuspendBlockedRefusal(blockers []SuspendBlocker) Refusal {
 	return RefusalPrecondition("Cannot suspend until these blockers are resolved:\n" + formatBlockers(blockers))
+}
+
+// StopBlockedRefusal reports checkout blockers shared by other ways to stop a session.
+func StopBlockedRefusal(blockers []SuspendBlocker) Refusal {
+	return RefusalPreconditionf("cannot stop the session until these blockers are resolved:\n%s", formatBlockers(blockers))
 }
 
 // MoveBlockedRefusal refuses a Move whose source checkout still has blockers.

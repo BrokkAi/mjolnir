@@ -110,12 +110,11 @@ func TestCloseDryRunOnBorrowedChildReportsRouteAndClosesNothing(t *testing.T) {
 }
 
 // closeDryRunExports records the owning close route and answers the
-// suspend preflight with a canned estimate, so the test proves the dry
+// close preflight with a canned estimate, so the test proves the dry
 // run neither reaches the close nor skips the estimate.
 type closeDryRunExports struct {
 	*parkingTestExports
 	orchestratorCloses []string
-	preflightDryRun    bool
 	preflightCalls     int
 }
 
@@ -124,9 +123,8 @@ func (e *closeDryRunExports) CloseOrchestrator(_ context.Context, id string) (an
 	return map[string]any{"child_session_id": id, "closed": true}, nil
 }
 
-func (e *closeDryRunExports) SuspendPreflight(_ context.Context, id string, dryRun bool, _, _ bool) (core.SuspendPreflight, error) {
+func (e *closeDryRunExports) ClosePreflight(_ context.Context, id string) (core.SuspendPreflight, error) {
 	e.preflightCalls++
-	e.preflightDryRun = dryRun
 	size := uint64(2048)
 	return core.SuspendPreflight{SessionID: id, DryRun: &core.DryRunEstimate{GitDeltaBytes: &size}}, nil
 }
@@ -165,7 +163,7 @@ func TestCloseDryRunOnOwningChildReturnsPreflightAndClosesNothing(t *testing.T) 
 	if !ok || estimate["git_delta_bytes"] != float64(2048) {
 		t.Fatalf("preflight.dry_run = %v, want git_delta_bytes 2048", preflight["dry_run"])
 	}
-	if !exports.preflightDryRun {
+	if exports.preflightCalls != 1 {
 		t.Fatal("the preflight was not asked for its dry-run estimate")
 	}
 	if len(exports.orchestratorCloses) != 0 {
