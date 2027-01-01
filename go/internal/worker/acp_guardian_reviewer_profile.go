@@ -31,13 +31,24 @@ var reviewerSessionEnvironment = []string{
 	core.SessionMessageMCPEnv,
 	core.SessionRawLaunchRecordEnv,
 	"MJOLNIR_MAILBOX_HOOK",
-	"MUSE_ACP_ALLOW_COMMAND_PREFIXES",
+	musePrefixes,
 }
 
 func reviewerRemoveSessionEnvironment(environment map[string]string) {
 	for _, name := range reviewerSessionEnvironment {
 		removeEnvKey(environment, name)
 	}
+}
+
+// Checked against Muse 1.4.28's settings.json loader and -c validator.
+// A whole object can supply session tools, permissions or instructions
+// even when -c refuses individual fields. Exclude the root in both places.
+var museReviewerDroppedConfig = []string{
+	"hooks", "managed_hooks_path", "managed_hooks_env_vars",
+	"plugins", "plugin_keys", "managed_plugins_path", "skills", "managed_skills_path",
+	"mcpServers", "mcp_servers", "permissions", "approval_judge", "runtime_capabilities",
+	"presets", "run", "agents", "agent_definitions", "tools", "local_session_messaging",
+	"context", "prompt", "memory",
 }
 
 // opencodeReviewerDroppedConfig are the top-level opencode.json keys that
@@ -195,6 +206,24 @@ func reviewerStageHome(directory string, spec *LaunchSpec, environment map[strin
 			return err
 		}
 	case core.HarnessKindAntigravity:
+		// agy 1.6.1 asks about every read outside the reviewer's empty cwd.
+		// Give it only workspace reads, never the session's project file.
+		roots, err := spec.resolvedWorkspaceRoots()
+		if err != nil {
+			return err
+		}
+		var project antigravityProject
+		project.grants.Set("v2Migrated", true)
+		for _, root := range roots {
+			rule, err := antigravityDirectoryRule("read_file", root)
+			if err != nil {
+				return fmt.Errorf("Antigravity reviewer workspace: %w", err)
+			}
+			project.allow = append(project.allow, rule)
+		}
+		if err := project.write(antigravityProjectPath(home)); err != nil {
+			return err
+		}
 		homeArgs := harness.HomeCLIArgs(home)
 		for index := 0; index+1 < len(args); index++ {
 			if args[index] == homeArgs[0] {
@@ -233,10 +262,9 @@ func reviewerStageHome(directory string, spec *LaunchSpec, environment map[strin
 			}
 		}
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
-		if err := reviewerStageJSON(source, home, "settings.json", "hooks", "permissions"); err != nil {
-			return err
-		}
-		if err := reviewerCopyFile(source, home, "trust.json"); err != nil {
+		// The empty working directory needs no project trust. Neither
+		// startup limit covers tools registered by MCP servers or plugins.
+		if err := reviewerStageJSON(source, home, "settings.json", museReviewerDroppedConfig...); err != nil {
 			return err
 		}
 		catalog := filepath.Join(".data", "muse", "model-catalog")
@@ -308,7 +336,7 @@ func reviewerStageHome(directory string, spec *LaunchSpec, environment map[strin
 // Vibe that works in the workspace. A read grant would also cover the `.env`
 // files Vibe asks about there, so those are denied.
 func reviewerStageVibeConfig(spec *LaunchSpec, home string) error {
-	roots, err := vibeWorkspaceRoots(spec)
+	roots, err := spec.resolvedWorkspaceRoots()
 	if err != nil {
 		return err
 	}
