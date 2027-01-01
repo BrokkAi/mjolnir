@@ -288,9 +288,6 @@ func TestEnvironmentCredentialSourceIsDecidedBeforeTheNativeLoginIsRead(t *testi
 		source   int
 	}{
 		{"kimi key", core.HarnessKindKimi, "KIMI_API_KEY", supplied},
-		{"grok provider", core.HarnessKindGrok, "GROK_AUTH_PROVIDER_COMMAND", external},
-		{"grok cursor key", core.HarnessKindGrok, "CURSOR_API_KEY", supplied},
-		{"grok cursor fallback", core.HarnessKindGrok, "CURSOR_AUTH_TOKEN", native},
 		{"grok login record", core.HarnessKindGrok, "GROK_AUTH", supplied},
 		{"grok login file", core.HarnessKindGrok, "GROK_AUTH_PATH", external},
 		{"grok hidden login", core.HarnessKindGrok, "GROK_LOCAL_AUTH", external},
@@ -340,8 +337,6 @@ func TestSuppliedNativeTokenFingerprintChangesWhenTheTokenRotates(t *testing.T) 
 	}{
 		{core.HarnessKindKimi, "KIMI_API_KEY"},
 		{core.HarnessKindGrok, "GROK_AUTH"},
-		{core.HarnessKindGrok, "CURSOR_API_KEY"},
-		{core.HarnessKindGrok, "CURSOR_AUTH_TOKEN"},
 	} {
 		t.Run(check.variable, func(t *testing.T) {
 			home := t.TempDir()
@@ -453,8 +448,6 @@ func TestProfileCredentialFingerprintTracksShellEndpointsSeparately(t *testing.T
 		name string
 	}{
 		{core.HarnessKindGrok, "GROK_CLI_CHAT_PROXY_BASE_URL"},
-		{core.HarnessKindGrok, "CURSOR_BACKEND_URL"},
-		{core.HarnessKindGrok, "CURSOR_API_ENDPOINT"},
 		{core.HarnessKindAntigravity, "CLOUD_CODE_URL"},
 		{core.HarnessKindClaude, "ANTHROPIC_BASE_URL"},
 		{core.HarnessKindClaude, "CLAUDE_CODE_USE_GATEWAY"},

@@ -293,7 +293,7 @@ func discoveryEnvironment(profile *core.HarnessProfile, site core.LaunchSite, en
 	var names []string
 	switch profile.Kind {
 	case core.HarnessKindGrok:
-		names = []string{core.GrokChatProxyBaseURLEnv, core.GrokCursorBackendURLEnv, core.GrokCursorAPIEndpointEnv}
+		names = []string{core.GrokChatProxyBaseURLEnv}
 	case core.HarnessKindAntigravity:
 		names = []string{core.AntigravityCloudCodeURLEnv}
 	case core.HarnessKindClaude:
@@ -414,12 +414,6 @@ authentication:
 				return core.CredentialFingerprint([]byte(strings.TrimSpace(key))), true, nil
 			}
 		case core.HarnessKindGrok:
-			if _, ok := supplied(core.GrokAuthProviderCommandEnv); ok {
-				return "", false, nil
-			}
-			if key, ok := supplied(core.GrokCursorAPIKeyEnv); ok {
-				return core.CredentialFingerprint([]byte(key)), true, nil
-			}
 			if _, ok := supplied(core.GrokAuthPathEnv); ok {
 				return "", false, nil
 			}
@@ -456,10 +450,6 @@ authentication:
 		}
 		if stored != nil {
 			parts = append(parts, *stored)
-		} else if profile.Kind == core.HarnessKindGrok {
-			if token, ok := supplied(core.GrokCursorAuthTokenEnv); ok {
-				return core.CredentialFingerprint([]byte(token)), true, nil
-			}
 		}
 		addVariables(tokens...)
 	case core.AuthSchemeAws, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
