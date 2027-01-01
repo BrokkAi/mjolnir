@@ -182,11 +182,13 @@ func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config boo
 	if initialize["method"] != "initialize" {
 		t.Fatalf("first message = %v", initialize)
 	}
+	capabilities := map[string]any{}
+	if harness != core.HarnessKindRiver {
+		capabilities["sessionCapabilities"] = map[string]any{"systemPrompt": map[string]any{}}
+	}
 	probe.result(initialize, map[string]any{
-		"protocolVersion": 1,
-		// Every top-level session has standing instructions to deliver, so the
-		// probe advertises a channel for them as the pinned adapters do.
-		"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"systemPrompt": map[string]any{}}},
+		"protocolVersion":   1,
+		"agentCapabilities": capabilities,
 		"_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{
 			"version": 1, "capabilities": []any{"nativeSubagentSessions", "backgroundSubagents"}}}},
 	})
@@ -226,6 +228,22 @@ func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config boo
 	opening := probe.message()
 	if opening["method"] != "session/new" {
 		t.Fatalf("open = %v", opening)
+	}
+	if harness == core.HarnessKindRiver {
+		// River warns before session/new. Check it here so any warning
+		// during a permission request still fails the permission tests.
+		for found := false; !found; {
+			switch event := probe.event().(type) {
+			case core.RuntimeEventWarning:
+				if !strings.Contains(event.Message, "River Pilot uses its own tool permissions") {
+					t.Fatal(event.Message)
+				}
+				found = true
+			case core.RuntimeEventElicitationRequested:
+				t.Fatalf("unexpected River approval at startup: %+v", event)
+			default:
+			}
+		}
 	}
 	// Hard-won: 49d62f2d8: the all-harness fixture omitted Antigravity's default mode.
 	if legacyModes {
