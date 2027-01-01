@@ -526,7 +526,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 	if len(groups) > 0 {
 		longest := 0
 		for _, group := range groups {
-			longest = max(longest, len(group.lines))
+			longest = max(longest, len(group.rows))
 		}
 		popupH = min(max(longest+8, 9), 30)
 	}
@@ -581,7 +581,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		chat.ChoiceListRenderWithRows(
 			frame,
 			listArea,
-			group.lines,
+			group.lines(listArea.Dx()),
 			dialog.selectedRow,
 			group.listKind(dialog.selectedRow).Identity,
 			group.rowMap,

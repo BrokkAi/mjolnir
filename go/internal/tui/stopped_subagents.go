@@ -77,9 +77,9 @@ func (d *DashboardState) SetStoppedSubagentTranscript(id string, session *core.M
 }
 
 func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId, id string, transcriptArea uv.Rectangle, promptArea uv.Rectangle) {
-	name := id
+	name := chat.SessionName{Title: id}
 	if session := d.state.Get().Sessions.GetShared(id); session != nil {
-		name = d.sessionName(session).String()
+		name = d.sessionName(session)
 	}
 	title := childPaneTitle(d, paneID, transcriptArea.Dx(), name, []string{l10n.Tc("sub-agent state", "stopped")})
 	tools := chat.ToolDisplayFromConfig(&d.config.Get().Advanced)

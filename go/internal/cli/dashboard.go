@@ -1096,8 +1096,9 @@ func (c *dashboardContext) refreshShutdownNotice() bool {
 		c.dashboard.SetNotice(l10n.T("Ctrl-C exits now; read status may not be saved. Saving read status…"))
 		return false
 	}
-	if notice := shutdownWaitNotice(c.criticalOperations.Blockers()); notice != nil {
-		c.dashboard.SetNotice(*notice)
+	blockers, title, suffix := c.criticalOperations.BlockersWithSession()
+	if notice := shutdownWaitNotice(blockers); notice != nil {
+		c.dashboard.SetNotice(*notice, chat.SessionName{Title: title, Suffix: suffix})
 		return false
 	}
 	return true
@@ -1172,7 +1173,7 @@ func (c *dashboardContext) spawnReadReceipt(sessionID string, through uint64) {
 	if _, failed := c.readReceipts.failures[sessionID]; failed {
 		retryDelay = 250 * time.Millisecond
 	}
-	sessionName := c.sessionNoticeName(sessionID)
+	sessionName := c.sessionNoticeLabel(sessionID)
 	workspaceID := c.workspaceID
 	if record := c.chatSessionRecord(sessionID); record != nil {
 		workspaceID = record.WorkspaceID
@@ -1193,7 +1194,8 @@ func (c *dashboardContext) spawnReadReceipt(sessionID string, through uint64) {
 func (c *dashboardContext) finishReadReceipt(sessionID string, through uint64, failure error) {
 	next, retry := c.readReceipts.complete(sessionID, through, failure)
 	if failed, ok := c.readReceipts.failures[sessionID]; ok {
-		c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", c.sessionNoticeName(sessionID), failed))
+		name := c.sessionNoticeLabel(sessionID)
+		c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", name, failed), name)
 	}
 	if retry {
 		c.spawnReadReceipt(sessionID, next)
@@ -1714,6 +1716,6 @@ func reconcileDaemonFailure(dashboard *tui.DashboardState, presence DaemonPresen
 // clock tick takes it down.
 const daemonRunningAgainDisplay = 8 * time.Second
 
-func resumeProgressNotice(sessionName, profileID, targetID string) string {
+func resumeProgressNotice(sessionName chat.SessionName, profileID, targetID string) string {
 	return l10n.F("Preparing %s: verifying checkpoint, provisioning %s, and restoring %s…", sessionName, targetID, profileID)
 }

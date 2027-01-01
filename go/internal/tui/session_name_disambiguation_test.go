@@ -59,6 +59,13 @@ func TestCollidingSessionNamesCarryTheShortIDInListsAndNotices(t *testing.T) {
 				if got := noticeName(id); !strings.HasSuffix(got, suffix) || chat.RawLine(got).Width() > NoticeNameCells {
 					t.Errorf("notice name for %s = %q, want it within %d cells and ending %q", id, got, NoticeNameCells, suffix)
 				}
+				dashboard.ApplyUIRequest(wiretypes.UiRequest{
+					FromSessionID: &id,
+					Action:        wiretypes.UiActionPaneSize{Pane: wiretypes.UiPaneSessions, Size: core.PaneSizeStandard},
+				})
+				if got, _ := dashboard.Notice(); !strings.Contains(got, dashboard.SessionNoticeTitle(id)+" set the") {
+					t.Errorf("request notice for %s = %q", id, got)
+				}
 				for _, width := range []int{40, 24, 12} { // 12 leaves room for the ID alone
 					if got := rowLine(id, width); !strings.Contains(got, core.ShortID(id)) || chat.RawLine(got).Width() > width {
 						t.Errorf("row for %s at %d cells = %q, want it to show the short ID", id, width, got)

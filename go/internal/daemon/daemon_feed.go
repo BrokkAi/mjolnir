@@ -1478,7 +1478,7 @@ func sameMessageVisibility(a, b *core.SubagentMetadata) bool {
 }
 
 func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *core.TranscriptItem {
-	return transcript.WithMessageNames(item, func(requested string) string {
+	return transcript.WithMessageNames(item, func(requested string, limit int) string {
 		if m.state == nil {
 			var state core.StateState
 			state, m.err = store.LoadState()
@@ -1509,7 +1509,17 @@ func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *
 			names := chat.NewSessionNames(m.state)
 			m.names = &names
 		}
-		return m.names.NoticeName(record).Bounded(core.MessageNameChars)
+		name := m.names.NoticeName(record)
+		full := name.Bounded(core.MessageNameChars)
+		if name.Suffix == "" || limit >= core.MessageNameChars {
+			return full
+		}
+		// Screen the same text as before. Fitting the title around the ID
+		// first could leave a partial token that no longer looks secret.
+		if transcript.SafeSessionTitle(full, core.MessageNameChars) == "" {
+			return ""
+		}
+		return name.Bounded(limit)
 	})
 }
 

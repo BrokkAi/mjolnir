@@ -223,7 +223,7 @@ func (d *DashboardState) commitWorkspaceChoice(index int) DashboardAction {
 			"Session \"%s\" is already in workspace \"%s\".",
 			name.Fit(NoticeNameCells, TruncateSummary),
 			FitSessionName(workspaceName, NoticeNameCells),
-		))
+		), name)
 		return DashboardActionNone{}
 	}
 	return DashboardActionChangeWorkspace{

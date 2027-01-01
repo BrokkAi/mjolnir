@@ -131,7 +131,7 @@ func TestDelayedLifecycleCallbackCannotRemoveANewerOperation(t *testing.T) {
 			retirement: nil,
 			cancelled:  current,
 			kind:       tui.SessionOperationKindResuming,
-			noticeName: "session",
+			noticeName: chat.SessionName{Title: "session"},
 		},
 	}
 	update := dashboardLifecycleUpdate{

@@ -2455,17 +2455,18 @@ func (d *DashboardState) showRestartQuestion(sessionID string, question Confirma
 	}) {
 		return
 	}
-	name := d.SessionNoticeTitle(sessionID)
+	label := d.SessionNoticeLabel(sessionID)
+	name := label.String()
 	container, _ := question.(ConfirmationRestartContainer)
 	switch {
 	case container.Preview.Settings != nil:
 		// Only the preview holds the new settings: another upgrade question
 		// would be about the stored ones.
-		d.SetFailureNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name))
+		d.SetFailureNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name), label)
 	case container.UpgradeOnly:
-		d.SetFailureNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name))
+		d.SetFailureNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name), label)
 	default:
-		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
+		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name), label)
 	}
 }
 

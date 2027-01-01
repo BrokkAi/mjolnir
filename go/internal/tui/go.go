@@ -165,14 +165,7 @@ func goSimpleStartupEligible(session *core.SessionRecord) bool {
 	return off
 }
 
-func (d *DashboardState) GoConversationTitle(sessionID string) string {
-	session := d.state.Get().Sessions.GetShared(sessionID)
-	if session == nil {
-		return l10n.T("Conversation")
-	}
-	if session.HasGivenName() {
-		return d.sessionName(session).String()
-	}
+func (d *DashboardState) goConversationTitle(session *core.SessionRecord) string {
 	sessions := []*core.SessionRecord{}
 	for _, other := range d.state.Get().Sessions.All() {
 		if other.WorkspaceID == session.WorkspaceID {
@@ -180,7 +173,7 @@ func (d *DashboardState) GoConversationTitle(sessionID string) string {
 		}
 	}
 	slices.SortStableFunc(sessions, func(a, b *core.SessionRecord) int { return a.CompareByCreation(b) })
-	number := max(slices.IndexFunc(sessions, func(other *core.SessionRecord) bool { return other.ID == sessionID }), 0) + 1
+	number := max(slices.IndexFunc(sessions, func(other *core.SessionRecord) bool { return other.ID == session.ID }), 0) + 1
 	return l10n.F("Conversation %d", number)
 }
 

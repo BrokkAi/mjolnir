@@ -686,6 +686,24 @@ func TestACloseOpenedByShortcutReturnsToTheDashboardWhenItFinishes(t *testing.T)
 	}
 }
 
+func TestDetachedDraftRowsKeepTheOwnersShortID(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	generation := workspacesLoadGeneration(t, dashboard.BeginWorkspaceManager())
+	entry := workspacesEntry("a", "Alpha")
+	for _, id := range []string{"1234abcd-first", "abcd1234-second"} {
+		title := strings.Repeat("界", 80) + " · " + core.ShortID(id)
+		draft := workspacesDraft()
+		draft.ID, draft.SessionID, draft.SessionTitle = id, &id, &title
+		entry.Drafts = append(entry.Drafts, draft)
+	}
+	dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{entry}, nil, false)
+	workspacesManagerOf(t, dashboard).view = WorkspaceManagerViewDrafts{WorkspaceID: "a"}
+	screen := strings.Join(drawn(dashboard, 80, 24), "\n")
+	if !strings.Contains(screen, " · 1234abcd") || !strings.Contains(screen, " · abcd1234") {
+		t.Fatal(screen)
+	}
+}
+
 func TestConfirmedWorkspaceMutationsUpdateLocallyAndSupersedeRefresh(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.SetActiveWorkspace(workspacesStringPtr("a"))

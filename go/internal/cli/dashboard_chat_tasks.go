@@ -193,7 +193,7 @@ func (c *dashboardContext) applyChatOutcome(outcome chat.ChatEventOutcome) {
 				prompt := active.RecalledStartupPrompt(outcome.ID, outcome.Text)
 				c.startupPrompts.withdraw(
 					namedSession{
-						name: c.sessionNoticeName(outcome.SessionID),
+						name: c.sessionNoticeLabel(outcome.SessionID),
 						id:   outcome.SessionID,
 					},
 					prompt,
@@ -247,7 +247,7 @@ func (c *dashboardContext) flushComposerDraft(sessionID string, retry bool) {
 	// resolves its workspace and checks that it still exists.
 	spawnTerminalDraftPersist(
 		c.clientID,
-		namedSession{id: sessionID, name: c.sessionNoticeName(sessionID)},
+		namedSession{id: sessionID, name: c.sessionNoticeLabel(sessionID)},
 		revision,
 		draft,
 		c.dashboardIoTx,

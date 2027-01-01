@@ -2462,6 +2462,40 @@ func publishMessageTails(history *runtimeHistory, raw wiretypes.RuntimeProjectio
 	history.lastInputs.capture.full = raw
 }
 
+func TestMessageNamesPreserveShortIDsWithinRecipientLimits(t *testing.T) {
+	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const second = "cccccccccccccccccccccccccccccccc"
+	var raw wiretypes.RuntimeProjection
+	for _, id := range []string{first, second} {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = strings.Repeat("界", 90)
+		raw.Records.Insert(id, record)
+	}
+	raw.Transcripts.Insert("single", messageTailForTest("single", `{"session_id":"bbbbbbbb"}`))
+	raw.Transcripts.Insert("batch", messageTailForTest("batch", `{"session_ids":["bbbbbbbb","cccccccc"]}`))
+	var history runtimeHistory
+	publishMessageTails(&history, raw)
+	check := func(sender, want string) {
+		t.Helper()
+		item := history.full.Transcripts.Index(sender).Materialized().Transcript[0]
+		if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message "+want {
+			t.Errorf("%s summary = %q, want recipient %q", sender, got, want)
+		}
+	}
+	check("single", strings.Repeat("界", 52)+"… · bbbbbbbb")
+	short := strings.Repeat("界", 36) + "… · "
+	check("batch", short+"bbbbbbbb, "+short+"cccccccc")
+
+	// A batch cut would leave only part of the token, defeating detection.
+	for _, id := range []string{first, second} {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = "Review ghp_123456789012345678901234567890123456"
+		raw.Records.Insert(id, record)
+	}
+	publishMessageTails(&history, raw)
+	check("batch", "recorded")
+}
+
 func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const second = "cccccccccccccccccccccccccccccccc"

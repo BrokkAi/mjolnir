@@ -465,7 +465,7 @@ func TestAFailedReloadStillReportsTheLifecycleOperationsResult(t *testing.T) {
 			if failure != "" {
 				update.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: failure}
 			}
-			return &lifecycleReloaded{reload: lifecycleReload{update: update, operation: &activeLifecycleOperation{kind: kind, noticeName: "First"}}}
+			return &lifecycleReloaded{reload: lifecycleReload{update: update, operation: &activeLifecycleOperation{kind: kind, noticeName: chat.SessionName{Title: "First"}}}}
 		}
 	}
 	for _, test := range []struct {

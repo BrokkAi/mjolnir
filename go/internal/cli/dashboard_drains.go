@@ -158,7 +158,7 @@ func (c *dashboardContext) drainFeeds() bool {
 		c.startupPrompts.observeMove(origin.SessionID, origin.OperationID, origin.Terminal)
 	}
 	c.reconcileComposerOwnership()
-	heldRefused := c.startupPrompts.flushHeld(c.sessionNoticeName, c.dashboardIoTx, c.criticalOperations, c.dashboard, c.chats)
+	heldRefused := c.startupPrompts.flushHeld(c.sessionNoticeLabel, c.dashboardIoTx, c.criticalOperations, c.dashboard, c.chats)
 	composerCompleted := c.collectPreparedStartupPrompts()
 	refusedRestored := c.startupPrompts.retryRefused(c.dashboard, c.chats)
 	c.startupPrompts.poll(c.dashboardIoTx)
@@ -268,7 +268,7 @@ func (c *dashboardContext) collectPreparedStartupPrompts() bool {
 	for _, action := range actions {
 		if queue, ok := action.(tui.DashboardActionQueueStartupPrompt); ok {
 			c.startupPrompts.enqueue(
-				namedSession{name: c.sessionNoticeName(queue.SessionID), id: queue.SessionID},
+				namedSession{name: c.sessionNoticeLabel(queue.SessionID), id: queue.SessionID},
 				queue.Prompt,
 				nil,
 				c.dashboardIoTx,
@@ -287,7 +287,7 @@ func (c *dashboardContext) collectPreparedStartupPrompts() bool {
 		}
 		for _, prompt := range prepared {
 			c.startupPrompts.enqueue(
-				namedSession{name: c.sessionNoticeName(sessionID), id: sessionID},
+				namedSession{name: c.sessionNoticeLabel(sessionID), id: sessionID},
 				prompt,
 				nil,
 				c.dashboardIoTx,
@@ -992,14 +992,13 @@ func refreshOpenChats(
 		applyPolicyConfigKey(conversation, runtimeSessions)
 		record := ctrl.State.Sessions.GetShared(conversation.SessionID())
 		var project *core.SessionRecord
+		var title chat.SessionName
 		if record != nil {
 			project = ctrl.State.ProjectIdentitySession(record)
+			title = dashboard.ListedSessionName(record)
 		}
-		conversation.RefreshContext(&ctrl.Config, record, project)
+		conversation.RefreshContext(&ctrl.Config, record, project, title)
 		conversation.SetWaking(dashboard.SessionWaking(sessionID))
-		if dashboard.GoMode() != nil {
-			conversation.SetDisplayTitle(dashboard.GoConversationTitle(conversation.SessionID()))
-		}
 	}
 	refreshSubagentCounts(chats, dashboard)
 }

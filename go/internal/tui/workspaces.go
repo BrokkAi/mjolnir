@@ -49,14 +49,16 @@ func (e *WorkspaceDraftEntry) Equal(other *WorkspaceDraftEntry) bool {
 		e.Source == other.Source && e.SavedAt == other.SavedAt && sameOwner
 }
 
-func (e *WorkspaceDraftEntry) sessionLabel() string {
+func (e *WorkspaceDraftEntry) sessionLabel() chat.SessionName {
 	switch {
+	case e.SessionTitle != nil && e.SessionID != nil:
+		return chat.SessionDisplayLabel(*e.SessionTitle, *e.SessionID)
 	case e.SessionTitle != nil:
-		return *e.SessionTitle
+		return chat.SessionName{Title: *e.SessionTitle}
 	case e.SessionID != nil:
-		return *e.SessionID
+		return chat.SessionName{Title: *e.SessionID}
 	}
-	return l10n.Tc("draft with no session", "unattached")
+	return chat.SessionName{Title: l10n.Tc("draft with no session", "unattached")}
 }
 
 // compactTime is the save time in local time (Rust's chrono::Local, even
@@ -1020,11 +1022,11 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 
 // WorkspaceDraftNotice shows message in the manager that asked for the
 // draft operation, or on the dashboard's notice bar once it has closed.
-func (d *DashboardState) WorkspaceDraftNotice(generation uint64, message string) {
+func (d *DashboardState) WorkspaceDraftNotice(generation uint64, message string, names ...chat.SessionName) {
 	if manager := d.workspaceManagerForResults(); manager != nil && manager.generation == generation {
 		manager.success = &message
 	} else {
-		d.SetNotice(message)
+		d.SetNotice(message, names...)
 	}
 }
 
@@ -1862,11 +1864,18 @@ func renderManagerDrafts(frame *chat.Frame, body uv.Rectangle, dialog *Workspace
 		preview = draftPreviewRows
 	}
 	list := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), body.Dy()-preview)
+	room := max(list.Dx()-2, 0)
 	drafts := make([]chat.Line, 0, len(entries))
 	for i := range entries {
 		draft := &entries[i]
-		row := fmt.Sprintf("%s · %s · %s", draft.sessionLabel(), draft.compactTime(), draft.Preview)
-		drafts = append(drafts, chat.RawLine(truncateToCells(row, max(list.Dx()-2, 0), TruncatePlain)))
+		name := draft.sessionLabel()
+		row := name.FitDisambiguated(room, TruncatePlain)
+		if name.Suffix == "" {
+			row = truncateToCells(fmt.Sprintf("%s · %s · %s", row, draft.compactTime(), draft.Preview), room, TruncatePlain)
+		} else if left := room - cellWidth(row); left > 0 {
+			row += truncateToCells(fmt.Sprintf(" · %s · %s", draft.compactTime(), draft.Preview), left, TruncatePlain)
+		}
+		drafts = append(drafts, chat.RawLine(row))
 	}
 	if len(drafts) == 0 {
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("No detached drafts."))), body)
@@ -1881,9 +1890,10 @@ func renderManagerDrafts(frame *chat.Frame, body uv.Rectangle, dialog *Workspace
 		if draft.OwnerPID != nil {
 			source = fmt.Sprintf("%s (PID %d)", draft.Source, *draft.OwnerPID)
 		}
+		label := draft.sessionLabel().FitDisambiguated(area.Dx(), TruncatePlain)
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(
-				chat.RawLine(draft.sessionLabel()+" · "+source),
+				chat.RawLine(label+" · "+source),
 				chat.RawLine(draft.Preview),
 			)).WithWrap(chat.Wrap{Trim: true}),
 			area,

@@ -149,7 +149,7 @@ func sendChatDaemonRequest(ctx context.Context, request chat.ChatDaemonRequest) 
 type pendingDraftRecovery struct {
 	revision   uint64
 	generation uint64
-	name       string
+	name       chat.SessionName
 }
 
 // finish reports the recovery's end. A refresh keeps the current manager
@@ -157,10 +157,10 @@ type pendingDraftRecovery struct {
 // reload, if any.
 func (r pendingDraftRecovery) finish(dashboard *tui.DashboardState, err error) *uint64 {
 	if err != nil {
-		reportRecoveryError(dashboard, r.generation, l10n.F("Could not save recovered draft for %s: %s", r.name, client.FailureText(err)))
+		reportRecoveryError(dashboard, r.generation, l10n.F("Could not save recovered draft for %s: %s", r.name, client.FailureText(err)), r.name)
 		return nil
 	}
-	dashboard.WorkspaceDraftNotice(r.generation, l10n.F("Recovered draft into %s.", r.name))
+	dashboard.WorkspaceDraftNotice(r.generation, l10n.F("Recovered draft into %s.", r.name), r.name)
 	if dashboard.WorkspaceManagementIsCurrent(r.generation) {
 		generation := r.generation
 		return &generation
@@ -168,9 +168,9 @@ func (r pendingDraftRecovery) finish(dashboard *tui.DashboardState, err error) *
 	return nil
 }
 
-func reportRecoveryError(dashboard *tui.DashboardState, generation uint64, message string) {
+func reportRecoveryError(dashboard *tui.DashboardState, generation uint64, message string, names ...chat.SessionName) {
 	if !dashboard.FinishWorkspaceManagement(generation, nil, errors.New(message), false).Foreground {
-		dashboard.SetNotice(message)
+		dashboard.SetNotice(message, names...)
 	}
 }
 
@@ -200,11 +200,11 @@ func (c *dashboardContext) applyWorkspaceDraftRecovery(generation uint64, source
 	if record := c.chatSessionRecord(sessionID); record != nil {
 		inherited = record.DraftInput
 	}
-	name := c.sessionNoticeName(sessionID)
+	name := c.sessionNoticeLabel(sessionID)
 	if err := installWorkspaceDraft(&c.composerDrafts, c.dashboard, c.chats, sessionID, inherited, text); err != nil {
 		reportRecoveryError(c.dashboard, generation, l10n.F(
 			"Could not merge recovered draft into %s: %v. Your composer and the detached draft were both kept.",
-			name, err))
+			name, err), name)
 		return
 	}
 	revision := c.composerDrafts.retireDraft(sessionID, source)
@@ -489,16 +489,12 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 		c.dashboard.ReportOpenFailure(sessionID, message)
 		return
 	}
-	title := sessionRecord.ListedTitle()
-	if c.dashboard.GoMode() != nil {
-		title = c.dashboard.GoConversationTitle(sessionID)
-	}
 	harnessKind := sessionRecord.HarnessKind
 	header := chat.SessionHeaderIdentity{
 		Target: c.controller.State.ProjectIdentitySession(&sessionRecord).
 			ProjectTarget(&c.controller.Config, sessionRecord.TargetTemplateID),
 		Profile:       sessionRecord.LastProfile,
-		Title:         title,
+		Title:         c.dashboard.ListedSessionName(&sessionRecord),
 		HarnessKind:   &harnessKind,
 		SubagentCount: c.dashboard.SubagentCountFor(sessionRecord.ID),
 		Reviewers:     c.dashboard.ReviewerCountsFor(sessionRecord.ID),

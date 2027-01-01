@@ -583,13 +583,15 @@ func (d *DashboardState) ApplyPriorityActionResult(
 	if err != nil {
 		delete(d.notifications.priorityActionFlights, key)
 		if request.Action == core.PriorityActionAcknowledgeWork {
-			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", d.sessionNoticeName(request.SessionID), client.FailureText(err)))
+			text, name := d.sessionNoticeName(request.SessionID)
+			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", text, client.FailureText(err)), name)
 		} else {
 			if d.notifications.priorityActionErrors == nil {
 				d.notifications.priorityActionErrors = map[string]string{}
 			}
 			d.notifications.priorityActionErrors[request.ItemID] = client.FailureText(err)
-			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", d.sessionNoticeName(request.SessionID), client.FailureText(err)))
+			text, name := d.sessionNoticeName(request.SessionID)
+			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", text, client.FailureText(err)), name)
 		}
 		return true
 	}
@@ -826,10 +828,11 @@ func (d *DashboardState) ServiceNotificationComposers(
 }
 
 func (d *DashboardState) ReportNotificationReplyFailure(sessionID, text, errorText, recovery string) {
+	session, name := d.sessionNoticeName(sessionID)
 	d.SetFailureNotice(l10n.F(
 		"Quick reply to %s: %s. %s\nUnsent text:\n%s",
-		d.sessionNoticeName(sessionID), errorText, recovery, text,
-	))
+		session, errorText, recovery, text,
+	), name)
 }
 
 func (d *DashboardState) revealNotificationReplyError(draftKey string) {

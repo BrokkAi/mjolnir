@@ -494,6 +494,19 @@ func TestCredentialSyncNoticesNameTheSessionByItsListedTitle(t *testing.T) {
 	if !strings.HasPrefix(notice, "Session 790051c5 returned no response") {
 		t.Fatalf("%s", notice)
 	}
+
+	session.ACPSessionTitle = pointerTo(strings.Repeat("a", 80))
+	state.Sessions.Insert(sessionID, session)
+	peer := session
+	peer.ID = "bbbbbbbb111122223333"
+	state.Sessions.Insert(peer.ID, peer)
+	for _, i := range []int{5, 6} {
+		var colliding CredentialSyncNotices
+		got, ok := colliding.notice(&results[i], &state)
+		if !ok || !strings.Contains(got, strings.Repeat("a", 28)+"… · 790051c5") {
+			t.Fatalf("credential notice lost the session ID: %q", got)
+		}
+	}
 }
 
 func TestADeferredCredentialSyncDoesNotClaimTheLoginWasChecked(t *testing.T) {

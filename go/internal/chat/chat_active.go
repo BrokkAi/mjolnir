@@ -756,14 +756,20 @@ func (c *ChatState) setParked(parked bool) {
 // project is the session whose project identity names the location, so a
 // sub-agent child can be named after the parent whose checkout it works in.
 // Nil uses the session's own record.
-func (c *ActiveChat) RefreshContext(config *core.Config, session *core.SessionRecord, project *core.SessionRecord) {
+//
+// title is the session's name as the surface lists it, with its short ID
+// kept apart. It is installed only together with a matching session record;
+// otherwise the chat keeps the title it already shows.
+func (c *ActiveChat) RefreshContext(config *core.Config, session *core.SessionRecord, project *core.SessionRecord, title SessionName) {
 	sessionContext := c.context
 	if sessionContext == nil {
 		return
 	}
 	sessionContext.Config = *config
+	headerTitle := c.headerTitle
 	if session != nil && session.ID == sessionContext.Session.ID {
 		sessionContext.Session = *session
+		headerTitle = title
 	}
 	// The context and the session-list columns are two snapshots of the
 	// same durable record. A warm chat keeps its ChatState, so refreshing
@@ -776,11 +782,8 @@ func (c *ActiveChat) RefreshContext(config *core.Config, session *core.SessionRe
 	}
 	target := owner.ProjectTarget(config, sessionContext.Session.TargetTemplateID)
 	profile := sessionContext.Session.LastProfile
-	// The name the Sessions row shows: until the harness names the session,
-	// its creation title rather than its id (R3-11).
-	title := sessionContext.Session.ListedTitle()
 	harnessKind := sessionContext.Session.HarnessKind
-	c.SetHeaderSummary(target, profile, title)
+	c.SetHeaderSummary(target, profile, headerTitle)
 	c.SetHarnessKind(harnessKind)
 	c.SetReviewConfig(config.Review)
 	c.SetSessionReview(&sessionContext.Session)
@@ -789,12 +792,6 @@ func (c *ActiveChat) RefreshContext(config *core.Config, session *core.SessionRe
 	c.SetDetailedActivityClocks(config.Advanced.DetailedActivityClocks)
 	c.SetToolDisplay(ToolDisplayFromConfig(&config.Advanced))
 	c.refreshVoiceAvailability()
-}
-
-// SetDisplayTitle lets a focused surface supply a readable title for unnamed
-// conversations.
-func (c *ActiveChat) SetDisplayTitle(title string) {
-	c.SetHeaderSummary(c.headerTarget, c.headerProfile, title)
 }
 
 func (c *ActiveChat) LatestEventOrdinal() uint64 {

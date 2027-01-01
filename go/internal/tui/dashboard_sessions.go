@@ -988,15 +988,17 @@ func (d *DashboardState) InterruptAllFinished(requested int, failures []Interrup
 	}
 	first := failures[0]
 	name := first.SessionID
+	var label chat.SessionName
 	if session := d.state.Get().Sessions.GetShared(first.SessionID); session != nil {
-		name = d.sessionName(session).String()
+		label = d.sessionName(session)
+		name = label.FitDisambiguated(NoticeNameCells, TruncateSummary)
 	}
 	d.SetNotice(l10n.Count(
 		requested,
 		"Could not interrupt %d of %d turn; %s: %s",
 		"Could not interrupt %d of %d turns; %s: %s",
 		len(failures), requested, name, first.Error,
-	))
+	), label)
 }
 
 // waitingChildOf is the child whose open form makes parentID read as
@@ -1277,12 +1279,13 @@ func (d *DashboardState) stepAttention(delta int) DashboardAction {
 	case !d.state.Get().IsSubagentSession(target.SessionID) && session != nil && !session.State.IsActive():
 		// The row's conversation area says what to do with it; the notice
 		// names the session and what failed.
+		session, name := d.sessionNoticeName(target.SessionID)
 		notice := d.NoticeNamingWorkspace(target.SessionID, l10n.F(
 			"%s stopped: %s",
-			d.sessionNoticeName(target.SessionID),
+			session,
 			d.sessionFailureText(target.SessionID),
 		))
-		d.SetNotice(notice)
+		d.SetNotice(notice, name)
 		action = d.moveToSession(target.WorkspaceID, target.SessionID, false)
 		sessionID = target.SessionID
 	default:

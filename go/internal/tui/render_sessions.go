@@ -254,7 +254,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				continue
 			}
 			session := sessions[index]
-			displayName := dashboard.listedSessionName(session)
+			displayName := dashboard.ListedSessionName(session)
 			detail := (*dashboard.sessionDetails.Get())[session.ID]
 			reviews := dashboard.sessionReviews(session.ID)
 			attention := dashboard.AttentionLevel(session.ID)
@@ -2098,9 +2098,11 @@ func sessionUpdatedAtEpochSeconds(session *core.SessionRecord) (uint64, bool) {
 	return uint64(updated.Unix()), true
 }
 
-func (d *DashboardState) listedSessionName(session *core.SessionRecord) chat.SessionName {
+// ListedSessionName keeps the session list and conversation headers in sync,
+// including Go mode's numbered conversations.
+func (d *DashboardState) ListedSessionName(session *core.SessionRecord) chat.SessionName {
 	if d.goMode != nil && !session.HasGivenName() {
-		return chat.SessionName{Title: d.GoConversationTitle(session.ID)}
+		return chat.SessionName{Title: d.goConversationTitle(session)}
 	}
 	return d.sessionName(session)
 }

@@ -446,7 +446,7 @@ func TestMessageNamesAfterRetention(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, name := range []string{"First", "Second"} {
-				item = WithMessageNames(item, func(id string) string {
+				item = WithMessageNames(item, func(id string, _ int) string {
 					if id != "0e37f2940123" {
 						t.Fatalf("unexpected lookup %q", id)
 					}
@@ -472,7 +472,7 @@ func TestMessageNamesRefusalWithoutOutputID(t *testing.T) {
 		if trimmed && !CompactToolCallForRetention(&body) {
 			t.Fatal("not compacted")
 		}
-		item := WithMessageNames(&core.TranscriptItem{Body: body}, func(id string) string {
+		item := WithMessageNames(&core.TranscriptItem{Body: body}, func(id string, _ int) string {
 			if id != "0e37f2940123" {
 				t.Fatalf("unexpected lookup %q", id)
 			}

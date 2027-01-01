@@ -1,7 +1,7 @@
 import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
 import { destroySession } from '../../api/client';
-import { sessionTitle } from '../../api/types';
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 import type { ViewerSession } from '../../api/types';
 import { t } from '../../l10n';
 import { visiblePath } from '../../visibleText';
@@ -45,7 +45,7 @@ export function DestroyDialog({
   return (
     <ModalFrame
       title={t('Destroy session')}
-      subtitle={sessionTitle(session)}
+      subtitle={<ClippedSessionTitle row={session} />}
       onClose={onClose}
       footer={
         <>

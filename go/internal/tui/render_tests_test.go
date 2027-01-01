@@ -3735,7 +3735,7 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := &chat.ChatSessionContext{Config: config(), Session: *parkState.Sessions.Index(id)}
-	prepared := chat.ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, chat.SessionHeaderIdentity{Target: "podman", Profile: "codex-1", Title: "ACP pretty name"}, "saved draft", chat.NewNotices(), nil)
+	prepared := chat.ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, chat.SessionHeaderIdentity{Target: "podman", Profile: "codex-1", Title: chat.SessionName{Title: "ACP pretty name"}}, "saved draft", chat.NewNotices(), nil)
 	tail := materializedSessionFor(id, numberedConversation(2))
 	active := prepared.WithStoredTail(&tail).Open()
 	defer active.Close()

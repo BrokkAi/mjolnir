@@ -49,7 +49,7 @@ func TestSuspendInterruptFailureRoutesAndPreservesConsent(t *testing.T) {
 			cancelled:      new(atomic.Bool),
 			kind:           tui.SessionOperationKindSuspending,
 			suspendConsent: &consent,
-			noticeName:     "session",
+			noticeName:     chat.SessionName{Title: "session"},
 		}
 	}
 	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), nil)
@@ -196,7 +196,7 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	spawnLifecycleOperation(
 		lifecycleOperationRequest{
 			sessionID:   sessionID,
-			sessionName: "held suspend",
+			sessionName: chat.SessionName{Title: "held suspend"},
 			kind:        tui.SessionOperationKindSuspending,
 			cancelled:   cancelled,
 			updates:     results,
@@ -422,19 +422,19 @@ func TestALifecycleNoticeKeepsTheNameTakenWhenTheOperationBegan(t *testing.T) {
 	var c dashboardContext
 	reload := lifecycleReload{
 		update:    dashboardLifecycleUpdate{sessionID: "5590965c-gamma"},
-		operation: &activeLifecycleOperation{noticeName: "gamma"},
+		operation: &activeLifecycleOperation{noticeName: chat.SessionName{Title: "gamma"}},
 	}
-	if got := reload.noticeName(&c); got != "gamma" {
+	if got := reload.noticeName(&c); got.String() != "gamma" {
 		t.Fatalf("name %q, want the name taken at start", got)
 	}
 	remote := lifecycleReload{update: reload.update}
-	if got := remote.noticeName(&c); got != "5590965c" {
+	if got := remote.noticeName(&c); got.String() != "5590965c" {
 		t.Fatalf("name %q, want the short id", got)
 	}
 	renamed := lifecycleSession("5590965c-gamma", "default", core.SessionStateStopped)
 	renamed.SessionTitleOverride = pointer("gamma two")
 	c.controller.State = lifecycleTestState(renamed)
-	if got := reload.noticeName(&c); got != "gamma two" {
+	if got := reload.noticeName(&c); got.String() != "gamma two" {
 		t.Fatalf("name %q, want the record's newer name", got)
 	}
 }
@@ -1714,7 +1714,7 @@ func TestNoticeLookupsDoNotReplaySuspendedHistory(t *testing.T) {
 	reload := lifecycleReload{update: dashboardLifecycleUpdate{sessionID: gone.ID, launch: &registeredDashboardSession{session: gone}}}
 	measure := func() float64 {
 		return testing.AllocsPerRun(10, func() {
-			if got := reload.noticeName(&c); got != "Parser · abcdef01" {
+			if got := reload.noticeName(&c); got.String() != "Parser · abcdef01" {
 				t.Fatalf("vanished launch named %q", got)
 			}
 			if got := c.sessionNoticeName(peer.ID); got != peer.Title {

@@ -3305,7 +3305,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
 		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, chat.ListIdentity(dashboard.resumeRowsIdentity), func(index int) chat.Line {
-			return dashboard.resumeRowLine(&listRows[index], &layout, now)
+			return dashboard.resumeRowLine(&listRows[index], &layout, listArea.Dx(), now)
 		}, &form.Form, ResumeFocusSessions)
 		// Tab away from the list to page through scan failures.
 		form.SetListKeepsPageKeys(ResumeFocusSessions)
@@ -3847,7 +3847,7 @@ func (d *DashboardState) resumeRowName(row *ResumeRow) chat.SessionName {
 	return chat.SessionName{Title: row.title, Suffix: row.titleSuffix}
 }
 
-func (d *DashboardState) resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
+func (d *DashboardState) resumeRowLine(row *ResumeRow, layout *RowLayout, width int, now time.Time) chat.Line {
 	palette := chat.ThemePalette()
 	titleStyle := chat.Style{}.Foreground(palette.Warning)
 	if row.status.isRecoverable() {
@@ -3904,18 +3904,33 @@ func (d *DashboardState) resumeRowLine(row *ResumeRow, layout *RowLayout, now ti
 		default:
 		}
 	}
+	name := d.resumeRowName(row)
+	markWidth := cellWidth(marks)
+	room := layout.title - cellWidth(marker) - markWidth
+	if idWidth := name.ShortIDWidth(); idWidth > 0 {
+		// The column minima and localized warnings can push the title
+		// past the list edge. Let earlier columns yield to the ID and
+		// status marks, keeping a gap after any remaining columns.
+		prefix := chat.LineFrom(spans...)
+		if width < idWidth+cellWidth(marker) {
+			marker = ""
+		}
+		available := width - cellWidth(marker) - markWidth
+		prefixWidth := prefix.Width()
+		room = min(room, available-prefixWidth)
+		room = max(room, min(idWidth, width))
+		if budget := available - room; prefixWidth > budget {
+			spans = chat.ClipLineToWidth(prefix, max(budget-1, 0)).Spans
+			if len(spans) > 0 {
+				spans = append(spans, chat.RawSpan(" "))
+			}
+		}
+	}
 	if marker != "" {
 		spans = append(spans, chat.StyledSpan(marker, chat.Style{}.Foreground(palette.Warning)))
 	}
 	spans = append(spans,
-		// The title gives up the marks' cells so they always show in full.
-		chat.StyledSpan(
-			d.resumeRowName(row).Fit(
-				max(layout.title-(chat.RawLine(marks).Width()+utf8.RuneCountInString(marker)), 0),
-				TruncateSummary,
-			),
-			titleStyle,
-		),
+		chat.StyledSpan(name.Fit(max(room, 0), TruncateSummary), titleStyle),
 		chat.StyledSpan(marks, chat.Style{}.Foreground(palette.Muted)),
 	)
 	return chat.LineFrom(spans...)

@@ -345,11 +345,12 @@ func (d *DashboardState) ReportSessionUnreachable(sessionID string) {
 	if _, reported := d.unreachableNotices[sessionID]; reported {
 		return
 	}
-	text := l10n.F("Session %s cannot be reached. The log has the worker's details.", d.SessionNoticeTitle(sessionID))
+	name := d.SessionNoticeLabel(sessionID)
+	text := l10n.F("Session %s cannot be reached. The log has the worker's details.", name.String())
 	if d.unreachableNotices == nil {
 		d.unreachableNotices = map[string]chat.NoticeID{}
 	}
-	d.unreachableNotices[sessionID] = d.SetNotice(text)
+	d.unreachableNotices[sessionID] = d.SetNotice(text, name)
 }
 
 // ClearSessionUnreachable forgets an unreachable episode when its worker is
@@ -367,7 +368,8 @@ func (d *DashboardState) ReportSessionReachable(sessionID string) {
 		return
 	}
 	delete(d.unreachableNotices, sessionID)
-	d.ReplaceNotice(notice, l10n.F("Session %s is reachable again.", d.SessionNoticeTitle(sessionID)))
+	name := d.SessionNoticeLabel(sessionID)
+	d.ReplaceNotice(notice, l10n.F("Session %s is reachable again.", name.String()), name)
 }
 
 // openReport is the last notice about opening a conversation: the "Opening
@@ -456,12 +458,13 @@ func (d *DashboardState) showContinuingFailure() {
 // so a failure from a restored pane says which of its sessions it was
 // about.
 func (d *DashboardState) ReportOpenFailure(sessionID string, errorText string) {
-	name := d.SessionNoticeTitle(sessionID)
+	label := d.SessionNoticeLabel(sessionID)
+	name := label.String()
 	text := l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.", name, errorText)
 	if key, ok := d.FirstKeyLabel(CommandIdQuitDetach); ok {
 		text = l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.", name, errorText, key)
 	}
-	d.openReport = openReport{session: sessionID, notice: d.SetNotice(text)}
+	d.openReport = openReport{session: sessionID, notice: d.SetNotice(text, label)}
 }
 
 // PaneSessionIsSuspended reports whether a pane holding sessionID must let
@@ -505,9 +508,17 @@ func (d *DashboardState) ReleaseSuspendedPane(pane PaneId, sessionID string) {
 }
 
 // sessionNoticeName is "Session" and the shared notice name, cut to fit a
-// notice. See chat.SessionNames.NoticeTitle.
-func (d *DashboardState) sessionNoticeName(sessionID string) string {
-	return l10n.F("Session %s", d.SessionNoticeTitle(sessionID))
+// notice, with the name itself so the notice bar can keep its short ID.
+// See chat.SessionNames.NoticeLabel.
+func (d *DashboardState) sessionNoticeName(sessionID string) (string, chat.SessionName) {
+	name := d.SessionNoticeLabel(sessionID)
+	return l10n.F("Session %s", name.String()), name
+}
+
+// SessionNoticeLabel is the shared notice name with its title and short ID
+// apart, for a notice that passes it to the bar with its text.
+func (d *DashboardState) SessionNoticeLabel(sessionID string) chat.SessionName {
+	return d.sessionNames().NoticeLabel(sessionID)
 }
 
 // SessionNoticeTitle is the shared notice name alone, cut to fit a notice,

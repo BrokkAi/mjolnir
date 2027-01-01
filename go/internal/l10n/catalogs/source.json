@@ -7560,8 +7560,7 @@
     "Conversation": {
       "in": [
         "internal/chat/chat_transcript_render.go",
-        "internal/tui/combined.go",
-        "internal/tui/go.go"
+        "internal/tui/combined.go"
       ]
     },
     "Conversation %d": {

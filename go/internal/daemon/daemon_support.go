@@ -57,7 +57,7 @@ func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 		snapshot := withOwner(state, func(owner *runtimeStateOwner) core.StateState { return owner.controller().State })
 		name := sessionID
 		if session := snapshot.Sessions.GetShared(sessionID); session != nil {
-			name = chat.NewSessionNames(&snapshot).Name(session).String()
+			name = chat.NewSessionNames(&snapshot).Name(session).FitDisambiguated(chat.NoticeNameCells, chat.TruncateSummary)
 		}
 		state.pushNoticef(sessionID, "Upgraded the worker for %s.", name)
 	case controller.WorkerUpgradeOutcomeAlreadyCurrent:

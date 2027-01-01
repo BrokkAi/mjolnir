@@ -69,7 +69,7 @@ func TestSessionFactsNameAFullDiskOnTheSessionsHost(t *testing.T) {
 	session := precisionSession()
 	dashboard := dashboardWithSession(session)
 	text := func(dashboard *DashboardState) string {
-		facts := paletteSessionFacts(dashboard, &session)
+		facts := paletteSessionFacts(dashboard, &session, 120)
 		lines := make([]string, 0, len(facts))
 		for _, fact := range facts {
 			lines = append(lines, fact.String())
@@ -854,7 +854,7 @@ func TestSessionDiskExplanationUsesDashboardLanguage(t *testing.T) {
 		if problem, ok := d.sessionStorageProblem(session.ID); !ok || !strings.Contains(problem, want) {
 			t.Errorf("%s storage problem = %q, %v", language, problem, ok)
 		}
-		facts := paletteSessionFacts(d, &session)
+		facts := paletteSessionFacts(d, &session, 120)
 		if !slices.ContainsFunc(facts, func(line chat.Line) bool { return strings.Contains(line.String(), want) }) {
 			t.Errorf("%s palette missing %q in %v", language, want, facts)
 		}

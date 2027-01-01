@@ -11,6 +11,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -51,10 +52,10 @@ type MachineReport struct {
 	// totalPermille is the machine's total of metric.
 	totalPermille uint32
 	partial       bool
-	// lines are the display rows, including blank root separators. rowMap is
+	// rows are the display rows, including blank root separators. rowMap is
 	// nil for those separators and maps session rows to sessionIDs
 	// otherwise.
-	lines      []chat.Line
+	rows       []cpuRow
 	rowMap     []*int
 	sessionIDs []string
 }
@@ -136,7 +137,7 @@ func reportGroups(dashboard *DashboardState, metric CpuMetric) []MachineReport {
 		}
 		for index, session := range sessions {
 			if index > 0 {
-				report.lines = append(report.lines, chat.Line{})
+				report.rows = append(report.rows, cpuRow{})
 				report.rowMap = append(report.rowMap, nil)
 			}
 			pushTree(dashboard, session, local, 1, &report)
@@ -176,7 +177,7 @@ func reportLines(dashboard *DashboardState, metric CpuMetric) []chat.Line {
 				client.FormatCPUPermille(clampPermille(group.totalPermille)), partial, metric.label()),
 			chat.Style{}.Foreground(chat.ThemePalette().Text).Bold(),
 		))
-		lines = append(lines, group.lines...)
+		lines = append(lines, group.lines(math.MaxInt)...)
 	}
 	return lines
 }
@@ -190,7 +191,7 @@ type CpuSummary struct {
 	muted bool
 	// detail is context for main: tree membership, own share and coverage
 	// for a parent, or the covered period of a short history. Nil for none.
-	detail *string
+	detail *chat.SessionName
 	// tree is true for the tree breakdown, which is too long to share a
 	// line.
 	tree bool
@@ -213,9 +214,9 @@ func cpuSummary(dashboard *DashboardState, sessionID string) CpuSummary {
 // nil.
 func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric) CpuSummary {
 	if owner, ok := dashboard.cpuIncludedIn(sessionID); ok {
-		var detail *string
+		var detail *chat.SessionName
 		if session := dashboard.state.Get().Sessions.GetShared(owner); session != nil {
-			name := dashboard.sessionName(session).String()
+			name := dashboard.sessionName(session)
 			detail = &name
 		}
 		return CpuSummary{main: l10n.T("included in parent"), muted: true, detail: detail}
@@ -261,7 +262,7 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 		if rollup.isPartial() {
 			detail = l10n.F("tree of %d; %s, %d of %d measured", rollup.members, ownText, rollup.measured, rollup.members)
 		}
-		return CpuSummary{main: main, detail: &detail, tree: true}
+		return CpuSummary{main: main, detail: &chat.SessionName{Title: detail}, tree: true}
 	}
 	switch {
 	case own != nil && own.State == wiretypes.SessionCpuViewMeasured:
@@ -289,7 +290,7 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 			main = l10n.F("%s hourly / %s recent",
 				client.FormatCPUPermille(usage.HourlyPermille), client.FormatCPUPermille(usage.RecentPermille))
 		}
-		return CpuSummary{main: main, detail: &detail}
+		return CpuSummary{main: main, detail: &chat.SessionName{Title: detail}}
 	case own != nil:
 		return CpuSummary{main: l10n.F("CPU unavailable: %s", own.Reason), muted: true}
 	default:
@@ -297,21 +298,46 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 	}
 }
 
+func (s CpuSummary) detailSpan(room int) chat.Span {
+	return chat.StyledSpan(" ("+s.detail.FitDisambiguated(room-3, TruncatePlain)+")", chat.Muted())
+}
+
+type cpuRow struct {
+	indent  string
+	name    chat.SessionName
+	profile string
+	summary CpuSummary
+}
+
+func (r *MachineReport) lines(width int) []chat.Line {
+	lines := make([]chat.Line, len(r.rows))
+	for i, row := range r.rows {
+		if r.rowMap[i] == nil {
+			continue
+		}
+		name := row.name.FitDisambiguated(width-len(row.indent), TruncatePlain)
+		prefix := chat.RawSpan(fmt.Sprintf("%s%s  [%s]  ", row.indent, name, row.profile))
+		main := row.summary.mainSpan()
+		spans := []chat.Span{prefix, main}
+		if row.summary.detail != nil {
+			spans = append(spans, row.summary.detailSpan(width-prefix.Width()-main.Width()))
+		}
+		lines[i] = chat.LineFrom(spans...)
+	}
+	return lines
+}
+
 // pushTree adds one session's selectable line, then its listed sub-agents
 // indented below.
 func pushTree(dashboard *DashboardState, session *core.SessionRecord, listed map[string]struct{}, depth int, report *MachineReport) {
-	metric := report.metric
-	summary := cpuSummaryOf(dashboard, session.ID, &metric)
-	spans := []chat.Span{
-		chat.RawSpan(fmt.Sprintf("%s%s  [%s]  ", strings.Repeat("  ", depth), dashboard.sessionName(session).String(), session.LastProfile)),
-		summary.mainSpan(),
-	}
-	if summary.detail != nil {
-		spans = append(spans, chat.StyledSpan(fmt.Sprintf(" (%s)", *summary.detail), chat.Muted()))
-	}
+	report.rows = append(report.rows, cpuRow{
+		indent:  strings.Repeat("  ", depth),
+		name:    dashboard.sessionName(session),
+		profile: session.LastProfile,
+		summary: cpuSummaryOf(dashboard, session.ID, &report.metric),
+	})
 	rowIndex := len(report.sessionIDs)
 	report.sessionIDs = append(report.sessionIDs, session.ID)
-	report.lines = append(report.lines, chat.LineFrom(spans...))
 	report.rowMap = append(report.rowMap, &rowIndex)
 
 	var children []*core.SessionRecord

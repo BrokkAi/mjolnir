@@ -197,7 +197,7 @@ func sessionMenuEntries(dashboard *DashboardState) []PaletteEntry {
 // facts about the session that its row does not show and that change what
 // the menu's actions do: how it delegates, what it has checked out, and the
 // container settings it carries into its next container.
-func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord) []chat.Line {
+func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord, width int) []chat.Line {
 	var facts []chat.Line
 	// The bare top line reads like the session row's info: no field labels.
 	detail := (*dashboard.sessionDetails.Get())[session.ID]
@@ -322,11 +322,11 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		facts = append(facts, chat.LineFrom(cpuLine...))
 		facts = append(facts, chat.LineFrom(
 			chat.RawSpan(strings.Repeat(" ", labelWidth)),
-			chat.StyledSpan("("+*cpu.detail+")", chat.Muted()),
+			chat.StyledSpan("("+cpu.detail.String()+")", chat.Muted()),
 		))
 	} else {
 		if cpu.detail != nil {
-			cpuLine = append(cpuLine, chat.StyledSpan(" ("+*cpu.detail+")", chat.Muted()))
+			cpuLine = append(cpuLine, cpu.detailSpan(width-labelWidth-cpuLine[1].Width()))
 		}
 		facts = append(facts, chat.LineFrom(cpuLine...))
 	}
@@ -428,7 +428,7 @@ func sessionMenuLabel(dashboard *DashboardState, palette *CommandPalette, id Com
 func headingFor(dashboard *DashboardState, scope Scope) chat.SessionName {
 	if scope == ScopeSession {
 		if session := dashboard.commandSession(); session != nil {
-			return dashboard.listedSessionName(session)
+			return dashboard.ListedSessionName(session)
 		}
 	}
 	return chat.SessionName{Title: scope.heading()}
@@ -643,7 +643,7 @@ func (d *DashboardState) beginSessionPalette() {
 		sessionID = &id
 	}
 	if session := d.commandSession(); session != nil {
-		sessionTitle = d.listedSessionName(session)
+		sessionTitle = d.ListedSessionName(session)
 	}
 	entries := sessionMenuEntries(d)
 	palette := &CommandPalette{
@@ -942,13 +942,15 @@ func paletteLines(dashboard *DashboardState, palette *CommandPalette) []PaletteL
 
 func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, palette *CommandPalette, surfaces *chat.FrameSurfaces) {
 	lines := paletteLines(dashboard, palette)
+	const widthPercent = 72
+	innerWidth := max(centeredRect(widthPercent, 1, area).Dx()-2, 0)
 	var facts []chat.Line
 	if palette.sessionOnly && palette.sessionID != nil &&
 		// A harness-native child's row is presentation only; it has no
 		// record of its own to describe.
 		!dashboard.IsNativeAgent(*palette.sessionID) {
 		if session := dashboard.state.Get().Sessions.GetShared(*palette.sessionID); session != nil {
-			facts = paletteSessionFacts(dashboard, session)
+			facts = paletteSessionFacts(dashboard, session, max(innerWidth-2, 0))
 		}
 	}
 	// The facts are followed by one blank row that sets them apart from the
@@ -967,9 +969,8 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	// often longer than the English it stands for. Three rows hold the
 	// longest one at the palette's usual width and leave a short terminal
 	// its list.
-	const widthPercent = 72
 	describing := chat.NewParagraph(chat.RawText(description)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true})
-	descriptionHeight := min(max(describing.LineCount(max(centeredRect(widthPercent, 1, area).Dx()-2, 0)), 1), 3)
+	descriptionHeight := min(max(describing.LineCount(innerWidth), 1), 3)
 	extraHeight := factsHeight + 4 + descriptionHeight
 	popupHeight := min(max(len(lines)+extraHeight, 5), math.MaxUint16)
 	popup := centeredModal(frame, surfaces, widthPercent, popupHeight, area)

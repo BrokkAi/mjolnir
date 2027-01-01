@@ -3,6 +3,7 @@ package chat
 import (
 	"iter"
 	"maps"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -21,6 +22,16 @@ type SessionName struct {
 
 func (n SessionName) String() string { return n.Title + n.Suffix }
 
+// FitDisambiguated leaves a plain title to the enclosing layout. Use it
+// where only a generated ID needs special treatment before wrapping or
+// clipping the rest of the line.
+func (n SessionName) FitDisambiguated(room int, options Truncate) string {
+	if n.Suffix == "" {
+		return n.Title
+	}
+	return n.Fit(max(room, 0), options)
+}
+
 // Fit gives the short ID priority over the title on a narrow row.
 func (n SessionName) Fit(room int, options Truncate) string {
 	if n.Suffix == "" {
@@ -33,12 +44,32 @@ func (n SessionName) Fit(room int, options Truncate) string {
 	return TruncateToCells(n.Title, left, options) + n.Suffix
 }
 
+// ShortIDWidth is the terminal cells the short ID takes without its separator,
+// or zero when the name has none.
+func (n SessionName) ShortIDWidth() int {
+	if n.Suffix == "" {
+		return 0
+	}
+	return displayWidth(n.Suffix[len(sessionSeparator):])
+}
+
 // Bounded uses the agent-facing character limit instead of terminal cells.
 func (n SessionName) Bounded(maxChars int) string {
 	return core.BoundedOneLine(n.Title, maxChars-utf8.RuneCountInString(n.Suffix)) + n.Suffix
 }
 
 const sessionSeparator = " · "
+
+// SessionDisplayLabel restores the layout boundary in a display-only label
+// received with its session ID. Detached drafts can belong to sessions outside
+// the dashboard's projection. Only protect the exact ID of this draft's owner.
+func SessionDisplayLabel(label, id string) SessionName {
+	suffix := sessionSeparator + core.ShortID(id)
+	if title, ok := strings.CutSuffix(label, suffix); ok && id != "" {
+		return SessionName{Title: title, Suffix: suffix}
+	}
+	return SessionName{Title: label}
+}
 
 // SessionNames tracks peers across workspace filters. Its owner updates the
 // index in place and can publish immutable copies of Suffixes to readers.
@@ -243,21 +274,95 @@ func (n SessionNames) NoticeName(record *core.SessionRecord) SessionName {
 
 func (n SessionNames) Notice(id string) string {
 	if record := n.records.GetShared(id); record != nil {
-		return n.NoticeName(record).String()
+		return n.NoticeName(record).FitDisambiguated(NoticeNameCells, TruncateSummary)
 	}
 	return core.ShortID(id)
+}
+
+func (name SessionName) noticeLabel() SessionName {
+	name.Title = TruncateToCells(name.Title, NoticeNameCells-displayWidth(name.Suffix), TruncateSummary)
+	return name
+}
+
+func (n SessionNames) NoticeLabel(id string) SessionName {
+	if record := n.records.GetShared(id); record != nil {
+		return n.NoticeName(record).noticeLabel()
+	}
+	return SessionName{Title: core.ShortID(id)}
 }
 
 func (n SessionNames) NoticeTitle(id string) string {
-	if record := n.records.GetShared(id); record != nil {
-		return n.NoticeName(record).Fit(NoticeNameCells, TruncateSummary)
-	}
-	return core.ShortID(id)
+	return n.NoticeLabel(id).String()
 }
 
-// NoticeTitleForRecord compares a launch or rename reply with the current
+// NoticeLabelForRecord compares a launch or rename reply with the current
 // peers without changing the index before the feed catches up.
-func (n *SessionNames) NoticeTitleForRecord(record *core.SessionRecord) string {
-	name := SessionName{Title: record.NoticeName(), Suffix: n.suffix(record)}
-	return name.Fit(NoticeNameCells, TruncateSummary)
+func (n *SessionNames) NoticeLabelForRecord(record *core.SessionRecord) SessionName {
+	return SessionName{Title: record.NoticeName(), Suffix: n.suffix(record)}.noticeLabel()
+}
+
+// A notice can outlive the session it names. Capture just the generated
+// labels in the localized sentence, in display order, when it is posted.
+type noticeNameSpan struct {
+	before string
+	name   SessionName
+	end    int
+}
+
+func noticeNameSpans(text string, names []SessionName) []noticeNameSpan {
+	var spans []noticeNameSpan
+	start := 0
+	for _, name := range names {
+		if name.Suffix == "" {
+			continue
+		}
+		name.Title = core.SanitizeTerminalLine(name.noticeLabel().Title)
+		before, after, ok := strings.Cut(text[start:], name.String())
+		if ok {
+			start = len(text) - len(after)
+			spans = append(spans, noticeNameSpan{before, name, start})
+		}
+	}
+	return spans
+}
+
+// fitNoticeNames reserves room for the IDs before clipping a localized
+// sentence. A history hint is useful only if the IDs still fit beside it.
+func fitNoticeNames(text string, spans []noticeNameSpan, width int, hint string) string {
+	ordinary := FitNotice(text, width, hint)
+	if len(spans) == 0 || strings.HasPrefix(ordinary, text[:spans[len(spans)-1].end]) {
+		return ordinary
+	}
+	marker := ThemeGlyphs().Ellipsis
+	minimum := displayWidth(marker)
+	for _, span := range spans {
+		minimum += displayWidth(span.before) + span.name.ShortIDWidth()
+	}
+	history := ""
+	if suffix := FooterSeparator() + hint; hint != "" && minimum+displayWidth(suffix) <= width {
+		history = suffix
+	}
+	// Omit later names whole rather than show an ambiguous fragment.
+	tail := text[spans[len(spans)-1].end:]
+	for minimum > width && len(spans) > 1 {
+		last := spans[len(spans)-1]
+		minimum -= displayWidth(last.before) + last.name.ShortIDWidth()
+		spans = spans[:len(spans)-1]
+		tail = marker
+	}
+	if minimum > width {
+		first := spans[0]
+		room := max(width-first.name.ShortIDWidth(), 0)
+		return TruncateToCells(first.before, room, TruncatePlain) + first.name.Fit(max(0, width-room), TruncateSummary)
+	}
+	extra := width - displayWidth(history) - minimum
+	var line strings.Builder
+	for i, span := range spans {
+		line.WriteString(span.before)
+		idWidth := span.name.ShortIDWidth()
+		label := span.name.Fit(min(NoticeNameCells, idWidth+extra/(len(spans)-i)), TruncateSummary)
+		extra -= displayWidth(label) - idWidth
+		line.WriteString(label)
+	}
+	return line.String() + TruncateToCells(tail, extra+displayWidth(marker), TruncatePlain) + history
 }
