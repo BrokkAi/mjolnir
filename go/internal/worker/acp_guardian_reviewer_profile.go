@@ -40,6 +40,17 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 	}
 }
 
+// Checked against Muse 1.4.28's settings.json loader and -c validator.
+// A whole object can supply session tools, permissions or instructions
+// even when -c refuses individual fields. Exclude the root in both places.
+var museReviewerDroppedConfig = []string{
+	"hooks", "managed_hooks_path", "managed_hooks_env_vars",
+	"plugins", "plugin_keys", "managed_plugins_path", "skills", "managed_skills_path",
+	"mcpServers", "mcp_servers", "permissions", "approval_judge", "runtime_capabilities",
+	"presets", "run", "agents", "agent_definitions", "tools", "local_session_messaging",
+	"context", "prompt", "memory",
+}
+
 // opencodeReviewerDroppedConfig are the top-level opencode.json keys that
 // carry the session's own content, which a reviewer must not inherit:
 // instructions and the references and skills that feed the agent context,
@@ -253,9 +264,7 @@ func reviewerStageHome(directory string, spec *LaunchSpec, environment map[strin
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		// The empty working directory needs no project trust. Neither
 		// startup limit covers tools registered by MCP servers or plugins.
-		if err := reviewerStageJSON(source, home, "settings.json",
-			"hooks", "permissions", "mcpServers", "mcp_servers", "plugins", "presets",
-			"managed_hooks_path", "managed_plugins_path", "managed_skills_path"); err != nil {
+		if err := reviewerStageJSON(source, home, "settings.json", museReviewerDroppedConfig...); err != nil {
 			return err
 		}
 		catalog := filepath.Join(".data", "muse", "model-catalog")

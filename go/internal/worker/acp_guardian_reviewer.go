@@ -566,15 +566,11 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 		if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
 			supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
 		}
-	case core.HarnessKindMuse, core.HarnessKindMuseNative:
-		// Muse can write in its cwd without asking. Remove both tools
-		// from the reviewer, leaving read_file and search available.
-		flags := []string{"--disable-write", "--disable-shell"}
-		if spec.Harness == core.HarnessKindMuseNative {
-			supervisor.Args = bridgeFlags(supervisor.Args, "--trust-workspace", flags...)
-		} else {
-			applyEnvOverrides(supervisor.Environment, map[string]string{"MUSE_SERVE_ARGS": strings.Join(flags, " ")})
-		}
+	case core.HarnessKindMuseNative:
+		supervisor.Args = bridgeFlags(supervisor.Args, "--trust-workspace", museReviewerLimits...)
+	case core.HarnessKindMuse:
+		_, existing, _ := core.LookupEnvironmentKey(supervisor.Environment, "MUSE_SERVE_ARGS")
+		applyEnvOverrides(supervisor.Environment, map[string]string{"MUSE_SERVE_ARGS": reviewerMuseServeArgs(existing)})
 	case core.HarnessKindCopilot:
 		supervisor.Args = reviewerCopilotArgs(supervisor.Args)
 	default:
@@ -613,6 +609,63 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 // every edit and shell command still asks, and is refused.
 func reviewerCopilotArgs(args []string) []string {
 	return bridgeFlags(args, "--acp", "--allow-all-paths")
+}
+
+// Muse can write in its cwd without asking. Remove both tools from the
+// reviewer, leaving read_file and search available.
+var museReviewerLimits = []string{"--disable-write", "--disable-shell"}
+
+// muse-acp 0.29.0 splits MUSE_SERVE_ARGS on whitespace without unquoting.
+// Keep options compatible with a private stdio host. In particular, --join
+// would take the shared daemon's limits instead of the reviewer's.
+func reviewerMuseServeArgs(existing string) string {
+	words := strings.Fields(existing)
+	if end := slices.Index(words, "--"); end >= 0 {
+		words = words[:end]
+	}
+	kept := words[:0]
+	for i := 0; i < len(words); i++ {
+		start := i
+		flag, value, inline := strings.Cut(words[i], "=")
+		if strings.HasPrefix(flag, "-c") && flag != "-c" {
+			// -cKEY=VALUE
+			flag, value, inline = "-c", words[i][2:], true
+		}
+		switch flag {
+		case "--no-session-log", "--disable-request-user-input":
+			if inline {
+				continue
+			}
+		case "--preset", "--sandbox-network", "--listen":
+			// A discarded option's value must not become a flag.
+			if !inline && i+1 < len(words) && (flag != "--listen" || !strings.HasPrefix(words[i+1], "-")) {
+				i++
+			}
+			continue
+		case "--provider", "--model", "--contributor-mode", "-c", "--config":
+			if !inline {
+				if i+1 == len(words) || strings.HasPrefix(words[i+1], "-") {
+					continue
+				}
+				i++
+				value = words[i]
+			}
+			if value == "" {
+				continue
+			}
+			if flag == "-c" || flag == "--config" {
+				key, _, assigned := strings.Cut(value, "=")
+				root, _, _ := strings.Cut(key, ".")
+				if !assigned || root == "" || slices.Contains(museReviewerDroppedConfig, root) {
+					continue
+				}
+			}
+		default:
+			continue
+		}
+		kept = append(kept, words[start:i+1]...)
+	}
+	return strings.Join(append(kept, museReviewerLimits...), " ")
 }
 
 func reviewerRemoveDirectory(directory string) {
