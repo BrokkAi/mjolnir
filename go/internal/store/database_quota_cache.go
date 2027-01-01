@@ -272,19 +272,31 @@ func quotaCacheSetPreferred(conn Queryer, profileID string, preferred bool) erro
 	return err
 }
 
-// SaveQuotaReport saves a fresh probe and, on success, its reset cache in one
-// transaction. Called on a blocking task through the only database writer.
+// QuotaReportSource describes where a reading came from for one cache merge.
+type QuotaReportSource struct {
+	// Older Muse probes used the login home hash when Meta omitted the email.
+	LegacyHomeHash *string
+	// Idle Muse probes can carry the previous week before the store sees them.
+	BorrowedWeek bool
+}
+
+// SaveQuotaReport saves a fresh probe and, on success, its reset cache in one transaction.
 func SaveQuotaReport(identity string, report *wiretypes.ProfileQuota) error {
+	return SaveQuotaReportWithSource(identity, report, QuotaReportSource{})
+}
+
+// SaveQuotaReportWithSource also accounts for windows borrowed before the save.
+func SaveQuotaReportWithSource(identity string, report *wiretypes.ProfileQuota, source QuotaReportSource) error {
 	// The writer runs the job before this returns, so the caller's report
 	// stays unchanged while it does.
 	_, err := submitDatabaseWrite("save_quota_report", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, quotaCacheSaveReport(connection, identity, report)
+		return struct{}{}, quotaCacheSaveReport(connection, identity, report, source)
 	})
 	return err
 }
 
 // quotaCacheSaveReport is Rust's quota_cache::save_report.
-func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.ProfileQuota) error {
+func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.ProfileQuota, source QuotaReportSource) error {
 	transaction, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
 		return err
@@ -314,6 +326,10 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 			return err
 		}
 	}
+	// The legacy Muse home hash is not provider account evidence.
+	if previous != nil && source.LegacyHomeHash != nil && previous.AccountIdentityHash != nil && *previous.AccountIdentityHash == *source.LegacyHomeHash {
+		previous.AccountIdentityHash = nil
+	}
 	conflict := report.ConflictsWithAccount(previous)
 	if failed {
 		if conflict {
@@ -326,7 +342,14 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 	merged := *report
 	merged.Windows = append([]wiretypes.QuotaWindow(nil), report.Windows...)
 	if previous != nil && !conflict {
-		wiretypes.MergeResetWindows(&merged.Windows, previous.Windows)
+		restored := wiretypes.MergeResetWindows(&merged.Windows, previous.Windows)
+		// An appended window can carry usage even without a reset. Keep
+		// its owner so a later account switch invalidates the borrowed data.
+		if (restored || source.BorrowedWeek || len(merged.Windows) != len(report.Windows)) &&
+			(merged.AccountIdentityHash == nil || *merged.AccountIdentityHash == "") &&
+			previous.AccountIdentityHash != nil && *previous.AccountIdentityHash != "" {
+			merged.AccountIdentityHash = previous.AccountIdentityHash
+		}
 	}
 	mergedBody, err := databaseMarshalJSON(&merged)
 	if err != nil {

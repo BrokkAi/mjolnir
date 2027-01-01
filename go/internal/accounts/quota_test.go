@@ -467,12 +467,13 @@ func TestMuseAdaptersShareOneQuotaIdentity(t *testing.T) {
 	fallbackHome := writeHome("fallback-token")
 	fallback := probe("muse-fallback", core.HarnessKindMuse, fallbackHome, withoutEmail.URL)
 	nativeFallback := probe("muse-native-fallback", core.HarnessKindMuseNative, fallbackHome, withoutEmail.URL)
-	if fallback.AccountIdentityHash == nil || nativeFallback.AccountIdentityHash == nil ||
-		*fallback.AccountIdentityHash != *nativeFallback.AccountIdentityHash {
-		t.Fatalf("fallback identities = %v, %v", fallback.AccountIdentityHash, nativeFallback.AccountIdentityHash)
+	if fallback.AccountIdentityHash != nil || nativeFallback.AccountIdentityHash != nil {
+		t.Fatal("unnamed Muse accounts reported a provider identity")
 	}
-	if *fallback.AccountIdentityHash == want {
-		t.Fatal("an unnamed account reused the other account's identity")
+	group := QuotaAccountIdentity(&core.HarnessProfile{Kind: core.HarnessKindMuse, Home: fallbackHome}, &fallback)
+	nativeGroup := QuotaAccountIdentity(&core.HarnessProfile{Kind: core.HarnessKindMuseNative, Home: fallbackHome}, &nativeFallback)
+	if group == nil || nativeGroup == nil || *group != *nativeGroup || *group == want {
+		t.Fatalf("fallback groups = %v, %v", group, nativeGroup)
 	}
 }
 
@@ -503,6 +504,7 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mints atomic.Int64
+	var omitEmail atomic.Bool
 	// Meta's answer while idle, as recorded live on 2026-11-19 with the
 	// account details replaced: no `subs_usage` key at all.
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -512,6 +514,10 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 		}
 		mints.Add(1)
 		response.Header().Set("Content-Type", "application/json")
+		if omitEmail.Load() {
+			_, _ = io.WriteString(response, `{"is_subs_active":true}`)
+			return
+		}
 		_, _ = io.WriteString(response, `{"action_url":null,"api_key":"must-not-be-persisted","base_url":"https://api.meta.ai/v1","can_subscribe":false,"has_payment_method":false,"is_subs_active":true,"is_subs_upgrade_available":false,"payment_method":null,"require_payment":false,"show_subs_upsell":true,"subs_tier_id":"1","subs_tier_name":"Muse Code Everyday Usage","user_avatar_url":null,"user_email":"user@example.com","user_full_name":"Example User"}`)
 	}))
 	defer server.Close()
@@ -563,17 +569,23 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 	weekReset := int64(now) + 3*86_400
 	week := window("Week", 78, &weekReset)
 
+	legacyHome := quotaSourceIdentity(core.HarnessKindMuse, home)
 	history := []wiretypes.ProfileQuota{
 		{AccountIdentityHash: quotaStr("other"), RefreshedAtEpochSeconds: now - 60, Windows: []wiretypes.QuotaWindow{week}},
 		{AccountIdentityHash: quotaStr("current"), RefreshedAtEpochSeconds: now - 120, Windows: []wiretypes.QuotaWindow{week}},
 	}
-	if windows := idleWindows(history, now, quotaStr("current")); len(windows) != 0 {
+	if windows := idleWindows(history, now, quotaStr("current"), legacyHome); len(windows) != 0 {
 		t.Fatalf("idle reading crossed an account change: %+v", windows)
 	}
 
 	history[0].Error = quotaStr("failed")
-	if windows := idleWindows(history, now, quotaStr("current")); len(windows) != 0 {
+	if windows := idleWindows(history, now, quotaStr("current"), legacyHome); len(windows) != 0 {
 		t.Fatalf("idle reading searched past a conflicting failed check: %+v", windows)
+	}
+
+	history[0].AccountIdentityHash = legacyHome
+	if windows := idleWindows(history, now, quotaStr("current"), legacyHome); !reflect.DeepEqual(windows, []wiretypes.QuotaWindow{week}) {
+		t.Fatalf("legacy home hash blocked weekly carry: %+v", windows)
 	}
 
 	// An hour after a reading with a window open: the week holds, and the
@@ -632,6 +644,63 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 	if count := mints.Load(); count != 1 {
 		t.Fatalf("mints = %d", count)
 	}
+
+	// Start with A's week, with and without a separate five-hour reset
+	// that only the reset cache can retain during an idle probe.
+	accountA := wiretypes.HashAccountIdentity(core.HarnessKindMuse, "a@example.com")
+	seedA := func(id string, windows []wiretypes.QuotaWindow) {
+		t.Helper()
+		req := request(id)
+		previous := wiretypes.ProfileQuota{
+			ProfileID: id, Harness: req.Harness, AccountIdentityHash: &accountA,
+			RefreshedAtEpochSeconds: now - 3600, Windows: windows,
+		}
+		if err := store.SaveQuotaReport(req.CacheIdentity(), &previous); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkB := func(id string) {
+		t.Helper()
+		got := probe(id)
+		if got.Error != nil || got.AccountIdentityHash == nil || *got.AccountIdentityHash == accountA || len(got.Windows) != 0 {
+			t.Fatalf("%s after account switch = %+v", id, got)
+		}
+		req := request(id)
+		cached, err := store.LoadQuotaCache(req.CacheIdentity())
+		if err != nil || cached == nil || len(cached.Windows) != 0 {
+			t.Fatalf("%s reset cache = %+v, %v", id, cached, err)
+		}
+	}
+	setAnonymous := func(anonymous bool) {
+		omitEmail.Store(anonymous)
+		gate := sharedGate()
+		gate.mu.Lock()
+		delete(gate.entries, gateKey(home))
+		gate.mu.Unlock()
+	}
+	windowsA := []wiretypes.QuotaWindow{week, window("5H", 94, quotaI64(int64(now)-600))}
+	seedA("changed-account", windowsA)
+	checkB("changed-account")
+	setAnonymous(true)
+	for id, initial := range map[string][]wiretypes.QuotaWindow{"both": windowsA, "weekly": {week}} {
+		seedA(id, initial)
+		got := probe(id)
+		if got.Error != nil || got.AccountIdentityHash != nil || !reflect.DeepEqual(got.Windows, []wiretypes.QuotaWindow{week}) {
+			t.Fatalf("%s anonymous idle report = %+v", id, got)
+		}
+		req := request(id)
+		cached, err := store.LoadQuotaCache(req.CacheIdentity())
+		if err != nil || cached == nil || !quotaEqualOptional(cached.AccountIdentityHash, &accountA) || !reflect.DeepEqual(cached.Windows, initial) {
+			t.Fatalf("%s reset cache = %+v, %v", id, cached, err)
+		}
+		history, err := store.LoadQuotaHistorySince(req.CacheIdentity(), id, now)
+		if err != nil || len(history) != 1 || history[0].AccountIdentityHash != nil {
+			t.Fatalf("%s anonymous history = %+v, %v", id, history, err)
+		}
+	}
+	setAnonymous(false)
+	checkB("both")
+	checkB("weekly")
 }
 
 // TestAProfileWhoseQuotaCannotBeReadSaysWhyInTheLogOnce: launch finding

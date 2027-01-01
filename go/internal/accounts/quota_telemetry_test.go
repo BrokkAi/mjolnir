@@ -1057,6 +1057,24 @@ func reserveTestConfig(t *testing.T) core.Config {
 	return config
 }
 
+func TestMuseAdaptersShareOneReservePoolWithoutAnEmail(t *testing.T) {
+	now := int64(1_700_000_000)
+	config := reserveTestConfig(t)
+	home := t.TempDir()
+	var reports []QuotaProjectionInput
+	for _, kind := range []core.HarnessKind{core.HarnessKindMuse, core.HarnessKindMuseNative} {
+		id := kind.ID()
+		config.Profiles[id] = core.NewHarnessProfile(kind, home)
+		report := reserveRefreshReport(id, kind, 50, now+86_400, nil, nil, now)
+		reports = append(reports, QuotaProjectionInput{ProfileID: id, Report: report})
+	}
+	profiles := reserveProfiles(&config, nil, nil, reports)
+	resolution := ResolvePhysicalPools(profiles, now)
+	if len(resolution.Pools) != 1 || len(resolution.Pools[0].MemberProfiles) != 2 {
+		t.Fatalf("adapters with the same home used separate pools: %+v", resolution.Pools)
+	}
+}
+
 func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(t *testing.T) {
 	now := int64(1_700_000_000)
 	currentHour := core.HourStartMs(now * 1000)

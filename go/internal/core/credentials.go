@@ -900,26 +900,17 @@ func jwtObject(encoded string) jsonvalue.Object {
 }
 
 // QuotaLoginAccount is the account a parsed login file names, read without
-// any network call: Codex's ChatGPT account ID, or Antigravity's lowercased
-// email. It only tells logins in one profile home apart. Every other harness,
-// a Codex API-key login, and a login with no well-formed, nonblank identifier
-// give false ("unknown"). Tokens and other fields are ignored, so renewing a
-// login does not change the answer.
+// any network call: Codex's ChatGPT workspace and member, or Antigravity's
+// lowercased email. It only tells logins in one profile home apart. Every
+// other harness, a Codex API-key login, and a login with no well-formed,
+// nonblank identifier give false ("unknown").
 func QuotaLoginAccount(kind HarnessKind, login any) (string, bool) {
 	switch kind {
 	case HarnessKindCodex:
 		if codexAPIKeyLogin(login) {
 			return "", false
 		}
-		if id, ok := nonblankLoginString(jvPointer(login, "/tokens/account_id")); ok {
-			return id, true
-		}
-		for _, token := range []string{"/tokens/id_token", "/tokens/access_token"} {
-			claims := identityJWTClaims(jvPointer(login, token))
-			if id, ok := nonblankLoginString(jvPointer(claims, "/https:~1~1api.openai.com~1auth/chatgpt_account_id")); ok {
-				return id, true
-			}
-		}
+		return codexQuotaLoginAccount(login)
 	case HarnessKindAntigravity:
 		if email, ok := nonblankLoginString(jvGet(login, "id_token_email")); ok {
 			return normalizedLoginEmail(email)
@@ -932,6 +923,42 @@ func QuotaLoginAccount(kind HarnessKind, login any) (string, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+// Members can have separate allowances in the same workspace. Without
+// a workspace, only the explicit ChatGPT user ID identifies a login.
+func codexQuotaLoginAccount(login any) (string, bool) {
+	const auth = "/https:~1~1api.openai.com~1auth/"
+	tokens := [...]jsonvalue.Object{
+		identityJWTClaims(jvPointer(login, "/tokens/id_token")),
+		identityJWTClaims(jvPointer(login, "/tokens/access_token")),
+	}
+	claim := func(pointer string) string {
+		for _, claims := range tokens {
+			if value, ok := nonblankLoginString(jvPointer(claims, pointer)); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	account, ok := nonblankLoginString(jvPointer(login, "/tokens/account_id"))
+	if !ok {
+		account = claim(auth + "chatgpt_account_id")
+	}
+	member := claim(auth + "chatgpt_user_id")
+	if account == "" && member == "" {
+		return "", false
+	}
+	if member == "" {
+		member = claim("/sub")
+	}
+	var email string
+	if member == "" {
+		text, _ := jvString(jvGet(tokens[0], "email"))
+		email, _ = normalizedLoginEmail(text)
+	}
+	// Quote each opaque component so scope and field boundaries are unambiguous.
+	return fmt.Sprintf("%q %q %q", account, member, email), true
 }
 
 func nonblankLoginString(value any, ok bool) (string, bool) {

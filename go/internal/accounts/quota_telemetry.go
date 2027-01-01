@@ -1511,6 +1511,7 @@ func reserveProfiles(config *core.Config, advertisedModels map[string][]core.Ses
 		input := ReserveProfileInput{
 			ProfileID:         profileID,
 			Harness:           profile.Kind,
+			Home:              profile.Home,
 			MayConsumeCredits: profile.LoadBalancingMayConsumeCredits,
 			Models:            models,
 			ModelEfforts:      map[string][]string{},

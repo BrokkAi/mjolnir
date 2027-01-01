@@ -215,11 +215,9 @@ type ProfileQuota struct {
 	// the hold, whichever is later. Readers that predate it fall back to the
 	// hold's end.
 	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty"`
-	// AccountIdentityHash is a PII-free SHA-256 hex identity for the account
-	// or shared login behind a reading, used to deduplicate shared logins
-	// across multiple configured profiles. It hashes the provider's account
-	// identifier when exposed, and Muse's two adapters also share one identity
-	// when they read the same home.
+	// AccountIdentityHash is the PII-free hash of the provider account
+	// behind the reading, when known. A shared home is only a grouping
+	// hint and does not identify the owner of a cached allowance.
 	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
 	// BlockedSessions is how many sessions wait on this profile's confirmed
 	// expired login. Absent (zero) when the login is not confirmed expired.

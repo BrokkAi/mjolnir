@@ -67,6 +67,12 @@ func TestCodexQuotaKeyFollowsTheChatGPTAccountNotTheTokens(t *testing.T) {
 		return quotaLoginJWT(map[string]any{"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": id}})
 	}
 	chatGPT := func(tokens map[string]any) any { return map[string]any{"auth_mode": "chatgpt", "tokens": tokens} }
+	member := func(account, userID, sub, email string) string {
+		return quotaLoginJWT(map[string]any{
+			"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": account, "chatgpt_user_id": userID},
+			"sub":                         sub, "email": email,
+		})
+	}
 	quotaLoginKeys(t, core.HarnessKindCodex, []quotaLoginFixture{
 		{"account A", "A", chatGPT(map[string]any{"account_id": "acct-A", "access_token": "1"})},
 		{"rotated tokens", "A", chatGPT(map[string]any{"account_id": "acct-A", "access_token": "2", "refresh_token": "3"})},
@@ -78,8 +84,30 @@ func TestCodexQuotaKeyFollowsTheChatGPTAccountNotTheTokens(t *testing.T) {
 		{"ID token over access token", "A", chatGPT(map[string]any{"id_token": jwt("acct-A"), "access_token": jwt("acct-B")})},
 		{"account B", "B", chatGPT(map[string]any{"account_id": "acct-B"})},
 		{"IDs are case sensitive", "C", chatGPT(map[string]any{"account_id": "ACCT-A"})},
+		// Workspace members can have independent allowances.
+		{"member by user ID", "A/u1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "u1", "s1", "one@example.invalid")})},
+		{"user ID from the access token", "A/u1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "s9", "x@example.invalid"), "access_token": member("", "u1", "s8", "")})},
+		{"account from a claim, rotated tokens", "A/u1", chatGPT(map[string]any{"id_token": member("acct-A", "u1", "", ""), "access_token": "2", "refresh_token": "3"})},
+		{"ID token user over access token user", "A/u1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "u1", "other", ""), "access_token": member("", "u2", "", "")})},
+		{"other user ID", "A/u2", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "u2", "s1", "one@example.invalid")})},
+		{"member by sub", "A/s1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "s1", "one@example.invalid")})},
+		{"sub from the access token", "A/s1", chatGPT(map[string]any{"account_id": "acct-A", "access_token": member("", "", "s1", "")})},
+		{"ID token sub over access token sub", "A/s1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "s1", ""), "access_token": member("", "", "s2", "")})},
+		{"other sub", "A/s2", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "s2", "")})},
+		{"member by email", "A/e1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "", " One@Example.INVALID ")})},
+		{"same email, other case", "A/e1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "", "one@example.invalid")})},
+		{"other email", "A/e2", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "", "two@example.invalid")})},
+		{"malformed email", "A", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "", "", "nonsense")})},
+		{"user ID is case sensitive", "A/U1", chatGPT(map[string]any{"account_id": "acct-A", "id_token": member("", "U1", "", "")})},
+		{"same member, other workspace", "B/u1", chatGPT(map[string]any{"account_id": "acct-B", "id_token": member("", "u1", "", "")})},
+		// A user ID alone keeps its own scope; sub or email alone cannot.
+		{"user ID without a workspace", "user u1", chatGPT(map[string]any{"id_token": member("", "u1", "s1", "one@example.invalid")})},
+		{"same user ID from the access token", "user u1", chatGPT(map[string]any{"access_token": member("", "u1", "", "")})},
+		{"other user ID without a workspace", "user u2", chatGPT(map[string]any{"id_token": member("", "u2", "", "")})},
+		{"user ID equal to an account ID", "user acct-A", chatGPT(map[string]any{"id_token": member("", "acct-A", "", "")})},
 		{"no tokens", "unknown", chatGPT(map[string]any{})},
-		{"user claim only", "unknown", chatGPT(map[string]any{"id_token": quotaLoginJWT(map[string]any{"sub": "u"})})},
+		{"sub only", "unknown", chatGPT(map[string]any{"id_token": quotaLoginJWT(map[string]any{"sub": "u"})})},
+		{"email only", "unknown", chatGPT(map[string]any{"id_token": member("", "", "", "one@example.invalid")})},
 		{"blank claim", "unknown", chatGPT(map[string]any{"id_token": jwt("")})},
 		{"unsigned token", "unknown", chatGPT(map[string]any{"id_token": strings.TrimSuffix(jwt("acct-A"), "c2ln")})},
 		{"malformed header", "unknown", chatGPT(map[string]any{"id_token": "!" + jwt("acct-A")})},

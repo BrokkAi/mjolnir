@@ -936,6 +936,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	}
 
 	var report wiretypes.ProfileQuota
+	var reportSource store.QuotaReportSource
 	var err error
 	switch harness {
 	// A Codex profile that authenticates with an API key against a custom
@@ -1080,6 +1081,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 		if err != nil {
 			break
 		}
+		reportSource.LegacyHomeHash = quotaSourceIdentity(harness, sourceHome)
 		var windows []wiretypes.QuotaWindow
 		switch usage := muse.Usage.(type) {
 		case MuseUsageOpen:
@@ -1094,14 +1096,11 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 				})
 			}
 		case MuseUsageIdle:
-			history := recentQuotaHistory(ctx, cacheIdentity, profileID, idleHistorySince(refreshedAtEpochSeconds))
-			windows = idleWindows(history, refreshedAtEpochSeconds, muse.AccountIdentityHash)
+			windows = museIdleWindows(cacheIdentity, profileID, refreshedAtEpochSeconds, muse.AccountIdentityHash, reportSource.LegacyHomeHash)
+			reportSource.BorrowedWeek = len(windows) != 0
 		}
 		report = reading(windows)
 		report.AccountIdentityHash = muse.AccountIdentityHash
-		if report.AccountIdentityHash == nil {
-			report.AccountIdentityHash = quotaSourceIdentity(harness, sourceHome)
-		}
 		report.Extra = muse.Note
 		if report.Extra == nil && len(windows) == 0 {
 			idle := IdleLabel
@@ -1184,8 +1183,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	// display. Only the daemon owns the writer; other callers leave
 	// persistence to it.
 	if store.DatabaseWriterInstalled() {
-		observed := report
-		if err := store.SaveQuotaReport(cacheIdentity, &observed); err != nil {
+		if err := store.SaveQuotaReportWithSource(cacheIdentity, &report, reportSource); err != nil {
 			slog.Warn("could not preserve quota history and reset times",
 				"profile_id", quotaDisplay(report.ProfileID),
 				"error", quotaDisplay(err.Error()),
@@ -1310,23 +1308,30 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 	return report, err
 }
 
-// recentQuotaHistory is this profile's probes saved since since, newest
-// first. Only the process that saves probes reads them back: elsewhere there
-// is no history, and a failed read is logged and treated as none, which
-// shows less rather than something stale.
-func recentQuotaHistory(ctx context.Context, identity string, profileID string, since uint64) []wiretypes.ProfileQuota {
+// museIdleWindows takes the week only from recent observations. The reset
+// cache can veto a carry when an anonymous idle probe relayed another
+// account's week, even after the last named probe aged out of history.
+func museIdleWindows(identity, profileID string, now uint64, account, legacyHome *string) []wiretypes.QuotaWindow {
 	if !store.DatabaseWriterInstalled() {
 		return nil
 	}
-	history, err := store.LoadQuotaHistorySince(identity, profileID, since)
+	history, err := store.LoadQuotaHistorySince(identity, profileID, idleHistorySince(now))
 	if err != nil {
-		slog.Warn("could not read the stored quota probes",
-			"profile_id", profileID,
-			"error", quotaDisplay(err.Error()),
-		)
+		slog.Warn("could not read the stored quota probes", "profile_id", profileID, "error", quotaDisplay(err.Error()))
 		return nil
 	}
-	return history
+	windows := idleWindows(history, now, account, legacyHome)
+	if len(windows) != 0 && account != nil {
+		cached, err := store.LoadQuotaCache(identity)
+		if err != nil {
+			slog.Warn("could not read the owner of the cached Muse week", "profile_id", profileID, "error", quotaDisplay(err.Error()))
+			return nil
+		}
+		if museAccountChanged(cached, account, legacyHome) {
+			return nil
+		}
+	}
+	return windows
 }
 
 type codexGrant struct {

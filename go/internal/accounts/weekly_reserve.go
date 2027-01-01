@@ -395,6 +395,7 @@ type ReserveRoleInput struct {
 type ReserveProfileInput struct {
 	ProfileID         string
 	Harness           core.HarnessKind
+	Home              string
 	MayConsumeCredits bool
 	// Models is the advertised model choices from profile discovery,
 	// preserving launch values and display names so aliases resolve through
@@ -506,6 +507,7 @@ func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) Phys
 		if report == nil || report.BillingClass() != wiretypes.QuotaBillingSubscription {
 			continue
 		}
+		identity := QuotaAccountIdentity(&core.HarnessProfile{Kind: profile.Harness, Home: profile.Home}, report)
 		for index := range report.Windows {
 			window := &report.Windows[index]
 			if WindowKindFromWindow(window) != WindowKindLong || !window.IsWeeklyOrLonger() {
@@ -518,7 +520,7 @@ func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) Phys
 			seen[key] = true
 			remainingPct, ok := reserveWindowRemainingPct(window)
 			if !ok {
-				unknown = append(unknown, unknownWindow{profile.ProfileID, window.ModelScope, report.AccountIdentityHash})
+				unknown = append(unknown, unknownWindow{profile.ProfileID, window.ModelScope, identity})
 				continue
 			}
 			reset := window.ResetsAtEpochSeconds
@@ -551,7 +553,7 @@ func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) Phys
 				profileID:           profile.ProfileID,
 				modelScope:          window.ModelScope,
 				harness:             profile.Harness,
-				identityHash:        report.AccountIdentityHash,
+				identityHash:        identity,
 				remainingPct:        remainingPct,
 				resetsAt:            reset,
 				resetHours:          resetHours,
