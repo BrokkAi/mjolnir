@@ -266,7 +266,7 @@ func (d *DashboardState) subagentsStoppedBySuspend(next *core.StateState) []Suba
 			stopped = append(stopped, SubagentStoppedBySuspend{
 				sessionID: child.ID,
 				parentID:  parentID,
-				title:     child.ListedTitle(),
+				title:     d.sessionName(child).String(),
 				shown:     shown,
 			})
 		}

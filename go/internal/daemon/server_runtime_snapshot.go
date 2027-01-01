@@ -342,6 +342,7 @@ var phoneCommandsBaseCommands async.OnceLock[[]server.ViewerMjCommand]
 type viewerMoveRecoveries = map[string]sessiontypes.ViewerMoveRecovery
 
 type viewerRecordSelection struct {
+	suffixes            core.SnapshotMap[string, string]
 	ids                 map[string]struct{}
 	children            server.ViewerChildren
 	failedLaunchRetries *map[string]struct{}
@@ -378,6 +379,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		revision,
 		records,
 		selection.children,
+		selection.suffixes,
 		failedLaunchRetries,
 	)
 	availability := metadata.Availability.Get()

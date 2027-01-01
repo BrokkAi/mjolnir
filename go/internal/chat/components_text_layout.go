@@ -133,6 +133,10 @@ func isASCIIPunctuation(character rune) bool {
 // whitespace collapsing. A width of zero yields an empty string and a width
 // of one yields the ellipsis alone, because nothing else fits beside it.
 func TruncateToCells(text string, width int, options Truncate) string {
+	return truncateWithEllipsis(text, width, options, ThemeGlyphs().Ellipsis)
+}
+
+func truncateWithEllipsis(text string, width int, options Truncate, ellipsis string) string {
 	if options.CollapseWhitespace {
 		text = strings.Join(strings.Fields(text), " ")
 	}
@@ -142,7 +146,6 @@ func TruncateToCells(text string, width int, options Truncate) string {
 	if width == 0 {
 		return ""
 	}
-	ellipsis := ThemeGlyphs().Ellipsis
 	ellipsisWidth := max(displayWidth(ellipsis), 1)
 	if width <= ellipsisWidth {
 		runes := []rune(ellipsis)

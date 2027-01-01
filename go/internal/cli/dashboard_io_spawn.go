@@ -1505,7 +1505,10 @@ func spawnDashboardRename(
 			})
 		},
 		func(saved string, err error) dashboardIoUpdate {
-			return dashboardIoUpdateRenameSession{title: title, saved: saved, err: err}
+			if err != nil {
+				saved = title
+			}
+			return dashboardIoUpdateRenameSession{sessionID: sessionID, title: saved, err: err}
 		},
 	)
 }

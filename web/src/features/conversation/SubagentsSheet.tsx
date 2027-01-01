@@ -1,3 +1,4 @@
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -334,7 +335,7 @@ export function SubagentsSheet({ onClose, ...props }: SubagentsSheetProps) {
                   onClick={() => openChild(row.id, 'subagent')}
                   className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
                 >
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{row.title || row.id}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-fg"><ClippedSessionTitle row={row} /></span>
                   <span className="shrink-0 text-[11px] text-muted">{childMeta(row)}</span>
                   <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
                 </button>
@@ -358,7 +359,7 @@ export function SubagentsSheet({ onClose, ...props }: SubagentsSheetProps) {
                   onClick={() => openChild(row.id, 'reviewer')}
                   className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
                 >
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{row.title || row.id}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-fg"><ClippedSessionTitle row={row} /></span>
                   <span className="shrink-0 text-[11px] text-muted">{childMeta(row)}</span>
                   <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
                 </button>

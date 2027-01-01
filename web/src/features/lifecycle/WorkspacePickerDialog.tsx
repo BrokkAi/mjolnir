@@ -1,5 +1,6 @@
 import { Check, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
+import { sessionTitle } from '../../api/types';
 import type { ViewerSession, ViewerWorkspace } from '../../api/types';
 import { t, tc } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -43,7 +44,7 @@ export function WorkspacePickerDialog({
   return (
     <ModalFrame
       title={t('Change workspace')}
-      subtitle={session.title}
+      subtitle={sessionTitle(session)}
       onClose={onClose}
       footer={
         <>

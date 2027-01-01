@@ -123,7 +123,7 @@ func (d *DashboardState) runUIRequest(request *wiretypes.UiRequest) DashboardAct
 func (d *DashboardState) uiRequester(request *wiretypes.UiRequest) string {
 	if request.FromSessionID != nil {
 		if session := d.state.Get().Sessions.GetShared(*request.FromSessionID); session != nil {
-			return l10n.F("The agent in %s", sessionName(session))
+			return l10n.F("The agent in %s", d.sessionName(session).String())
 		}
 	}
 	return l10n.T("An agent")

@@ -505,7 +505,7 @@ func (d *DashboardState) ReleaseSuspendedPane(pane PaneId, sessionID string) {
 }
 
 // sessionNoticeName is "Session" and the shared notice name, cut to fit a
-// notice. See core's StateState.SessionNoticeName.
+// notice. See chat.SessionNames.NoticeTitle.
 func (d *DashboardState) sessionNoticeName(sessionID string) string {
 	return l10n.F("Session %s", d.SessionNoticeTitle(sessionID))
 }
@@ -513,7 +513,7 @@ func (d *DashboardState) sessionNoticeName(sessionID string) string {
 // SessionNoticeTitle is the shared notice name alone, cut to fit a notice,
 // for a sentence that says "Session" itself so a translation can word it.
 func (d *DashboardState) SessionNoticeTitle(sessionID string) string {
-	return FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
+	return d.sessionNames().NoticeTitle(sessionID)
 }
 
 // TerminalTitle is the terminal title the host should show: `mj` alone when

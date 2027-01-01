@@ -171,7 +171,7 @@ func (d *DashboardState) GoConversationTitle(sessionID string) string {
 		return l10n.T("Conversation")
 	}
 	if session.HasGivenName() {
-		return session.ListedTitle()
+		return d.sessionName(session).String()
 	}
 	sessions := []*core.SessionRecord{}
 	for _, other := range d.state.Get().Sessions.All() {

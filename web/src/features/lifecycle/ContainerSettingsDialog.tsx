@@ -1,3 +1,4 @@
+import { sessionTitle } from '../../api/types';
 import { AlertTriangle, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
@@ -132,7 +133,7 @@ export function ContainerSettingsDialog({
   return (
     <ModalFrame
       title={t('Container settings')}
-      subtitle={session.title}
+      subtitle={sessionTitle(session)}
       onClose={onClose}
       wide
       footer={

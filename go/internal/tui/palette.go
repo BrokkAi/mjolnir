@@ -65,8 +65,8 @@ type CommandPalette struct {
 	sessionOnly bool
 	// sessionID is the session the menu acts on; nil when there is none.
 	sessionID *string
-	// sessionTitle is the session menu's title; nil for the command palette.
-	sessionTitle *string
+	// sessionTitle is the session menu's title; empty for the command palette.
+	sessionTitle chat.SessionName
 	// workspacePopup is the workspace list open on the "Change workspace"
 	// row, if any.
 	workspacePopup *WorkspacePopup
@@ -79,7 +79,6 @@ func (p *CommandPalette) Clone() CommandPalette {
 	clone.entries = slices.Clone(p.entries)
 	clone.form = p.form.Clone()
 	clone.sessionID = workspacesCloneString(p.sessionID)
-	clone.sessionTitle = workspacesCloneString(p.sessionTitle)
 	if p.workspacePopup != nil {
 		popup := p.workspacePopup.Clone()
 		clone.workspacePopup = &popup
@@ -98,7 +97,7 @@ func (p *CommandPalette) Equal(other *CommandPalette) bool {
 		p.form.Equal(&other.form) &&
 		p.sessionOnly == other.sessionOnly &&
 		workspacesStringsEqual(p.sessionID, other.sessionID) &&
-		workspacesStringsEqual(p.sessionTitle, other.sessionTitle) &&
+		p.sessionTitle == other.sessionTitle &&
 		samePopup
 }
 
@@ -426,16 +425,13 @@ func sessionMenuLabel(dashboard *DashboardState, palette *CommandPalette, id Com
 //
 // The selected session's group is headed by the session's own name, because
 // "Stop" means nothing without saying what it stops.
-func headingFor(dashboard *DashboardState, scope Scope) string {
+func headingFor(dashboard *DashboardState, scope Scope) chat.SessionName {
 	if scope == ScopeSession {
 		if session := dashboard.commandSession(); session != nil {
-			if dashboard.goMode != nil {
-				return dashboard.GoConversationTitle(session.ID)
-			}
-			return sessionName(session)
+			return dashboard.listedSessionName(session)
 		}
 	}
-	return scope.heading()
+	return chat.SessionName{Title: scope.heading()}
 }
 
 // paneScope is the pane group the palette lists after the selected
@@ -641,18 +637,13 @@ func (d *DashboardState) beginPalette() {
 }
 
 func (d *DashboardState) beginSessionPalette() {
-	var sessionID, sessionTitle *string
+	var sessionID *string
+	var sessionTitle chat.SessionName
 	if id, ok := d.commandSessionID(); ok {
 		sessionID = &id
 	}
 	if session := d.commandSession(); session != nil {
-		var title string
-		if d.goMode != nil {
-			title = d.GoConversationTitle(session.ID)
-		} else {
-			title = sessionName(session)
-		}
-		sessionTitle = &title
+		sessionTitle = d.listedSessionName(session)
 	}
 	entries := sessionMenuEntries(d)
 	palette := &CommandPalette{
@@ -872,7 +863,7 @@ type PaletteLine interface {
 }
 
 // PaletteLineHeading is a group heading.
-type PaletteLineHeading string
+type PaletteLineHeading chat.SessionName
 
 // PaletteLineBlank is an empty row between session-menu sections.
 type PaletteLineBlank struct{}
@@ -913,11 +904,11 @@ func paletteLines(dashboard *DashboardState, palette *CommandPalette) []PaletteL
 				}
 				switch next {
 				case 0:
-					lines = append(lines, PaletteLineHeading(l10n.T("Content")))
+					lines = append(lines, PaletteLineHeading{Title: l10n.T("Content")})
 				case 1:
-					lines = append(lines, PaletteLineHeading(l10n.T("Organize")))
+					lines = append(lines, PaletteLineHeading{Title: l10n.T("Organize")})
 				default:
-					lines = append(lines, PaletteLineHeading(l10n.T("Lifecycle")))
+					lines = append(lines, PaletteLineHeading{Title: l10n.T("Lifecycle")})
 				}
 				section = next
 			}
@@ -939,7 +930,7 @@ func paletteLines(dashboard *DashboardState, palette *CommandPalette) []PaletteL
 			if group != nil {
 				lines = append(lines, PaletteLineHeading(headingFor(dashboard, *group)))
 			} else {
-				lines = append(lines, PaletteLineHeading(l10n.T("Recent")))
+				lines = append(lines, PaletteLineHeading{Title: l10n.T("Recent")})
 			}
 			previous = group
 			started = true
@@ -1009,8 +1000,8 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	form.BeginFrame()
 	form.SetBounds(popup)
 	title := chat.ThemeGlyphs().Spark + " " + l10n.T("Commands")
-	if palette.sessionTitle != nil {
-		title = FitSessionName(*palette.sessionTitle, max(popup.Dx()-8, 0))
+	if palette.sessionTitle.Title != "" {
+		title = palette.sessionTitle.Fit(max(popup.Dx()-8, 0), TruncateSummary)
 	}
 	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), true)
 	outer := chat.Modal().WithTitle(titleLine)
@@ -1072,7 +1063,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 		case PaletteLineHeading:
 			rowMap = append(rowMap, nil)
 			enabled = append(enabled, false)
-			heading := truncateToCells(string(line), max(width-4, 0), TruncatePlain)
+			heading := chat.SessionName(line).Fit(max(width-4, 0), TruncatePlain)
 			ruleWidth := max(width-(utf8.RuneCountInString(heading)+4), 0)
 			items = append(items, chat.LineFrom(
 				chat.StyledSpan("  "+heading+"  ", chat.Title(true)),

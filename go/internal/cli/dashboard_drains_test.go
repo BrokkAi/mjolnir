@@ -184,7 +184,7 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				lifecycleOperations: map[string]*activeLifecycleOperation{},
 			}
 			explanation := "No Git commit yet: this conversation edits the folder directly."
-			named := "Session " + tui.FitSessionName(title, tui.NoticeNameCells) + ": " + explanation
+			named := "Session " + tui.FitSessionName(title, chat.NoticeNameCells) + ": " + explanation
 			// Recent messages names the session the explanation is about.
 			wantLogged := func(stage string) {
 				t.Helper()
@@ -280,9 +280,8 @@ func TestRuntimeNoticeNamesItsSessionInRecentMessages(t *testing.T) {
 	}
 }
 
-// Two sessions launched with the same prompt share a title, and so the name
-// Recent messages gives them. The same daemon notice about each is still two
-// entries there, while the launch showing one session's change again adds none.
+// Recent messages identifies both sessions even when their titles look
+// identical. Showing the second notice again adds no third entry.
 func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *testing.T) {
 	const direct = "No Git commit yet: this conversation edits the folder directly."
 	long := "Fix the parser so nested generics in trait bounds stop crashing"
@@ -308,10 +307,15 @@ func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *tes
 		}})
 		c.drainRuntimeNotices()
 		c.showLaunchStatus("second-session", "Session second-session is ready")
-		named := "Session " + tui.FitSessionName(titles[0], tui.NoticeNameCells) + ": " + direct
 		history := notices.History()
-		if len(history) != 2 || history[0].Text != named || history[1].Text != named {
-			t.Fatalf("titles %q: Recent messages %+v, want %q once per session", titles, history, named)
+		if len(history) != 2 {
+			t.Fatalf("titles %q: Recent messages %+v, want one entry per session", titles, history)
+		}
+		for index, id := range []string{"second-session", "first-session"} {
+			want := "Session " + dashboard.SessionNoticeTitle(id) + ": " + direct
+			if history[index].Text != want || !strings.Contains(want, core.ShortID(id)) {
+				t.Fatalf("titles %q: Recent messages %+v, want entry %d to identify %s", titles, history, index, id)
+			}
 		}
 	}
 }

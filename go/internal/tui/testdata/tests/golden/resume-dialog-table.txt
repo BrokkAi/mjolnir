@@ -10,8 +10,8 @@
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
-│          │ │codex-1         localhost/bifrost-fird    Aug 9, 2026     ACP pretty name                                      │ │           │
-│          │ │codex-1         precision-3260/bifrost    Aug 9, 2026     ACP pretty name                                      │ │           │
+│          │ │codex-1         localhost/bifrost-fird    Aug 9, 2026     ACP pretty name · local-se                           │ │           │
+│          │ │codex-1         precision-3260/bifrost    Aug 9, 2026     ACP pretty name · remote-s                           │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │

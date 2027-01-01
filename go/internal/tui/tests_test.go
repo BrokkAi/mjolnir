@@ -3495,10 +3495,12 @@ func TestTheASCIISymbolSetDrawsTheDashboardWithoutNonASCIIGlyphs(t *testing.T) {
 	if !anyLineContains(lines, "+---") {
 		t.Fatalf("ASCII borders: %#v", lines)
 	}
-	if !anyLineContains(lines, "ACP pretty name  br feature/x") {
-		t.Fatalf("%#v", lines)
+	// The title's duplicate suffix uses the ASCII separator; the row needs the
+	// wider pane for the branch marker to follow it.
+	wide := drawn(dashboard, 200, 40)
+	if !anyLineContains(wide, "ACP pretty name - asks  br feature/x") {
+		t.Fatalf("%#v", wide)
 	}
-	wide := drawn(dashboard, 160, 40)
 	if !anyLineContains(wide, "br feature/x +1 -2 ~2") {
 		t.Fatalf("%#v", wide)
 	}

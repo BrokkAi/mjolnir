@@ -212,7 +212,7 @@ func paletteSessionMenuLayout(t *testing.T, dashboard *DashboardState) []string 
 	for _, line := range paletteLines(dashboard, palette.CommandPalette) {
 		switch line := line.(type) {
 		case PaletteLineHeading:
-			layout = append(layout, "["+string(line)+"]")
+			layout = append(layout, "["+line.Title+"]")
 		case PaletteLineBlank:
 			layout = append(layout, "")
 		case PaletteLineCommand:

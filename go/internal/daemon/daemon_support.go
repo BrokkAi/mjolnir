@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -53,12 +54,11 @@ func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 	switch outcome := result.Outcome.Value.(type) {
 	case controller.WorkerUpgradeOutcomeUpgraded:
 		slog.Info("replaced the session worker with the current build", "session_id", sessionID, "build", outcome.Build)
-		name := withOwner(state, func(owner *runtimeStateOwner) string {
-			if session, ok := owner.controller().State.Sessions.Get(sessionID); ok {
-				return session.ListedTitle()
-			}
-			return sessionID
-		})
+		snapshot := withOwner(state, func(owner *runtimeStateOwner) core.StateState { return owner.controller().State })
+		name := sessionID
+		if session := snapshot.Sessions.GetShared(sessionID); session != nil {
+			name = chat.NewSessionNames(&snapshot).Name(session).String()
+		}
 		state.pushNoticef(sessionID, "Upgraded the worker for %s.", name)
 	case controller.WorkerUpgradeOutcomeAlreadyCurrent:
 		slog.Debug("session worker already runs the current build", "session_id", sessionID, "build", outcome.Build)

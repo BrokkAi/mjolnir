@@ -1409,21 +1409,19 @@ func renderWorkspaceTabs(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 		segments := make([]string, 0, len(chain))
 		// deepestTitle is the deepest parent's title without the reviewers
 		// prefix, which a sidebar too narrow for the prefix shows instead.
-		deepestTitle := ""
+		var deepestTitle chat.SessionName
 		for _, workspace := range chain {
-			title := workspace.ParentID
+			name := chat.SessionName{Title: workspace.ParentID}
 			if session := dashboard.state.Get().Sessions.GetShared(workspace.ParentID); session != nil {
-				title = session.ListedTitle()
+				name = dashboard.sessionName(session)
 			}
-			title = strings.Join(strings.Fields(title), " ")
-			deepestTitle = title
+			name.Title = strings.Join(strings.Fields(name.Title), " ")
+			deepestTitle = name
+			title := name.String()
 			if workspace.Kind == core.SubagentKindReviewer {
 				title = l10n.F("Reviewers · %s", title)
 			}
 			segments = append(segments, title)
-		}
-		if !dashboard.ReviewersWorkspaceOpen() && len(segments) > 0 {
-			deepestTitle = segments[len(segments)-1]
 		}
 		closeWidth := min(3, inner.Dx())
 		closeArea := uv.Rect(max(inner.Max.X-closeWidth, 0), inner.Min.Y, closeWidth, 1)
@@ -1574,7 +1572,7 @@ func workspaceTabLine(name string, badge *chat.Span, width int, style chat.Style
 // workspaceBreadcrumb is the path of parents down to the deepest, elided from
 // the top to fit width; deepestTitle is the deepest segment as it reads when
 // even it alone does not fit.
-func workspaceBreadcrumb(segments []string, deepestTitle string, width int) string {
+func workspaceBreadcrumb(segments []string, deepestTitle chat.SessionName, width int) string {
 	const separator = " › "
 	const elided = "… › "
 	if len(segments) == 0 {
@@ -1596,11 +1594,10 @@ func workspaceBreadcrumb(segments []string, deepestTitle string, width int) stri
 			return padding + path + padding
 		}
 	}
-	title := deepestTitle
-	if chat.RawLine(deepest).Width() <= available {
-		title = deepest
+	title := deepest
+	if chat.RawLine(deepest).Width() > available {
+		title = deepestTitle.Fit(available, TruncatePlain)
 	}
-	title = truncateToCells(title, available, TruncatePlain)
 	return padding + title + padding
 }
 

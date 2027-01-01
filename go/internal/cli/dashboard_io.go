@@ -292,9 +292,9 @@ type dashboardIoUpdateRemotePreflight struct {
 }
 
 type dashboardIoUpdateRenameSession struct {
+	sessionID string
+	// title is the title the daemon stored, or the attempted one on failure.
 	title string
-	// saved is the title the daemon stored.
-	saved string
 	err   error
 }
 
@@ -1660,13 +1660,16 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.T("That prompt had already been sent; Enter sends your edited draft as a new prompt."))
 		}
 	case dashboardIoUpdateRenameSession:
+		// The reply can beat the feed. Compare the new title with its
+		// peers on a copy, preserving the session's lifecycle state.
+		record, _ := c.controller.State.Sessions.Get(update.sessionID)
+		record.ID = update.sessionID
+		record.SessionTitleOverride = &update.title
+		name := recordNoticeName(&c.controller.State, &record)
 		if update.err == nil {
-			c.dashboard.SetNotice(l10n.F("Renamed session to %s", tui.FitSessionName(update.saved, tui.NoticeNameCells)))
+			c.dashboard.SetNotice(l10n.F("Renamed session to %s", name))
 		} else {
-			c.dashboard.SetNotice(l10n.F(
-				"Rename failed for %s: %s",
-				tui.FitSessionName(update.title, tui.NoticeNameCells), client.FailureText(update.err),
-			))
+			c.dashboard.SetNotice(l10n.F("Rename failed for %s: %s", name, client.FailureText(update.err)))
 		}
 	case dashboardIoUpdateDecisionResponse:
 		c.applyDecisionResponse(update)
@@ -1679,7 +1682,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 		}
 	case dashboardIoUpdateChangeWorkspace:
-		workspaceName := tui.FitSessionName(update.workspaceName, tui.NoticeNameCells)
+		workspaceName := tui.FitSessionName(update.workspaceName, chat.NoticeNameCells)
 		if update.err == nil {
 			c.dashboard.SetNotice(l10n.F("Moved %s to workspace \"%s\".", c.sessionNoticeName(update.sessionID), workspaceName))
 		} else {
@@ -2509,14 +2512,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	// Taken before the reload: a destroy removes the record, and the runtime
 	// snapshot may already have dropped it.
-	var takenAtStart *string
-	if operation != nil {
-		takenAtStart = &operation.noticeName
-	} else if launch := update.launch; launch != nil {
-		registeredName := launch.session.NoticeName()
-		takenAtStart = &registeredName
-	}
-	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
+	name := reloaded.reload.noticeName(&c.controller.State)
 	// A replaced operation returned above without applying its read, which
 	// may predate metadata the dashboard took since.
 	c.applyStoredMetadataRead(reloaded.read)
@@ -2719,23 +2715,31 @@ func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err 
 	}
 }
 
-// sessionNoticeName is how a notice names a session; see
-// core.StateState.SessionNoticeName.
 func sessionNoticeName(state *core.StateState, sessionID string) string {
-	// A session named by its initial prompt can have a title of many
-	// paragraphs; a notice names it by the start, on one line.
-	return tui.FitSessionName(state.SessionNoticeName(sessionID), tui.NoticeNameCells)
+	return chat.SessionNoticeTitle(state, sessionID)
 }
 
-// lifecycleNoticeName is how a lifecycle's completion notice names its
-// session. The daemon's runtime snapshot can drop a destroyed session's
-// record before the lifecycle reload lands, so when the record is gone the
-// name taken when the operation began stands in (launch finding R5-4).
-func lifecycleNoticeName(state *core.StateState, sessionID string, takenAtStart *string) string {
-	if takenAtStart != nil && !state.Sessions.ContainsKey(sessionID) {
-		return tui.FitSessionName(*takenAtStart, tui.NoticeNameCells)
+// recordNoticeName names a session whose latest title is outside the feed.
+func recordNoticeName(state *core.StateState, record *core.SessionRecord) string {
+	updated := *state
+	updated.Sessions.Insert(record.ID, *record)
+	return sessionNoticeName(&updated, record.ID)
+}
+
+// The runtime snapshot can drop the record before a lifecycle reload
+// lands. Keep the name captured at submission or the registered launch
+// title when that happens (launch finding R5-4).
+func (r *lifecycleReload) noticeName(state *core.StateState) string {
+	id := r.update.sessionID
+	if !state.Sessions.ContainsKey(id) {
+		if r.operation != nil {
+			return r.operation.noticeName
+		}
+		if r.update.launch != nil {
+			return recordNoticeName(state, &r.update.launch.session)
+		}
 	}
-	return sessionNoticeName(state, sessionID)
+	return sessionNoticeName(state, id)
 }
 
 func (c *dashboardContext) applySuspendPreflight(id uint64, p core.SuspendPreflight) {

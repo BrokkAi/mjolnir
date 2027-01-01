@@ -84,7 +84,7 @@ const preview: ContainerUpgradePreview = {
   },
 };
 
-function openModal(kind: 'suspend' | 'container-settings' | 'retry-container-upgrade' | 'destroy') {
+function openModal(kind: 'rename' | 'suspend' | 'container-settings' | 'retry-container-upgrade' | 'destroy') {
   act(() => {
     useLifecycleModal.getState().openModal({ kind, sessionId: 's1' });
   });
@@ -112,6 +112,13 @@ afterEach(() => {
 });
 
 describe('Session lifecycle dialogs', () => {
+  it('prefills Rename with the default title without its display suffix', () => {
+    useSessionStore.setState({ sessionsById: { s1: session({ given_title: undefined, title: 'Task', display_title: 'Task · abcdef01' }) } });
+    render(<SessionActionModal />);
+    openModal('rename');
+    expect(screen.getByRole('textbox')).toHaveValue('Task');
+  });
+
   it('shows raw checkout files and submits without discard or abort consent', async () => {
     const actions: ControllerAction[] = [];
     mockFetch({

@@ -155,6 +155,10 @@ func (v *viewerPublication) observeRuntime(next *wiretypes.RuntimeProjection, na
 			v.dirty[id] = struct{}{}
 		}
 	}
+	// A peer can gain or lose a suffix without changing its own record.
+	for id := range v.runtime.SessionNameSuffixes.Changes(next.SessionNameSuffixes, deepEqualValues[string]) {
+		v.dirty[id] = struct{}{}
+	}
 	for id := range v.runtime.Verdicts.Changes(next.Verdicts, deepEqualValues[wiretypes.SessionVerdict]) {
 		v.dirty[id] = struct{}{}
 	}
@@ -382,6 +386,7 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 		views,
 		stamp,
 		viewerRecordSelection{
+			suffixes:            v.runtime.SessionNameSuffixes,
 			ids:                 v.dirty,
 			children:            v.children,
 			failedLaunchRetries: &failedLaunchRetries,

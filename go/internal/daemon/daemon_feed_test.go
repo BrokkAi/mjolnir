@@ -2504,6 +2504,21 @@ func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	raw.Records.Remove(unrelated)
 	check("First", true)
 
+	// A peer can change the displayed name of an unchanged recipient.
+	title(unrelated, "First")
+	disambiguated := "First · " + core.ShortID(first)
+	check(disambiguated, false)
+	title(unrelated, "Different")
+	check("First", false)
+	title(unrelated, "First")
+	check(disambiguated, false)
+	raw.Subagents.Insert(unrelated, core.SubagentMetadata{ParentSessionID: first, Kind: core.SubagentKindWorker})
+	check("First", false)
+	raw.Subagents.Remove(unrelated)
+	check(disambiguated, false)
+	raw.Records.Remove(unrelated)
+	check("First", false)
+
 	// Ambiguous and hidden recipients must remain dependencies.
 	title(collision, "Collision")
 	check("recorded", false)

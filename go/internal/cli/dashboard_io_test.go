@@ -418,16 +418,21 @@ func TestNoticesNameAnUnnamedSessionByTheTitleItWasCreatedWith(t *testing.T) {
 // Hard-won: b67f7811: a destroyed record disappeared before its completion notice could name it.
 func TestALifecycleNoticeKeepsTheNameTakenWhenTheOperationBegan(t *testing.T) {
 	empty := core.NewStateState()
-	if got := lifecycleNoticeName(&empty, "5590965c-gamma", pointer("gamma")); got != "gamma" {
+	reload := lifecycleReload{
+		update:    dashboardLifecycleUpdate{sessionID: "5590965c-gamma"},
+		operation: &activeLifecycleOperation{noticeName: "gamma"},
+	}
+	if got := reload.noticeName(&empty); got != "gamma" {
 		t.Fatalf("name %q, want the name taken at start", got)
 	}
-	if got := lifecycleNoticeName(&empty, "5590965c-gamma", nil); got != "5590965c" {
+	remote := lifecycleReload{update: reload.update}
+	if got := remote.noticeName(&empty); got != "5590965c" {
 		t.Fatalf("name %q, want the short id", got)
 	}
 	renamed := lifecycleSession("5590965c-gamma", "default", core.SessionStateStopped)
 	renamed.SessionTitleOverride = pointer("gamma two")
 	state := lifecycleTestState(renamed)
-	if got := lifecycleNoticeName(&state, "5590965c-gamma", pointer("gamma")); got != "gamma two" {
+	if got := reload.noticeName(&state); got != "gamma two" {
 		t.Fatalf("name %q, want the record's newer name", got)
 	}
 }
@@ -1674,5 +1679,22 @@ func TestAnExpiredRuntimeWaitIsNotCountedAsAFailure(t *testing.T) {
 				t.Errorf("Recent messages %+v, want the expiry newest and not a failure", history)
 			}
 		})
+	}
+}
+
+// The rename response can arrive before the runtime feed. Compare the
+// saved title with other sessions, excluding the old copy of this session.
+func TestRenameNoticeBeforeRuntimeFeed(t *testing.T) {
+	const id = "a1b2c3d4-renamed"
+	old := lifecycleSession(id, "main", core.SessionStateStopped)
+	old.Title = "Original"
+	peer := lifecycleSession("e5f6a7b8-peer", "main", core.SessionStateStopped)
+	peer.Title = "Fix the parser"
+	c := newLaunchLoop(t).c
+	c.controller.State = lifecycleTestState(old, peer)
+	c.applyDashboardIoUpdate(dashboardIoUpdateRenameSession{sessionID: id, title: peer.Title})
+	requireNotice(t, c.dashboard, "Renamed session to Fix the parser · a1b2c3d4")
+	if got := c.controller.State.Sessions.GetShared(id).ListedTitle(); got != old.Title {
+		t.Fatalf("rename changed feed title to %q", got)
 	}
 }

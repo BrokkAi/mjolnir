@@ -317,7 +317,7 @@ func (d *DashboardState) PriorityWaiting() int {
 
 func (d *DashboardState) prioritySessionTitle(sessionID string) string {
 	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
-		return session.ListedTitle()
+		return d.sessionName(session).String()
 	}
 	return sessionID
 }
@@ -445,7 +445,7 @@ type activityQueue struct {
 func (d *DashboardState) priorityEntry(item core.PriorityItem) NotificationEntry {
 	var title, project string
 	if session := d.state.Get().Sessions.GetShared(item.SessionID); session != nil {
-		title = session.ListedTitle()
+		title = d.sessionName(session).String()
 		project = d.sessionProjectName(session.ID)
 	} else if item.Kind == core.PriorityKindLaunch {
 		title = l10n.T("Launch failed")

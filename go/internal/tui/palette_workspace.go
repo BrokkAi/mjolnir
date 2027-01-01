@@ -217,11 +217,11 @@ func (d *DashboardState) commitWorkspaceChoice(index int) DashboardAction {
 		d.SetNotice(l10n.T("This session is no longer available."))
 		return DashboardActionNone{}
 	}
-	name := sessionName(session)
+	name := d.sessionName(session)
 	if index == popup.current {
 		d.SetNotice(l10n.F(
 			"Session \"%s\" is already in workspace \"%s\".",
-			FitSessionName(name, NoticeNameCells),
+			name.Fit(NoticeNameCells, TruncateSummary),
 			FitSessionName(workspaceName, NoticeNameCells),
 		))
 		return DashboardActionNone{}

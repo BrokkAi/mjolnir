@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -219,7 +220,7 @@ func viewerSnapshotAt(controllerArg *controller.Controller, workspaces []core.Wo
 			V0 uint64
 			V1 uint64
 		}{revision, now},
-		viewerRecordSelection{ids: ids, children: children},
+		viewerRecordSelection{ids: ids, children: children, suffixes: chat.NewSessionNames(&controllerArg.State).Suffixes},
 		&capture,
 	)
 }
@@ -269,7 +270,7 @@ func turnStatusCorpusViewer(capture *wiretypes.RuntimeProjection, committed *sto
 			V0 uint64
 			V1 uint64
 		}{1, 1},
-		viewerRecordSelection{ids: ids, children: children},
+		viewerRecordSelection{ids: ids, children: children, suffixes: chat.NewSessionNames(&controllerArg.State).Suffixes},
 		capture,
 	)
 }

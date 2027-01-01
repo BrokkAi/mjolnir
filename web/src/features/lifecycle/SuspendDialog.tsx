@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, ChevronRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, listKeepFiles, suspendPreflight } from '../../api/client';
-import { checkoutLabel } from '../../api/types';
+import { sessionTitle, checkoutLabel } from '../../api/types';
 import type {
   ControllerAction,
   ExistingCheckpointSummary,
@@ -261,7 +261,7 @@ export function SuspendDialog({
   return (
     <ModalFrame
       title={t('Suspend session')}
-      subtitle={session.title}
+      subtitle={sessionTitle(session)}
       onClose={onClose}
       wide
       footer={

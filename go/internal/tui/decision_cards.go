@@ -186,7 +186,7 @@ func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntr
 	session := d.state.Get().Sessions.GetShared(card.SessionID)
 	var title, project string
 	if session != nil {
-		title = session.ListedTitle()
+		title = d.sessionName(session).String()
 		project = d.sessionProjectName(session.ID)
 	} else {
 		title = card.SessionID

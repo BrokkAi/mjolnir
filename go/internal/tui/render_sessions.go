@@ -254,10 +254,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				continue
 			}
 			session := sessions[index]
-			displayName := sessionName(session)
-			if dashboard.goMode != nil {
-				displayName = dashboard.GoConversationTitle(session.ID)
-			}
+			displayName := dashboard.listedSessionName(session)
 			detail := (*dashboard.sessionDetails.Get())[session.ID]
 			reviews := dashboard.sessionReviews(session.ID)
 			attention := dashboard.AttentionLevel(session.ID)
@@ -352,7 +349,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			case SessionRowFormRepair:
 				errorStyle := chat.Style{}.Foreground(chat.ThemePalette().SessionError)
 				lines = append(lines,
-					chat.StyledLine(prefix+fitRoleAndName(role, displayName, max(width-3, 0)-cellWidth(prefix))+displayName, errorStyle),
+					chat.StyledLine(prefix+fitRoleAndName(role, displayName, titleWidth-cellWidth(prefix)), errorStyle),
 					chat.StyledLine("  "+l10n.T("Needs config repair"), errorStyle))
 				if form.Hint {
 					hint := l10n.T("Enter for repair details")
@@ -526,7 +523,7 @@ func (c *OutputPreviewCache) rows(label string, message string, width int) []cha
 func expandedSessionLines(
 	lines *[]chat.Line,
 	session *core.SessionRecord,
-	displayName string,
+	displayName chat.SessionName,
 	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
@@ -549,7 +546,8 @@ func expandedSessionLines(
 	hasVerdict, waking bool,
 ) {
 	style := chat.Style{}.Foreground(sessionBandColor(attention, session.State, verdict.SubtreeIdle)).Bold()
-	name := recoveryWarningName(session, displayName, nowEpochSeconds)
+	name := displayName
+	name.Title = recoveryWarningName(session, name.Title, nowEpochSeconds)
 	// The pin and ellipsis actions occupy the right of the first line only.
 	// Keep the activity and output lines at the full content width so a
 	// running clock and queued count remain readable in a compact pane.
@@ -603,11 +601,13 @@ func cpuRowLabel(cpu *CpuShare) (string, bool) {
 	return cpu.label(), true
 }
 
-// fitRoleAndName is the role badge for a title with room cells, or "" when
-// the name would then show fewer than minRoleNameCells cells of itself (or
-// its own width, if shorter). The name tells siblings of one role apart, so
-// it wins; the ellipsis of a truncated name shows none of it.
-func fitRoleAndName(role string, name string, room int) string {
+func fitRoleAndName(role string, name chat.SessionName, room int) string {
+	badge := roleBadge(role, name.Title, max(room-cellWidth(name.Suffix), 0))
+	return badge + name.Fit(max(room-cellWidth(badge), 0), TruncatePlain)
+}
+
+// Drop the badge when the name would lose its first minRoleNameCells.
+func roleBadge(role, name string, room int) string {
 	if role == "" {
 		return ""
 	}
@@ -630,22 +630,21 @@ const minRoleNameCells = 12
 // edge the row's controls leave clear. A narrow row truncates the name before
 // it gives up the CPU; the CPU goes only when the name would get fewer than
 // [minNameCellsWithCPU] cells (or its own width, if shorter).
-func sessionTitleSpans(prefix string, role string, name string, style chat.Style, branch *string, cpu *CpuShare, titleWidth int) []chat.Span {
+func sessionTitleSpans(prefix string, role string, name chat.SessionName, style chat.Style, branch *string, cpu *CpuShare, titleWidth int) []chat.Span {
 	prefixWidth := chat.RawLine(prefix).Width()
 	nameRoom := max(titleWidth-prefixWidth, 0)
 	cpuText, hasCPU := cpuRowLabel(cpu)
 	if hasCPU {
 		cpuWidth := chat.RawLine(cpuText).Width() + 1
-		nameWidth := chat.RawLine(name).Width()
-		hasCPU = max(nameRoom-cpuWidth, 0) >= min(nameWidth, minNameCellsWithCPU)
+		nameWidth := chat.RawLine(name.Title).Width()
+		hasCPU = max(nameRoom-cpuWidth, 0) >= min(nameWidth, minNameCellsWithCPU)+cellWidth(name.Suffix)
 	}
 	cpuWidth := 0
 	if hasCPU {
 		cpuWidth = chat.RawLine(cpuText).Width() + 1
 	}
 	room := max(nameRoom-cpuWidth, 0)
-	badge := fitRoleAndName(role, name, room)
-	title := badge + truncateToCells(name, max(room-cellWidth(badge), 0), TruncatePlain)
+	title := fitRoleAndName(role, name, room)
 	titleCells := chat.RawLine(title).Width()
 	spans := []chat.Span{chat.StyledSpan(prefix+title, style)}
 	used := prefixWidth + titleCells
@@ -876,7 +875,7 @@ func compactSessionLines(
 	lines *[]chat.Line,
 	prefix string,
 	session *core.SessionRecord,
-	displayName string,
+	displayName chat.SessionName,
 	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
@@ -906,7 +905,8 @@ func compactSessionLines(
 		hasVerdict:      hasVerdict,
 	}
 	style := facts.style().Bold()
-	name := recoveryWarningName(session, displayName, nowEpochSeconds)
+	name := displayName
+	name.Title = recoveryWarningName(session, name.Title, nowEpochSeconds)
 	// The pin and ellipsis actions occupy the right of the first line only;
 	// retain the full width for the status line below it.
 	*lines = append(*lines,
@@ -1874,7 +1874,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 func sessionTransitionLine(
 	prefix string,
 	session *core.SessionRecord,
-	displayName string,
+	displayName chat.SessionName,
 	role string,
 	transition core.SessionTransitionKind,
 	operation *SessionOperationDisplay,
@@ -1913,10 +1913,13 @@ func sessionTransitionLine(
 	// is a single line, so anything after it is what truncation drops first;
 	// sessions starting together on one target differ only by their names.
 	// Keep the name to half the row so the stage and clock always survive.
-	contentWidth := max(max(width-3, 0)-cellWidth(prefix), 0)
+	lineWidth := max(width-3, 0)
+	if displayName.Suffix != "" {
+		lineWidth = sessionTitleWidth(width)
+	}
+	contentWidth := max(lineWidth-cellWidth(prefix), 0)
 	nameRoom := min(max(contentWidth/2, 12), contentWidth)
-	badge := fitRoleAndName(role, displayName, nameRoom)
-	name := badge + truncateToCells(displayName, max(nameRoom-cellWidth(badge), 0), TruncatePlain)
+	name := fitRoleAndName(role, displayName, nameRoom)
 	failed := ""
 	if failure != nil {
 		failed = " · " + l10n.F("failed: %s", core.SanitizeTerminalLine(*failure))
@@ -1927,8 +1930,13 @@ func sessionTransitionLine(
 	if failure != nil {
 		color = chat.ThemePalette().SessionError
 	}
+	// With no room for the stage, truncating the whole line would
+	// replace the final digit of the ID with the ellipsis.
+	if displayName.Suffix != "" && cellWidth(prefix+name)+cellWidth(chat.ThemeGlyphs().Ellipsis) > lineWidth {
+		line = prefix + name
+	}
 	return chat.StyledLine(
-		truncateToCells(line, max(width-3, 0), TruncateSummary),
+		truncateToCells(line, lineWidth, TruncateSummary),
 		chat.Style{}.Foreground(color).Bold())
 }
 
@@ -2089,13 +2097,28 @@ func sessionUpdatedAtEpochSeconds(session *core.SessionRecord) (uint64, bool) {
 	return uint64(updated.Unix()), true
 }
 
-// sessionName is the name a session row shows.
-func sessionName(session *core.SessionRecord) string {
-	return session.ListedTitle()
+func (d *DashboardState) listedSessionName(session *core.SessionRecord) chat.SessionName {
+	if d.goMode != nil && !session.HasGivenName() {
+		return chat.SessionName{Title: d.GoConversationTitle(session.ID)}
+	}
+	return d.sessionName(session)
+}
+
+// Share the collision index across rows, dialogs and notices for this state.
+func (d *DashboardState) sessionNames() *chat.SessionNames {
+	if revision := d.state.Revision(); d.sessionNamesRevision != revision {
+		d.sessionNamesField.Update(d.state.Get())
+		d.sessionNamesRevision = revision
+	}
+	return &d.sessionNamesField
+}
+
+func (d *DashboardState) sessionName(session *core.SessionRecord) chat.SessionName {
+	return d.sessionNames().Name(session)
 }
 
 // NoticeNameCells is how many cells a notice gives a session's name.
-const NoticeNameCells = 40
+const NoticeNameCells = chat.NoticeNameCells
 
 // FitSessionName is a session's name as one line of at most room cells, cut
 // with the theme's ellipsis. A session named by its initial prompt can have

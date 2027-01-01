@@ -1654,7 +1654,7 @@ func (c *dashboardContext) beginLifecycleOperation(sessionID string, kind tui.Se
 	c.syncChatRetirement()
 	return lifecycleOperationRequest{
 		sessionID:   sessionID,
-		sessionName: c.sessionNoticeName(sessionID),
+		sessionName: noticeName,
 		kind:        kind,
 		cancelled:   cancelled,
 		updates:     c.lifecycleUpdatesTx,

@@ -989,7 +989,7 @@ func (d *DashboardState) InterruptAllFinished(requested int, failures []Interrup
 	first := failures[0]
 	name := first.SessionID
 	if session := d.state.Get().Sessions.GetShared(first.SessionID); session != nil {
-		name = session.ListedTitle()
+		name = d.sessionName(session).String()
 	}
 	d.SetNotice(l10n.Count(
 		requested,
@@ -1914,7 +1914,7 @@ func (d *DashboardState) applySuspendPreflight(preflight core.SuspendPreflight) 
 	for _, id := range preflight.ChildrenNotHandedBack {
 		title := id
 		if session := d.state.Get().Sessions.GetShared(id); session != nil {
-			title = session.ListedTitle()
+			title = d.sessionName(session).String()
 		} else if pane, ok := (*d.nativeAgents.Get())[id]; ok && pane.Agent.Name != "" {
 			// A native agent is not a session record; the dialog names it.
 			title = pane.Agent.Name

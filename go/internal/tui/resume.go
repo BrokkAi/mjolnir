@@ -289,9 +289,10 @@ func (s ResumeRowStatus) explanation() (string, bool) {
 
 // ResumeRow is one row of the resume dialog.
 type ResumeRow struct {
-	key       ResumeRowKey
-	profileID string
-	title     string
+	key         ResumeRowKey
+	profileID   string
+	title       string
+	titleSuffix string
 	// origin is where the session ran and the project it opened directly,
 	// matching the live one-line summary. Native sessions use
 	// `local/<project>` because Hel has not chosen their import destination
@@ -1083,6 +1084,17 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			continue
 		}
 		rows = append(rows, helRow(client.ResumeCandidateOf(session, config)))
+	}
+	// The suspended picker includes records absent from the live feed.
+	// Compare all of its Mjolnir titles before search filters the rows.
+	if tab == ResumeTabHel && len(rows) > 1 {
+		var names chat.SessionNames
+		for _, row := range rows {
+			names.AddSuspended(row.key.ID, row.title)
+		}
+		for i, row := range rows {
+			rows[i].titleSuffix = names.SuspendedSuffix(row.key.ID, row.title)
+		}
 	}
 	for _, profile := range profiles {
 		for _, native := range profile.Sessions {
@@ -2882,7 +2894,7 @@ func (d *DashboardState) destroySelectedResumeRow() DashboardAction {
 	confirm := newConfirmDialog(ConfirmationDestroyStopped{
 		SessionID: sessionID,
 		Previous:  mode,
-	}).namingSession(row.title)
+	}).namingSession(d.resumeRowName(row))
 	d.mode = ModeConfirm{&confirm}
 	d.RebuildResumeRows()
 	return DashboardActionNone{}
@@ -3293,7 +3305,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
 		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, chat.ListIdentity(dashboard.resumeRowsIdentity), func(index int) chat.Line {
-			return resumeRowLine(&listRows[index], &layout, now)
+			return dashboard.resumeRowLine(&listRows[index], &layout, now)
 		}, &form.Form, ResumeFocusSessions)
 		// Tab away from the list to page through scan failures.
 		form.SetListKeepsPageKeys(ResumeFocusSessions)
@@ -3826,7 +3838,16 @@ func paddedCell(text string, width int) string {
 	return cut + strings.Repeat(" ", max(width-chat.RawLine(cut).Width(), 0))
 }
 
-func resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
+func (d *DashboardState) resumeRowName(row *ResumeRow) chat.SessionName {
+	if row.key.Kind == ResumeRowKeyKindLive {
+		if session := d.state.Get().Sessions.GetShared(row.key.ID); session != nil {
+			return d.sessionName(session)
+		}
+	}
+	return chat.SessionName{Title: row.title, Suffix: row.titleSuffix}
+}
+
+func (d *DashboardState) resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
 	palette := chat.ThemePalette()
 	titleStyle := chat.Style{}.Foreground(palette.Warning)
 	if row.status.isRecoverable() {
@@ -3889,8 +3910,7 @@ func resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
 	spans = append(spans,
 		// The title gives up the marks' cells so they always show in full.
 		chat.StyledSpan(
-			truncateToCells(
-				row.title,
+			d.resumeRowName(row).Fit(
 				max(layout.title-(chat.RawLine(marks).Width()+utf8.RuneCountInString(marker)), 0),
 				TruncateSummary,
 			),

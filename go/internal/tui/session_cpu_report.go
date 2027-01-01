@@ -215,7 +215,7 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 	if owner, ok := dashboard.cpuIncludedIn(sessionID); ok {
 		var detail *string
 		if session := dashboard.state.Get().Sessions.GetShared(owner); session != nil {
-			name := sessionName(session)
+			name := dashboard.sessionName(session).String()
 			detail = &name
 		}
 		return CpuSummary{main: l10n.T("included in parent"), muted: true, detail: detail}
@@ -303,7 +303,7 @@ func pushTree(dashboard *DashboardState, session *core.SessionRecord, listed map
 	metric := report.metric
 	summary := cpuSummaryOf(dashboard, session.ID, &metric)
 	spans := []chat.Span{
-		chat.RawSpan(fmt.Sprintf("%s%s  [%s]  ", strings.Repeat("  ", depth), sessionName(session), session.LastProfile)),
+		chat.RawSpan(fmt.Sprintf("%s%s  [%s]  ", strings.Repeat("  ", depth), dashboard.sessionName(session).String(), session.LastProfile)),
 		summary.mainSpan(),
 	}
 	if summary.detail != nil {
