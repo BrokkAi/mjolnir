@@ -32,12 +32,34 @@ var ErrCodexCatalogInvalidURL = errors.New("the model catalog URL is not valid")
 // codexCatalogFetchTimeout bounds the whole exchange, body included.
 const codexCatalogFetchTimeout = 8 * time.Second
 
-// CodexCatalogRequest is one catalog fetch: the catalog's URL and the
-// provider's API key, sent as a bearer token. It is the helper's standard
-// input, as JSON.
+// CodexCatalogRequest is private helper stdin. Environment holds only the
+// session's explicit network settings. The executing host supplies the rest.
 type CodexCatalogRequest struct {
-	URL    string `json:"url"`
-	APIKey string `json:"api_key"`
+	URL         string            `json:"url"`
+	APIKey      string            `json:"api_key"`
+	Environment map[string]string `json:"environment,omitempty"`
+}
+
+// CodexCatalogEnvironment keeps unrelated launch secrets out of the helper.
+// Preserve explicit clears and use a single spelling for Windows cache keys.
+func CodexCatalogEnvironment(environment map[string]string, target SshHostOs) map[string]string {
+	var settings map[string]string
+	for _, name := range []string{
+		"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+		"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE",
+	} {
+		if target.IsWindows() && name != strings.ToUpper(name) {
+			continue
+		}
+		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok {
+			if settings == nil {
+				settings = make(map[string]string)
+			}
+			settings[name] = value
+		}
+	}
+	return settings
 }
 
 // CodexCatalogUnavailableError says the provider did not give a catalog: the
@@ -63,7 +85,13 @@ func (r CodexCatalogRequest) fetch(timeout time.Duration) ([]byte, error) {
 	}
 	request.Header.Set("Authorization", "Bearer "+r.APIKey)
 	request.Header.Set("Accept", "application/json")
+	transport, err := r.transport(request.URL)
+	if err != nil {
+		return nil, err
+	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
+		Transport:     transport,
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

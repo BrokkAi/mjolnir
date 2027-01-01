@@ -91,7 +91,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	// Prewarm offers the catalog only when this daemon already holds a copy
 	// from an earlier launch; without one it is left for the launch that
 	// needs it.
-	refuseFetch := func(string, string) ([]byte, error) {
+	refuseFetch := func(core.CodexCatalogRequest) ([]byte, error) {
 		return nil, errors.New("prewarm does not fetch model catalogs")
 	}
 	if err := StageCodexCatalog(profileID, &profile, stage, core.ProfileOnlySite(backend.HostOS()), refuseFetch, CatalogCacheFor(&backend)); err != nil {

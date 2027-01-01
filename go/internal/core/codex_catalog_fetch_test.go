@@ -145,3 +145,27 @@ func TestCodexCatalogFetchAcceptsHTTPSAndIPv6(t *testing.T) {
 		t.Fatalf("expected a provider outage, got %v", err)
 	}
 }
+
+func TestCodexCatalogProxySelection(t *testing.T) {
+	const proxy = "http://proxy.example:8080"
+	const other = "http://other.example:3128"
+	request, err := http.NewRequest(http.MethodGet, "https://provider.example/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"https_proxy": proxy}, proxy},
+		{map[string]string{"HTTPS_PROXY": proxy, "ALL_PROXY": other}, proxy},
+		{map[string]string{"HTTP_PROXY": other, "all_proxy": proxy}, proxy},
+		{map[string]string{"HTTP_PROXY": other}, ""},
+		{map[string]string{"HTTPS_PROXY": proxy, "no_proxy": "provider.example"}, ""},
+	} {
+		got, err := catalogProxy(request.URL, tc.env)
+		if err != nil || got == nil && tc.want != "" || got != nil && got.String() != tc.want {
+			t.Fatalf("proxy for %v = %v, %v, want %q", tc.env, got, err, tc.want)
+		}
+	}
+}

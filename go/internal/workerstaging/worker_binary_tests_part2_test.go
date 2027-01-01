@@ -554,7 +554,7 @@ func TestAMatchingDigestNeverAuthorizesAStaleWorker(t *testing.T) {
 // connection.
 func TestFetchCatalogOverHTTPSDoesNotPanicInsideARuntimeContext(t *testing.T) {
 	// Port 1 refuses the connection at once, so no network is needed.
-	result, err := FetchCatalogOverHTTPS("http://127.0.0.1:1/models", "unused-key")
+	result, err := FetchCatalogOverHTTPS(core.CodexCatalogRequest{URL: "http://127.0.0.1:1/models", APIKey: "unused-key"})
 	if err == nil {
 		t.Fatalf("expected a connection error, got %q", result)
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -55,7 +56,8 @@ func TestCatalogFetchRunsPrivatelyOnSessionTarget(t *testing.T) {
 					executable = private
 				}
 				want := launchfence.Command(&backend, executable, "fetch-codex-catalog")
-				const url, key = "https://provider.invalid/models", "test-private-key"
+				const key = "test-private-key"
+				request := core.CodexCatalogRequest{URL: "https://provider.invalid/models", APIKey: key, Environment: map[string]string{"HTTPS_PROXY": "http://test-private-proxy.invalid:3128"}}
 				calls := 0
 				executor := &workerTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 					calls++
@@ -63,14 +65,15 @@ func TestCatalogFetchRunsPrivatelyOnSessionTarget(t *testing.T) {
 						t.Fatalf("wrong command or output visibility for %s", executable)
 					}
 					input, ok := cmd.SensitiveStdin()
-					var got map[string]string
+					var got core.CodexCatalogRequest
 					wire, err := json.Marshal(cmd)
-					if !ok || json.Unmarshal(input, &got) != nil || !maps.Equal(got, map[string]string{"url": url, "api_key": key}) || err != nil || strings.Contains(string(wire), key) {
+					if !ok || json.Unmarshal(input, &got) != nil || !reflect.DeepEqual(got, request) || err != nil ||
+						strings.Contains(string(wire), key) || strings.Contains(string(wire), "test-private-proxy") {
 						t.Fatal("catalog request must travel only on sensitive stdin")
 					}
 					return core.CommandOutput{Stdout: []byte(zaiCatalog)}, nil
 				}}
-				body, err := prep.CatalogFetcher(executor, &backend, root)(url, key)
+				body, err := prep.CatalogFetcher(executor, &backend, root)(request)
 				if err != nil || string(body) != zaiCatalog || calls != 1 {
 					t.Fatalf("fetch via %s: %d calls, %v", executable, calls, err)
 				}
@@ -98,7 +101,7 @@ func TestCatalogInvalidURLBypassesWarmCache(t *testing.T) {
 		writeFixture(t, filepath.Join(profile.Home, "config.toml"), []byte(strings.Replace(zaiConfig, "https://api.z.ai/api/v1", baseURL, 1)))
 		for _, target := range []core.TargetsTargetLocator{local, remote} {
 			cache := CatalogCacheFor(&target)
-			cache.Store(t.Name(), CatalogCacheKey(baseURL, "coding-plan-key"), zaiCatalog)
+			cache.Store(t.Name(), CatalogCacheKey(baseURL, "coding-plan-key", nil), zaiCatalog)
 			fetch := (WorkerFilePreparation{}).CatalogFetcher(executor, &target, "/session")
 			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.ProfileOnlySite(target.HostOS()), fetch, cache)
 			if !errors.Is(err, core.ErrCodexCatalogInvalidURL) || err.Error() != `profile "`+t.Name()+`": the model catalog URL is not valid` {
@@ -196,7 +199,7 @@ func TestCatalogPrewarmUsesOnlyTargetCache(t *testing.T) {
 	if err := StageCodexCatalog("glm", &profile, t.TempDir(), core.ProfileOnlySite(local.HostOS()), prep.CatalogFetcher(&workerTestExecutor{}, &local, ""), CatalogCacheFor(&local)); err != nil {
 		t.Fatal(err)
 	}
-	key := CatalogCacheKey(provider.URL, "coding-plan-key")
+	key := CatalogCacheKey(provider.URL, "coding-plan-key", nil)
 	if _, ok := (SharedCatalogCache{}).Load("glm", key); !ok {
 		t.Fatal("discovery did not share local catalog")
 	}
@@ -268,7 +271,7 @@ func TestCatalogFetchRequiresACompatibleCandidateHelper(t *testing.T) {
 	} {
 		prep := WorkerFilePreparation{Kind: WorkerFilePreparationStageCandidate, WindowsMemorySeedRunner: tc.runner}
 		fetch := prep.CatalogFetcher(&workerTestExecutor{}, tc.target, "root")
-		if _, err := fetch("https://example.invalid/models", "unused"); !errors.Is(err, errCatalogHelper) {
+		if _, err := fetch(core.CodexCatalogRequest{URL: "https://example.invalid/models", APIKey: "unused"}); !errors.Is(err, errCatalogHelper) {
 			t.Fatalf("invalid preparation was not refused: %v", err)
 		}
 	}
@@ -296,5 +299,92 @@ func TestCatalogRetirementOnlyTagsEphemeralNetworks(t *testing.T) {
 		if _, ok := cache.Load(t.Name(), "key"); ok != tc.keep {
 			t.Fatalf("%v: cache hit after retirement = %v, want %v", tc.target.Kind, ok, tc.keep)
 		}
+	}
+}
+
+// StageCodexCatalog gives every fetch, local or on the target, one request
+// with the explicit network settings and nothing else the launch carries.
+func TestCatalogRequestCarriesOnlyExplicitNetworkSettings(t *testing.T) {
+	secrets := map[string]string{"OPENAI_API_KEY": "unrelated-secret"}
+	with := func(settings map[string]string) map[string]string {
+		merged := maps.Clone(secrets)
+		maps.Copy(merged, settings)
+		return merged
+	}
+	for _, tc := range []struct {
+		name            string
+		os              core.SshHostOs
+		target, profile map[string]string
+		want            map[string]string
+	}{
+		{"profile overrides target per setting", core.ThisMachineOS(),
+			with(map[string]string{"HTTPS_PROXY": "http://target.invalid", "NO_PROXY": "target.invalid"}),
+			with(map[string]string{"HTTPS_PROXY": "http://profile.invalid"}),
+			map[string]string{"HTTPS_PROXY": "http://profile.invalid", "NO_PROXY": "target.invalid"}},
+		{"explicit empty clears the target's setting", core.ThisMachineOS(),
+			map[string]string{"HTTPS_PROXY": "http://target.invalid"}, map[string]string{"HTTPS_PROXY": ""},
+			map[string]string{"HTTPS_PROXY": ""}},
+		{"no settings", core.ThisMachineOS(), secrets, secrets, nil},
+		{"Windows canonical spelling", core.SshHostOsWindows,
+			map[string]string{"HTTPS_PROXY": "http://target.invalid"}, with(map[string]string{"https_proxy": "http://profile.invalid"}),
+			map[string]string{"HTTPS_PROXY": "http://profile.invalid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := zaiProfile(t, t.TempDir())
+			environment := map[string]string{"ZAI_API_KEY": "coding-plan-key"}
+			maps.Copy(environment, tc.profile)
+			profile.Environment = core.EnvironmentFromMap(environment)
+			var got core.CodexCatalogRequest
+			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.LaunchSite{OS: tc.os, Environment: tc.target}, func(request core.CodexCatalogRequest) ([]byte, error) {
+				got = request
+				return []byte(zaiCatalog), nil
+			}, newIsolatedCatalogCache())
+			want := core.CodexCatalogRequest{URL: "https://api.z.ai/api/v1/models", APIKey: "coding-plan-key", Environment: tc.want}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("request %+v (%v), want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+// A cached catalog stands in for a failed fetch only under the same key and
+// network settings, so rotating a proxy or CA bundle never borrows another
+// network's catalog. Keys hold digests, not values.
+func TestCatalogCacheIsolatesProxyAndCARotation(t *testing.T) {
+	stage := func(settings map[string]string, fetch CatalogFetch, cache CatalogCache) error {
+		profile := zaiProfile(t, t.TempDir())
+		environment := map[string]string{"ZAI_API_KEY": "coding-plan-key"}
+		maps.Copy(environment, settings)
+		profile.Environment = core.EnvironmentFromMap(environment)
+		return StageCodexCatalog("glm", &profile, t.TempDir(), core.ProfileOnlySite(core.ThisMachineOS()), fetch, cache)
+	}
+	served := func(core.CodexCatalogRequest) ([]byte, error) { return []byte(zaiCatalog), nil }
+	unreachable := func(core.CodexCatalogRequest) ([]byte, error) { return nil, errors.New("unreachable") }
+	cache := newIsolatedCatalogCache()
+	original := map[string]string{"HTTPS_PROXY": "http://secret-a.invalid", "SSL_CERT_FILE": "/secret/ca-1.pem"}
+	if err := stage(original, served, cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage(original, unreachable, cache); err != nil {
+		t.Fatalf("same settings lost their cached catalog: %v", err)
+	}
+	for _, rotated := range []map[string]string{
+		{"HTTPS_PROXY": "http://secret-b.invalid", "SSL_CERT_FILE": "/secret/ca-1.pem"},
+		{"HTTPS_PROXY": "http://secret-a.invalid", "SSL_CERT_FILE": "/secret/ca-2.pem"},
+		nil,
+	} {
+		err := stage(rotated, unreachable, cache)
+		requireErrorContains(t, err, "no cached copy")
+		if strings.Contains(err.Error(), "secret") {
+			t.Fatalf("error leaks a setting: %v", err)
+		}
+	}
+
+	const url, key = "https://provider.invalid/v1", "provider-key"
+	if CatalogCacheKey(url, key, map[string]string{}) != CatalogCacheKey(url, key, nil) {
+		t.Fatal("empty settings changed the key")
+	}
+	if got := CatalogCacheKey(url, key, original); strings.Contains(got, "secret") || got == CatalogCacheKey(url, key, nil) {
+		t.Fatalf("key %s must differ from the one without settings and hold no value", got)
 	}
 }

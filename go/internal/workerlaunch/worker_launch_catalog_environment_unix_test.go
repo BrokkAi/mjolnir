@@ -77,7 +77,7 @@ wire_api = "responses"
 	backend := workerLaunchValue[core.TargetsTargetLocator](t)(targets.BackendLocator(childTarget, state.Sessions.GetShared(childID), &config))
 	root := workerLaunchValue[string](t)(core.WorkerRoot(&backend, childID))
 	cache := workerstaging.CatalogCacheFor(&backend)
-	key := workerstaging.CatalogCacheKey(baseURL, providerKey)
+	key := workerstaging.CatalogCacheKey(baseURL, providerKey, nil)
 	if _, ok := cache.Load("codex", key); ok {
 		t.Fatal("the catalog was cached before the launch")
 	}

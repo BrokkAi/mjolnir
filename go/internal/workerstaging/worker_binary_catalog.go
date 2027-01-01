@@ -20,22 +20,28 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
-// CatalogFetch fetches a provider's model catalog. A function parameter so
-// tests can supply a body without reaching the network. Takes the catalog URL
-// and the API key; returns the raw response body.
-type CatalogFetch func(url string, apiKey string) ([]byte, error)
+// CatalogFetch returns the raw catalog from the chosen execution host.
+type CatalogFetch func(core.CodexCatalogRequest) ([]byte, error)
 
 // StagedCatalogFile is the catalog file Mjolnir writes into a staged Codex
 // home, and the key it points `config.toml` at. Relative to `CODEX_HOME`, so
 // the staged copy works unchanged on any target.
 const StagedCatalogFile = "models.json"
 
-// CatalogCacheKey is the key a catalog fetched from baseURL with apiKey is
-// remembered under. A provider can list different models for each account, so
-// a catalog stands in only for a fetch with the same key. The API key itself
-// is not kept.
-func CatalogCacheKey(baseURL, apiKey string) string {
-	return fmt.Sprintf("catalog:%x:%s", sha256.Sum256([]byte(apiKey)), baseURL)
+// CatalogCacheKey separates accounts and explicit routes without retaining
+// the bearer key, proxy credentials or trust settings.
+func CatalogCacheKey(baseURL, apiKey string, environment map[string]string) string {
+	account := sha256.Sum256([]byte(apiKey))
+	if len(environment) == 0 {
+		return fmt.Sprintf("catalog:%x:%s", account, baseURL)
+	}
+	// Sort and length-prefix the fields so arbitrary values are unambiguous.
+	route := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(environment)) {
+		value := environment[name]
+		_, _ = fmt.Fprintf(route, "%d:%s%d:%s", len(name), name, len(value), value)
+	}
+	return fmt.Sprintf("catalog:%x+%x:%s", account, route.Sum(nil), baseURL)
 }
 
 // CatalogCache is where a fetched catalog is remembered so a provider outage
@@ -164,8 +170,13 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 		return fmt.Errorf("profile %s has no %s value to read its model catalog with", core.RustDebugString(profileID), envKey)
 	}
 	url := strings.TrimRight(custom.BaseURL, "/") + "/models"
-	key := CatalogCacheKey(custom.BaseURL, apiKey)
-	body, fetchErr := fetch(url, apiKey)
+	request := core.CodexCatalogRequest{
+		URL:         url,
+		APIKey:      apiKey,
+		Environment: core.CodexCatalogEnvironment(profile.EnvironmentAt(site), site.OS),
+	}
+	key := CatalogCacheKey(custom.BaseURL, apiKey, request.Environment)
+	body, fetchErr := fetch(request)
 	if fetchErr != nil {
 		if errors.Is(fetchErr, errCatalogHelper) || errors.Is(fetchErr, core.ErrCodexCatalogInvalidURL) || core.CancellationOnlyError(fetchErr) {
 			return fmt.Errorf("profile %s: %w", core.RustDebugString(profileID), fetchErr)
@@ -298,8 +309,8 @@ func PointConfigAtCatalog(path string) error {
 }
 
 // FetchCatalogOverHTTPS runs locally for local bare sessions and discovery.
-func FetchCatalogOverHTTPS(url string, apiKey string) ([]byte, error) {
-	return onDedicatedThread(core.CodexCatalogRequest{URL: url, APIKey: apiKey}.Fetch)
+func FetchCatalogOverHTTPS(request core.CodexCatalogRequest) ([]byte, error) {
+	return onDedicatedThread(request.Fetch)
 }
 
 var errCatalogHelper = errors.New("could not run the target's Codex catalog helper")
@@ -310,7 +321,7 @@ func (p WorkerFilePreparation) CatalogFetcher(executor core.CommandExecutor, bac
 	if backend.Kind == core.TargetsTargetLocatorLocalBare {
 		return FetchCatalogOverHTTPS
 	}
-	return func(url, apiKey string) ([]byte, error) {
+	return func(catalog core.CodexCatalogRequest) ([]byte, error) {
 		executable := launchfence.InstalledWorker(backend, workerRoot)
 		if p.Kind == WorkerFilePreparationStageCandidate {
 			executable = p.CatalogWorker
@@ -325,7 +336,7 @@ func (p WorkerFilePreparation) CatalogFetcher(executor core.CommandExecutor, bac
 				return nil, fmt.Errorf("%w: missing prepared executable", errCatalogHelper)
 			}
 		}
-		request, err := json.Marshal(core.CodexCatalogRequest{URL: url, APIKey: apiKey})
+		request, err := json.Marshal(catalog)
 		if err != nil {
 			return nil, fmt.Errorf("%w: encode request: %w", errCatalogHelper, err)
 		}
