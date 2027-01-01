@@ -351,17 +351,25 @@ func GrokAccountUsageParse(result any) (GrokUsageReport, error) {
 	default:
 		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorProtocol, Detail: fmt.Sprintf("unknown account usage kind %q", kind)}
 	}
-	used, ok := jvF64(jvGet(result, "usedPercent"))
-	period, _ := jvStr(jvGet(result, "period"))
-	if !ok || math.IsNaN(used) || math.IsInf(used, 0) || period == "" {
+	used, hasUsed := jvF64(jvGet(result, "usedPercent"))
+	rawPeriod, hasPeriod := jvGet(result, "period")
+	if !hasUsed || math.IsNaN(used) || math.IsInf(used, 0) || !hasPeriod || rawPeriod == nil {
 		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorNoData}
 	}
-	label := "Period"
+	period, ok := rawPeriod.(string)
+	if !ok {
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorProtocol, Detail: "account usage period must be a string"}
+	}
+	var label string
 	switch period {
 	case "weekly":
 		label = "Week"
 	case "monthly":
 		label = "Month"
+	case "":
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorNoData}
+	default:
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorProtocol, Detail: fmt.Sprintf("unsupported account usage period %q", period)}
 	}
 	report := GrokUsageReport{PeriodLabel: label, UsedPercent: grokClamp(used, 0, 100)}
 	if ms, ok := jvF64(jvGet(result, "resetsAtMs")); ok && ms > 0 && ms < 1<<63 {

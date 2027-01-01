@@ -38,7 +38,13 @@ func TestGrokAccountUsageParse(t *testing.T) {
 			t.Errorf("%s: %v", raw, err)
 		}
 	}
-	for _, raw := range []string{`{}`, `{"kind":1}`, `{"kind":"future"}`} {
+	for _, raw := range []string{
+		`{}`,
+		`{"kind":1}`,
+		`{"kind":"future"}`,
+		`{"kind":"planUsage","period":"daily","usedPercent":10}`,
+		`{"kind":"planUsage","period":7,"usedPercent":10}`,
+	} {
 		_, err := parse(raw)
 		if e, ok := err.(GrokUsageError); !ok || e.Kind != GrokUsageErrorProtocol {
 			t.Errorf("%s: %v", raw, err)
