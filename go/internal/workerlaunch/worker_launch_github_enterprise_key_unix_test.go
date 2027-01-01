@@ -4,10 +4,13 @@ package workerlaunch
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +27,8 @@ import (
 // variables has no key to read. The launch must refuse that profile and must
 // not send the token to the provider's /models. A session with GitHub
 // credentials keeps both: it is how a GitHub Enterprise provider is used.
-// #3378.
+// #3378. The catalog is fetched through `worker fetch-codex-catalog` on the
+// session's target, local bare sessions included (#2751).
 func TestACredentialFreeSessionNeverSendsAnEnterpriseGithubTokenToTheProviderCatalog(t *testing.T) {
 	const marker = "MJ_TEST_CREDENTIAL_FREE_ENTERPRISE_KEY"
 	if _, ok := os.LookupEnv(marker); !ok {
@@ -89,8 +93,9 @@ func TestACredentialFreeSessionNeverSendsAnEnterpriseGithubTokenToTheProviderCat
 			workerLaunchMust(t, store.SaveSession(&session))
 			state := workerLaunchValue[core.StateState](t)(store.LoadState())
 
+			executor := &catalogHelperExecutor{}
 			err := store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
-				_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, core.ProcessExecutor{},
+				_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, executor,
 					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall}, workerstaging.LaunchHistoryStored{}, nil)
 				return err
 			})
@@ -104,17 +109,46 @@ func TestACredentialFreeSessionNeverSendsAnEnterpriseGithubTokenToTheProviderCat
 					strings.Contains(message, "from_env") || strings.Contains(message, "ghes_secret") {
 					t.Errorf("%s: the refusal must explain the env_key policy without the variable, value or a from_env workaround: %s", name, message)
 				}
-				if len(got) != 0 {
-					t.Errorf("%s: the launch sent %q to the provider's /models, but the worker removes the variable from the harness", name, got)
+				if len(got) != 0 || executor.fetches != 0 {
+					t.Errorf("%s: the launch sent %q (%d helper runs) to the provider's /models, but the worker removes the variable from the harness", name, got, executor.fetches)
 				}
 				continue
 			}
 			if err != nil {
 				t.Errorf("%s: the launch refused a profile whose session holds GitHub credentials: %v", name, err)
 			}
+			if executor.fetches != 1 {
+				t.Errorf("%s: the catalog was fetched by the target's helper %d times, want once", name, executor.fetches)
+			}
 			if want := []string{"Bearer ghes_secret_" + id}; len(got) != 1 || got[0] != want[0] {
 				t.Errorf("%s: /models received %q, want %q", name, got, want)
 			}
 		}
 	}
+}
+
+// catalogHelperExecutor runs a session's commands on this machine, as a local
+// bare target does, and answers the catalog helper with the request the
+// daemon sent it on standard input: the fake worker installed in the root is a
+// script and cannot make the HTTP request itself.
+type catalogHelperExecutor struct {
+	core.ProcessExecutor
+	fetches int
+}
+
+func (e *catalogHelperExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if !slices.Contains(command.Args, "fetch-codex-catalog") {
+		return e.ProcessExecutor.Execute(command)
+	}
+	e.fetches++
+	input, sensitive := command.SensitiveStdin()
+	var request core.CodexCatalogRequest
+	if !sensitive || !command.SensitiveOutput || json.Unmarshal(input, &request) != nil {
+		return core.CommandOutput{}, errors.New("the catalog request must travel on private standard input")
+	}
+	body, err := request.Fetch()
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return core.CommandOutput{Stdout: body}, nil
 }

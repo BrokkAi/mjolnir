@@ -2,17 +2,26 @@ package workerbin
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -177,20 +186,22 @@ func TestFetchCodexCatalogEnvironment(t *testing.T) {
 		settings  env
 		body      string // empty means unavailable
 		connects  int32
+		helper    bool // SSL_CERT_* reach the system pool only in the helper's fresh process
 	}{
-		{"http", "http://0.0.0.0:0", env{"HTTP_PROXY": proxy.URL, "ALL_PROXY": "http://127.0.0.1:65536"}, "proxied", 0},
-		{"https", target, env{"HTTPS_PROXY": proxy.URL}, "", 1},
-		{"all", target, env{"ALL_PROXY": proxy.URL}, "", 1},
-		{"bypass", target, env{"HTTPS_PROXY": proxy.URL, "NO_PROXY": "0.0.0.0"}, "", 0},
-		{"ambient", target, nil, "", 1},
-		{"clear", target, env{"HTTPS_PROXY": ""}, "", 0},
-		{"badProxy", target, env{"HTTPS_PROXY": "http://private-user:private-password@127.0.0.1:65536", "ALL_PROXY": proxy.URL}, "", 0},
-		{"untrusted", server.URL, nil, "", 0},
-		{"file", server.URL, env{"SSL_CERT_FILE": cert}, "catalog", 0},
-		{"codex", server.URL, env{"CODEX_CA_CERTIFICATE": cert, "SSL_CERT_FILE": bad}, "catalog", 0},
-		{"directory", server.URL, env{"SSL_CERT_DIR": dir}, "catalog", 0},
-		{"missing", target, env{"HTTPS_PROXY": proxy.URL, "SSL_CERT_FILE": bad + ".missing"}, "", 0},
-		{"invalid", target, env{"HTTPS_PROXY": proxy.URL, "CODEX_CA_CERTIFICATE": bad}, "", 0},
+		{"http", "http://0.0.0.0:0", env{"HTTP_PROXY": proxy.URL, "ALL_PROXY": "http://127.0.0.1:65536"}, "proxied", 0, false},
+		{"https", target, env{"HTTPS_PROXY": proxy.URL}, "", 1, false},
+		{"all", target, env{"ALL_PROXY": proxy.URL}, "", 1, false},
+		{"bypass", target, env{"HTTPS_PROXY": proxy.URL, "NO_PROXY": "0.0.0.0"}, "", 0, false},
+		{"ambient", target, nil, "", 1, false},
+		{"clear", target, env{"HTTPS_PROXY": ""}, "", 0, false},
+		{"badProxy", target, env{"HTTPS_PROXY": "http://private-user:private-password@127.0.0.1:65536", "ALL_PROXY": proxy.URL}, "", 0, false},
+		{"untrusted", server.URL, nil, "", 0, false},
+		{"file", server.URL, env{"SSL_CERT_FILE": cert}, "catalog", 0, true},
+		{"codex", server.URL, env{"CODEX_CA_CERTIFICATE": cert}, "catalog", 0, false},
+		{"codexAndBadSSL", server.URL, env{"CODEX_CA_CERTIFICATE": cert, "SSL_CERT_FILE": bad}, "catalog", 0, true},
+		{"directory", server.URL, env{"SSL_CERT_DIR": dir}, "catalog", 0, true},
+		{"missing", target, env{"HTTPS_PROXY": proxy.URL, "CODEX_CA_CERTIFICATE": bad + ".missing"}, "", 0, false},
+		{"invalid", target, env{"HTTPS_PROXY": proxy.URL, "CODEX_CA_CERTIFICATE": bad}, "", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "ambient" || tc.name == "clear" {
@@ -198,6 +209,9 @@ func TestFetchCodexCatalogEnvironment(t *testing.T) {
 			}
 			req := core.CodexCatalogRequest{URL: tc.url, APIKey: fetchCatalogTestKey, Environment: tc.settings}
 			for _, mode := range []string{"direct", "helper"} {
+				if tc.helper && mode == "direct" {
+					continue
+				}
 				t.Run(mode, func(t *testing.T) {
 					connects.Store(0)
 					status, output := fetchCatalogForTest(t, req, mode)
@@ -232,14 +246,94 @@ func fetchCatalogForTest(t *testing.T, req core.CodexCatalogRequest, mode string
 		}
 		return core.CodexCatalogUnavailableExitCode, unavailable.Error()
 	}
+	return runCatalogHelperProcess(t, req, "")
+}
+
+// runCatalogHelperProcess runs `worker fetch-codex-catalog` in a fresh process
+// (TestMain runs Main for it). Go reads SSL_CERT_FILE and SSL_CERT_DIR once per
+// process, so the helper must not share one with other tests.
+func runCatalogHelperProcess(t *testing.T, req core.CodexCatalogRequest, dir string, extraEnv ...string) (int, string) {
+	t.Helper()
 	input, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	status := runFetchCodexCatalog(bytes.NewReader(input), &stdout, &stderr)
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr=%q", stderr.String())
+	cmd := exec.Command(os.Args[0], "worker", "fetch-codex-catalog")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := core.RunWithInput(cmd, input)
+	if err != nil || len(out.Stderr) != 0 {
+		t.Fatalf("err=%v stderr=%q", err, out.Stderr)
 	}
-	return status, stdout.String()
+	return out.Status.ExitCode(), string(out.Stdout)
+}
+
+// selfSignedCatalogServer serves "catalog" under its own certificate, unlike
+// httptest.NewTLSServer, whose certificate every such server shares.
+func selfSignedCatalogServer(t *testing.T) (url, certPEM string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("catalog")) }))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server.URL, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestFetchCodexCatalogHelperTrustSources(t *testing.T) {
+	aURL, aPEM := selfSignedCatalogServer(t)
+	bURL, bPEM := selfSignedCatalogServer(t)
+	checkout, elsewhere := t.TempDir(), t.TempDir()
+	for name, content := range map[string]string{"a.pem": aPEM, "b.pem": bPEM} {
+		if err := os.WriteFile(filepath.Join(checkout, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := filepath.Join(checkout, "a.pem"), filepath.Join(checkout, "b.pem")
+	for _, key := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"} {
+		t.Setenv(key, "")
+	}
+	type env = map[string]string
+	for _, tc := range []struct {
+		name, url, workingDir, cwd string
+		settings                   env
+		ambient                    []string
+		trusted                    bool
+	}{
+		{"SSL file and Codex bundle combine, SSL side", aURL, "", "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": b}, nil, true},
+		{"SSL file and Codex bundle combine, Codex side", bURL, "", "", env{"SSL_CERT_FILE": a, "CODEX_CA_CERTIFICATE": b}, nil, true},
+		{"relative paths use the working directory", aURL, checkout, elsewhere, env{"SSL_CERT_FILE": "a.pem"}, nil, true},
+		{"relative Codex bundle uses the working directory", bURL, checkout, elsewhere, env{"CODEX_CA_CERTIFICATE": "b.pem"}, nil, true},
+		{"relative directory uses the working directory", aURL, checkout, elsewhere, env{"SSL_CERT_DIR": "."}, nil, true},
+		{"relative inherited file uses the working directory", aURL, checkout, elsewhere, nil, []string{"SSL_CERT_FILE=a.pem"}, true},
+		{"empty directory entries do not trust the current directory", aURL, checkout, checkout, env{"SSL_CERT_DIR": string(os.PathListSeparator)}, nil, false},
+		{"explicit empty clears the inherited file", aURL, "", "", env{"SSL_CERT_FILE": ""}, []string{"SSL_CERT_FILE=" + a}, false},
+		{"explicit empty clears the inherited directory", aURL, "", "", env{"SSL_CERT_DIR": ""}, []string{"SSL_CERT_DIR=" + checkout}, false},
+		{"file override keeps inherited directory", aURL, "", "", env{"SSL_CERT_FILE": b}, []string{"SSL_CERT_DIR=" + checkout}, true},
+		{"directory override keeps inherited file", aURL, "", "", env{"SSL_CERT_DIR": elsewhere}, []string{"SSL_CERT_FILE=" + a}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := core.CodexCatalogRequest{URL: tc.url, APIKey: fetchCatalogTestKey, Environment: tc.settings, WorkingDir: tc.workingDir}
+			status, output := runCatalogHelperProcess(t, req, tc.cwd, tc.ambient...)
+			if tc.trusted && (status != 0 || output != "catalog") {
+				t.Fatalf("status=%d output=%q, want the catalog", status, output)
+			}
+			if !tc.trusted && (status != core.CodexCatalogUnavailableExitCode || output == "" || strings.Contains(output, fetchCatalogTestKey)) {
+				t.Fatalf("status=%d output=%q, want unavailable", status, output)
+			}
+		})
+	}
 }

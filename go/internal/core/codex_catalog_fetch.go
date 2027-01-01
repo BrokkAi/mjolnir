@@ -1,10 +1,10 @@
 // The HTTP request that fetches a provider's Codex model catalog (#2751).
 //
-// One implementation serves both places that make the request: the daemon,
-// for a session on the daemon's own host, and `worker fetch-codex-catalog`,
-// which the daemon runs on a session's execution target so the request leaves
-// from the network the session uses. The request, including the provider's key,
-// travels to the helper on its standard input only.
+// `worker fetch-codex-catalog` makes the request on every session's execution
+// target, a local bare session's host included, so it leaves from the network
+// the session uses. The request, including the provider's key, travels to the
+// helper on its standard input only. The daemon calls Fetch directly only for
+// local discovery, and changes no process environment for it.
 
 package core
 
@@ -34,10 +34,13 @@ const codexCatalogFetchTimeout = 8 * time.Second
 
 // CodexCatalogRequest is private helper stdin. Environment holds only the
 // session's explicit network settings. The executing host supplies the rest.
+// WorkingDir is the session's checkout on the executing host; relative
+// certificate paths in Environment resolve against it.
 type CodexCatalogRequest struct {
 	URL         string            `json:"url"`
 	APIKey      string            `json:"api_key"`
 	Environment map[string]string `json:"environment,omitempty"`
+	WorkingDir  string            `json:"working_dir,omitempty"`
 }
 
 // CodexCatalogEnvironment keeps unrelated launch secrets out of the helper.

@@ -408,6 +408,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		core.CanonicalSkillSources(profile.Kind),
 		profileStage,
 		site,
+		workerstaging.CatalogNetworkFor(&profile, site, launch.Cwd),
 		preparation.CatalogFetcher(executor, backend, workerRoot),
 		workerstaging.CatalogCacheFor(backend).WithEnvironment(environmentID),
 	)

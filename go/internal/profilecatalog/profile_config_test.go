@@ -47,7 +47,7 @@ func TestCodexProfileDiscoveryFetchesTheCatalogLocally(t *testing.T) {
 	}))
 	defer server.Close()
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	profile.Environment = core.EnvironmentFromMap(map[string]string{"PROVIDER_KEY": "discovery-key"})
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"PROVIDER_KEY": "discovery-key", "CODEX_CA_CERTIFICATE": "./session-only.pem"})
 	config := fmt.Sprintf(`model_provider = "example"
 [model_providers.example]
 base_url = "%s/v1"

@@ -50,7 +50,7 @@ type WorkerFilePreparation struct {
 	ExpectedStoreID    string
 	CandidateID        string
 	WorkerProtocol     uint32
-	// CatalogWorker is the verified POSIX executable for a live reload.
+	// CatalogWorker is the verified executable for a live reload except on Windows over SSH.
 	CatalogWorker string
 	// WindowsMemorySeedRunner also serves catalog requests during a live reload.
 	// It is published before the session permit for refresh or candidate staging.

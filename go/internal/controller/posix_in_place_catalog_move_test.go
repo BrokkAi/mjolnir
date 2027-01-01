@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -30,6 +31,12 @@ func TestPosixInPlaceCatalogMoveReadsTheNativeSummaryBeforeTheFetchAfterPreparat
 // The prepared worker is a private pin when the installed one is not current.
 func TestPosixInPlaceCatalogMoveRunsThePrivatePinNotTheInstalledWorker(t *testing.T) {
 	posixCatalogMove(t, posixYieldedPinned)
+}
+
+// A local bare session fetches through the helper too (#2751), so the daemon
+// never makes the request from its own network.
+func TestLocalBareInPlaceCatalogMoveRunsTheInstalledWorker(t *testing.T) {
+	posixCatalogMove(t, posixLocalBare)
 }
 
 // A reload that started has left the source, so recovery reads no native
@@ -50,11 +57,14 @@ const (
 	posixYieldedPinned
 	posixStartedTyped
 	posixStartedLegacy
+	posixLocalBare
+	posixLocalBarePinned
 )
 
 func posixCatalogMove(t *testing.T, scenario posixCatalogScenario) {
 	started := scenario == posixStartedTyped || scenario == posixStartedLegacy
-	pinned := scenario == posixYieldedPinned
+	pinned := scenario == posixYieldedPinned || scenario == posixLocalBarePinned
+	local := scenario == posixLocalBare || scenario == posixLocalBarePinned
 	if !windowsRecoveryIsolated(t) {
 		return
 	}
@@ -67,6 +77,21 @@ func posixCatalogMove(t *testing.T, scenario posixCatalogScenario) {
 	c.Config.Profiles["other"] = customCatalogProfile(t, &daemonRequests)
 	session := c.State.Sessions.IndexMut(id)
 	session.HarnessKind = core.HarnessKindClaude
+	if local {
+		// The session runs on the daemon's own machine, under a worker root
+		// the session owns.
+		targetRoot = filepath.Join(t.TempDir(), id)
+		requireNoError(t, os.MkdirAll(targetRoot, 0o700))
+		c.Config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+		session.TargetTemplateID, session.TargetRuntime = "localhost", nil
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: targetRoot}
+		var err error
+		backend, err = targets.BackendLocator(session.Target, session, &c.Config)
+		requireNoError(t, err)
+		if backend.Kind != core.TargetsTargetLocatorLocalBare {
+			t.Fatalf("backend = %v", backend.Kind)
+		}
+	}
 	requireNoError(t, store.SaveSession(session))
 	projection := core.MaterializedSessionEmpty(id)
 	requireNoError(t, store.SaveMaterializedSession(&projection))
@@ -132,6 +157,10 @@ func posixCatalogMove(t *testing.T, scenario posixCatalogScenario) {
 	// With a matching digest no private pin was staged.
 	prepared := &PreparedWorker{Backend: backend}
 	wantExecutable := targetRoot + "/hel"
+	if local {
+		// This machine spells its own worker path.
+		wantExecutable = launchfence.InstalledWorker(&backend, targetRoot)
+	}
 	if pinned {
 		helper := filepath.Join(t.TempDir(), "hel")
 		requireNoError(t, os.WriteFile(helper, []byte(core.WorkerBuildStamp()), 0o600))
@@ -140,6 +169,10 @@ func posixCatalogMove(t *testing.T, scenario posixCatalogScenario) {
 		defer pin.Close()
 		prepared.Candidate = pin
 		wantExecutable = targetRoot + "/" + pin.Name()
+		if local {
+			wantExecutable, err = pin.Executable()
+			requireNoError(t, err)
+		}
 	}
 	outcome, err := c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control,
 		LifecycleWorker{Prepared: prepared})
@@ -158,6 +191,10 @@ func posixCatalogMove(t *testing.T, scenario posixCatalogScenario) {
 	}
 	want := launchfence.Command(&backend, wantExecutable, "fetch-codex-catalog")
 	wantPurposes := []string{nativeRead, catalogFetch}
+	if local {
+		// The daemon reads a local source's transcript itself.
+		wantPurposes = []string{catalogFetch}
+	}
 	if !slices.Equal(purposes, wantPurposes) || fetch.Program != want.Program || !slices.Equal(fetch.Args, want.Args) {
 		t.Fatalf("commands = %q, want %q; fetch ran %v", purposes, wantPurposes, fetch.Args)
 	}

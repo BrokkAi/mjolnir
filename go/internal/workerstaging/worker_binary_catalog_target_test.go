@@ -24,6 +24,7 @@ func TestCatalogFetchRunsPrivatelyOnSessionTarget(t *testing.T) {
 	windows := &core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}
 	owner := "parent"
 	for _, backend := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
 		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "guest"},
 		{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "guest"},
 		{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: "guest"},
@@ -57,7 +58,7 @@ func TestCatalogFetchRunsPrivatelyOnSessionTarget(t *testing.T) {
 				}
 				want := launchfence.Command(&backend, executable, "fetch-codex-catalog")
 				const key = "test-private-key"
-				request := core.CodexCatalogRequest{URL: "https://provider.invalid/models", APIKey: key, Environment: map[string]string{"HTTPS_PROXY": "http://test-private-proxy.invalid:3128"}}
+				request := core.CodexCatalogRequest{URL: "https://provider.invalid/models", APIKey: key, WorkingDir: "/private/checkout", Environment: map[string]string{"HTTPS_PROXY": "http://test-private-proxy.invalid:3128"}}
 				calls := 0
 				executor := &workerTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 					calls++
@@ -68,7 +69,7 @@ func TestCatalogFetchRunsPrivatelyOnSessionTarget(t *testing.T) {
 					var got core.CodexCatalogRequest
 					wire, err := json.Marshal(cmd)
 					if !ok || json.Unmarshal(input, &got) != nil || !reflect.DeepEqual(got, request) || err != nil ||
-						strings.Contains(string(wire), key) || strings.Contains(string(wire), "test-private-proxy") {
+						strings.Contains(string(wire), key) || strings.Contains(string(wire), "test-private-proxy") || strings.Contains(string(wire), request.WorkingDir) {
 						t.Fatal("catalog request must travel only on sensitive stdin")
 					}
 					return core.CommandOutput{Stdout: []byte(zaiCatalog)}, nil
@@ -103,7 +104,7 @@ func TestCatalogInvalidURLBypassesWarmCache(t *testing.T) {
 			cache := CatalogCacheFor(&target)
 			cache.Store(t.Name(), CatalogCacheKey(baseURL, "coding-plan-key", nil), zaiCatalog)
 			fetch := (WorkerFilePreparation{}).CatalogFetcher(executor, &target, "/session")
-			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.ProfileOnlySite(target.HostOS()), fetch, cache)
+			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.ProfileOnlySite(target.HostOS()), CatalogNetwork{}, fetch, cache)
 			if !errors.Is(err, core.ErrCodexCatalogInvalidURL) || err.Error() != `profile "`+t.Name()+`": the model catalog URL is not valid` {
 				t.Fatalf("%q on %v: error=%v", baseURL, target.Kind, err)
 			}
@@ -122,7 +123,7 @@ func TestCatalogFallbackRequiresProviderOutageOnSameTarget(t *testing.T) {
 	stage := func(target core.TargetsTargetLocator) error {
 		prep := WorkerFilePreparation{}
 		dir := t.TempDir()
-		err := StageCodexCatalog(profileID, &profile, dir, core.ProfileOnlySite(target.HostOS()), prep.CatalogFetcher(executor, &target, "/session"), CatalogCacheFor(&target))
+		err := StageCodexCatalog(profileID, &profile, dir, core.ProfileOnlySite(target.HostOS()), CatalogNetwork{}, prep.CatalogFetcher(executor, &target, "/session"), CatalogCacheFor(&target))
 		if err == nil {
 			catalog := readStagedCatalog(t, dir)
 			if !slices.Contains(catalog.Slugs(), "glm-5.3") {
@@ -195,8 +196,7 @@ func TestCatalogPrewarmUsesOnlyTargetCache(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles["glm"] = profile
 	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	prep := WorkerFilePreparation{}
-	if err := StageCodexCatalog("glm", &profile, t.TempDir(), core.ProfileOnlySite(local.HostOS()), prep.CatalogFetcher(&workerTestExecutor{}, &local, ""), CatalogCacheFor(&local)); err != nil {
+	if err := StageCodexCatalog("glm", &profile, t.TempDir(), core.ProfileOnlySite(local.HostOS()), CatalogNetwork{}, FetchCatalogOverHTTPS, CatalogCacheFor(&local)); err != nil {
 		t.Fatal(err)
 	}
 	key := CatalogCacheKey(provider.URL, "coding-plan-key", nil)
@@ -335,11 +335,12 @@ func TestCatalogRequestCarriesOnlyExplicitNetworkSettings(t *testing.T) {
 			maps.Copy(environment, tc.profile)
 			profile.Environment = core.EnvironmentFromMap(environment)
 			var got core.CodexCatalogRequest
-			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), core.LaunchSite{OS: tc.os, Environment: tc.target}, func(request core.CodexCatalogRequest) ([]byte, error) {
+			site := core.LaunchSite{OS: tc.os, Environment: tc.target}
+			err := StageCodexCatalog(t.Name(), &profile, t.TempDir(), site, CatalogNetworkFor(&profile, site, "/workspace"), func(request core.CodexCatalogRequest) ([]byte, error) {
 				got = request
 				return []byte(zaiCatalog), nil
 			}, newIsolatedCatalogCache())
-			want := core.CodexCatalogRequest{URL: "https://api.z.ai/api/v1/models", APIKey: "coding-plan-key", Environment: tc.want}
+			want := core.CodexCatalogRequest{URL: "https://api.z.ai/api/v1/models", APIKey: "coding-plan-key", Environment: tc.want, WorkingDir: "/workspace"}
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("request %+v (%v), want %+v", got, err, want)
 			}
@@ -356,7 +357,8 @@ func TestCatalogCacheIsolatesProxyAndCARotation(t *testing.T) {
 		environment := map[string]string{"ZAI_API_KEY": "coding-plan-key"}
 		maps.Copy(environment, settings)
 		profile.Environment = core.EnvironmentFromMap(environment)
-		return StageCodexCatalog("glm", &profile, t.TempDir(), core.ProfileOnlySite(core.ThisMachineOS()), fetch, cache)
+		site := core.ProfileOnlySite(core.ThisMachineOS())
+		return StageCodexCatalog("glm", &profile, t.TempDir(), site, CatalogNetworkFor(&profile, site, "/workspace"), fetch, cache)
 	}
 	served := func(core.CodexCatalogRequest) ([]byte, error) { return []byte(zaiCatalog), nil }
 	unreachable := func(core.CodexCatalogRequest) ([]byte, error) { return nil, errors.New("unreachable") }
@@ -386,5 +388,43 @@ func TestCatalogCacheIsolatesProxyAndCARotation(t *testing.T) {
 	}
 	if got := CatalogCacheKey(url, key, original); strings.Contains(got, "secret") || got == CatalogCacheKey(url, key, nil) {
 		t.Fatalf("key %s must differ from the one without settings and hold no value", got)
+	}
+}
+
+func TestCatalogCacheIsolatesRelativeTrustPathsByCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		os         core.SshHostOs
+		name, path string
+		relative   bool
+	}{
+		{core.SshHostOsPosix, "CODEX_CA_CERTIFICATE", "./ca.pem", true},
+		{core.SshHostOsPosix, "SSL_CERT_FILE", "ca.pem", true},
+		{core.SshHostOsPosix, "SSL_CERT_DIR", "/certs:./local", true},
+		{core.SshHostOsWindows, "ssl_cert_dir", `C:\certs;local`, true},
+		{core.SshHostOsWindows, "SSL_CERT_DIR", `C:\certs;D:\ca`, false},
+		{core.SshHostOsPosix, "SSL_CERT_FILE", "/etc/ca.pem", false},
+		{core.SshHostOsPosix, "SSL_CERT_DIR", "", false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			profile := zaiProfile(t, t.TempDir())
+			site := core.LaunchSite{OS: tc.os, Environment: map[string]string{tc.name: tc.path}}
+			cache := newIsolatedCatalogCache()
+			stage := func(cwd string, fetch CatalogFetch) error {
+				return StageCodexCatalog("glm", &profile, t.TempDir(), site, CatalogNetworkFor(&profile, site, cwd), fetch, cache)
+			}
+			if err := stage("A", func(core.CodexCatalogRequest) ([]byte, error) { return []byte(zaiCatalog), nil }); err != nil {
+				t.Fatal(err)
+			}
+			outage := func(core.CodexCatalogRequest) ([]byte, error) { return nil, errors.New("offline") }
+			if err := stage("A", outage); err != nil {
+				t.Fatalf("lost cached catalog in original checkout: %v", err)
+			}
+			err := stage("B", outage)
+			if tc.relative {
+				requireErrorContains(t, err, "no cached copy")
+			} else if err != nil {
+				t.Fatalf("checkout-independent setting lost cached catalog: %v", err)
+			}
+		})
 	}
 }

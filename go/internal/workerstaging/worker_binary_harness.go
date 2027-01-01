@@ -466,10 +466,10 @@ func stageLoginCopy(harness core.HarnessKind, from, to string) error {
 // capability probe all offer the same models: a reviewer staged without the
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
-func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) (StagedProfile, error) {
+func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, network CatalogNetwork, fetch CatalogFetch, cache CatalogCache) (StagedProfile, error) {
 	var staged StagedProfile
 	if err := staged.stage(profile, site, skillSources, destination); err != nil {
 		return StagedProfile{}, err
 	}
-	return staged, StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
+	return staged, StageCodexCatalog(profileID, profile, destination, site, network, fetch, cache)
 }

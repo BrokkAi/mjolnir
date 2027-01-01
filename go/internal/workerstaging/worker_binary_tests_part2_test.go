@@ -60,7 +60,7 @@ func TestFailedClaudeProfileStageOmitsRefreshToken(t *testing.T) {
 	stage := t.TempDir()
 	writeFixture(t, filepath.Join(profile.Home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"access","refreshToken":"private"}}`))
 	makeFixtureDir(t, filepath.Join(profile.Home, "CLAUDE.md"))
-	if _, err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil); err == nil {
+	if _, err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, core.ProfileOnlySite(core.ThisMachineOS()), CatalogNetwork{}, nil, nil); err == nil {
 		t.Fatal("staging a directory as Claude instructions succeeded")
 	}
 	login, err := os.ReadFile(filepath.Join(stage, ".credentials.json"))

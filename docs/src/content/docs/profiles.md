@@ -536,9 +536,11 @@ What changes for such a profile:
   a running session.
 - **Models come from the provider.** Before launching Codex, Mjolnir requests
   `{base_url}/models` from the session's computer or container and stages
-  `models.json` beside `config.toml`. During an outage the daemon can reuse a
-  catalog fetched on that same target for the same profile, provider URL and
-  API key. A new container starts without a cached catalog. Model and effort
+  `models.json` beside `config.toml`. Relative CA certificate paths resolve
+  from the session's working directory. During an outage the daemon can reuse
+  a catalog fetched on that same target with the same profile, provider URL,
+  API key and explicit proxy and CA settings. A new container starts without
+  a cached catalog. Model and effort
   selection before launch still uses local discovery on the daemon host. If
   `config.toml` sets `model_catalog_json`, Mjolnir ignores the file it names and
   points the staged configuration at its own catalog; your file is never

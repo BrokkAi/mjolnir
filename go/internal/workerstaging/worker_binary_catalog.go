@@ -18,10 +18,39 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // CatalogFetch returns the raw catalog from the chosen execution host.
 type CatalogFetch func(core.CodexCatalogRequest) ([]byte, error)
+
+// CatalogNetwork supplies the session's network settings to its helper.
+// The zero value is for discovery, which uses the daemon's environment.
+type CatalogNetwork struct {
+	workingDir  string
+	environment map[string]string
+}
+
+func CatalogNetworkFor(profile *core.HarnessProfile, site core.LaunchSite, workingDir string) CatalogNetwork {
+	return CatalogNetwork{
+		workingDir:  workingDir,
+		environment: core.CodexCatalogEnvironment(profile.EnvironmentAt(site), site.OS),
+	}
+}
+
+// A relative CA path can identify a different trust store in each checkout.
+func (n CatalogNetwork) cacheEnvironment(os core.SshHostOs) map[string]string {
+	paths := core.SplitPathListForTarget(n.environment["SSL_CERT_DIR"], os)
+	paths = append(paths, n.environment["SSL_CERT_FILE"], n.environment["CODEX_CA_CERTIFICATE"])
+	for _, path := range paths {
+		if path != "" && !core.IsAbsoluteForSSH(os, path) {
+			settings := maps.Clone(n.environment)
+			settings["working_dir"] = n.workingDir
+			return settings
+		}
+	}
+	return n.environment
+}
 
 // StagedCatalogFile is the catalog file Mjolnir writes into a staged Codex
 // home, and the key it points `config.toml` at. Relative to `CODEX_HOME`, so
@@ -143,7 +172,7 @@ func ForgetCatalogCacheForEnvironment(envID string) {
 // Codex can discover some gateway catalogs itself. Mjolnir also supports
 // plain OpenAI model lists, per-profile overrides and Guardian selection.
 // Only provider outages can use a cached response from the same site.
-func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
+func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, site core.LaunchSite, network CatalogNetwork, fetch CatalogFetch, cache CatalogCache) error {
 	provider, err := profile.CodexProvider()
 	if err != nil {
 		return err
@@ -173,9 +202,10 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 	request := core.CodexCatalogRequest{
 		URL:         url,
 		APIKey:      apiKey,
-		Environment: core.CodexCatalogEnvironment(profile.EnvironmentAt(site), site.OS),
+		Environment: network.environment,
+		WorkingDir:  network.workingDir,
 	}
-	key := CatalogCacheKey(custom.BaseURL, apiKey, request.Environment)
+	key := CatalogCacheKey(custom.BaseURL, apiKey, network.cacheEnvironment(site.OS))
 	body, fetchErr := fetch(request)
 	if fetchErr != nil {
 		if errors.Is(fetchErr, errCatalogHelper) || errors.Is(fetchErr, core.ErrCodexCatalogInvalidURL) || core.CancellationOnlyError(fetchErr) {
@@ -308,7 +338,7 @@ func PointConfigAtCatalog(path string) error {
 	return nil
 }
 
-// FetchCatalogOverHTTPS runs locally for local bare sessions and discovery.
+// FetchCatalogOverHTTPS runs the daemon-local discovery probe.
 func FetchCatalogOverHTTPS(request core.CodexCatalogRequest) ([]byte, error) {
 	return onDedicatedThread(request.Fetch)
 }
@@ -318,14 +348,11 @@ var errCatalogHelper = errors.New("could not run the target's Codex catalog help
 // CatalogFetcher runs only the GET on the target. In-place Move keeps the
 // old worker running, so it supplies a separately verified executable.
 func (p WorkerFilePreparation) CatalogFetcher(executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) CatalogFetch {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		return FetchCatalogOverHTTPS
-	}
 	return func(catalog core.CodexCatalogRequest) ([]byte, error) {
 		executable := launchfence.InstalledWorker(backend, workerRoot)
 		if p.Kind == WorkerFilePreparationStageCandidate {
 			executable = p.CatalogWorker
-			if backend.HostOS().IsWindows() {
+			if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
 				runner := p.WindowsMemorySeedRunner
 				if !runner.preparedFor(backend) {
 					return nil, fmt.Errorf("%w: %w", errCatalogHelper, ErrWindowsWorkerNeedsPreparation)

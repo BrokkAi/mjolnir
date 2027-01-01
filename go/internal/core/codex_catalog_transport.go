@@ -85,59 +85,38 @@ func catalogProxy(destination *url.URL, env map[string]string) (*url.URL, error)
 	}
 }
 
-// Codex's http-client/src/custom_ca.rs adds the first nonempty bundle,
-// preferring CODEX_CA_CERTIFICATE. With no explicit SSL overrides, let
-// crypto/x509 handle the executing host's certificate files and directories.
+// Codex's http-client/src/custom_ca.rs adds the bundle named by a nonempty
+// CODEX_CA_CERTIFICATE to the trusted roots. The system pool already honors
+// SSL_CERT_FILE and SSL_CERT_DIR from the executing process's environment
+// (`worker fetch-codex-catalog` applies the session's values first), so both
+// sources can apply. A relative bundle path resolves against WorkingDir.
 func (r CodexCatalogRequest) catalogRoots(env map[string]string) (*x509.CertPool, error) {
 	file, _ := LookupEnvironment(env, "CODEX_CA_CERTIFICATE")
-	sslFile, _ := LookupEnvironment(r.Environment, "SSL_CERT_FILE")
-	sslDirs, _ := LookupEnvironment(r.Environment, "SSL_CERT_DIR")
-	var roots *x509.CertPool
-	var dirs string
-	if sslFile != "" || sslDirs != "" {
-		// An explicit SSL trust source must not retain a replaced ambient
-		// bundle from Go's process-wide system pool.
-		roots = x509.NewCertPool()
-		if file == "" {
-			file, _ = LookupEnvironment(env, "SSL_CERT_FILE")
-		}
-		dirs, _ = LookupEnvironment(env, "SSL_CERT_DIR")
-	} else {
-		if file == "" {
-			return nil, nil
-		}
-		var err error
-		roots, err = x509.SystemCertPool()
-		if err != nil {
-			return nil, &CodexCatalogUnavailableError{"cannot load system certificate authorities"}
-		}
+	if file == "" {
+		return nil, nil
 	}
-	if file != "" && !appendCatalogRoots(roots, file) {
+	file = r.ResolvePath(file)
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, &CodexCatalogUnavailableError{"cannot load system certificate authorities"}
+	}
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() {
 		return nil, &CodexCatalogUnavailableError{"cannot load model catalog CA certificate file"}
 	}
-	for _, dir := range filepath.SplitList(dirs) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return nil, &CodexCatalogUnavailableError{"cannot read SSL_CERT_DIR"}
-		}
-		found := false
-		for _, entry := range entries {
-			if appendCatalogRoots(roots, filepath.Join(dir, entry.Name())) {
-				found = true
-			}
-		}
-		if !found {
-			return nil, &CodexCatalogUnavailableError{"no valid CA certificates in SSL_CERT_DIR"}
-		}
+	data, err := os.ReadFile(file)
+	if err != nil || !roots.AppendCertsFromPEM(data) {
+		return nil, &CodexCatalogUnavailableError{"cannot load model catalog CA certificate file"}
 	}
 	return roots, nil
 }
 
-func appendCatalogRoots(roots *x509.CertPool, path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
+// ResolvePath is path made absolute against WorkingDir, which names the
+// session's checkout on the executing host. An absolute or empty path, or an
+// empty WorkingDir, leaves it unchanged.
+func (r CodexCatalogRequest) ResolvePath(path string) string {
+	if path == "" || r.WorkingDir == "" || filepath.IsAbs(path) {
+		return path
 	}
-	data, err := os.ReadFile(path)
-	return err == nil && roots.AppendCertsFromPEM(data)
+	return filepath.Join(r.WorkingDir, path)
 }
