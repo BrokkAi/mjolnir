@@ -160,6 +160,39 @@ func CheckpointWorker(ctx context.Context, id string) *LifecycleWorker {
 	return worker
 }
 
+// A missing lease says nothing about the worker. Require positive evidence
+// for host replacement on every attempt, even after a prior observation
+// retired the restart intent. Only a failed preparation is terminal in place.
+func requireUnleasedSourceRepair(ctx context.Context, executor core.CommandExecutor, backend *core.TargetsTargetLocator, id, root string, reconnect *core.CommandSpec, observed *core.ManagedSessionSnapshot) error {
+	refused := core.RefusalPreconditionf("Mjolnir lost its connection to the source worker. Reconnect and retry Move.")
+	check := func(state *core.RelayOperationalState) error {
+		if state != nil && (state.CheckpointOnly || state.HarnessPreparationFailed()) {
+			return nil
+		}
+		return refused
+	}
+	if observed != nil {
+		return check(observed.Operational.Get())
+	}
+	return suspendResumableWork(executor, "verify the unleased Move source", func() error {
+		output, err := workerstaging.ProbeWorkerLiveness(executor, backend, id, root)
+		if err != nil {
+			return refused.Wrap(err)
+		}
+		if workerLivenessIsDead(output) {
+			return nil
+		}
+		if output.Status != 0 || moveFinishLivenessAnswer(output) != "alive" {
+			return refused
+		}
+		state, err := probeMoveWorkerStatus(ctx, reconnect, id)
+		if err != nil {
+			return refused.Wrap(err)
+		}
+		return check(&state)
+	})
+}
+
 // `source_relay` is the connection a Move holds on its source. When it
 // holds none yet, this leases one and keeps it for the caller.
 func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay, capture *core.SuspendCapture, heldSync *core.ProjectMemorySyncGuard) error {
@@ -195,13 +228,9 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				sourceRelay.Drop()
 				*sourceRelay = lease
 				snapshot, held = sourceRelay.snapshot()
-				// A lost actor transport cannot overturn a direct observation
-				// that the agent is ready or already sealing its journal.
-				if !held && observed != nil {
-					state := observed.Operational.Get()
-					if state != nil && !state.CheckpointOnly && (state.NativeSessionIsReady() ||
-						state.Execution == core.RelayExecutionStateClosing || state.Execution == core.RelayExecutionStateClosed) {
-						return struct{}{}, core.RefusalPreconditionf("Mjolnir lost its connection to the source worker. Reconnect and retry Move.")
+				if !held {
+					if err := requireUnleasedSourceRepair(ctx, executor, &backend, sessionID, workerRoot, &reconnect, observed); err != nil {
+						return struct{}{}, err
 					}
 				}
 			}

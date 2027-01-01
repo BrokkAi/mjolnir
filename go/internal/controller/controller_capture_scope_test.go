@@ -407,3 +407,116 @@ func captureWorkerManager(t *testing.T, ctx context.Context, backend core.Target
 		return channels
 	}
 }
+
+// sourceProbeExecutor stands in for the host's liveness probe and counts the
+// resumable intervals and every other command a decision runs.
+type sourceProbeExecutor struct {
+	teProcessBase
+	liveness      core.CommandOutput
+	livenessErr   error
+	readmitErr    error
+	began, ended  int
+	others        []string
+	livenessCalls int
+}
+
+func (e *sourceProbeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		e.livenessCalls++
+		return e.liveness, e.livenessErr
+	}
+	e.others = append(e.others, command.Purpose)
+	return core.CommandOutput{}, errors.New("unexpected command " + command.Purpose)
+}
+
+func (e *sourceProbeExecutor) BeginResumableWork() error { e.began++; return nil }
+
+func (e *sourceProbeExecutor) EndResumableWork(string) error { e.ended++; return e.readmitErr }
+
+// Without a lease, only death or a worker that cannot start its harness
+// permits checkpoint-only replacement. Reuse a direct observation if present.
+func TestUnleasedMoveSourceRecoversOnlyFromADeadOrHarnesslessWorker(t *testing.T) {
+	ctx := t.Context()
+	errReadmit := errors.New("admission was not regained")
+	snapshot := func(state core.RelayOperationalState) *core.ManagedSessionSnapshot {
+		return &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(state)}
+	}
+	alive := core.CommandOutput{Stdout: []byte("alive\n")}
+	dead := core.CommandOutput{Stdout: []byte("dead\n")}
+	for _, test := range []struct {
+		name                        string
+		observed                    *core.ManagedSessionSnapshot
+		liveness                    core.CommandOutput
+		livenessErr, readmitErr     error
+		checkpointOnly, unreachable bool
+		wantRefusal                 bool
+	}{
+		{name: "confirmed dead", liveness: dead},
+		{name: "live checkpoint-only over status", liveness: alive, checkpointOnly: true},
+		{name: "observed checkpoint-only", observed: snapshot(core.RelayOperationalState{CheckpointOnly: true})},
+		{name: "observed failed preparation", observed: snapshot(core.RelayOperationalState{
+			HarnessPreparation: core.HarnessPreparationFailed{Step: "install", Error: "unavailable"},
+		})},
+		{name: "observed unknown state", observed: &core.ManagedSessionSnapshot{}, wantRefusal: true},
+		{name: "observed closing", observed: snapshot(core.RelayOperationalState{Execution: core.RelayExecutionStateClosing}), wantRefusal: true},
+		{name: "observed closed", observed: snapshot(core.RelayOperationalState{Execution: core.RelayExecutionStateClosed}), wantRefusal: true},
+		{name: "observed ready", observed: snapshot(core.RelayOperationalState{NativeSessionID: ctlStr("native")}), wantRefusal: true},
+		{name: "observed starting", observed: snapshot(core.RelayOperationalState{ACPReady: new(false)}), wantRefusal: true},
+		{name: "observed preparing", observed: snapshot(core.RelayOperationalState{
+			HarnessPreparation: core.HarnessPreparationPreparing{Step: "install", SinceMs: 1},
+		}), wantRefusal: true},
+		{name: "host says starting", liveness: core.CommandOutput{Stdout: []byte("starting\n")}, wantRefusal: true},
+		{name: "unknown liveness", livenessErr: errors.New("probe failed"), wantRefusal: true},
+		{name: "liveness command failed", liveness: core.CommandOutput{Status: 1, Stdout: []byte("dead\n")}, wantRefusal: true},
+		{name: "alive but unreachable over status", liveness: alive, unreachable: true, wantRefusal: true},
+		{name: "healthy live worker", liveness: alive, wantRefusal: true},
+		// A dead worker is recovered only while the daemon holds admission again.
+		{name: "dead but not readmitted", liveness: dead, readmitErr: errReadmit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Route liveness through the executor on every host, including
+			// Windows where a missing local root answers without a command.
+			const root = "/remote/worker"
+			backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "probe.example"}}
+			relayRoot := t.TempDir()
+			reconnect := LatchRelayTarget(relayRoot, nil, ReleaseSupportSupported, false).Spec
+			if test.checkpointOnly {
+				// A checkpoint-only worker opens the journal a harness worker left.
+				seed, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
+				requireNoError(t, err)
+				_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
+				requireNoError(t, err)
+				seed.Shutdown()
+				reconnect.Env[core.LatchCheckpointOnly] = "1"
+			}
+			if test.unreachable {
+				// The test binary exits without a relay handshake.
+				reconnect = core.NewCommandSpec(os.Args[0], []string{"-test.run=^$"})
+			}
+			executor := &sourceProbeExecutor{liveness: test.liveness, livenessErr: test.livenessErr, readmitErr: test.readmitErr}
+			err := requireUnleasedSourceRepair(ctx, executor, &backend, core.LatchRelaySession, root, &reconnect, test.observed)
+			switch {
+			case test.readmitErr != nil:
+				if !errors.Is(err, test.readmitErr) {
+					t.Fatalf("error = %v, want %v", err, test.readmitErr)
+				}
+			case test.wantRefusal:
+				if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() {
+					t.Fatalf("error = %v, want a nonfinal refusal", err)
+				}
+			default:
+				requireNoError(t, err)
+			}
+			wantProbes := 0
+			if test.observed == nil {
+				wantProbes = 1
+			}
+			if executor.livenessCalls != wantProbes || len(executor.others) != 0 {
+				t.Fatalf("probes = %d (want %d), other commands %v", executor.livenessCalls, wantProbes, executor.others)
+			}
+			if executor.began != executor.ended || executor.began != wantProbes {
+				t.Fatalf("resumable intervals began %d, ended %d, want %d", executor.began, executor.ended, wantProbes)
+			}
+		})
+	}
+}

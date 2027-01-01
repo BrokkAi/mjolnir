@@ -345,11 +345,32 @@ func TestMovePendingBootAtInterruptingStop(t *testing.T) { //nolint:tparallel //
 	requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendCapability, identity))
 	stop := filepath.Join(data, "stop")
 	run := filepath.Join(data, "run")
+	// Once this file exists the fixture's host stop succeeds.
+	accept := filepath.Join(data, "accept-stop")
+	quiesced := filepath.Join(data, "quiesced")
+	// After a successful quiesce, the proxy serves a checkpoint-only worker,
+	// but only once the launch has run. Earlier proxies stay in agent mode.
+	proxy := LatchRelayProxyCommand(relayRoot)
+	stopped := filepath.Join(data, "stopped")
+	q := core.PosixQuote
 	core.InstallScriptOnlyFake(root, "hel", `case "$1 $2" in
  'worker liveness') echo alive;;
- 'worker proxy') `+LatchRelayProxyCommand(relayRoot)+`;;
- 'worker stop'|'worker run') touch `+core.PosixQuote(run)+`; exit 1;;
- 'worker quiesce') touch `+core.PosixQuote(stop)+`; echo 'fixture refused live stop' >&2; exit 1;;
+ 'worker proxy')
+  if [ -e `+q(quiesced)+` ]; then
+   `+core.TestShellGate(t, q(run))+`
+   `+core.LatchCheckpointOnly+`=1 `+proxy+`
+  else
+   `+proxy+`
+  fi;;
+ 'worker run') touch `+q(run)+`;;
+ 'worker stop')
+  [ "$3" = --help ] && exit 0
+  [ -e `+q(quiesced)+` ] && exit 0
+  touch `+q(stopped)+`; exit 1;;
+ 'worker quiesce')
+  touch `+q(stop)+`
+  if [ -e `+q(accept)+` ]; then touch `+q(quiesced)+`; exit 0; fi
+  echo 'fixture refused live stop' >&2; exit 1;;
  *) exit 2;;
  esac
 `)
@@ -359,11 +380,55 @@ func TestMovePendingBootAtInterruptingStop(t *testing.T) { //nolint:tparallel //
 	prepare := func() error {
 		return c.prepareMoveSourceCheckpoint(ctx, &admission, id, executor, &channels.Control, &op, &source, &scope, nil)
 	}
-	if mode == "preparing" || mode == "unheld_preparing" {
-		requireErrorContains(t, prepare(), "worker replacement is still booting; reconnect before restarting it")
+	// The source worker is reachable but the actor's transport is not.
+	requireLostLease := func(err error) {
+		t.Helper()
+		requireErrorContains(t, err, "lost its connection to the source worker")
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() {
+			t.Fatalf("lost lease should allow a Move retry: %v", err)
+		}
+		if source.isHeld() || teExists(stop) || teExists(stopped) || teExists(run) {
+			t.Fatal("unexpected live lease, stop or run after transport failure")
+		}
+	}
+	requireNoRestart := func() {
+		t.Helper()
 		pending, err := store.LoadWorkerRestart(id)
 		requireNoError(t, err)
-		if pending == nil || pending.OperationID != bootID || teExists(stop) || teExists(run) {
+		if pending != nil {
+			t.Fatalf("restart not retired: %+v", pending)
+		}
+	}
+	// The committed replacement stays committed, whatever a later Move does.
+	requireCommitted := func() {
+		t.Helper()
+		requireNoRestart()
+		requireLiveMoveSource(t, id, &op)
+		wantAWS := core.WorkerAWS{StagedAwsProfile: new("destination"), LaunchedAwsProvider: new(core.LaunchCodexAWS)}
+		wantNative := "native-session"
+		saved, err := store.ReadDurableSessionRecord(id)
+		requireNoError(t, err)
+		for view, s := range map[string]*core.SessionRecord{"controller": c.State.Sessions.GetShared(id), "saved": saved} {
+			if !reflect.DeepEqual(s.WorkerAWS(), wantAWS) || optionalString(s.NativeSessionID) != wantNative {
+				t.Fatalf("%s: profile %s, provider %s, native %s", view, optionalString(s.StagedAwsProfile), optionalString(s.LaunchedAwsProvider), optionalString(s.NativeSessionID))
+			}
+		}
+	}
+	liveStop := func(executor core.CommandExecutor) error {
+		t.Helper()
+		_, _, err := c.prepareCheckpointStop(source.v1.Scope(t.Context()), &admission, id, executor, attempt, &previous, &source.v0, false, &suspendCapture{}, false, true, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint, false, "")
+		return err
+	}
+	if mode == "preparing" || mode == "unheld_preparing" {
+		err := prepare()
+		if unheld {
+			requireLostLease(err)
+		} else {
+			requireErrorContains(t, err, "worker replacement is still booting; reconnect before restarting it")
+		}
+		pending, err := store.LoadWorkerRestart(id)
+		requireNoError(t, err)
+		if pending == nil || pending.OperationID != bootID || teExists(stop) || teExists(stopped) || teExists(run) {
 			t.Fatalf("interrupted pending boot: %+v", pending)
 		}
 		// A new daemon resumes the saved Move without the old lease.
@@ -377,34 +442,51 @@ func TestMovePendingBootAtInterruptingStop(t *testing.T) { //nolint:tparallel //
 	requireNoError(t, os.Remove(gate))
 	err = prepare()
 	if leaseFailed {
-		requireErrorContains(t, err, "lost its connection to the source worker")
-		if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() {
-			t.Fatalf("lost lease should allow a Move retry: %v", err)
+		requireLostLease(err)
+		requireCommitted()
+		// A later daemon retries the saved Move while the actor is still
+		// disconnected. The settled replacement neither restarts nor turns the
+		// Move into checkpoint-only recovery.
+		source.Drop()
+		ctx = t.Context()
+		op = *requireLiveMoveSource(t, id, &op)
+		requireLostLease(prepare())
+		requireCommitted()
+		resetActor(false)
+		requireNoError(t, prepare())
+		// The restored worker is ready, and the Move still holds its live source.
+		snapshot, held := source.snapshot()
+		if !held || !snapshot.Operational.Get().NativeSessionIsReady() {
+			t.Fatal("the restored source worker is not ready")
 		}
-		if source.isHeld() || teExists(stop) {
-			t.Fatal("unexpected live lease or stop after transport failure")
+		requireCommitted()
+		// The host stop now succeeds and the source worker exits: its recorded
+		// identity has this process's PID with a different start time.
+		requireNoError(t, os.WriteFile(accept, nil, 0o600))
+		exited := identity
+		exited.Start++
+		requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, core.SuspendRequest{
+			Operation: op.OperationID, Worker: exited, Checkout: data,
+		}))
+		requireNoError(t, liveStop(newFenceFixtureExecutor(t, core.ProcessExecutor{})))
+		if !teExists(quiesced) || !teExists(run) {
+			t.Fatalf("live stop: quiesced=%t, checkpoint worker started=%t", teExists(quiesced), teExists(run))
 		}
-	} else {
-		requireNoError(t, err)
-		_, _, err = c.prepareCheckpointStop(source.v1.Scope(t.Context()), &admission, id, executor, attempt, &previous, &source.v0, false, &suspendCapture{}, false, true, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint, false, "")
-		requireErrorContains(t, err, "fixture refused live stop")
-		if _, held, err := source.sync(ctx, id); err != nil || !held {
-			t.Fatalf("Move lost its live source lease: held=%t, err=%v", held, err)
+		if snapshot, held := source.snapshot(); !held || !snapshot.Operational.Get().CheckpointOnly {
+			t.Fatal("the stop did not return a checkpoint-only relay")
 		}
+		requireNoRestart()
+		requireLiveMoveSource(t, id, &op)
+		return
 	}
-	requireLiveMoveSource(t, id, &op)
-	pending, err := store.LoadWorkerRestart(id)
 	requireNoError(t, err)
-	if pending != nil || teExists(run) {
-		t.Fatalf("ready worker replaced or restart not retired: %+v", pending)
+	err = liveStop(executor)
+	requireErrorContains(t, err, "fixture refused live stop")
+	if _, held, err := source.sync(ctx, id); err != nil || !held {
+		t.Fatalf("Move lost its live source lease: held=%t, err=%v", held, err)
 	}
-	wantAWS := core.WorkerAWS{StagedAwsProfile: new("destination"), LaunchedAwsProvider: new(core.LaunchCodexAWS)}
-	wantNative := "native-session"
-	saved, err := store.ReadDurableSessionRecord(id)
-	requireNoError(t, err)
-	for view, s := range map[string]*core.SessionRecord{"controller": c.State.Sessions.GetShared(id), "saved": saved} {
-		if !reflect.DeepEqual(s.WorkerAWS(), wantAWS) || optionalString(s.NativeSessionID) != wantNative {
-			t.Fatalf("%s: profile %s, provider %s, native %s", view, optionalString(s.StagedAwsProfile), optionalString(s.LaunchedAwsProvider), optionalString(s.NativeSessionID))
-		}
+	if teExists(stopped) || teExists(run) {
+		t.Fatal("a refused quiesce stopped or started a worker")
 	}
+	requireCommitted()
 }

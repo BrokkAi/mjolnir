@@ -201,16 +201,9 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		// Prove the store before the session connection syncs the
 		// projection: a replaced store's older frontier is refused by
 		// projection repair (ba25f8468), which would hide this cause.
-		probe, err := sessionruntime.ConnectRelayClient(ctx, &spec, id)
+		probed, err := probeMoveWorkerStatus(ctx, &spec, id)
 		if err != nil {
 			return nil, err
-		}
-		probed, probeErr := probe.Status(ctx)
-		if err := probe.Detach(ctx); err != nil {
-			return nil, err
-		}
-		if probeErr != nil {
-			return nil, probeErr
 		}
 		if err := pinStore(operation, probed.StoreID); err != nil {
 			return nil, err
