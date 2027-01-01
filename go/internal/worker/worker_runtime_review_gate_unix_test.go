@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -196,45 +197,137 @@ func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 	})
 }
 
-// A checkout that answers after the step has failed is not where the session
-// starts: a later launch must record where the checkout is by then.
+// The command succeeded before the deadline, but its result reaches the
+// worker only after the caller has given up.
+type lateGitResult struct {
+	git     checkpoint.SystemGit
+	command string
+}
+
+func (g lateGitResult) Run(repo string, c *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	out, err := g.git.Run(repo, c)
+	if err == nil && c.Arguments[0] == g.command {
+		time.Sleep(time.Hour)
+	}
+	return out, err
+}
+
 func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
-	root, err := core.Canonicalize(t.TempDir())
-	if err != nil {
+	for _, test := range []struct {
+		command string
+		before  bool
+	}{
+		{"rev-parse", true}, {"worktree", true},
+		{"rev-parse", false}, {"worktree", false}, {"update-ref", false},
+	} {
+		stalled := test.command
+		t.Run(fmt.Sprintf("%s/before=%v", stalled, test.before), func(t *testing.T) {
+			root, err := core.Canonicalize(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			launch := rawReviewLaunch(t, root)
+			synctest.Test(t, func(t *testing.T) {
+				reads := launchPreparationReads()
+				reads.git = func(ctx context.Context) checkpoint.GitCommandRunner {
+					git := checkpoint.SystemGit{Context: ctx}
+					if test.before {
+						return waitingGit{git, func(_ context.Context, _ string, args []string) error {
+							if args[0] == stalled {
+								time.Sleep(time.Hour)
+							}
+							return nil
+						}}
+					}
+					return lateGitResult{git, stalled}
+				}
+				gate := &preparationGate{}
+				writer, refusal := tryAcquirePreparationWriter(gate, "first")
+				if refusal != nil {
+					t.Fatal(refusal)
+				}
+				attempt := launch
+				err := preparationWriterTrack(context.Background(), writer, func(ctx context.Context) error {
+					if stalled == "update-ref" {
+						relay := preparationTestRelay(t, root)
+						defer relay.Close()
+						_, err := prepareHarnessPrivateWith(ctx, root, &attempt, relay, async.NewWatchCell(preparationSnapshot{}), true, reads)
+						return err
+					}
+					record, err := prepareRawLaunchBase(ctx, root, &attempt, nil, reads)
+					if record != nil {
+						t.Error("timeout returned a launch record")
+					}
+					return err
+				})
+				writer.release()
+				defer func() { <-gate.close() }()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected timeout, got %v", err)
+				}
+				requireNoRawLaunch(t, launch)
+			})
+			requireNoRawLaunch(t, launch)
+			if stalled != "update-ref" {
+				return
+			}
+
+			// The retry must capture the new HEAD before session keep changes it again.
+			advance := func(message string) {
+				testSupportGit(launch.Cwd, "commit", "-q", "--allow-empty", "-m", message)
+			}
+			advance("retry")
+			want := testSupportGit(launch.Cwd, "rev-parse", "HEAD")
+			reads := launchPreparationReads()
+			reads.sessionKeep = func(ctx context.Context, cwd, id string, reading func(string)) (*core.SessionKeepPlan, error) {
+				advance("session keep")
+				return core.PlanSessionKeepDir(ctx, cwd, id, reading)
+			}
+			relay := preparationTestRelay(t, root)
+			defer relay.Close()
+			prepared, err := prepareHarnessPrivateWith(context.Background(), root, &launch, relay, async.NewWatchCell(preparationSnapshot{}), true, reads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.launch.Release()
+			defer prepared.gitSetup.remove()
+			requireNoRawLaunch(t, launch)
+			if prepared.rawLaunch == nil || testSupportGit(launch.Cwd, "rev-parse", "HEAD") == want {
+				t.Fatal("retry did not capture a base and advance HEAD")
+			}
+			if err := prepared.rawLaunch.WriteIfAbsent(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+			if err != nil || record == nil || record.Base != want {
+				t.Fatalf("retry record = %+v, %v, want base %s", record, err, want)
+			}
+		})
+	}
+}
+
+func TestFailedACPSetupLeavesNoRawLaunch(t *testing.T) {
+	root := t.TempDir()
+	launch := rawReviewLaunch(t, root)
+	relay := preparationTestRelay(t, root)
+	defer relay.Close()
+	spec := filepath.Join(root, "acp-supervisor.json")
+	if err := os.Mkdir(spec, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	repository := reviewGateRepositories(t, root, "a")[0]
-	launch := reviewGateLaunch([]string{repository})
-	launch.SessionID = "session"
-	for _, stalled := range []string{"rev-parse", "worktree"} {
-		synctest.Test(t, func(t *testing.T) {
-			reads := launchPreparationReads()
-			reads.git = func(ctx context.Context) checkpoint.GitCommandRunner {
-				return waitingGit{checkpoint.SystemGit{Context: ctx}, func(_ context.Context, _ string, arguments []string) error {
-					if arguments[0] == stalled {
-						time.Sleep(time.Hour)
-					}
-					return nil
-				}}
-			}
-			gate := &preparationGate{}
-			writer, refusal := tryAcquirePreparationWriter(gate, "first")
-			if refusal != nil {
-				t.Fatal(refusal)
-			}
-			err := preparationWriterTrack(context.Background(), writer, func(ctx context.Context) error {
-				return recordRawLaunchBase(ctx, root, &launch, nil, reads)
-			})
-			writer.release()
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("%s: %v", stalled, err)
-			}
-			<-gate.close()
-		})
-		if record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repository, launch.SessionID); err != nil || record != nil {
-			t.Fatalf("%s: record = %+v, %v", stalled, record, err)
-		}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wakes := newDispatchWakeChannel()
+	endpoint, err := credentialEndpoint(&launch)
+	setup := harnessPreparationSetup{root: root, config: launch, relay: relay, dispatchWake: wakes, credentials: credentialEndpointResult{endpoint: endpoint, err: err}}
+	_, err = prepareAndStartHarness(ctx, cancel, setup, &wakes, async.NewWatchCell(preparationSnapshot{}))
+	if err == nil || !strings.Contains(err.Error(), "acp-supervisor.json") {
+		t.Fatalf("expected supervisor spec write failure, got %v", err)
 	}
+	if !RelayReadValue(relay, func(guard *DurableRelay) bool { return guard.rawLaunch != nil }) {
+		t.Fatal("ACP setup failed without handing the launch record to the relay")
+	}
+	requireNoRawLaunch(t, launch)
 }
 
 // Run the hold in a child so the test can observe whether cancellation

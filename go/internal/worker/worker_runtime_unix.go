@@ -687,7 +687,6 @@ type harnessPreparationSetup struct {
 	root                 string
 	config               core.WorkerLaunchConfig
 	relay                *RelayCell
-	restarting           bool
 	taskMonitors         *taskMonitors
 	resumeSession        *string
 	nativeSessionHistory NativeSessionHistory
@@ -2477,7 +2476,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		root:                 root,
 		config:               config,
 		relay:                relay,
-		restarting:           restarting,
 		taskMonitors:         monitors,
 		resumeSession:        resumeSession,
 		nativeSessionHistory: nativeSessionHistory,
@@ -3192,6 +3190,7 @@ func acpSessionDirectories(config *core.WorkerLaunchConfig, environment map[stri
 // preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
 // launch.
 type preparedHarnessEnvironment struct {
+	rawLaunch          *checkpoint.PreparedLaunchRecord
 	launch             *PreparedHarnessLaunch
 	sessionDirectories resolvedSessionDirectories
 	// gitSandbox is nil when the harness profile names no Git directories.
@@ -3674,42 +3673,38 @@ func launchPreparationReads() harnessPreparationReads {
 	}
 }
 
-// recordRawLaunchBase records the state of the user's own checkout that the
-// session starts from. Git ends with the step, so that a checkout that answers
-// after the step has failed is not recorded.
-func recordRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) error {
+// prepareRawLaunchBase captures the checkout before preparation changes it.
+// Only the coordinator of a configured harness may publish the result.
+func prepareRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) (*checkpoint.PreparedLaunchRecord, error) {
 	budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cwd, sessionID := config.Cwd, config.SessionID
-	_, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-		if stepCtx.Err() != nil {
-			return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
+	return boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (*checkpoint.PreparedLaunchRecord, error) {
+		if err := stepCtx.Err(); err != nil {
+			return nil, err
 		}
 		git := reads.git(stepCtx)
 		_, repository, err := workerreview.RepositoryRoot(git, cwd)
 		if (err == nil && !repository) || errors.Is(err, exec.ErrNotFound) {
-			// The session works in an ordinary folder.
-			return struct{}{}, nil
+			return nil, nil
 		}
+		var record *checkpoint.PreparedLaunchRecord
 		if err == nil {
-			err = checkpoint.RecordLaunchIfAbsent(git, cwd, sessionID)
+			record, err = checkpoint.PrepareLaunchRecord(git, cwd, sessionID)
 		}
-		if err != nil && stepCtx.Err() != nil {
-			return struct{}{}, err
+		if stepCtx.Err() != nil {
+			return nil, stepCtx.Err()
 		}
 		if err != nil {
-			// Capture falls back to keeping all local refs and stashes when
-			// the launch record is absent, and a diff refuses for want of a
-			// base, so a read-only Git directory must not block starting the
-			// session.
-			slog.Warn("could not record raw launch baseline; continuing without baseline",
+			// Without a record, capture keeps all local refs and stashes
+			// and diff refuses for want of a base.
+			slog.Warn("could not capture raw launch baseline; continuing without baseline",
 				"session_id", sessionID, "cwd", cwd, "error", err)
 		}
-		return struct{}{}, nil
+		return record, nil
 	})
-	return err
 }
 
 // prepareHarnessPrivateWith is prepareHarnessPrivate with reads supplied.
@@ -3961,6 +3956,17 @@ func prepareHarnessPrivateWith(
 			return nil, err
 		}
 	}
+	// A failed preparation can leave a relay database. Only a native
+	// session establishes an earlier launch, even if it cannot be resumed.
+	var launchRecord *checkpoint.PreparedLaunchRecord
+	if recordRawLaunch && recordLaunchBaseline && config.NativeSessionID == nil &&
+		RelayReadValue(relay, func(guard *DurableRelay) bool { return guard.snapshot.NativeSessionID == nil }) {
+		launchRecord, err = prepareRawLaunchBase(ctx, root, config, status, reads)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// The harness profile names the session's Git directories. They are looked
 	// up here, before any step writes in the workspace and before a reload
 	// commits, so a file system that does not answer stops the launch while it
@@ -3998,12 +4004,6 @@ func prepareHarnessPrivateWith(
 	// policy, so the later ones run only once it has answered.
 	if err := prepareSessionKeep(ctx, root, config, status, reads); err != nil {
 		return nil, err
-	}
-
-	if recordRawLaunch && recordLaunchBaseline {
-		if err := recordRawLaunchBase(ctx, root, config, status, reads); err != nil {
-			return nil, err
-		}
 	}
 
 	if status != nil {
@@ -4110,6 +4110,7 @@ func prepareHarnessPrivateWith(
 	accepted := setup
 	setup = nil
 	return &preparedHarnessEnvironment{
+		rawLaunch:           launchRecord,
 		launch:              preparedHarness,
 		sessionDirectories:  sessionDirectories,
 		gitSandbox:          gitSandbox,
@@ -4455,7 +4456,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	root := setup.root
 	config := setup.config
 	relay := setup.relay
-	environment, err := prepareHarnessEnvironment(ctx, root, &config, relay, status, !setup.restarting)
+	environment, err := prepareHarnessEnvironment(ctx, root, &config, relay, status, true)
 	if err != nil {
 		return nil, err
 	}
@@ -4492,6 +4493,9 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			// will be promoted with at configuration: the work-facts scan
 			// judges a lazily spawned helper by this launch's install root.
 			guard.SetHarnessLaunch(preparedHarness.harnessLaunch())
+			if environment.rawLaunch != nil {
+				guard.rawLaunch = environment.rawLaunch.WriteIfAbsent
+			}
 			// Resolved before the harness starts, so no hook can drain earlier.
 			if environment.mailboxDeliveryMode != nil {
 				guard.SetMailboxDeliveryMode(*environment.mailboxDeliveryMode)

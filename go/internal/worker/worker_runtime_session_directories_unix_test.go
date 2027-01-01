@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -185,5 +187,73 @@ func TestPrepareManagedHarnessPreservesLiveMbxLink(t *testing.T) {
 	}
 	if got, err := os.Readlink(filepath.Join(home, "mbx", "config.toml")); err != nil || got != filepath.Join(live, "config.toml") {
 		t.Fatalf("live mbx link after preflight = %q, %v, want original policy under %q", got, err, live)
+	}
+}
+
+// A retained root reopened after an earlier worker records the launch base on
+// the retry, unless the session already has a native session: then it has run,
+// and a base taken now would be later than its launch.
+func TestRetainedRootRetryRecordsRawLaunchBaseOnlyBeforeANativeSession(t *testing.T) {
+	native := "native"
+	for _, tc := range []struct {
+		name    string
+		relay   bool
+		config  bool
+		capture bool
+	}{
+		{name: "no native session", capture: true},
+		{name: "native session in relay", relay: true},
+		{name: "native session in launch config", config: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := core.Canonicalize(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			launch := rawReviewLaunch(t, root)
+			// The retained root holds the relay of an earlier worker; only
+			// the reopened relay is closed by the test's cleanup.
+			first, err := DurableRelayOpen(root, launch.SessionID, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.relay {
+				if _, err := first.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: native}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first.Shutdown()
+			reopened, err := openRelay(t, root, launch.SessionID, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.config {
+				launch.NativeSessionID = &native
+			}
+			want := testSupportGit(launch.Cwd, "rev-parse", "HEAD")
+			prepared, err := prepareHarnessPrivateWith(context.Background(), root, &launch, newTestRelayCell(t, reopened), async.NewWatchCell(preparationSnapshot{}), true, launchPreparationReads())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.launch.Release()
+			defer prepared.gitSetup.remove()
+			requireNoRawLaunch(t, launch)
+			if !tc.capture {
+				if prepared.rawLaunch != nil {
+					t.Fatal("a session with a native session captured a launch base")
+				}
+				return
+			}
+			if prepared.rawLaunch == nil {
+				t.Fatal("retry did not capture a launch base")
+			}
+			if err := prepared.rawLaunch.WriteIfAbsent(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+			if err != nil || record == nil || record.Base != want {
+				t.Fatalf("record = %+v, %v, want base %s", record, err, want)
+			}
+		})
 	}
 }

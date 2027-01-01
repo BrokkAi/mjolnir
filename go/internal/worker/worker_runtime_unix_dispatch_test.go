@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -1469,5 +1470,197 @@ func TestClosingTheRefMonitorLeavesAProbeThatCannotEnd(t *testing.T) {
 	}
 	if changes := relay.gitRefChanges.Borrow(); changes != 0 {
 		t.Fatalf("a closed monitor reported %d ref changes", changes)
+	}
+}
+
+// rawLaunchRelay is a relay whose coordinator a test drives, with write as the
+// pending launch-record callback.
+func rawLaunchRelay(t *testing.T, write func(context.Context) error) *RelayCell {
+	t.Helper()
+	durable, err := openRelay(t, t.TempDir(), "raw-launch", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := newTestRelayCell(t, durable)
+	relay.Write(func(guard *DurableRelay) {
+		setVerdictHarness(t, guard, core.HarnessKindCodex)
+		guard.rawLaunch = write
+	})
+	return relay
+}
+
+// prepareRawLaunch reads the checkout's launch record, as preparation does
+// before the agent exists, and returns its write.
+func prepareRawLaunch(t *testing.T, launch core.WorkerLaunchConfig) func(context.Context) error {
+	t.Helper()
+	prepared, err := checkpoint.PrepareLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+	if err != nil || prepared == nil {
+		t.Fatalf("prepare launch record: %v, %v", prepared, err)
+	}
+	return prepared.WriteIfAbsent
+}
+
+// recordRawLaunchEvents records events as the coordinator does: the first,
+// then the rest of its batch already queued.
+func recordRawLaunchEvents(ctx context.Context, relay *RelayCell, configuration *sessionConfiguration, events ...core.RuntimeEvent) error {
+	queue := newRuntimeEventQueue(len(events))
+	for _, event := range events[1:] {
+		sendTestEvent(queue, event)
+	}
+	startup := newHarnessStartupOn(systemCoordinatorClock{})
+	_, err := recordRuntimeEventBatch(ctx, relay, map[string]core.RelayCommand{}, events[0],
+		runtimeEventReceiverFrom(queue), configuration, nil, &taskMonitors{}, nil, &startup, nil)
+	return err
+}
+
+func rawLaunchNativeReady(relay *RelayCell) bool {
+	return RelayReadValue(relay, func(guard *DurableRelay) bool {
+		state := guard.OperationalState()
+		return state.NativeSessionIsReady()
+	})
+}
+
+var (
+	rawLaunchOpened     core.RuntimeEvent = core.RuntimeEventSessionStarted{NativeSessionID: "native"}
+	rawLaunchConfigured core.RuntimeEvent = core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+)
+
+// The base is written once the session is configured, with the relay writer
+// free, and before the session is visibly ready or a command is dispatched.
+func TestRawLaunchBaseIsWrittenBeforeReadinessAndDispatch(t *testing.T) {
+	launch := rawReviewLaunch(t, t.TempDir())
+	write := prepareRawLaunch(t, launch)
+	entered, release := make(chan struct{}), make(chan struct{})
+	relay := rawLaunchRelay(t, func(ctx context.Context) error {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return write(ctx)
+	})
+	startupSubmit(t, relay, "initial-prompt", core.RelayCommandPrompt{Prompt: startupTextPrompt("first")})
+	queue := newRuntimeEventQueue(2)
+	sendTestEvent(queue, rawLaunchOpened)
+	sendTestEvent(queue, rawLaunchConfigured)
+	commands := newCommandChannel(1)
+	shells := NewUserShellRegistry(t.TempDir(), map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
+	startup := newHarnessStartupOn(newManualCoordinatorClock())
+	ctx, abort := context.WithCancel(context.Background())
+	coordinator := core.Spawn(func() error {
+		return runRelayCoordinator(ctx, relay, runtimeEventReceiverFrom(queue), newDispatchWakeChannel(), commands, shells, &taskMonitors{}, nil, nil, &startup, nil, nil)
+	})
+	defer func() {
+		abort()
+		if _, err := coordinator.Join(context.Background()); err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("the coordinator ended with %v", err)
+		}
+	}()
+
+	wait := func(ready <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ready:
+		case <-coordinator.Done():
+			t.Fatalf("the coordinator stopped before %s", what)
+		case <-time.After(ioTimeout):
+			t.Fatalf("never %s", what)
+		}
+	}
+	wait(entered, "wrote the launch record")
+	// The coordinator is inside the write, so nothing has been dispatched.
+	writable := make(chan struct{})
+	go func() { relay.Write(func(*DurableRelay) {}); close(writable) }()
+	wait(writable, "freed the relay writer")
+	if command, ok, _ := commands.rx.TryRecv(); ok || rawLaunchNativeReady(relay) {
+		t.Fatalf("before the write: dispatched %#v, ready %v", command, rawLaunchNativeReady(relay))
+	}
+	close(release)
+	wait(commands.rx.Ready(), "dispatched")
+	command, _, _ := commands.rx.TryRecv()
+	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+	if prompt, ok := command.(CommandRequestPrompt); !ok || prompt.RequestID != "initial-prompt" || !rawLaunchNativeReady(relay) || record == nil || err != nil {
+		t.Fatalf("dispatched %#v, ready %v, record %v, %v", command, rawLaunchNativeReady(relay), record, err)
+	}
+}
+
+// A start that fails or stops before configuring leaves no record, so the
+// retry records the checkout as it is then, after a commit in between. Every
+// configuration of a batch, and a later one, runs the write once.
+func TestRawLaunchBaseOfARetryFollowsTheCheckoutAndIsWrittenOnce(t *testing.T) {
+	for name, failure := range map[string]core.RuntimeEvent{
+		"fault":   core.RuntimeEventSessionFault{Message: "the bridge failed"},
+		"stopped": core.RuntimeEventStopped{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			launch := rawReviewLaunch(t, t.TempDir())
+			var calls int
+			counted := func() func(context.Context) error {
+				write := prepareRawLaunch(t, launch)
+				return func(ctx context.Context) error { calls++; return write(ctx) }
+			}
+			configuration := sessionConfigurationOpening
+			err := recordRawLaunchEvents(context.Background(), rawLaunchRelay(t, counted()), &configuration, rawLaunchOpened, failure)
+			if _, fault := failure.(core.RuntimeEventSessionFault); fault != (err != nil) {
+				t.Fatalf("the start failed with %v", err)
+			}
+			requireNoRawLaunch(t, launch)
+
+			testSupportGit(launch.Cwd, "commit", "--allow-empty", "-qm", "before the retry")
+			head := testSupportGit(launch.Cwd, "rev-parse", "HEAD")
+			retried := rawLaunchRelay(t, counted())
+			configuration = sessionConfigurationOpening
+			for _, batch := range [][]core.RuntimeEvent{{rawLaunchOpened, rawLaunchConfigured, rawLaunchConfigured}, {rawLaunchConfigured}} {
+				if err := recordRawLaunchEvents(context.Background(), retried, &configuration, batch...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+			if err != nil || record == nil || record.Base != head || calls != 1 || !rawLaunchNativeReady(retried) {
+				t.Fatalf("record %+v (%v) for head %s, %d writes", record, err, head, calls)
+			}
+		})
+	}
+}
+
+// A stalled write costs the session at most the step's allowance and leaves
+// it ready, whether the write honors cancellation or not. The worker's own
+// cancellation ends the wait at once.
+func TestRawLaunchBaseStallIsBoundedAndDoesNotFailTheSession(t *testing.T) {
+	for name, test := range map[string]struct {
+		ignoresCancel bool
+		cancel, want  time.Duration
+	}{
+		"honors cancellation":  {want: localPreparationStepTimeout},
+		"ignores cancellation": {ignoresCancel: true, want: localPreparationStepTimeout},
+		"worker cancelled":     {cancel: time.Minute, want: time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// A write that ignores cancellation ends with the bubble.
+				unblock := make(chan struct{})
+				defer close(unblock)
+				relay := rawLaunchRelay(t, func(ctx context.Context) error {
+					if test.ignoresCancel {
+						<-unblock
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if test.cancel > 0 {
+					time.AfterFunc(test.cancel, cancel)
+				}
+				configuration := sessionConfigurationOpening
+				started := time.Now()
+				err := recordRawLaunchEvents(ctx, relay, &configuration, rawLaunchOpened, rawLaunchConfigured)
+				ready := rawLaunchNativeReady(relay)
+				if waited := time.Since(started); waited != test.want || (err != nil) != (test.cancel > 0) || ready != (test.cancel == 0) {
+					t.Fatalf("after %s: %v, ready %v", waited, err, ready)
+				}
+			})
+		})
 	}
 }

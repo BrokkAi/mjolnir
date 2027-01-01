@@ -321,9 +321,10 @@ func toolCallFinished(event core.RuntimeEvent) bool {
 }
 
 // recordedRuntimeEvent is what recording one runtime event decided: whether
-// the worker must stop, and the turn (if any) that may report itself to a
-// colocated parent.
+// the worker must stop, any launch baseline to publish before readiness,
+// and any turn that may report itself to a colocated parent.
 type recordedRuntimeEvent struct {
+	rawLaunch  func(context.Context) error
 	stopped    bool
 	reportable *ReportableLocalFinish
 }
@@ -1629,6 +1630,11 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	}
 	trackUserShellCompletion(userShells, event)
 	recorded, err := recordRuntimeEventWithStartup(relay, inFlight, event, sessionConfiguration, workFacts, startup)
+	if recorded.rawLaunch != nil {
+		if err := publishRawLaunch(ctx, relay, recorded.rawLaunch, startup); err != nil {
+			return false, err
+		}
+	}
 	if reload != nil {
 		if transition, applied, ok := reload.take(); ok {
 			var runtime *AppliedReloadRuntime
@@ -1672,6 +1678,41 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	}
 	deliverLocalFinish(subagents, recorded)
 	return recorded.stopped, nil
+}
+
+// publishRawLaunch runs between recording the first configuration and
+// advertising readiness. The coordinator owns dispatch and its startup timer
+// throughout, but the relay writer remains free to answer requests.
+func publishRawLaunch(ctx context.Context, relay *RelayCell, write func(context.Context) error, startup *harnessStartup) error {
+	// The process scan uses the configuration instant, even on a slow disk.
+	configuredMs := core.EpochMillis()
+	writeCtx, cancel := context.WithTimeout(ctx, localPreparationStepTimeout)
+	defer cancel()
+	// Like a filesystem read, this operation can be left to the process
+	// without holding up shutdown. It owns only the immutable record and
+	// its temporary file, checks cancellation before linking, and cannot
+	// replace a winner even if the link itself finishes late.
+	_, err := fileReadOffRuntime(writeCtx, "publish raw launch baseline", func() (struct{}, error) {
+		return struct{}{}, write(writeCtx)
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		slog.Warn("could not publish raw launch baseline; continuing without baseline", "session_id", relay.sessionID, "error", err)
+	}
+	relay.Write(func(guard *DurableRelay) {
+		guard.rawLaunch = nil
+		if guard.SealedByClose() || guard.isQuiesced() {
+			return
+		}
+		guard.promoteHarnessLaunch(configuredMs)
+		if startup != nil {
+			state := guard.OperationalState()
+			startup.observeEvent(false, nil, state.NativeSessionIsReady())
+		}
+	})
+	return nil
 }
 
 // deliverLocalFinish hands off a completed turn's local report without
@@ -2022,6 +2063,10 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 			return recordedRuntimeEvent{}, err
 		}
 		*sessionConfiguration = sessionConfigurationReady
+		if relay.deferReadyForRawLaunch() {
+			recorded.rawLaunch = relay.rawLaunch
+			return recorded, nil
+		}
 	} else if (restarting || (promptFinished && !relay.isAcpReady())) && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures
 		// itself. Its failure is no longer a failure to open this worker's
