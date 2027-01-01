@@ -2475,7 +2475,7 @@ func TestMuseRealInstallIsVerifiedConcurrentAndReusable(t *testing.T) {
 		t.Fatalf("%q %q", first.Command, resolved[1].Command)
 	}
 	bridge, _ := core.NpmBridgeFor(core.HarnessKindMuse)
-	if !slices.Equal(first.Args, []string{"-c", bridge.BootstrapScript()}) {
+	if !slices.Equal(first.Args, []string{"-c", bridge.BootstrapScriptWithArgs(), "mj-muse"}) {
 		t.Fatalf("args %q", first.Args)
 	}
 	harnessTestRunChecked(t, exec.Command(first.Environment["MUSE_CLI"], "--version"), "verify installed Muse executable")
@@ -4106,5 +4106,76 @@ func TestVibeRuntimeArchiveKeepsPyInstallerCompanions(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(out, "_internal", "data", "runtime"))
 	if err != nil || string(got) != body {
 		t.Fatalf("companion length = %d, error = %v", len(got), err)
+	}
+}
+
+func TestACPShellLaunchArguments(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	const recorder = `#!/bin/sh
+tool=${0##*/}
+{ printf '%s' "${tool%.script}"; for arg do printf '<%s>' "$arg"; done; printf '\n'; } >> "$RECORD"
+`
+	for _, name := range []string{"managed-opencode", "image-opencode", "muse-acp", "npx"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "with spaces")
+			env := map[string]string{"PATH": dir}
+			kind := core.HarnessKindMuse
+			want := "muse-acp"
+			switch name {
+			case "managed-opencode", "image-opencode":
+				kind = core.HarnessKindOpenCode
+				logins := filepath.Join(dir, "home", kind.ID(), kind.CredentialFileName())
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(recorder), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(logins), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(logins, []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want = "opencode<auth><import><--standalone><" + logins + ">\nopencode<acp>"
+			case "muse-acp":
+				harnessTestExecutable(t, filepath.Join(dir, name), recorder)
+			case "npx":
+				for _, tool := range []string{"node", "npm", "npx"} {
+					harnessTestExecutable(t, filepath.Join(dir, tool), recorder)
+				}
+				want = "npx<-y><" + core.MuseACPPackage + "@" + core.MuseACPVersion + ">"
+			}
+			var command string
+			var args []string
+			if name == "image-opencode" {
+				image, err := locateInImage(context.Background(), kind, core.ExecutionPolicyConfiguredApprovals, env, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				command, args = image.Command, image.Args
+			} else {
+				managed, err := buildManagedHarness(dir, kind, core.ExecutionPolicyConfiguredApprovals, env, nil, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer managed.Release()
+				command, args = managed.Command, managed.Args
+			}
+			for _, extra := range [][]string{nil, {"--login", "two words"}} {
+				record := filepath.Join(t.TempDir(), "argv")
+				cmd := exec.Command(command, append(args, extra...)...)
+				cmd.Env = []string{"PATH=" + dir, "RECORD=" + record, core.HarnessKindOpenCode.HomeEnv() + "=" + filepath.Join(dir, "home")}
+				harnessTestRunChecked(t, cmd, name)
+				got, err := os.ReadFile(record)
+				expected := want
+				if len(extra) > 0 {
+					expected += "<--login><two words>"
+				}
+				if err != nil || string(got) != expected+"\n" {
+					t.Errorf("extra %q: got %q, %v, want %q", extra, got, err, expected)
+				}
+			}
+		})
 	}
 }

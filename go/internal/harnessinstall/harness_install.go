@@ -596,6 +596,10 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
 
+func opencodeLaunch(path string) (string, []string) {
+	return "sh", []string{"-c", `opencode="$1"; shift; ` + core.OpencodeACPScript(), "mj-opencode", path}
+}
+
 func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
 	bridgeName, entryName, cliName := imagePrograms(harness)
 	missing := func(name string) error {
@@ -673,10 +677,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse, core.HarnessKindDsh:
 		command, args = bridge, []string{}
 	case core.HarnessKindOpenCode:
-		// OpenCode imports the session's staged logins before its ACP server
-		// starts, as the managed launch does.
-		command = "sh"
-		args = []string{"-c", "opencode=\"$1\"; " + core.OpencodeACPScript(), "mj-opencode", bridge}
+		command, args = opencodeLaunch(bridge)
 	case core.HarnessKindAntigravity:
 		matches, err := antigravityMatchesPin(ctx, bridge, environment)
 		if err != nil {
@@ -1343,12 +1344,9 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		if !ok {
 			panic("Muse installs its adapter from npm")
 		}
-		command, args = "sh", []string{"-c", bridge.BootstrapScript()}
+		command, args = "sh", []string{"-c", bridge.BootstrapScriptWithArgs(), "mj-muse"}
 	case harness == core.HarnessKindOpenCode:
-		// OpenCode imports the session's staged logins before its ACP server
-		// starts; the script replaces itself with the pinned executable.
-		command = "sh"
-		args = []string{"-c", "opencode=\"$1\"; " + core.OpencodeACPScript(), "mj-opencode", filepath.Join(install, selected.Entrypoint)}
+		command, args = opencodeLaunch(filepath.Join(install, selected.Entrypoint))
 	default:
 		command = filepath.Join(install, selected.Entrypoint)
 		var err error
