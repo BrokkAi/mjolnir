@@ -1089,8 +1089,11 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			return nil, errors.New("reconnect plan is missing")
 		}
 		reconnect := plan.Commands[0]
-		// Reattachment checks only the requested mode and capture scope. A
-		// replacement must resolve launch settings after observing the old boot.
+		// Validate before probing a retained worker. A replacement resolves
+		// settings again after observation can change the native session or AWS.
+		if _, err := controller.currentWorkerLaunchConfig(sessionID, &o.backend); err != nil {
+			return nil, err
+		}
 		var capture *core.SuspendCapture
 		if runMode == core.WorkerRunModeCheckpointOnly && o.restart == nil {
 			scope := o.captureScope()

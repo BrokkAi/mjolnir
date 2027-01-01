@@ -215,9 +215,15 @@ const syncPeerScript = `import base64, hashlib, json, os, subprocess, sys, threa
 exe, root = sys.argv[1:3]
 env = os.environ.copy()
 env['MJ_TEST_LATCH_RELAY_ROOT'] = root
-settings = os.path.join(root, 'worker-settings.json')
-if os.path.exists(settings):
-    with open(settings) as f:
+# The original worker predates the fence. A replacement can answer only
+# after it accepts its launch, even if its settings are already published.
+fence = os.path.join(root, 'worker-launch-state.json')
+if os.path.exists(fence):
+    with open(fence) as f:
+        launch = json.load(f)
+    if launch['state'] != 'accepted':
+        sys.exit(1)
+    with open(launch['boot_inputs']) as f:
         if json.load(f).get('run_mode') == 'checkpoint_only':
             env['MJ_TEST_LATCH_CHECKPOINT_ONLY'] = '1'
 output_lock = threading.Lock()
@@ -499,10 +505,22 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 			t.Fatalf("Move lost its first refusal: %+v", stored)
 		}
 		lifecycleCRequireDurableState(t, core.LatchRelaySession, core.SessionStateClosing, "")
+		refused, err := worker.ReadLaunchRecord(relayRoot)
+		requireNoError(t, err)
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if refused.State != worker.LaunchPending || pending == nil || pending.OperationID != refused.OperationID {
+			t.Fatalf("refused launch %+v does not match the pending restart %+v", refused, pending)
+		}
 		restored, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, executor, &channels.Control, LifecycleWorker{})
 		requireNoError(t, err)
 		if restored.Outcome != "failed" || controller.State.Sessions.Index(core.LatchRelaySession).State != core.SessionStateRunning {
 			t.Fatalf("recovery did not restore the source: %+v", restored)
+		}
+		replacement, err := worker.ReadLaunchRecord(relayRoot)
+		requireNoError(t, err)
+		if replacement.State != worker.LaunchAccepted || replacement.OperationID == refused.OperationID {
+			t.Fatalf("recovery did not replace the refused launch: %+v", replacement)
 		}
 		operation.Error = nil
 		requireNoError(t, store.SaveMoveOperation(&operation))
