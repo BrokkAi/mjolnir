@@ -1086,10 +1086,30 @@ type SessionDirectories struct {
 	Notice *l10n.Message
 }
 
-func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionCapabilities) SessionDirectories {
+// sessionDirectoriesNegotiate decides which of spec's additional directories
+// the session request carries. grokShell is the `grokShell` flag of the
+// agent's `initialize` `_meta`, nil when it is missing or not a boolean.
+//
+// Grok Build 2.0 (`grokShell: false`) takes additional directories without
+// advertising the capability, within its own limits (grokNewSessionDirectories,
+// grokResumeDirectories). Every other agent without the capability gets none.
+func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionCapabilities, grokShell *bool) SessionDirectories {
 	if (capabilities != nil && capabilities.AdditionalDirectories != nil) || len(spec.AdditionalDirectories) == 0 {
 		return SessionDirectories{Accepted: slices.Clone(spec.AdditionalDirectories)}
 	}
+	if spec.Harness == core.HarnessKindGrok && grokShell != nil && !*grokShell {
+		if spec.ResumeSession != nil {
+			return grokResumeDirectories(spec, *spec.ResumeSession)
+		}
+		return grokNewSessionDirectories(spec)
+	}
+	notice := l10n.Msg("%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.",
+		spec.Harness.DisplayName(), describeSessionDirectories(spec, spec.AdditionalDirectories))
+	return SessionDirectories{Accepted: []string{}, Notice: &notice}
+}
+
+// describeSessionDirectories names each directory by what it is for.
+func describeSessionDirectories(spec *LaunchSpec, directories []string) l10n.Message {
 	toolCache := spec.ToolCacheDirectories
 	if toolCache == nil {
 		var existingWritable []string
@@ -1099,7 +1119,7 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 		toolCache = toolCacheWritableDirectories(spec.Environment, existingWritable, false)
 	}
 	var described l10n.Message
-	for index, directory := range spec.AdditionalDirectories {
+	for index, directory := range directories {
 		var words l10n.Message
 		switch {
 		case spec.ProjectMemory != nil && samePath(spec.ProjectMemory.Root, directory):
@@ -1115,24 +1135,151 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 			described = l10n.Msg("%s; %s", described, words)
 		}
 	}
-	notice := l10n.Msg("%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.",
-		spec.Harness.DisplayName(), described)
-	return SessionDirectories{Accepted: []string{}, Notice: &notice}
+	return described
+}
+
+// grokNewSessionDirectories is what Grok Build 2.0 takes on `session/new`.
+// It resolves symlinks and refuses, with -32602, a list in which two
+// directories overlap (equal, or one inside the other) or in which the
+// working directory and every additional directory sit directly in one
+// parent directory. The directories that would be refused are withheld and
+// the person is told; the rest are passed.
+func grokNewSessionDirectories(spec *LaunchSpec) SessionDirectories {
+	resolve := func(path string) string {
+		if resolved, err := core.EvalSymlinks(path); err == nil {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(path)
+	}
+	accepted := []string{}
+	resolved := []string{resolve(spec.Cwd)}
+	var overlapping []string
+	for _, directory := range spec.AdditionalDirectories {
+		candidate := resolve(directory)
+		if slices.ContainsFunc(resolved, func(kept string) bool { return pathWithin(kept, candidate) || pathWithin(candidate, kept) }) {
+			overlapping = append(overlapping, directory)
+			continue
+		}
+		accepted = append(accepted, directory)
+		resolved = append(resolved, candidate)
+	}
+	var siblings []string
+	if len(accepted) > 0 {
+		parent := filepath.Dir(resolved[0])
+		if parent != "" && parent != "." && !slices.ContainsFunc(resolved, func(path string) bool { return !samePath(filepath.Dir(path), parent) }) {
+			siblings, accepted = accepted, []string{}
+		}
+	}
+	result := SessionDirectories{Accepted: accepted}
+	name := spec.Harness.DisplayName()
+	switch {
+	case len(overlapping) > 0 && len(siblings) > 0:
+		notice := l10n.Msg("%s refuses overlapping additional directories (%s) and additional directories that all share the working directory's parent (%s), so this session starts without them. The agent may not be able to read or write these directories.",
+			name, describeSessionDirectories(spec, overlapping), describeSessionDirectories(spec, siblings))
+		result.Notice = &notice
+	case len(overlapping) > 0:
+		notice := l10n.Msg("%s refuses additional directories that are the same as, inside, or around the working directory or another additional directory, so this session starts without: %s. The agent may not be able to read or write these directories.",
+			name, describeSessionDirectories(spec, overlapping))
+		result.Notice = &notice
+	case len(siblings) > 0:
+		notice := l10n.Msg("%s refuses additional directories when the working directory and all of them sit directly in the same parent directory, so this session starts without: %s. The agent may not be able to read or write these directories.",
+			name, describeSessionDirectories(spec, siblings))
+		result.Notice = &notice
+	}
+	return result
+}
+
+// grokResumeDirectories is what Grok Build 2.0 takes on `session/resume` and
+// `session/load`. It fixes a session's directories when the session is
+// created and refuses, with -32602, any non-empty list that differs from
+// them; an empty list keeps the recorded ones. So nothing is passed, and the
+// person is told about the additional directories the session did not record.
+func grokResumeDirectories(spec *LaunchSpec, sessionID string) SessionDirectories {
+	recorded, known := grokRecordedWorkspacePaths(spec, sessionID)
+	var missing []string
+	for _, directory := range spec.AdditionalDirectories {
+		if !known || !slices.ContainsFunc(recorded, func(path string) bool { return sameDirectory(path, directory) }) {
+			missing = append(missing, directory)
+		}
+	}
+	result := SessionDirectories{Accepted: []string{}}
+	if len(missing) > 0 {
+		notice := l10n.Msg("%s keeps the directories a resumed session was created with, so this session continues without these additional directories: %s. The agent may not be able to read or write them.",
+			spec.Harness.DisplayName(), describeSessionDirectories(spec, missing))
+		result.Notice = &notice
+	}
+	return result
+}
+
+// grokRecordedWorkspacePaths is the `workspacePaths` Grok Build 2.0 recorded
+// for a session in `$GROK_HOME/agent-host/sessions/<id>/meta.json`; known is
+// false when they cannot be read.
+func grokRecordedWorkspacePaths(spec *LaunchSpec, sessionID string) (paths []string, known bool) {
+	if sessionID == "" || sessionID != filepath.Base(sessionID) || !filepath.IsLocal(sessionID) {
+		return nil, false
+	}
+	home, ok := core.LookupEnvironment(spec.Environment, "GROK_HOME")
+	if !ok || home == "" {
+		userHome, hasHome := core.LookupEnvironment(spec.Environment, "HOME")
+		if !hasHome || userHome == "" {
+			userHome, hasHome = core.LookupEnvironment(spec.Environment, "USERPROFILE")
+		}
+		if !hasHome || userHome == "" {
+			var err error
+			userHome, err = os.UserHomeDir()
+			if err != nil {
+				return nil, false
+			}
+		}
+		home = filepath.Join(userHome, ".grok")
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "agent-host", "sessions", sessionID, "meta.json"))
+	if err != nil {
+		return nil, false
+	}
+	var meta struct {
+		WorkspacePaths []string `json:"workspacePaths"`
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return nil, false
+	}
+	return meta.WorkspacePaths, true
+}
+
+// sameDirectory is whether a and b name one directory, following symlinks
+// where both resolve.
+func sameDirectory(a, b string) bool {
+	if samePath(a, b) {
+		return true
+	}
+	resolvedA, errA := core.EvalSymlinks(a)
+	resolvedB, errB := core.EvalSymlinks(b)
+	return errA == nil && errB == nil && samePath(resolvedA, resolvedB)
+}
+
+// pathComponents are the parts of path that tell it apart from another: a
+// trailing separator or a `.` part does not.
+func pathComponents(path string) []string {
+	var parts []string
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part != "" && part != "." {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 // samePath is Rust's PathBuf equality: paths compare by their components, so
 // a trailing separator or a `.` component does not tell them apart.
 func samePath(a, b string) bool {
-	components := func(path string) []string {
-		var parts []string
-		for _, part := range strings.Split(filepath.ToSlash(path), "/") {
-			if part != "" && part != "." {
-				parts = append(parts, part)
-			}
-		}
-		return parts
-	}
-	return filepath.IsAbs(a) == filepath.IsAbs(b) && slices.Equal(components(a), components(b))
+	return filepath.IsAbs(a) == filepath.IsAbs(b) && slices.Equal(pathComponents(a), pathComponents(b))
+}
+
+// pathWithin is whether path is dir or inside it, by components.
+func pathWithin(dir, path string) bool {
+	dirParts, pathParts := pathComponents(dir), pathComponents(path)
+	return filepath.IsAbs(dir) == filepath.IsAbs(path) && len(dirParts) <= len(pathParts) &&
+		slices.Equal(dirParts, pathParts[:len(dirParts)])
 }
 
 // SystemPromptAppend keeps vendor prompt shapes at the ACP request boundary.

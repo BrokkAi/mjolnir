@@ -21,6 +21,9 @@ func TestLaunchCapabilitiesAndArgumentsFollowSubscriptionGate(t *testing.T) {
 			t.Errorf("%v: subscription argument gate", harness)
 		}
 	}
+	if !UtilMcpCapabilitiesForLaunch(HarnessKindGrok, false).SupportsTool("web_fetch") {
+		t.Error("Grok needs web_fetch")
+	}
 	if got := UtilMcpCapabilitiesForLaunch(HarnessKindClaude, false).ToolNames(); !slices.Equal(got, []string{ParkToolName}) {
 		t.Errorf("Claude tools = %v, want only %s", got, ParkToolName)
 	}

@@ -100,6 +100,11 @@ func (n *ClaudeSdkMessageNotification) UnmarshalJSON(data []byte) error {
 // grokUsageNotificationMethod is GrokUsageNotification's JSON-RPC method.
 const grokUsageNotificationMethod = "_x.ai/session/update"
 
+// grokSessionNotificationMethod is the method Grok Build 2.0 sends its
+// session notifications on, turn_completed included; its payload has the
+// shape of GrokUsageNotification.
+const grokSessionNotificationMethod = "_x.ai/session_notification"
+
 type GrokUsageNotification struct {
 	SessionID schema.SessionId
 	Update    any

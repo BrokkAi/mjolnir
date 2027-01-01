@@ -3,7 +3,7 @@
 // Grok Build subscription usage querying through its ACP billing extension.
 //
 // Grok Build publishes no HTTP quota endpoint. Its own `/usage` view polls
-// an ACP ext request, `_x.ai/billing`, served by `grok agent stdio`. Keep the
+// an ACP extension served by `grok agent stdio`. Keep the
 // JSON-RPC exchange isolated from the UI so the response parser stays
 // testable against captured payloads without spawning `grok`.
 
@@ -33,10 +33,21 @@ const grokUsageRequestTimeout = 30 * time.Second
 
 const grokUsageMaxResponseBytes = 256 * 1024
 
-// grokBillingMethod is the ext method Grok Build serves for billing. The `_`
-// prefix is the ACP ext framing, which is how the method appears on the
-// wire.
-const grokBillingMethod = "_x.ai/billing"
+const grokAccountUsageMethod = "_x.ai/account/usage"
+const grokBillingMethod = "_x.ai/billing" // Grok Build 1.x
+const grokRPCMethodNotFound int64 = -32601
+
+type grokRPCError struct {
+	GrokUsageError
+	code int64
+}
+
+func grokPublicError(err error) error {
+	if rpc, ok := err.(grokRPCError); ok {
+		return rpc.GrokUsageError
+	}
+	return err
+}
 
 type GrokUsageReport struct {
 	// PeriodLabel is the window name for the quota row: `Week` or `Month`,
@@ -154,6 +165,7 @@ func GrokUsageQuery(ctx context.Context, logger *slog.Logger, cwd string, env ma
 }
 
 type grokUsageSession struct {
+	nextID  uint64
 	child   *targets.ProxyChild
 	program *quotaProgram
 	// stdin is held for the whole exchange on purpose: Grok Build stops when
@@ -201,27 +213,34 @@ func spawnGrokUsageSession(ctx context.Context, cwd string, env map[string]strin
 }
 
 func (s *grokUsageSession) billing() (GrokUsageReport, error) {
-	if _, err := s.request(1, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}); err != nil {
-		return GrokUsageReport{}, err
+	if _, err := s.request("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}); err != nil {
+		return GrokUsageReport{}, grokPublicError(err)
 	}
-	billing, err := s.request(2, grokBillingMethod, map[string]any{})
+	result, err := s.request(grokAccountUsageMethod, map[string]any{})
+	parse := GrokAccountUsageParse
+	if rpc, ok := err.(grokRPCError); ok && rpc.code == grokRPCMethodNotFound {
+		result, err = s.request(grokBillingMethod, map[string]any{})
+		parse = GrokUsageParse
+	}
 	if err != nil {
-		return GrokUsageReport{}, err
+		return GrokUsageReport{}, grokPublicError(err)
 	}
-	return GrokUsageParse(billing)
+	return parse(result)
 }
 
 // Billing omits the principal. Ask the same agent which login it selected
 // instead of guessing from the grants in auth.json.
 func (s *grokUsageSession) accountIdentityHash() *string {
-	info, err := s.request(3, "_x.ai/auth/info", map[string]any{})
+	info, err := s.request("_x.ai/auth/info", map[string]any{})
 	if err != nil {
 		return nil
 	}
 	return accountIdentityHashAt(info, core.HarnessKindGrok, "/principalId", "/email")
 }
 
-func (s *grokUsageSession) request(id uint64, method string, params any) (any, error) {
+func (s *grokUsageSession) request(method string, params any) (any, error) {
+	s.nextID++
+	id := s.nextID
 	if err := s.writeMessage(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
@@ -270,7 +289,8 @@ func (s *grokUsageSession) readResult(expectedID uint64) (any, error) {
 			if !ok {
 				detail = "no message"
 			}
-			return nil, GrokUsageError{Kind: GrokUsageErrorRejected, Detail: detail}
+			code, _ := jvI64(jvGet(failure, "code"))
+			return nil, grokRPCError{GrokUsageError: GrokUsageError{Kind: GrokUsageErrorRejected, Detail: detail}, code: code}
 		}
 		result, ok := jvGet(message, "result")
 		if !ok {
@@ -315,6 +335,40 @@ func grokUsageReadBoundedFrame(reader *bufio.Reader) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	panic(fmt.Sprintf("unclassified bounded frame %T", frame))
+}
+
+// GrokAccountUsageParse reports only personal included quota. On-demand
+// spend and partial responses without a usage reading cannot supply it.
+func GrokAccountUsageParse(result any) (GrokUsageReport, error) {
+	kind, ok := jvStr(jvGet(result, "kind"))
+	if !ok {
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorProtocol, Detail: "account usage kind must be a string"}
+	}
+	switch kind {
+	case "planUsage":
+	case "managedByTeam", "spend", "apiKey", "modelEndpoint", "noBillingData":
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorNoData}
+	default:
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorProtocol, Detail: fmt.Sprintf("unknown account usage kind %q", kind)}
+	}
+	used, ok := jvF64(jvGet(result, "usedPercent"))
+	period, _ := jvStr(jvGet(result, "period"))
+	if !ok || math.IsNaN(used) || math.IsInf(used, 0) || period == "" {
+		return GrokUsageReport{}, GrokUsageError{Kind: GrokUsageErrorNoData}
+	}
+	label := "Period"
+	switch period {
+	case "weekly":
+		label = "Week"
+	case "monthly":
+		label = "Month"
+	}
+	report := GrokUsageReport{PeriodLabel: label, UsedPercent: grokClamp(used, 0, 100)}
+	if ms, ok := jvF64(jvGet(result, "resetsAtMs")); ok && ms > 0 && ms < 1<<63 {
+		seconds := int64(ms) / 1000
+		report.ResetsAt = &seconds
+	}
+	return report, nil
 }
 
 // GrokUsageParse projects Grok Build's billing response into one quota

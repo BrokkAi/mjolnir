@@ -232,17 +232,20 @@ func (c *Collector) Begin(sessionID string) {
 	c.pending.Begin(sessionID)
 }
 
-func (c *Collector) Observe(sessionID string, update any) error {
+// Observe records a notification for the live prompt and reports whether it
+// was that prompt's turn-completed report. Other notifications, and reports
+// for another session or after the prompt ended, return false.
+func (c *Collector) Observe(sessionID string, update any) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	observed, err := c.pending.Observe(sessionID, update)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if observed {
 		c.changedWatch().SendReplace(struct{}{})
 	}
-	return nil
+	return observed, nil
 }
 
 func (c *Collector) Clear() {

@@ -324,3 +324,104 @@ live:
 	encoded, _ := json.Marshal(usage)
 	t.Logf("live Grok normalized usage: %s", encoded)
 }
+
+// grokNotifyDriver is a bridge driver with only what notify needs for Grok.
+func grokNotifyDriver(t *testing.T) (*bridgeDriver, *Collector) {
+	t.Helper()
+	launch := spec("fake", nil, t.TempDir())
+	collector := &Collector{}
+	return &bridgeDriver{
+		spec: &launch, events: RuntimeEventSenderFrom(newRuntimeEventQueue(16)), bridgeCtx: t.Context(),
+		agentOutputCount: &AgentOutputCount{}, grokUsage: collector,
+	}, collector
+}
+
+func grokNotifyParams(t *testing.T, sessionID string, update map[string]any) json.RawMessage {
+	t.Helper()
+	params, err := json.Marshal(map[string]any{"sessionId": sessionID, "update": update})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return params
+}
+
+// Grok 2.0 reports turn_completed on _x.ai/session_notification alongside
+// other session notifications. Only the live prompt's turn_completed is
+// evidence of agent output; the rest must not keep an empty turn alive.
+func TestGrokSessionNotificationOnlyCountsLiveTurnCompletionAsOutput(t *testing.T) {
+	completed := func(promptID string) map[string]any {
+		return map[string]any{"sessionUpdate": "turn_completed", "prompt_id": promptID,
+			"usage": grokUsageTestsReport(), "elapsed_ms": 2000}
+	}
+	for _, method := range []string{grokUsageNotificationMethod, grokSessionNotificationMethod} {
+		t.Run(method, func(t *testing.T) {
+			driver, collector := grokNotifyDriver(t)
+			for _, update := range []map[string]any{
+				{"sessionUpdate": "background_tasks", "tasks": []any{}},
+				{"sessionUpdate": "last_turn_summary", "summary": "done"},
+				{"sessionUpdate": "session_summary_generated", "summary": "done"},
+			} {
+				collector.Begin("grok-test")
+				if err := driver.notify(method, grokNotifyParams(t, "grok-test", update)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A report for no live prompt, and one for another session, are stale.
+			collector.Clear()
+			if err := driver.notify(method, grokNotifyParams(t, "grok-test", completed("late"))); err != nil {
+				t.Fatal(err)
+			}
+			collector.Begin("grok-test")
+			if err := driver.notify(method, grokNotifyParams(t, "other-session", completed("other"))); err != nil {
+				t.Fatal(err)
+			}
+			if got := driver.agentOutputCount.get(); got != 0 {
+				t.Fatalf("notifications that are not the live turn's completion marked output %d times", got)
+			}
+			if err := driver.notify(method, grokNotifyParams(t, "grok-test", completed("native-1"))); err != nil {
+				t.Fatal(err)
+			}
+			if got := driver.agentOutputCount.get(); got != 1 {
+				t.Fatalf("live turn completion marked output %d times, want 1", got)
+			}
+			id := "native-1"
+			usage := collector.pending.Finish(&id)
+			if usage == nil || usage.TotalTokens != 130 {
+				t.Fatalf("recorded usage %+v", usage)
+			}
+		})
+	}
+}
+
+// Grok 2.0 sends one turn_completed per step of a multi-step turn's prompt
+// with the same prompt_id; identical reports reconcile and a differing one
+// is refused rather than picked.
+func TestGrokSessionNotificationReconcilesRepeatedTurnReports(t *testing.T) {
+	driver, collector := grokNotifyDriver(t)
+	collector.Begin("grok-test")
+	update := func(output int) map[string]any {
+		report := grokUsageTestsReport()
+		report["outputTokens"], report["totalTokens"], report["reasoningTokens"] = output, 100+output, 0
+		delete(report, "modelUsage")
+		return map[string]any{"sessionUpdate": "turn_completed", "prompt_id": "p", "usage": report}
+	}
+	params := func(output int) json.RawMessage { return grokNotifyParams(t, "grok-test", update(output)) }
+	for range 2 {
+		if err := driver.notify(grokSessionNotificationMethod, params(30)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := driver.agentOutputCount.get(); got != 2 {
+		t.Fatalf("identical reports marked output %d times, want 2", got)
+	}
+	if err := driver.notify(grokSessionNotificationMethod, params(31)); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.agentOutputCount.get(); got != 2 {
+		t.Fatalf("a conflicting report marked output; count %d", got)
+	}
+	id := "p"
+	if usage := collector.pending.Finish(&id); usage != nil {
+		t.Fatalf("conflicting reports must leave no usage, got %+v", usage)
+	}
+}

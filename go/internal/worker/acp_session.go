@@ -611,7 +611,13 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		return nil, err
 	}
 
-	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities)
+	// Grok Build 2.0 says `grokShell: false`; a missing or non-boolean value
+	// is unknown, and unknown is treated as an agent that takes no directories.
+	var grokShell *bool
+	if value, ok := jsonPath(initialized.Meta, "grokShell").(bool); ok {
+		grokShell = &value
+	}
+	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities, grokShell)
 	if directories.Notice != nil {
 		if err := emit(core.RuntimeWarningOf(*directories.Notice)); err != nil {
 			return nil, err
@@ -1919,7 +1925,7 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 
 func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, modeID string) error {
 	advertised := modes != nil && slices.ContainsFunc(modes.AvailableModes, func(mode schema.SessionMode) bool { return string(mode.ID) == modeID })
-	if !advertised && !core.GrokPermitsUnadvertisedPlanMode(harness, modeID) {
+	if !advertised && !core.GrokPermitsUnadvertisedPlanMode(harness, modes, modeID) {
 		return &localSelectionRefusal{l10n.NewError("%s is not an available session mode", sessionConfigDebugString(modeID))}
 	}
 	// Keep transport errors distinct from RPC refusals during restore.

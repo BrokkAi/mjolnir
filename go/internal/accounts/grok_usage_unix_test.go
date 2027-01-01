@@ -48,7 +48,8 @@ func TestAnAgentThatExitsWithoutAnsweringIsReportedNotAwaited(t *testing.T) {
 func TestTheGrokUsageProbeRunsWithoutTheDaemonsLoginVariables(t *testing.T) {
 	directory := t.TempDir()
 	seen := filepath.Join(directory, "seen")
-	names := []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL", "GROK_HOME"}
+	names := []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL",
+		"GROK_AUTH_PROVIDER_COMMAND", "CURSOR_AUTH_TOKEN", "CURSOR_API_KEY", "CURSOR_BACKEND_URL", "CURSOR_API_ENDPOINT", "GROK_HOME"}
 	var report, want []string
 	for _, name := range names {
 		report = append(report, fmt.Sprintf(`%s=${%s-unset}`, name, name))
@@ -189,17 +190,29 @@ func TestGrokWeeklyUsageAcrossLogins(t *testing.T) {
 		SourceHome: home, Cwd: home, Environment: map[string]string{"PATH": home, "GROK_HOME": home},
 		CodexSource: core.CodexQuotaSourceChatGptLogin{},
 	}
-	probe := func(used uint8, auth, identity string) wiretypes.ProfileQuota {
+	probe := func(legacy bool, used uint8, auth, identity string) wiretypes.ProfileQuota {
 		t.Helper()
+		usage := fmt.Sprintf(`"result":{"kind":"planUsage","period":"weekly","usedPercent":%d,"resetsAtMs":1893456000000}`, used)
+		billing := `"error":{"code":-32000,"message":"unexpected fallback"}`
+		if legacy {
+			usage = `"error":{"code":-32601,"message":"Method not found","data":"unknown ACP extension method: x.ai/account/usage"}`
+			billing = fmt.Sprintf(`"result":{"config":{"creditUsagePercent":%d,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2030-01-01T00:00:00Z"}}}`, used)
+		}
 		fakeGrok(home, fmt.Sprintf(`#!/bin/sh
+id=0
 while IFS= read -r line; do
+  id=$((id+1))
+  case "$line" in *'"id":'"$id"','*) ;; *) exit 1 ;; esac
   case "$line" in
-    *initialize*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
-    *_x.ai/billing*) echo '{"jsonrpc":"2.0","id":2,"result":{"config":{"creditUsagePercent":%d,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2030-01-01T00:00:00Z"}}}}' ;;
-    *_x.ai/auth/info*) echo '{"jsonrpc":"2.0","id":3,%s}' ;;
+    *initialize*) reply='"result":{"protocolVersion":1}' ;;
+    *_x.ai/account/usage*) reply='%s' ;;
+    *_x.ai/billing*) reply='%s' ;;
+    *_x.ai/auth/info*) reply='%s' ;;
+    *) exit 1 ;;
   esac
+  echo '{"jsonrpc":"2.0","id":'"$id"','"$reply"'}'
 done
-`, used, auth))
+`, usage, billing, auth))
 		outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 		q := outcome.Report
 		if q.Error != nil {
@@ -228,12 +241,12 @@ done
 	const first = `"result":{"principalId":"login-principal","email":"user@example.invalid"}`
 	const second = `"result":{"principalId":null,"email":"other@example.invalid"}`
 	history := []wiretypes.ProfileQuota{
-		probe(17, first, "login-principal"),
-		probe(19, first, "login-principal"),
-		probe(70, second, "other@example.invalid"),
-		probe(71, second, "other@example.invalid"),
+		probe(true, 17, first, "login-principal"),
+		probe(false, 19, first, "login-principal"),
+		probe(true, 70, second, "other@example.invalid"),
+		probe(false, 71, second, "other@example.invalid"),
 	}
-	probe(72, `"error":{"code":-32601,"message":"method unavailable"}`, "")
+	probe(false, 72, `"error":{"code":-32601,"message":"method unavailable"}`, "")
 	for i := range history {
 		history[i].RefreshedAtEpochSeconds = uint64(1000 + i*300)
 	}
@@ -262,5 +275,25 @@ done
 	_, live = weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, spans, load)
 	if row, ok := live[request.ProfileID]; !ok || row.ConsumedBasisPoints != nil {
 		t.Error("first reading inherited a rate from the previous account")
+	}
+}
+
+func TestGrokUsageDoesNotRetryAuthFailureAsLegacyBilling(t *testing.T) {
+	home := t.TempDir()
+	fakeGrok(home, `#!/bin/sh
+while IFS= read -r line; do
+ case "$line" in
+ *initialize*) echo '{"id":1,"result":{"protocolVersion":1}}' ;;
+ *_x.ai/account/usage*) echo '{"id":2,"error":{"code":-32000,"message":"unauthorized"}}' ;;
+ *) echo "$line" > unexpected; exit 1 ;;
+ esac
+done
+`)
+	_, err := GrokUsageQuery(t.Context(), slog.Default(), home, map[string]string{"PATH": home, "GROK_HOME": home})
+	if err != (GrokUsageError{Kind: GrokUsageErrorRejected, Detail: "unauthorized"}) {
+		t.Fatalf("error = %#v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "unexpected")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected request after auth error: %v", err)
 	}
 }

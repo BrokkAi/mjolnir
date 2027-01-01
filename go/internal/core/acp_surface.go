@@ -399,7 +399,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 		}
 		return failure(PlanControlErrorIncompatible)
 	case HarnessKindGrok:
-		if GrokPermitsUnadvertisedPlanMode(harness, value) {
+		if s.advertisedPlanModes() || GrokPermitsUnadvertisedPlanMode(harness, s.sessionModes, value) {
 			return PlanControlSetSessionMode{ModeID: value}, nil
 		}
 		return failure(PlanControlErrorGrokIncompatible)

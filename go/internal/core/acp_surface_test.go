@@ -196,3 +196,44 @@ func TestNativeMuseForwardsItsPlanSkillWithoutAPlanMode(t *testing.T) {
 		t.Fatalf("plan control failure = %v, want incompatible", failure)
 	}
 }
+
+// Grok Build 2.0 advertises its modes, so that list decides Plan; Grok Build
+// 1.0 advertises none and still takes "plan" and "default".
+func TestGrokPlanControlFollowsAnAdvertisedModeListAndOtherwiseTheLegacyFallback(t *testing.T) {
+	modes := func(ids ...string) *schema.SessionModeState {
+		state := &schema.SessionModeState{CurrentModeID: schema.SessionModeId(ids[0])}
+		for _, id := range ids {
+			state.AvailableModes = append(state.AvailableModes, schema.SessionMode{ID: schema.SessionModeId(id), Name: id})
+		}
+		return state
+	}
+	for _, row := range []struct {
+		name  string
+		modes *schema.SessionModeState
+		works bool
+	}{
+		{"advertised default, plan, ask", modes("default", "plan", "ask"), true},
+		{"advertised list without plan", modes("default", "ask"), false},
+		{"no list advertised (Grok 1.0)", nil, true},
+	} {
+		var surface AcpSessionSurface
+		surface.SetHarnessKind(HarnessKindGrok)
+		surface.SetSessionModes(row.modes)
+		for _, active := range []bool{true, false} {
+			control, failure := surface.PlanControl(active)
+			if !row.works {
+				if failure == nil || *failure != PlanControlErrorGrokIncompatible {
+					t.Errorf("%s active=%v: control %#v failure %v, want Grok incompatible", row.name, active, control, failure)
+				}
+				continue
+			}
+			want := "default"
+			if active {
+				want = "plan"
+			}
+			if failure != nil || control != (PlanControlSetSessionMode{ModeID: want}) {
+				t.Errorf("%s active=%v: control %#v failure %v", row.name, active, control, failure)
+			}
+		}
+	}
+}

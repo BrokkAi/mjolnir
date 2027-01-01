@@ -177,15 +177,15 @@ var ClaudeEnvironmentLoginVariables = slices.Concat(
 	ClaudeCloudProviderVariables,
 )
 
-// GrokLoginEnvironment are the variables through which Grok Build 1.0.112
-// uses a login other than the one saved in its home, hides that login, or
-// asks for billing somewhere else. Asking `grok agent stdio` for billing
-// with a saved login and one variable at a time showed them: GROK_AUTH holds
-// a login record, GROK_AUTH_PATH names another login file, GROK_LOCAL_AUTH
-// hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
-// request. XAI_API_KEY is not among them: Grok Build reports billing for a
-// grok.com login only.
-var GrokLoginEnvironment = []string{GrokAuthEnv, GrokAuthPathEnv, GrokLocalAuthEnv, GrokChatProxyBaseURLEnv}
+// GrokLoginEnvironment isolates the saved login and quota endpoint. Probing
+// grok agent stdio with and without a saved login on Grok Build 2.0.31
+// identified the provider command and Cursor overrides in addition to the
+// four 1.0.112 overrides. XAI_API_KEY did not affect auth or usage.
+var GrokLoginEnvironment = []string{
+	GrokAuthEnv, GrokAuthPathEnv, GrokLocalAuthEnv, GrokChatProxyBaseURLEnv,
+	GrokAuthProviderCommandEnv, GrokCursorAuthTokenEnv, GrokCursorAPIKeyEnv,
+	GrokCursorBackendURLEnv, GrokCursorAPIEndpointEnv,
+}
 
 // AntigravityLoginEnvironment are the variables through which agy 1.6.1
 // answers `/usage` for something other than the login saved in its home.
@@ -201,6 +201,11 @@ var AntigravityLoginEnvironment = []string{AntigravityADCAuthEnv, AntigravityLLM
 const (
 	ClaudeBaseURLEnv            = "ANTHROPIC_BASE_URL"
 	ClaudeGatewayEnv            = "CLAUDE_CODE_USE_GATEWAY"
+	GrokAuthProviderCommandEnv  = "GROK_AUTH_PROVIDER_COMMAND"
+	GrokCursorAuthTokenEnv      = "CURSOR_AUTH_TOKEN"
+	GrokCursorAPIKeyEnv         = "CURSOR_API_KEY"
+	GrokCursorBackendURLEnv     = "CURSOR_BACKEND_URL"
+	GrokCursorAPIEndpointEnv    = "CURSOR_API_ENDPOINT"
 	GrokChatProxyBaseURLEnv     = "GROK_CLI_CHAT_PROXY_BASE_URL"
 	AntigravityCloudCodeURLEnv  = "CLOUD_CODE_URL"
 	KimiAPIKeyEnv               = "KIMI_API_KEY"

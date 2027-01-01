@@ -1261,21 +1261,32 @@ func (d *bridgeDriver) notify(method string, params json.RawMessage) error {
 			return err
 		}
 		return d.claudeSdkMessage(notification)
-	case grokUsageNotificationMethod:
+	case grokUsageNotificationMethod, grokSessionNotificationMethod:
 		var notification GrokUsageNotification
 		if err := json.Unmarshal(params, &notification); err != nil {
 			return err
 		}
 		if d.spec.Harness == core.HarnessKindGrok {
-			// Grok reports a turn it ran here rather than through the standard
-			// updates, so this is evidence the agent worked.
-			d.agentOutputCount.mark()
-			if err := d.grokUsage.Observe(string(notification.SessionID), notification.Update); err != nil {
-				warning := core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))
-				if emitRuntimeEvent(d.bridgeCtx, d.events, warning) != nil {
-					return relayEventChannelError()
-				}
-			}
+			return d.observeGrokUsageNotification(notification)
+		}
+	}
+	return nil
+}
+
+// observeGrokUsageNotification hands a Grok notification to the usage
+// collector. Only the live prompt's turn-completed report is evidence that the
+// agent worked; the other notifications Grok sends on these methods
+// (background_tasks, last_turn_summary, a previous turn's late report) are
+// not, so they do not count as output.
+func (d *bridgeDriver) observeGrokUsageNotification(notification GrokUsageNotification) error {
+	observed, err := d.grokUsage.Observe(string(notification.SessionID), notification.Update)
+	if observed {
+		d.agentOutputCount.mark()
+	}
+	if err != nil {
+		warning := core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))
+		if emitRuntimeEvent(d.bridgeCtx, d.events, warning) != nil {
+			return relayEventChannelError()
 		}
 	}
 	return nil

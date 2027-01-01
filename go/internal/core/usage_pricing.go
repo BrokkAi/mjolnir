@@ -153,6 +153,9 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{1500, 7500, 75, 0}, true
 	case "gemini-3.8-flash":
 		return [4]uint64{1500, 7500, 150, 0}, true
+	// Checked 2027-01-01: https://docs.grok.com/developers/pricing.md (standard list rates; excludes temporary beta discount)
+	case "grok-5-beta":
+		return [4]uint64{2000, 6000, 200, 2000}, true
 	case "grok-4.7", "grok-4.7-build", "grok-4.6", "grok-4.6-build":
 		return [4]uint64{2000, 6000, 500, 2000}, true
 	case "grok-4.7-build-fast":

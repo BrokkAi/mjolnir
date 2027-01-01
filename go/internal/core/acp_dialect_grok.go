@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/acp-go/schema"
 )
 
 const grokExitPlanModeMethod = "x.ai/exit_plan_mode"
@@ -60,6 +61,10 @@ func GrokPlanResponse(response ElicitationResponse) json.RawMessage {
 	return encoded
 }
 
-func GrokPermitsUnadvertisedPlanMode(harness HarnessKind, modeID string) bool {
-	return harness == HarnessKindGrok && (modeID == "plan" || modeID == "default")
+// GrokPermitsUnadvertisedPlanMode reports whether Grok may be put in mode
+// modeID although the bridge did not advertise it. Grok Build 1.0 advertises
+// no modes yet accepts "plan" and "default"; Grok Build 2.0 advertises its
+// modes, and an advertised list is the whole truth, so it is never overridden.
+func GrokPermitsUnadvertisedPlanMode(harness HarnessKind, modes *schema.SessionModeState, modeID string) bool {
+	return harness == HarnessKindGrok && modes == nil && (modeID == "plan" || modeID == "default")
 }
