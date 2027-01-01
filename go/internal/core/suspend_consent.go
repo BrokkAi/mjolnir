@@ -561,7 +561,8 @@ func formatBlockersMessage(blockers []SuspendBlocker) l10n.Message {
 	}))
 }
 
-// An older worker may supply only plain text, or replace a generated remedy.
+// Checkpoint workers send plain text. Use the daemon's own remedy message
+// only while its text still matches.
 func (b *SuspendBlocker) visibleRemedy() l10n.Message {
 	if msg := b.RemedyMessage; msg != nil && !msg.IsZero() && (b.Remedy == "" || msg.English() == b.Remedy) {
 		return msg.WithQuotes(VisibleText)

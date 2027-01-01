@@ -17268,6 +17268,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "Restore it or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.": {
       "in": [
         "internal/controller/controller_lifecycle.go"

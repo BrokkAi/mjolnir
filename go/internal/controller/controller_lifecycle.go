@@ -1014,7 +1014,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if owningSuspend {
 			missing = c.missingCheckout(sessionID, executor)
-			if refusal := c.suspendCheckoutRefusal(sessionID, missing, capture.retry); refusal != nil {
+			if refusal := c.suspendCheckoutRefusal(sessionID, missing, capture.retry, true); refusal != nil {
 				return *refusal
 			}
 		}
@@ -1772,14 +1772,15 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	}
 
 	// A missing directory leaves no repositories for the worker to check.
-	// Report the same refusal as final capture before asking it for Git facts.
+	// Resume can rebuild an Error session, but a live preview leaves the
+	// session running, so it must offer repair in place.
 	if capture.policy == nil {
 		policy, missing, err := c.suspendExportPolicy(sessionID, executor)
 		if err != nil {
 			return core.SuspendPreflight{}, nil, err
 		}
 		if moveKeep == nil {
-			if refusal := c.suspendCheckoutRefusal(sessionID, missing, capture.retry); refusal != nil {
+			if refusal := c.suspendCheckoutRefusal(sessionID, missing, capture.retry, session.State == core.SessionStateError); refusal != nil {
 				words := refusal.Words()
 				preflight.Blockers = []core.SuspendBlocker{{
 					Kind:          core.SuspendBlockerMissingManagedCheckout,
@@ -2711,27 +2712,29 @@ func controllerClearSuspendRecords(attempt *originDeltaSuspend, executor core.Co
 
 // Suspend can keep prior Git for an absent attached checkout. Removing a
 // managed workspace could discard changes beside the missing directory.
-func (c *Controller) suspendCheckoutRefusal(sessionID string, missing *missingDirectory, retry CheckpointRetry) *core.Refusal {
+func (c *Controller) suspendCheckoutRefusal(sessionID string, missing *missingDirectory, retry CheckpointRetry, allowResume bool) *core.Refusal {
 	if missing == nil {
 		return nil
 	}
 	if _, attached := c.State.Sessions.Index(sessionID).RecordCheckout().(core.CheckoutAttached); attached {
 		return nil
 	}
-	refusal := c.missingManagedCheckoutRefusal(sessionID, missing, retry)
+	refusal := c.missingManagedCheckoutRefusal(sessionID, missing, retry, allowResume)
 	return &refusal
 }
 
 // A retained checkout alone cannot rebuild a missing working directory. The
 // refusal names each way on, so it is final. Its words reach every client,
 // so they name the SSH host but no path; the trace they point to has it.
-func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *missingDirectory, retry CheckpointRetry) core.Refusal {
-	return core.RefusalPreconditionMsg(c.missingManagedCheckoutAdvice(sessionID, missing, retry)).WithCode(core.SuspendBlockerMissingManagedCheckout).Final()
+func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *missingDirectory, retry CheckpointRetry, allowResume bool) core.Refusal {
+	advice := c.missingManagedCheckoutAdvice(sessionID, missing, retry, allowResume)
+	return core.RefusalPreconditionMsg(advice).WithCode(core.SuspendBlockerMissingManagedCheckout).Final()
 }
 
-func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *missingDirectory, retry CheckpointRetry) l10n.Message {
+func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *missingDirectory, retry CheckpointRetry, allowResume bool) l10n.Message {
+	explicitSuspend := retry.explicitSuspend()
 	saved := c.State.Sessions.Index(sessionID).Checkpoint != nil
-	if !saved {
+	if !saved && (allowResume || explicitSuspend) {
 		mirror, err := store.LoadPublishedGeneration(sessionID)
 		if err == nil && mirror != nil {
 			var manifest *checkpoint.Manifest
@@ -2742,15 +2745,18 @@ func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *mis
 			slog.Warn("cannot check saved Git for Resume", "session_id", sessionID, "failure", err)
 		}
 	}
-	if saved {
+	if saved && allowResume {
 		resume := core.MjCommand("resume --session " + sessionID)
-		if retry.explicitSuspend() {
+		if explicitSuspend {
 			return l10n.Msg("This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", resume)
 		}
 		return l10n.Msg("This session's working directory is missing. Run `%s` to rebuild it from the saved copy.", resume)
 	}
 	advice := l10n.Msg("Restore the directory and try again.")
-	if retry.explicitSuspend() {
+	switch {
+	case explicitSuspend && saved:
+		advice = l10n.Msg("Restore it or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.")
+	case explicitSuspend:
 		advice = l10n.Msg("Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.")
 	}
 	return missing.advice(sessionID, advice)
@@ -2787,7 +2793,7 @@ func (c *Controller) missingAttachedRefusal(sessionID string, missing *missingDi
 // published failure supplies the retry advice.
 func (c *Controller) missingCheckoutRefusal(sessionID string, missing *missingDirectory, attached bool, retry CheckpointRetry, next error) error {
 	if !attached {
-		return c.missingManagedCheckoutRefusal(sessionID, missing, retry).Wrap(next)
+		return c.missingManagedCheckoutRefusal(sessionID, missing, retry, true).Wrap(next)
 	}
 	advice := l10n.Msg("Recreate the directory and resume the session.")
 	if retry.explicitSuspend() {

@@ -1081,14 +1081,30 @@ func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	for _, name := range []string{"primary", "subdirectory"} {
-		t.Run(name, func(t *testing.T) {
-			id := "missing-" + name
+	// Resume rebuilds only an Error session, so a live (Running or Parked)
+	// preview keeps the repair in place and offers no Resume.
+	for _, tc := range []struct {
+		name  string
+		state core.SessionState
+		saved bool
+	}{
+		{"primary", core.SessionStateRunning, false},
+		{"subdirectory", core.SessionStateRunning, false},
+		{"primary", core.SessionStateRunning, true},
+		{"primary", core.SessionStateParked, true},
+		{"primary", core.SessionStateError, true},
+	} {
+		name := tc.name
+		t.Run(fmt.Sprintf("%s-%s-saved=%v", name, tc.state, tc.saved), func(t *testing.T) {
+			id := fmt.Sprintf("missing-%s-%s-%v", name, tc.state, tc.saved)
 			dir := t.TempDir()
 			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
 			ctl.State.EnvironmentOwners.Insert(id, id)
 			session := ctl.State.Sessions.IndexMut(id)
-			session.State = core.SessionStateRunning
+			session.State = tc.state
+			if tc.saved {
+				session.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar", Sha256: strings.Repeat("a", 64), CreatedAt: session.CreatedAt}
+			}
 			var surviving string
 			switch name {
 			case "primary":
@@ -1108,36 +1124,79 @@ func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 				session.ProjectDirectory = ctlStr(filepath.Join(checkout, "removed"))
 				surviving = checkout
 			}
-			requireNoError(t, os.WriteFile(filepath.Join(surviving, "unsaved"), []byte("keep me"), 0600))
-			for _, dryRun := range []bool{false, true} {
-				preflight, err := ctl.SuspendPreflight(id, dryRun, false, false, core.ProcessExecutor{})
-				requireNoError(t, err)
-				if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout || !strings.Contains(preflight.Blockers[0].Remedy, "--history-only") {
-					t.Fatalf("dryRun=%v: want missing working directory blocker with history-only advice, got %+v", dryRun, preflight.Blockers)
+			sibling := filepath.Join(surviving, "unsaved")
+			requireNoError(t, os.WriteFile(sibling, []byte("keep me"), 0600))
+			resume := core.MjCommand("resume --session " + id)
+			trace := core.MjCommand("trace --session " + id)
+			resumable := tc.saved && tc.state == core.SessionStateError
+			// Only Suspend offers --history-only, and it loses a live session's saved copy.
+			requireAdvice := func(preview core.SuspendPreflight, suspend bool) (english, french string) {
+				t.Helper()
+				if len(preview.Blockers) != 1 || preview.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout {
+					t.Fatalf("want one missing working directory blocker, got %+v", preview.Blockers)
 				}
-				preflight.Localize(l10n.For("fr"))
-				body, err := json.Marshal(preflight)
+				english = preview.Blockers[0].Remedy
+				preview.Localize(l10n.For("fr"))
+				body, err := json.Marshal(preview)
 				requireNoError(t, err)
 				var received core.SuspendPreflight
 				requireNoError(t, json.Unmarshal(body, &received))
-				if remedy := received.Blockers[0].Remedy; !strings.Contains(remedy, "Restaurez-le") || !strings.Contains(remedy, "--history-only") {
-					t.Errorf("dryRun=%v: missing French recovery instructions: %s", dryRun, remedy)
+				french = received.Blockers[0].Remedy
+				for _, text := range []string{english, french} {
+					if got := strings.Contains(text, resume); got != resumable {
+						t.Errorf("suspend=%v, %s, saved=%v: Resume offered=%v: %s", suspend, tc.state, tc.saved, got, text)
+					}
+					if got := strings.Contains(text, trace); got == resumable {
+						t.Errorf("suspend=%v, %s, saved=%v: trace pointer=%v: %s", suspend, tc.state, tc.saved, got, text)
+					}
+					if strings.Contains(text, dir) {
+						t.Errorf("advice names a path: %s", text)
+					}
+					if got := strings.Contains(text, "--history-only"); got != suspend {
+						t.Errorf("suspend=%v: --history-only offered=%v: %s", suspend, got, text)
+					}
+				}
+				// A saved copy is named where Resume rebuilds from it or Suspend would lose it.
+				wantSavedCopy := tc.saved && (suspend || resumable)
+				wantLossWarning := tc.saved && suspend
+				for _, check := range []struct{ text, saved, loss string }{
+					{english, "saved copy", "in the workspace and in the saved copy are then lost"},
+					{french, "copie enregistrée", "l'espace de travail et de la copie enregistrée seront alors perdues"},
+				} {
+					text := check.text
+					if strings.Contains(text, check.saved) != wantSavedCopy || strings.Contains(text, check.loss) != wantLossWarning {
+						t.Errorf("suspend=%v, saved=%v: want saved copy %v and loss warning %v: %s", suspend, tc.saved, wantSavedCopy, wantLossWarning, text)
+					}
+				}
+				return english, french
+			}
+			for _, dryRun := range []bool{false, true} {
+				preflight, err := ctl.SuspendPreflight(id, dryRun, false, false, core.ProcessExecutor{})
+				requireNoError(t, err)
+				_, french := requireAdvice(preflight, true)
+				if !tc.saved && !strings.Contains(french, "Restaurez-le") {
+					t.Errorf("dryRun=%v: missing French recovery instructions: %s", dryRun, french)
 				}
 			}
 			closePreview, err := ctl.ClosePreflight(id, core.ProcessExecutor{})
 			requireNoError(t, err)
-			if len(closePreview.Blockers) != 1 || closePreview.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout {
-				t.Fatalf("expected missing working directory blocker for Close, got %+v", closePreview.Blockers)
+			english, french := requireAdvice(closePreview, false)
+			want := "Restaurez le répertoire"
+			if resumable {
+				want = "pour le recréer à partir de la copie enregistrée."
+			} else {
+				requireRepairAdvice(t, english)
 			}
-			requireRepairAdvice(t, closePreview.Blockers[0].Remedy)
-			closePreview.Localize(l10n.For("fr"))
-			if remedy := closePreview.Blockers[0].Remedy; !strings.Contains(remedy, "Restaurez le répertoire") || strings.Contains(remedy, "--history-only") {
-				t.Errorf("wrong French Close advice: %s", remedy)
+			if !strings.Contains(french, want) {
+				t.Errorf("wrong French Close advice: %s", french)
 			}
 			history, err := ctl.SuspendPreflight(id, false, false, true, core.ProcessExecutor{})
 			requireNoError(t, err)
 			if history.HasBlockers() {
 				t.Fatalf("history-only blocked: %+v", history.Blockers)
+			}
+			if got, err := os.ReadFile(sibling); err != nil || string(got) != "keep me" {
+				t.Fatalf("a preview changed the surviving sibling: %q, %v", got, err)
 			}
 		})
 	}

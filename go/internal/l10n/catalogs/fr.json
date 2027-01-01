@@ -3789,6 +3789,7 @@
     "Restore": "Restaurer",
     "Restore a retained unsent reply without submitting it.": "Restaurer une réponse conservée non envoyée, sans l'envoyer.",
     "Restore already started.": "Restauration déjà lancée.",
+    "Restore it or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.": "Restaurez-le ou suspendez la session avec --history-only pour enregistrer uniquement la conversation. Les modifications Git de l'espace de travail et de la copie enregistrée seront alors perdues.",
     "Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.": "Restaurez-le ou suspendez la session avec --history-only pour enregistrer uniquement la conversation. Les modifications Git encore présentes dans l'espace de travail seront alors perdues.",
     "Restore saved tracked edits in --project-directory without preserving staging. Do not edit the directory during restore. Identical files at saved new-file paths are marked intent-to-add, even if ignored.": "Restaure les modifications enregistrées des fichiers suivis dans --project-directory sans conserver l’indexation. Ne modifiez pas le dossier pendant la restauration. Les fichiers identiques aux emplacements des nouveaux fichiers enregistrés sont marqués intent-to-add, même s’ils sont ignorés.",
     "Restore saved uncommitted edits": "Restaurer les modifications sans commit enregistrées",
