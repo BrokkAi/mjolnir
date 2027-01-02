@@ -828,6 +828,8 @@ type SessionLaunchOptions struct {
 	ExpectedHarness         *core.HarnessKind
 	SourceProfile           *string
 	InitialStartup          []store.StartupStepEntry
+	StartupGroup            *string
+	CreateCommand           *store.CreateCommand
 	LaunchProject           *LaunchProject
 	// The provider preference key resolved alongside the admitted profile.
 	ProviderKey *string
@@ -1644,7 +1646,7 @@ func (c *Controller) RegisterPreparedSession(p *PreparedSessionRegistration, all
 	if options.RememberLaunchChoices {
 		preferenceKey = providerKey
 	}
-	startup, err := encodeStartupDeliveries(record.ID, nil, options.InitialStartup)
+	startup, err := store.EncodeStartupDeliveries(record.ID, options.StartupGroup, options.InitialStartup)
 	if err != nil {
 		return SessionRegistration{}, err
 	}
@@ -1654,6 +1656,7 @@ func (c *Controller) RegisterPreparedSession(p *PreparedSessionRegistration, all
 		saved, err = store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
 			RegisterProject:       register,
 			Startup:               startup,
+			CreateCommand:         options.CreateCommand,
 			RememberLaunchChoices: options.RememberLaunchChoices,
 			RememberContainerSize: options.RememberContainerSize,
 			SubagentPolicy:        options.SubagentPreference,

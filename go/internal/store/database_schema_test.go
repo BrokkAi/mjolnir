@@ -2877,6 +2877,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < createCommandRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_create_commands")
+	}
 	if version < snapshotMachineRevision {
 		schemaTestExecWhenColumn(t, connection, "host_snapshot_cache", "machine_id", "ALTER TABLE host_snapshot_cache DROP COLUMN machine_id")
 	}

@@ -567,6 +567,10 @@ Worker sub-agents attribute their activity to their owning session. The old
 `interval_seconds` controls the polling interval, and `api_base` selects the
 GitHub API endpoint.
 
+Use `mj new --command-id ID` to retry a launch after a lost reply. Keep the
+same options and prompt. The instance remembers the ID even after Destroy.
+Use a new ID for each new launch.
+
 `mj new --no-github-events` prevents the GitHub watcher from registering the session
 as a delivery target. Sub-agents inherit the flag. This is the flag's only effect.
 

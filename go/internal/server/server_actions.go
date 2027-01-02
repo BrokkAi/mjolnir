@@ -405,6 +405,9 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
+	CreateCommand  *store.CreateCommand     `json:"-"`
+	InitialStartup []store.StartupStepEntry `json:"-"`
+	StartupGroup   *string                  `json:"-"`
 	// Preparation ends with the HTTP request or server shutdown. Once
 	// registered, the session belongs to the daemon.
 	Preparation  context.Context `json:"-"`

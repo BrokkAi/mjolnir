@@ -125,6 +125,7 @@ const (
 type RegisterProject func(*Transaction, *core.SessionRecord) error
 
 type NewSessionPreferences struct {
+	CreateCommand         *CreateCommand
 	Startup               []StartupDelivery
 	RegisterProject       RegisterProject
 	RememberLaunchChoices bool
@@ -179,6 +180,12 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		return saved, err
 	}
 	defer tx.Rollback()
+	// The primary key decides ownership before any registration side effects.
+	if cmd := preferences.CreateCommand; cmd != nil {
+		if _, err := tx.Exec("INSERT INTO session_create_commands(command_id, request_digest, session_id) VALUES (?, ?, ?)", cmd.ID, cmd.Digest, session.ID); err != nil {
+			return saved, err
+		}
+	}
 	if preferences.RegisterProject != nil {
 		if err := preferences.RegisterProject(tx, session); err != nil {
 			return saved, err

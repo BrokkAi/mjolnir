@@ -23,6 +23,7 @@ import (
 // (`state.snapshotRx.Clone()`), because a receiver carries its own seen
 // version.
 type serverState struct {
+	creating          *sync.Map // command ID -> completion channel for the current registration attempt
 	snapshotRx        *async.WatchReceiver[ViewerSnapshot]
 	browser           BrowserSource
 	conversationRx    *async.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
@@ -148,6 +149,7 @@ func newServerState(options ServerOptions) *serverState {
 		preferencesPath:   options.preferencesPath,
 		prepareLaunch:     options.prepareLaunch,
 		heldPrompts:       options.heldPrompts,
+		creating:          options.creating,
 		upgradeGate:       options.upgradeGate,
 	}
 }

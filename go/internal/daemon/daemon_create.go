@@ -894,6 +894,8 @@ func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request
 // A terminal draw carries its snapshot into admission. The viewer and
 // API enter here after selection and supply the chosen harness.
 type createPlacement struct {
+	createCommand   *store.CreateCommand
+	startupGroup    *string
 	config          *core.Config
 	expectedHarness *core.HarnessKind
 	// alternatives is whether selection weighed other profiles, so every
@@ -1149,8 +1151,11 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	var snapshot *core.Config
 	var expectedHarness *core.HarnessKind
+	var command *store.CreateCommand
+	var group *string
 	alternatives := false
 	if placement != nil {
+		command, group = placement.createCommand, placement.startupGroup
 		snapshot, expectedHarness, alternatives = placement.config, placement.expectedHarness, placement.alternatives
 	}
 	// A server selection (expected harness) chose among profiles too.
@@ -1389,6 +1394,8 @@ prepareDestination:
 			ExpectedHarness:         expectedHarness,
 			SourceProfile:           request.ProviderOfProfile,
 			InitialStartup:          initial,
+			StartupGroup:            group,
+			CreateCommand:           command,
 			ProviderKey:             providerKey,
 			RememberLaunchChoices:   request.RememberLaunchChoices,
 			SubagentPreference:      subagentPreference,
@@ -1535,6 +1542,10 @@ prepareDestination:
 			publication:           publication,
 			rememberLaunchChoices: request.RememberLaunchChoices,
 		}, nil); err != nil {
+			if command != nil && len(initial) > 0 {
+				// The API group was committed with the receipt even if admission failed.
+				r.startPersistedStartupDelivery(sessionID)
+			}
 			return client.RegisteredSession{}, nil, nil, err
 		}
 		publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")

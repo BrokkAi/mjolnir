@@ -21,6 +21,36 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// CreateCommand identifies the caller's request before placement.
+type CreateCommand struct {
+	ID, Digest string
+}
+
+type CreateReceipt struct {
+	SessionID, Digest string
+	Destroyed         bool
+}
+
+// LookupCreateCommand reads the receipt and session in one snapshot.
+func LookupCreateCommand(id string) (*CreateReceipt, error) {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	var result CreateReceipt
+	err = conn.QueryRow(`SELECT c.session_id,c.request_digest,s.session_id IS NULL
+	FROM session_create_commands c LEFT JOIN sessions s ON s.session_id=c.session_id
+	WHERE c.command_id=?`, id).Scan(&result.SessionID, &result.Digest, &result.Destroyed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 type SessionCreateIntent struct {
 	SessionID   string
 	OperationID string

@@ -385,7 +385,7 @@ Inspect `scan` output before adopting or destroying anything. See [session recov
 ```text
 mj workspaces list [--json]
 mj workspaces create <name> [--json]
-mj new (--workspace <name> | --workspace-id <id>) [--profile <id>] [--target <id>] [--bundle <id>]
+mj new (--workspace <name> | --workspace-id <id>) [--command-id <id>] [--profile <id>] [--target <id>] [--bundle <id>]
        [--project-directory <path>] [--at <sha> [--no-later-history]]
        [--branch <name>] [--base <revision>]
        [--title <text>]
@@ -497,6 +497,11 @@ mj new --workspace eval --bundle product --target builder \
   `--ignore-notifications` to hide Activity updates, answers, work completions
   and failures and silence terminal alerts. Decision Cards and input requests
   still appear in **Notifications**.
+- `mj new --command-id <id>` lets you repeat the same launch after a lost
+  reply. Choose a unique ID per launch within the instance, using 1–64 ASCII
+  letters, digits, dots, hyphens or underscores. A retry returns the same session
+  without resending its prompt. Use a fresh ID to change the request or start
+  another session after Destroy.
 - `mj new --model <name>` chooses the enabled, usable profile offering that
   exact model with the strongest quota headroom relative to its reset times,
   then starts the session on it. `--harness` restricts the selection to that

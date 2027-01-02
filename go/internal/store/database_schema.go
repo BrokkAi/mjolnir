@@ -7232,6 +7232,29 @@ PRAGMA user_version=%[1]d;`, snapshotMachineRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older daemons leave this independent table untouched.
+	// A command outlives Destroy, so the stored session ID
+	// deliberately has no cascading foreign key.
+	if version < createCommandRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_create_commands (
+			command_id TEXT PRIMARY KEY NOT NULL,
+			request_digest TEXT NOT NULL,
+			session_id TEXT NOT NULL
+		) WITHOUT ROWID;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, createCommandRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

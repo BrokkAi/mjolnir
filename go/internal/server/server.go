@@ -140,6 +140,7 @@ type ServerOptions struct {
 	viewerRevocations *viewerRevocations
 	codeGuard         *codeGuardCell
 	heldPrompts       *HeldPrompts
+	creating          *sync.Map // shared by the viewer and loopback listeners
 	browser           BrowserSource
 	apiToken          string
 	loopbackToken     string
@@ -200,6 +201,7 @@ func NewServerOptions(
 		viewerRevocations:       &viewerRevocations{},
 		codeGuard:               &codeGuardCell{},
 		heldPrompts:             NewHeldPrompts(),
+		creating:                &sync.Map{},
 		browser:                 browser,
 		// An empty token authenticates nothing: the daemon installs the
 		// persisted one, and a server without it serves the viewer only.
