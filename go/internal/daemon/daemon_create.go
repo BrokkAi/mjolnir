@@ -1540,6 +1540,7 @@ prepareDestination:
 			preparedTarget:        preparedTarget,
 			child:                 nil,
 			publication:           publication,
+			hasCreateReceipt:      command != nil,
 			rememberLaunchChoices: request.RememberLaunchChoices,
 		}, nil); err != nil {
 			if r.settleUnadmittedCreate(ctx, sessionID, control, err) && len(initial) > 0 {
@@ -2057,10 +2058,10 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		commitAdmission = admission
 		return nil
 	}
-	// If publication failed, failCreate records the failed launch on the
-	// registered session. Only a published create can resume after shutdown.
-	published := publicationError == nil
-	interrupted := func() bool { return published && control.cancelledForShutdown() }
+	// A receipt makes the session discoverable even if shutdown interrupts
+	// publication. An actual publication failure owns its own cancellation.
+	accepted := inputs.hasCreateReceipt || publicationError == nil
+	interrupted := func() bool { return accepted && control.cancelledForShutdown() }
 	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)
 	commitAdmission.Release()
 	if parent != nil && provision != nil {
@@ -2394,6 +2395,7 @@ func preparedTargetForRecovery(loaded *controller.Controller, sessionID string, 
 
 type createInputs struct {
 	publication           publication
+	hasCreateReceipt      bool
 	rememberLaunchChoices bool
 	child                 *core.SubagentRecord
 	preparedWindowsHosts  *windowsCreateHostInventory
