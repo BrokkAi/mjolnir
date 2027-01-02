@@ -3391,6 +3391,11 @@ var (
 
 func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 	if h.Kind == HarnessKindRiver {
+		if site.TargetID != "" {
+			if err := h.CheckRiverPlacement(site.TargetID, site.RiverContainerSite); err != nil {
+				return RefusalPreconditionf("River Pilot profile %s: %s", id, err), true
+			}
+		}
 		if err := h.ValidateRiverProfile(); err != nil {
 			return RefusalPreconditionf("River Pilot profile %s: %s", id, err), true
 		}

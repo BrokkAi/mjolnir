@@ -17,6 +17,13 @@ import (
 // and no pinned CLI, so it is the profile's configured command.
 type loginPlan struct{}
 
+func prepareRiverLogin(ctx context.Context, profile *core.HarnessProfile, r core.RiverContainer, sites []core.SessionSite, options LoginOptions) (core.CommandSpec, error) {
+	if options.Method != nil {
+		return core.CommandSpec{}, errors.New("--method requires a Unix host")
+	}
+	return riverContainerCommand(profile, r, sites, nil, "login")
+}
+
 // prepareLogin refuses a requested ACP method, which needs a Unix host.
 func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions, before *string, stored bool) (*loginPlan, bool, error) {
 	if options.Method != nil {

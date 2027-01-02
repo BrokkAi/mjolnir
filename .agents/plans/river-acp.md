@@ -57,3 +57,19 @@ The first suspension test exposed a second-thread bug. Checkpoint recovery now t
 Regression checks include the River-focused Go tests in core, accounts, checkpoint, worker, controller and workerstaging, the CLI login isolation test, the adapter process suite and its real RP loopback test. The shared authorized catalog reported both promotional models. No prompt went to a commercial model. Use a clean Git environment with TMPDIR=/var/tmp for the broad Go suites on this host because /tmp/.git exists and the worker wraps Git.
 
 Initial plan recorded after tracing profile ownership and discovery.
+
+## Container milestone
+
+The user requested full container support following existing conventions. On 2027-01-01 merged origin/master 3192f9bc97 into this worktree before editing. River ACP was already current. The Linux controller has rootless Podman, the session image and local native binaries. The Docker socket is inaccessible.
+
+Use one target-bound profile per independent sign-in. Keep durable state on the target engine, outside workspace and credential archives. Reuse target image resolution and SSH commands for interactive login and noninteractive probes. The session must receive the same runtime paths and durable storage on every launch, including restore. Keep the private daemon inside the container. Do not copy sign-in files or use a controller daemon to run tools.
+
+- [x] Inspect new target and image paths and merge upstream.
+- [x] Implement the target binding and runtime provision, login and probe paths.
+- [x] Verify with real Podman, a disposable instance, synthetic repositories and a loopback provider. Exercise full suspension and restoration and check for leftover resources. Run focused tests, lint, vet and update user docs.
+
+The profile specifies MJ_RIVER_TARGET and MJ_RIVER_VOLUME. One labelled local volume keeps the account and thread store separate from session volumes and migration. The login and discovery containers use the engine host from that target. Both the session and the temporary containers use binaries from the image or read-only executable file mounts on the engine host. The stock image does not need to distribute River. Only Podman and Docker have this combination of persistent local storage, private daemon sockets and interactive login. Apple container and Nitro need separate work.
+
+Verified on rootless Podman in the isolated river-ctr-c081 instance. Tested a fake sign-in with a real PTY and declined sharing, and a real River daemon with a scripted loopback model, a synthetic Git mirror and no commercial prompts. Recovered from a failed fixture response, wrote and staged proof.txt, checked the model catalogue alongside an active worker, interrupted a streaming reply and sent another turn. Recreated the worker on the stock image, a locally built image containing both executables, and the stock image again. The same single binding and staged edit survived each resume. The wrong profile and target combination returned a 422 refusal. Stopped the instance and servers and removed its test containers, image and volumes.
+
+The full core, accounts, setup, workerstaging, harnessinstall and profilecatalog packages passed. Ran focused controller, daemon, CLI, checkpoint and worker tests, go vet for Linux, Darwin and Windows, localization checks and full Go lint. SSH and Docker command paths have offline coverage. No live SSH, Docker or commercial account test was performed.

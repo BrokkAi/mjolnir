@@ -2634,6 +2634,7 @@
         "internal/controller/controller_move_session_in_place.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/controller/river.go",
         "internal/core/acp.go",
         "internal/core/config_secrets.go",
         "internal/core/refusal.go",
@@ -6587,6 +6588,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Changing River profiles requires a new container. Suspend first so the previous profile volume does not stay mounted.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "Changing mode…": {
       "in": [
         "internal/chat/chat_submissions.go"
@@ -6677,7 +6683,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Check the local River Pilot installation and profile. For a River account, run %s.": {
+    "Check the profile and the River Pilot installation on the target. For a River account, run %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -12486,11 +12492,6 @@
         "internal/tui/setup_render.go"
       ]
     },
-    "Local River Pilot profile on Linux (requires river-acp)": {
-      "in": [
-        "internal/client/settings_profiles.go"
-      ]
-    },
     "Local classifier": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17912,12 +17913,18 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "River Pilot on Linux or in a Podman or Docker container (requires river-acp)": {
+      "in": [
+        "internal/client/settings_profiles.go"
+      ]
+    },
     "River Pilot profile %s: %s": {
       "in": [
+        "internal/controller/controller.go",
         "internal/core/config_harness.go"
       ]
     },
-    "River Pilot requires a local bare Linux target with a persistent profile": {
+    "River Pilot requires a local bare Linux target or a Podman or Docker container with a persistent profile": {
       "in": [
         "internal/core/harness_runtime.go",
         "internal/core/river.go"
@@ -17928,7 +17935,7 @@
         "internal/core/config_harness.go"
       ]
     },
-    "River Pilot uses its own local login and does not report quota.": {
+    "River Pilot uses its own login and does not report quota.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]

@@ -593,6 +593,9 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if err != nil {
 		return err
 	}
+	if err := c.addRiverRuntime(&record, &target, executor); err != nil {
+		return err
+	}
 	enforceCgroupCapableLimits(&target, nil, executor)
 	canonical := record.Target
 	if canonical == nil {

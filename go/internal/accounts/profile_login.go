@@ -76,7 +76,7 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, sites []
 	case core.AuthSchemeCloudProvider:
 		return core.LoginStatusNotRequired{Detail: scheme.Provider + " credentials, not checked"}
 	case core.AuthSchemeDaemon:
-		return riverLoginStatus(profile, executor)
+		return riverLoginStatus(profile, executor, sites)
 	case core.AuthSchemeNoAuthentication:
 		return core.LoginStatusNotRequired{Detail: "no login required"}
 	case core.AuthSchemeNativeLoginStore:

@@ -985,6 +985,7 @@ func resolveCandidateSite(host server.CandidateHost, kind candidateKind, record 
 		if err != nil {
 			return nil, err
 		}
+		site.TargetID = record.TargetTemplateID
 		return &site, nil
 	}
 	target, err := config.EnsureTargetEnabled(host.TargetTemplateID)
@@ -992,6 +993,7 @@ func resolveCandidateSite(host server.CandidateHost, kind candidateKind, record 
 		return nil, err
 	}
 	site := core.TemplateSite(target)
+	site.TargetID = host.TargetTemplateID
 	site.NoGithubCredentials = config.Github.WithholdsCredentials(host.NoGithubCredentials)
 	return &site, nil
 }

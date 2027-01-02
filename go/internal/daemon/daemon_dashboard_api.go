@@ -184,6 +184,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if reason, refused := current.eligibility.WorkspaceRefusal(pinned.Kind, resolved.AttachesDirectories); refused {
 				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
 			}
+			if err := pinned.CheckRiverPlacement(current.targetID, site.RiverContainerSite); err != nil {
+				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, err)
+			}
 			if refusal, refused := site.HarnessRefusal(pinned.Kind); refused {
 				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
 			}

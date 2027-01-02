@@ -113,7 +113,7 @@ func (s *TargetRuntimeSettings) LaunchSite(noGithubCredentials bool) (LaunchSite
 	if err != nil {
 		return LaunchSite{}, err
 	}
-	return LaunchSite{OffHost: !s.isLocalBare(), OS: s.HostOS(), Environment: environment, NoGithubCredentials: noGithubCredentials}, nil
+	return LaunchSite{OffHost: !s.isLocalBare(), RiverContainerSite: riverContainerSite(s.Kind), OS: s.HostOS(), Environment: environment, NoGithubCredentials: noGithubCredentials}, nil
 }
 
 // IsYolo reports whether the harness runs without approvals here: the

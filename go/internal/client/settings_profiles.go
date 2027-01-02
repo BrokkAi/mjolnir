@@ -111,7 +111,7 @@ func ManagedHarnessDescriptionIn(loc l10n.Localizer, kind core.HarnessKind) stri
 	case core.HarnessKindMcode:
 		return loc.T("MiniMax API key")
 	case core.HarnessKindRiver:
-		return loc.T("Local River Pilot profile on Linux (requires river-acp)")
+		return loc.T("River Pilot on Linux or in a Podman or Docker container (requires river-acp)")
 	case core.HarnessKindVibe:
 		return loc.T("Mistral API key")
 	case core.HarnessKindCopilot:

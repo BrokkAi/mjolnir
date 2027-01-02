@@ -865,6 +865,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	// The target's environment is part of what the harness reads, so it can
 	// supply what the profile needs.
 	site, err := runtime.LaunchSite(session.NoGithubCredentials)
+	site.TargetID = session.TargetTemplateID
 	if err != nil {
 		return nil, err
 	}
@@ -974,6 +975,9 @@ func sameTargetRuntimeSettings(left, right *core.TargetRuntimeSettings) bool {
 func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, resolvedTemplate core.TargetTemplate, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
 	target, err := backendTarget(resolvedTemplate, session.ResourceAllocation, containerOverridesForSession(session))
 	if err != nil {
+		return provisionedTarget{}, err
+	}
+	if err := c.addRiverRuntime(session, &target, executor); err != nil {
 		return provisionedTarget{}, err
 	}
 	nitroCache, err := provisioningNitroBuildCache(resolvedTemplate, session.ProjectBundle(&c.Config))

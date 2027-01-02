@@ -73,6 +73,24 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	if err != nil {
 		return 0, err
 	}
+	if r, bound, err := profile.RiverContainer(); err != nil {
+		return 0, err
+	} else if bound {
+		host, _, err := r.Site(sites)
+		if err != nil {
+			return 0, err
+		}
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx).WithDeadline(30 * time.Second)
+		if err := r.CheckStorage(host, executor); err != nil {
+			return 0, err
+		}
+		cmd, err := prepareRiverLogin(ctx, profile, r, sites, options)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Printf("Running river-login on target %s.\n", r.Target)
+		return runLogin(ctx, profileID, profile, before, stored, cmd.Program, cmd.Args, nil)
+	}
 	plan, signedIn, err := prepareLogin(ctx, profileID, profile, options, before, stored)
 	if err != nil {
 		return 0, err
@@ -86,6 +104,10 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	arguments = plan.arguments(profile, arguments, environment)
 	program := plan.program(configuredProgram, environment)
 	fmt.Printf("Running `%s %s` against %s.\n", program, strings.Join(arguments, " "), profile.Home)
+	return runLogin(ctx, profileID, profile, before, stored, program, arguments, environment)
+}
+
+func runLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, before *string, stored bool, program string, arguments []string, environment map[string]string) (int, error) {
 	if core.PreparationCancellation(ctx).Err() != nil {
 		return 0, errors.New("login cancelled")
 	}
@@ -109,6 +131,9 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	command := loginCommand(program, arguments, loginInheritedEnvironment(profile.Kind, environment, removed))
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := core.SpawnChild(command); err != nil {
+		if profile.Kind == core.HarnessKindRiver {
+			return 0, fmt.Errorf("start River login for profile %s: %w", profileID, err)
+		}
 		return 0, fmt.Errorf("run `%s %s` for profile %s: %w",
 			program, strings.Join(arguments, " "), profileID, loginSpawnError(err, program, profile.Kind, profileID))
 	}

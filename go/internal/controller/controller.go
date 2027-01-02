@@ -1340,6 +1340,9 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
+	if err := profile.CheckRiverPlacement(targetID, template.Container() != nil); err != nil {
+		return nil, core.RefusalUnusablef("River Pilot profile %s: %s", profileID, err)
+	}
 	if refusal, refused := core.TemplateLaunchRefusal(profile.Kind, template); refused {
 		return nil, core.RefusalUnusableMsg(refusal)
 	}

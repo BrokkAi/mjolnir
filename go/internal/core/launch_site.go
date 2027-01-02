@@ -10,10 +10,12 @@ import "maps"
 // session can change takes one, so a caller must say which environment it
 // means.
 type LaunchSite struct {
-	// OffHost also covers containers on the controller. They cannot use a host daemon profile.
-	OffHost     bool
-	OS          SshHostOs
-	Environment map[string]string
+	// River profiles bind their durable volume to a specific container target.
+	TargetID           string
+	RiverContainerSite bool
+	OffHost            bool
+	OS                 SshHostOs
+	Environment        map[string]string
 	// NoGithubCredentials is the session's accepted policy
 	// (SessionRecord.NoGithubCredentials), or a new session's requested one.
 	NoGithubCredentials bool
@@ -28,7 +30,7 @@ func ProfileOnlySite(os SshHostOs) LaunchSite { return LaunchSite{OS: os} }
 // Same reports whether other is the same system with the same environment and
 // the same GitHub credential policy.
 func (s LaunchSite) Same(other LaunchSite) bool {
-	return s.OS == other.OS && maps.Equal(s.Environment, other.Environment) && s.NoGithubCredentials == other.NoGithubCredentials
+	return s.TargetID == other.TargetID && s.OS == other.OS && maps.Equal(s.Environment, other.Environment) && s.NoGithubCredentials == other.NoGithubCredentials
 }
 
 // EnvironmentAt is the environment a launch gives this profile's harness at
@@ -101,7 +103,7 @@ func (h HarnessProfile) TargetSelectedClaudeProvider(site LaunchSite) (ClaudeEnv
 // pairing; a session that exists asks its own TargetRuntimeSettings instead.
 func TemplateSite(template TargetTemplate) LaunchSite {
 	_, local := template.(TargetTemplateLocalBare)
-	return LaunchSite{OffHost: !local, OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
+	return LaunchSite{OffHost: !local, RiverContainerSite: riverContainerSite(template.KindName()), OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
 }
 
 // RefusalAt is why a launch at site would refuse this profile itself, and

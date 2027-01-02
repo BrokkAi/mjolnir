@@ -1028,10 +1028,14 @@ func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string,
 		if err != nil {
 			return core.LaunchSite{}, err
 		}
-		return runtime.LaunchSite(source.NoGithubCredentials)
+		site, err := runtime.LaunchSite(source.NoGithubCredentials)
+		site.TargetID = targetID
+		return site, err
 	}
 	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(c.Config.Targets[targetID], c.Config.Guardian)
-	return runtime.LaunchSite(source.NoGithubCredentials)
+	site, err := runtime.LaunchSite(source.NoGithubCredentials)
+	site.TargetID = targetID
+	return site, err
 }
 
 // launchRefusal is why launching profile for source would refuse it, as a
@@ -1042,6 +1046,9 @@ func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string,
 	site, err := c.MoveLaunchSite(source, targetID, inPlace)
 	if err != nil {
 		return err
+	}
+	if inPlace && site.RiverContainerSite && profileID != source.LastProfile && (source.HarnessKind == core.HarnessKindRiver || profile.Kind == core.HarnessKindRiver) {
+		return core.RefusalPreconditionf("Changing River profiles requires a new container. Suspend first so the previous profile volume does not stay mounted.")
 	}
 	if refusal, refused := site.HarnessRefusal(profile.Kind); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)

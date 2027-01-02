@@ -642,7 +642,11 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 			if capture != nil {
 				inputs = capture()
 			}
-			return probeProfile(profileID, &profile, model, cancelled)
+			var sites []core.SessionSite
+			if profile.Kind == core.HarnessKindRiver {
+				sites = config.WithLocalTargets().SessionSites(profile.Kind)
+			}
+			return probeProfile(profileID, &profile, model, cancelled, sites...)
 		},
 		func(choices *core.ProfileConfig) error {
 			if model == nil || (choices.Model != nil && *choices.Model == *model) {
@@ -757,14 +761,14 @@ func DiscoveryIsUnsupported(err error) bool {
 	return errors.As(err, new(DiscoveryUnsupported))
 }
 
-func probeProfile(profileID string, profile *core.HarnessProfile, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
+func probeProfile(profileID string, profile *core.HarnessProfile, model *string, cancelled *atomic.Bool, sites ...core.SessionSite) (core.ProfileConfig, error) {
 	executor := core.NewCancellableProcessExecutor(cancelled)
 	return probeProfileOn(profileID, profile, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
 		return executor.WithDeadline(timeout)
-	})
+	}, sites...)
 }
 
-func probeProfileOn(profileID string, profile *core.HarnessProfile, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
+func probeProfileOn(profileID string, profile *core.HarnessProfile, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor, sites ...core.SessionSite) (core.ProfileConfig, error) {
 	// The probe starts the harness here, so this machine's rules decide what it
 	// reads, whatever system the profile's sessions run on.
 	profile, err := profile.WithLocalHome()
@@ -778,7 +782,7 @@ func probeProfileOn(profileID string, profile *core.HarnessProfile, model *strin
 		return core.ProfileConfig{}, localReadinessError{err}
 	}
 	if profile.Kind == core.HarnessKindRiver {
-		return accounts.RiverModels(profile, model, withDeadline(60*time.Second))
+		return accounts.RiverModels(profile, model, withDeadline(60*time.Second), sites...)
 	}
 	privateStage, err := core.CreateSecretStaging()
 	if err != nil {

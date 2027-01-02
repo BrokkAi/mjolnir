@@ -336,7 +336,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	}
 	sessionID := session.ID
 	if profile.Kind == core.HarnessKindRiver {
-		if backend.Kind != core.TargetsTargetLocatorLocalBare {
+		_, container := backend.ContainerEngine()
+		if err := profile.CheckRiverPlacement(session.TargetTemplateID, container); err != nil {
+			return fail(err)
+		}
+		if backend.Kind != core.TargetsTargetLocatorLocalBare && (!container || backend.Kind == core.TargetsTargetLocatorSshNitro) {
 			return fail(errors.New(core.RiverTargetError))
 		}
 		if err := profile.ValidateRiverProfile(); err != nil {
@@ -501,6 +505,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		}
 	}
 	profile.Kind.ConfigureStagedHomeEnvironmentForTarget(targetProfileHome, backend.HostOS(), environment)
+	if r, bound, err := profile.RiverContainer(); err != nil {
+		return fail(err)
+	} else if bound {
+		r.Environment(environment)
+	}
 	if err := profile.ConfigureExecutionEnvironmentForTarget(executionPolicy, environment, backend.HostOS()); err != nil {
 		return fail(err)
 	}

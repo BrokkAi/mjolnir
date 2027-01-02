@@ -171,7 +171,7 @@ the model mix and quota charging stay comparable.
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
 | MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` in the profile environment | yes (Mjolnir guardian) |
 | Copilot CLI (experimental) | `copilot` | `COPILOT_HOME` | `~/.copilot` | a login under `authTokens` in `config.json`, or `COPILOT_GITHUB_TOKEN` | yes (Mjolnir guardian) |
-| [River Pilot](#river-pilot) (experimental) | `river` | `RIVER_PILOT_HOME` | set explicitly | River Pilot daemon | only forwarded requests |
+| [River Pilot](#river-pilot) (experimental) | `river` | `RIVER_PILOT_HOME` or a named volume | set explicitly | River Pilot daemon | only forwarded requests |
 | Mistral Vibe (experimental) | `vibe` | `VIBE_HOME` | `~/.vibe` | `MISTRAL_API_KEY` | yes (Mjolnir approvals) |
 
 `muse` and `muse-native` both drive the same
@@ -240,8 +240,13 @@ None, not a Native sub-agent choice.
 
 ## River Pilot
 
-Use River Pilot on a **local bare Linux target** with one checkout and no
-attached directories. Install River Pilot and a native build of `river-acp`
+Use one checkout with no attached directories on local bare Linux or a
+[Podman or Docker target](#river-in-a-container). Each profile needs a
+private River Pilot daemon and its own persistent storage.
+
+### River on local Linux
+
+Install River Pilot and a native build of `river-acp`
 that supports `models --json` on that host. Add the profile manually to
 `config.toml`. Replace the absolute paths below and reuse an existing local
 machine and bare target if you have them.
@@ -283,6 +288,89 @@ mj login --profile river
 mj models --profile river
 mj new --workspace demo --target local --profile river --project-directory "$PWD" "Summarize this repository"
 ```
+
+### River in a container
+
+Use a local or SSH Podman or Docker target. Create a dedicated named volume
+**on the target machine** under the same account and engine context Mjolnir
+uses. For Docker, substitute `docker` for `podman` in both commands and target
+kind. For an SSH machine replace `local` with its machine ID. The label
+must match the Mjolnir **target ID**, here `pilot`.
+
+```sh
+podman volume create --label dev.mj.river=pilot mj-river-demo
+```
+
+Use a fresh, unique volume name for each profile and instance. Names start
+with `mj-river-`, contain only letters, digits, underscores and hyphens, and
+have at most 52 characters. Use the default local driver without storage
+options. Mjolnir checks the label before attaching storage. If the volume
+goes missing, restore it before resuming. Creating an empty one loses access
+to existing conversations.
+
+For the stock Linux session image, supply paths to the two trusted, executable
+Linux binaries **on the engine host**. They must match the image architecture
+and libc. Mjolnir mounts just these files read-only. Profile `home` is a
+separate staging directory on the controller. Create it with mode 0700.
+Enter these settings as literal values under the profile.
+
+```toml
+[targets.pilot]
+kind = "podman"
+machine = "local"
+
+[profiles.river-pod]
+kind = "river"
+home = "/home/me/.local/share/mj-river/pod-staging"
+
+[profiles.river-pod.environment]
+MJ_RIVER_TARGET = "pilot"
+MJ_RIVER_VOLUME = "mj-river-demo"
+MJ_RIVER_ACP = "/opt/river/bin/river-acp"
+RIVER_ACP_BINARY = "/opt/river/bin/river-pilot-daemon"
+RIVER_ACP_MODEL = "river/moonshotai/Kimi-K3.1-Pro"
+RIVER_ACP_PROMOTION_ONLY = "1"
+```
+
+For an image with both programs on `PATH`, omit both binary paths. For
+example, in an empty directory containing just the two executable binaries,
+build a local image on that machine.
+
+```dockerfile
+FROM ghcr.io/brokkai/mjolnir/session-base:latest
+COPY river-acp river-pilot-daemon /usr/local/bin/
+```
+
+Save this as `Dockerfile`, run `podman build -t localhost/mj-river:dev .`,
+and set `image = "localhost/mj-river:dev"` and `pull_policy = "never"` under
+`[targets.pilot]`. Keep the same binaries available in project-specific images.
+Use only trusted images, repositories and tools. Processes inside this
+container can access the River profile.
+
+With an existing workspace and a single-repository bundle, run
+
+```sh
+mj login --profile river-pod
+mj models --profile river-pod
+mj new --workspace demo --target pilot --profile river-pod --bundle app "Summarize this repository"
+```
+
+Login runs River’s terminal flow on the engine. For SSH, the host must allow
+a PTY and noninteractive key authentication. Login, status and model discovery
+use temporary containers with the same private home as the session. Mjolnir
+sets `RIVER_PILOT_HOME=/mnt/mj-river-demo/home` inside them. Omit that
+variable from this profile. `RIVER_ACP_TARGET` selects a River endpoint,
+so leave it unset for an Mjolnir container target.
+
+Use one active worker per volume. Suspend before switching profiles. Resume
+on the same engine with the same target, volume, profile and checkout path.
+The volume survives container removal and stays outside checkpoints and
+controller migration. Keep it out of volume pruning. Moving to another
+machine or starting a fresh profile requires an independent River login.
+Never distribute a rotating refresh grant. Apple container and Nitro targets
+do not support this integration.
+
+### River access and permissions
 
 Read River's trace-sharing disclosure in the terminal before deciding.
 Declining sharing can leave you signed in without promotional access.

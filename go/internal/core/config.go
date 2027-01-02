@@ -2786,6 +2786,7 @@ func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemp
 // system and the same environment. TargetIDs name those runtimes for
 // reporting only; nothing may decide by them.
 type SessionSite struct {
+	RiverTemplate TargetTemplate
 	LaunchSite
 	TargetIDs []string
 }
@@ -2805,6 +2806,11 @@ func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 	for id, target := range c.SessionTargets(harness) {
 		site := TemplateSite(target)
 		site.NoGithubCredentials = withholds
+		if harness == HarnessKindRiver {
+			site.TargetID = id
+			sites = append(sites, SessionSite{LaunchSite: site, TargetIDs: []string{id}, RiverTemplate: target})
+			continue
+		}
 		index := slices.IndexFunc(sites, func(known SessionSite) bool { return known.Same(site) })
 		if index < 0 {
 			sites = append(sites, SessionSite{LaunchSite: site})
@@ -2903,9 +2909,19 @@ func (c Config) Validate() error {
 	if err := c.Phone.validate(); err != nil {
 		return err
 	}
+	riverVolumes := map[string]string{}
 	for _, id := range sortedKeys(c.Profiles) {
-		if err := c.Profiles[id].validate(id); err != nil {
+		profile := c.Profiles[id]
+		if err := profile.validate(id); err != nil {
 			return err
+		}
+		if r, bound, err := profile.RiverContainer(); err != nil {
+			return fmt.Errorf("River Pilot profile %s: %w", id, err)
+		} else if bound {
+			if other, ok := riverVolumes[r.Volume]; ok {
+				return fmt.Errorf("River profiles %s and %s need separate MJ_RIVER_VOLUME names", other, id)
+			}
+			riverVolumes[r.Volume] = id
 		}
 	}
 	// Checked after the profiles, so a review pointing at a malformed profile

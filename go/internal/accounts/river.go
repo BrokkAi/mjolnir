@@ -11,9 +11,26 @@ import (
 
 // riverProbe uses a companion of the ACP process. Discovery must not create
 // a durable thread, take ownership from a live worker, or inspect RP files.
-func riverProbe(profile *core.HarnessProfile, operation string, model *string, executor core.CommandExecutor) (core.CommandOutput, error) {
+func riverProbe(profile *core.HarnessProfile, operation string, model *string, executor core.CommandExecutor, sites []core.SessionSite) (core.CommandOutput, error) {
 	if err := profile.ValidateRiverProfile(); err != nil {
 		return core.CommandOutput{}, err
+	}
+	if r, bound, err := profile.RiverContainer(); err != nil {
+		return core.CommandOutput{}, err
+	} else if bound {
+		host, _, err := r.Site(sites)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if err := r.CheckStorage(host, executor); err != nil {
+			return core.CommandOutput{}, err
+		}
+		cmd, err := riverContainerCommand(profile, r, sites, model, operation, "--json")
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		cmd = cmd.WithoutControllingTerminal()
+		return executor.Execute(&cmd)
 	}
 	env := configuredLoginEnvironment(profile)
 	path, err := harnessinstall.RiverAdapter(loginAmbientEnvironment(env))
@@ -29,8 +46,8 @@ func riverProbe(profile *core.HarnessProfile, operation string, model *string, e
 	return executor.Execute(&cmd)
 }
 
-func riverLoginStatus(profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
-	result, err := riverProbe(profile, "status", nil, executor)
+func riverLoginStatus(profile *core.HarnessProfile, executor core.CommandExecutor, sites []core.SessionSite) core.LoginStatus {
+	result, err := riverProbe(profile, "status", nil, executor, sites)
 	var report struct {
 		Reachable  bool
 		Configured *bool
@@ -49,8 +66,8 @@ func riverLoginStatus(profile *core.HarnessProfile, executor core.CommandExecuto
 }
 
 // RiverModels lists qualified routes and the effort choices for the selected model.
-func RiverModels(profile *core.HarnessProfile, model *string, executor core.CommandExecutor) (core.ProfileConfig, error) {
-	result, err := riverProbe(profile, "models", model, executor)
+func RiverModels(profile *core.HarnessProfile, model *string, executor core.CommandExecutor, sites ...core.SessionSite) (core.ProfileConfig, error) {
+	result, err := riverProbe(profile, "models", model, executor, sites)
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}

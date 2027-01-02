@@ -414,7 +414,9 @@ func LocateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harne
 func locateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
 	if harness == core.HarnessKindRiver {
 		if policy == core.HarnessRuntimePolicyImage {
-			return Located{}, errors.New(core.RiverTargetError)
+			if err := checkRiverMount(environment["RIVER_PILOT_HOME"]); err != nil {
+				return Located{}, err
+			}
 		}
 		path, err := RiverAdapter(environment)
 		if err != nil {

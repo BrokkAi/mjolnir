@@ -55,6 +55,16 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 		// configuration would give a session, not only those offered here.
 		loginSites := cfg.WithLocalTargets().SessionSites(profile.Kind)
 		sites := cfg.ProfileSites(profile.Kind, *offered)
+		// A dedicated River profile is only intended for its selected
+		// placement. Don't warn about every other engine on this host.
+		if profile.Kind == core.HarnessKindRiver {
+			eligible := slices.DeleteFunc(slices.Clone(sites), func(site core.SessionSite) bool {
+				return profile.CheckRiverPlacement(site.TargetID, site.RiverContainerSite) != nil
+			})
+			if len(eligible) > 0 {
+				sites = eligible
+			}
+		}
 		checks = append(checks, harnessProfileChecks(id, &profile, sites, loginSites, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
@@ -582,8 +592,8 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 	// What the target's own environment selects is not the profile's to check.
 	scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
 	if _, daemon := scheme.(core.AuthSchemeDaemon); daemon {
-		if _, err := accounts.RiverModels(profile, nil, executor); err != nil {
-			return DoctorCheckFixable(checkID, title, err.Error(), l10n.F("Check the local River Pilot installation and profile. For a River account, run %s.", core.MjCommand("login --profile "+id)))
+		if _, err := accounts.RiverModels(profile, nil, executor, loginSites...); err != nil {
+			return DoctorCheckFixable(checkID, title, err.Error(), l10n.F("Check the profile and the River Pilot installation on the target. For a River account, run %s.", core.MjCommand("login --profile "+id)))
 		}
 		return doctorCheckReady(checkID, title, l10n.T("River Pilot lists the selected model. River Pilot checks provider access when running it."))
 	}
@@ -679,7 +689,7 @@ func awsProfileMFACheck(checkID, title string) DoctorCheck {
 // own table in config.toml.
 func profileSummary(profile *core.HarnessProfile) string {
 	if profile.Kind == core.HarnessKindRiver {
-		return l10n.T("River Pilot uses its own local login and does not report quota.")
+		return l10n.T("River Pilot uses its own login and does not report quota.")
 	}
 	delegation := l10n.T("disabled, so sub-agents do not use it")
 	if profile.Enabled {
