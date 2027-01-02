@@ -416,8 +416,10 @@ func TestGrokAgentHostReadsCommitsThatAreOnlyInTheWriteAheadLog(t *testing.T) {
 func TestGrokAgentHostStoreLayoutAndScope(t *testing.T) {
 	home := t.TempDir()
 	s := grokHostFixture(t, home, "uuid", nil, []any{grokMap{"role": "user", "content": "hello"}})
-	// Grok opens a session only with both files, and 1.0 directories are not
-	// 2.0 sessions.
+	// Empty directories, stray files, and legacy 1.0 directories are not 2.0
+	// sessions. A partial 2.0 directory (only meta.json or only session.sqlite)
+	// stays in the store so polling fails Parse and preserves prior history.
+	kgMkdirAll(t, filepath.Join(home, "agent-host", "sessions", "empty-dir"))
 	onlyMeta := filepath.Join(home, "agent-host", "sessions", "only-meta")
 	kgMkdirAll(t, onlyMeta)
 	kgWrite(t, filepath.Join(onlyMeta, "meta.json"), "{}")
@@ -445,20 +447,30 @@ func TestGrokAgentHostStoreLayoutAndScope(t *testing.T) {
 		t.Fatalf("name %q", adapter.Name())
 	}
 	store := adapter.Store()
-	if store.HadError || len(store.Keys) != 1 || store.Keys[0].Key != kgCanonical(t, s.dir) {
-		t.Fatalf("store: %+v", store)
+	wantKeys := []string{kgCanonical(t, onlyDatabase), kgCanonical(t, onlyMeta), kgCanonical(t, s.dir)}
+	gotKeys := make([]string, len(store.Keys))
+	for i, key := range store.Keys {
+		gotKeys[i] = key.Key
 	}
-	if id, ok := adapter.NativeID(store.Keys[0].Key); !ok || id != "uuid" {
+	if store.HadError || !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("store keys = %v, want %v (hadError=%v)", gotKeys, wantKeys, store.HadError)
+	}
+	for _, partial := range []string{onlyMeta, onlyDatabase} {
+		if _, err := adapter.Parse(partial); err == nil {
+			t.Fatalf("partial 2.0 store %s parsed", partial)
+		}
+	}
+	if id, ok := adapter.NativeID(kgCanonical(t, s.dir)); !ok || id != "uuid" {
 		t.Fatalf("native id %q", id)
 	}
 	if !kimiAllRegular(t, store.Files) {
 		t.Fatalf("files: %v", store.Files)
 	}
-	modified, ok := adapter.ModifiedAt(store.Keys[0].Key)
+	modified, ok := adapter.ModifiedAt(kgCanonical(t, s.dir))
 	if !ok || modified.IsZero() {
 		t.Fatalf("modified %v", modified)
 	}
-	if got := adapter.Discover().Files; !slices.Equal(got, []string{store.Keys[0].Key}) {
+	if got := adapter.Discover().Files; !slices.Equal(got, wantKeys) {
 		t.Fatalf("discover: %v", got)
 	}
 

@@ -215,11 +215,6 @@ func isGrokAgentHostSessionDB(relative string) bool {
 	return ok && components.file == "session.sqlite"
 }
 
-func isGrokAgentHostMeta(relative string) bool {
-	components, ok := grokAgentHostComponents(relative)
-	return ok && components.file == "meta.json"
-}
-
 func grokSessionArtifact(relative string, sessionID string) bool {
 	if components, ok := grokAgentHostComponents(relative); ok {
 		file := components.file

@@ -237,11 +237,20 @@ func collectNativeArtifactsImpl(ctx context.Context, harness core.HarnessKind, h
 		}
 	}
 	// Grok migrates on first reopen and leaves a stale 1.x copy behind.
-	if harness == core.HarnessKindGrok && grokHasAgentHostPairFor(nativeArtifactPaths(output), sessionID) {
-		output = slices.DeleteFunc(output, func(a core.NativeArtifact) bool {
-			legacy, ok := grokSessionComponents(a.RelativePath)
-			return ok && legacy.session == sessionID
-		})
+	// Once any 2.0 artifact exists for this session, require a complete 2.0
+	// pair rather than falling back to stale legacy history or shipping a
+	// partial 2.0 directory the worker will refuse to reopen.
+	if harness == core.HarnessKindGrok {
+		paths := nativeArtifactPaths(output)
+		switch {
+		case grokHasAgentHostPairFor(paths, sessionID):
+			output = slices.DeleteFunc(output, func(a core.NativeArtifact) bool {
+				legacy, ok := grokSessionComponents(a.RelativePath)
+				return ok && legacy.session == sessionID
+			})
+		case grokHasAnyAgentHostArtifactFor(paths, sessionID):
+			return nil, fmt.Errorf("Grok Build 2.0 session %s is incomplete (missing meta.json or session.sqlite); refusing to archive a partial store or fall back to legacy history", sessionID)
+		}
 	}
 	if harness == core.HarnessKindKimi && len(output) > 0 {
 		if err := collectKimiRegistryArtifacts(ctx, home, sessionID, &output); err != nil {
@@ -267,6 +276,13 @@ func nativeArtifactPaths(artifacts []core.NativeArtifact) []string {
 		paths[i] = artifacts[i].RelativePath
 	}
 	return paths
+}
+
+func grokHasAnyAgentHostArtifactFor(paths []string, sessionID string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool {
+		c, ok := grokAgentHostComponents(path)
+		return ok && (sessionID == "" || c.session == sessionID)
+	})
 }
 
 func grokHasAgentHostPair(paths []string) bool {
@@ -308,7 +324,10 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 	}
 	switch harness {
 	case core.HarnessKindGrok:
-		return grokHasAgentHostPair(sessionFiles) || slices.ContainsFunc(sessionFiles, func(path string) bool {
+		if grokHasAnyAgentHostArtifactFor(sessionFiles, "") {
+			return grokHasAgentHostPair(sessionFiles)
+		}
+		return slices.ContainsFunc(sessionFiles, func(path string) bool {
 			legacy, ok := grokSessionComponents(path)
 			return ok && (legacy.file == "chat_history.jsonl" || legacy.file == "updates.jsonl" || legacy.file == "history.jsonl")
 		})

@@ -1249,8 +1249,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
-	nativeContinuity = nativeContinuity && (transientArchive == nil || checkpoint.ArchiveHoldsNativeConversation(archiveManifest))
-	if err := verifiedArchive.validateNativeHistory(nativeContinuity); err != nil {
+	nativeContinuity, err = verifiedArchive.resolveNativeContinuity(nativeContinuity, transientArchive != nil)
+	if err != nil {
 		return none, err
 	}
 	contextBytes := mjimport.ProfileHandoffBytes(&profile)

@@ -223,6 +223,56 @@ func TestGrokPollFollowsMigrationFromLegacyToAgentHost(t *testing.T) {
 	}
 }
 
+// Losing either meta.json or session.sqlite from an indexed 2.0 session must
+// keep the 2.0 row intact (neither archived nor replaced by a stale legacy
+// shadow) and report the poll failure.
+func TestGrokPollPreservesIndexedHistoryWhenOneAgentHostFileDisappears(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		removeFile   string
+		removeLegacy bool
+	}{
+		{"missing meta.json beside legacy shadow", "meta.json", false},
+		{"missing session.sqlite without shadow", "session.sqlite", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := isolatedHistory(t)
+			home := t.TempDir()
+			config := grokPollConfig(home)
+			grokPollLegacy(t, home, "legacy prompt")
+			host := newGrokPollHost(t, home, "T1")
+			if tc.removeLegacy {
+				if err := os.RemoveAll(filepath.Join(home, "sessions")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := pollAdapters(t.Context(), nativeAdapters(config)); err != nil {
+				t.Fatal(err)
+			}
+			before := grokPollIndexed(t, db)
+			if before == nil || before.texts != "T1|answer T1" {
+				t.Fatalf("initial 2.0 row: %+v", before)
+			}
+			host.db.Close()
+			if tc.removeFile == "session.sqlite" {
+				for _, suffix := range []string{"-wal", "-shm"} {
+					os.Remove(filepath.Join(host.dir, "session.sqlite"+suffix))
+				}
+			}
+			if err := os.Remove(filepath.Join(host.dir, tc.removeFile)); err != nil {
+				t.Fatal(err)
+			}
+			if err := pollAdapters(t.Context(), nativeAdapters(config)); err == nil || !strings.Contains(err.Error(), grokPollID) {
+				t.Fatalf("missing %s should fail poll, got: %v", tc.removeFile, err)
+			}
+			after := grokPollIndexed(t, db)
+			if after == nil || after.archived || after.texts != before.texts || !strings.HasPrefix(after.root, "*nativeparser.GrokBuildAgentHost/") {
+				t.Fatalf("indexed 2.0 row was lost or overwritten: before=%+v after=%+v", before, after)
+			}
+		})
+	}
+}
+
 // The 1.0 store can disappear in the same interval in which Grok migrated all
 // of its sessions. The 2.0 poll has taken them over by then.
 func TestGrokPollAcceptsLegacyStoreRemovedAfterMigrationBetweenPolls(t *testing.T) {

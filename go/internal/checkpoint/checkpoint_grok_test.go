@@ -19,6 +19,8 @@ func TestGrokConversationFiles(t *testing.T) {
 		{root + "session.sqlite"},
 		{root + "usage.json"},
 		{root + "meta.json", "agent-host/sessions/other/session.sqlite"},
+		{root + "meta.json", legacy + "chat_history.jsonl"},
+		{root + "session.sqlite", legacy + "chat_history.jsonl"},
 		{legacy + "summary.json"},
 	} {
 		if NativeArtifactsHoldConversation(core.HarnessKindGrok, paths) {
@@ -44,6 +46,27 @@ func TestGrokConversationFiles(t *testing.T) {
 	paths := nativeArtifactPaths(checkpointMust(CollectNativeArtifacts(core.HarnessKindGrok, home, "id", false))(t))
 	if !checkpointSamePaths(paths, []string{legacy + "updates.jsonl"}) {
 		t.Fatalf("collected %v", paths)
+	}
+	// A partial 2.0 store beside a legacy shadow must fail capture rather than
+	// falling back to stale legacy history or shipping an unresumable partial dir.
+	for _, partial := range []string{"meta.json", "session.sqlite"} {
+		partialHome := t.TempDir()
+		checkpointMkdirAll(t, filepath.Join(partialHome, legacy))
+		checkpointWriteFile(t, filepath.Join(partialHome, legacy, "chat_history.jsonl"), []byte("{}"))
+		checkpointMkdirAll(t, filepath.Join(partialHome, root))
+		partialPath := filepath.Join(partialHome, root, partial)
+		if partial == "session.sqlite" {
+			db := openTestDatabase(t, partialPath)
+			checkpointNoError(t, db.Close())
+		} else {
+			checkpointWriteFile(t, partialPath, []byte("{}"))
+		}
+		if _, err := CollectNativeArtifacts(core.HarnessKindGrok, partialHome, "id", false); err == nil || !strings.Contains(err.Error(), "incomplete") {
+			t.Fatalf("partial %s beside legacy: %v", partial, err)
+		}
+		if _, err := CollectNativeArtifacts(core.HarnessKindGrok, partialHome, "id", true); err == nil || !strings.Contains(err.Error(), "incomplete") {
+			t.Fatalf("partial %s beside legacy (allowEmpty): %v", partial, err)
+		}
 	}
 }
 

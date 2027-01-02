@@ -1206,6 +1206,16 @@ func (v *verifiedResumeArchive) validateNativeHistory(nativeContinuity bool) err
 	return fmt.Errorf("Grok native session history for %s is missing from this incomplete archive. Retry Resume with a complete checkpoint containing meta.json and session.sqlite or the legacy conversation files", session.NativeSessionID)
 }
 
+// resolveNativeContinuity checks Grok's history invariant before a mirror
+// archive without native files can downgrade same-profile continuity to a
+// fresh session or text handoff.
+func (v *verifiedResumeArchive) resolveNativeContinuity(sameProfileContinuity bool, transient bool) (bool, error) {
+	if err := v.validateNativeHistory(sameProfileContinuity); err != nil {
+		return false, err
+	}
+	return sameProfileContinuity && (!transient || checkpoint.ArchiveHoldsNativeConversation(&v.Manifest)), nil
+}
+
 func (v *verifiedResumeArchive) nativeSessionToLoadOf(nativeContinuity bool) (string, bool) {
 	if nativeContinuity && checkpoint.ArchiveHoldsNativeConversation(&v.Manifest) {
 		return v.Manifest.Session.NativeSessionID, true

@@ -605,17 +605,11 @@ func (a *GrokBuildAgentHost) Store() *Store {
 		for _, name := range grokAgentHostFiles {
 			kgTrackFile(kgJoin(path, name), &files, &store.HadError)
 		}
-		// Grok opens a session only when both files exist.
-		hasMeta, hasDatabase := false, false
-		for _, file := range files {
-			switch filepath.Base(file) {
-			case "meta.json":
-				hasMeta = true
-			case "session.sqlite":
-				hasDatabase = true
-			}
-		}
-		if !hasMeta || !hasDatabase {
+		// Retain any session directory that still holds a backing file so a
+		// partial 2.0 store keeps its identity, fails Parse, and preserves the
+		// last good indexed transcript instead of yielding to a stale 1.0 copy
+		// or archiving the row.
+		if len(files) == 0 {
 			continue
 		}
 		store.Keys = append(store.Keys, StoreKey{Key: grokAbsolute(path), Token: grokChangeToken(files)})
