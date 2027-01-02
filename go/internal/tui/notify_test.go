@@ -197,7 +197,7 @@ func TestTheTitleNamesAnUnreachableWorkerApartFromQuestions(t *testing.T) {
 func TestAnUnreachableWorkerIsReportedPlainlyAndWithdrawnOnRecovery(t *testing.T) {
 	dashboard := notifyDashboard()
 	record, _ := dashboard.state.Get().Sessions.Get("done")
-	title := record.ListedTitle()
+	title := record.ListedTitle() + " · done"
 	dashboard.ReportSessionUnreachable("done")
 	if notice, _ := dashboard.Notice(); notice != fmt.Sprintf("Session %s cannot be reached. The log has the worker's details.", title) {
 		t.Fatalf("notice = %q", notice)

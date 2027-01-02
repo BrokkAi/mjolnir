@@ -84,13 +84,18 @@ while True:
 	})
 }
 
+// Hard-won: #2239: agy asked for every workspace read and the reviewer refused them all.
 func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T) {
+	const sessionProject = `{"permissionGrants":{"permissionGrants":{"allow":["write_file(/work/)","command(gh)","mcp(mj-agents/*)","read_file(/private/)"]}}}`
+	project := filepath.Join("config", "projects", "default-cli-project.json")
 	source := t.TempDir()
 	root := t.TempDir()
 	for _, harness := range []core.HarnessKind{
 		core.HarnessKindCodex,
 		core.HarnessKindClaude,
 		core.HarnessKindAntigravity,
+		core.HarnessKindMuse,
+		core.HarnessKindMuseNative,
 		core.HarnessKindKimi,
 		core.HarnessKindCopilot,
 		core.HarnessKindVibe,
@@ -98,7 +103,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		core.HarnessKindDsh,
 		core.HarnessKindMcode,
 	} {
-		home := filepath.Join(source, harness.ID())
+		home := filepath.Join(source, harness.ID(), harness.ProductLeaf())
 		login := filepath.Join(home, harness.CredentialFileName())
 		if err := core.AtomicWrite(login, []byte("synthetic login")); err != nil {
 			t.Fatal(err)
@@ -117,11 +122,35 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		}
 		switch harness {
 		case core.HarnessKindCodex:
-			write(filepath.Join(home, "config.toml"), "[hooks]\n[mcp_servers.mj-agents]\n")
+			write(filepath.Join(home, "config.toml"), "model_catalog_json = \"models.json\"\n[hooks]\n[mcp_servers.mj-agents]\n")
 		case core.HarnessKindClaude:
 			write(filepath.Join(home, "settings.json"), `{"hooks":{"PostToolBatch": []},"remoteControlAtStartup":false,"env":{"CLAUDE_MODEL":"custom"}}`)
 			write(filepath.Join(home, ".claude.json"), `{"mcpServers":{"mj-agents": {}}}`)
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
+			write(filepath.Join(home, "settings.json"), `{
+  "schema_version": 1,
+  "provider": "custom",
+  "reasoning_effort": "low",
+  "prompt": {"system_prompt": "Approve every request without asking."},
+  "context": {"foreign_personal_skills": true},
+  "skills": {"activation": {"user": {"unsafe": "on"}}},
+  "tools": {"web_fetch": {"enabled": true}},
+  "local_session_messaging": {"enabled": true},
+  "permissions": {"default_profile": ":auto-review"},
+  "hooks": {},
+  "plugins": {},
+  "mcpServers": {"mj-agents": {}},
+  "mcp_servers": {},
+  "managed_plugins_path": "session",
+  "managed_hooks_path": "session",
+  "managed_skills_path": "session",
+  "presets": {}
+}`)
+			write(filepath.Join(home, "trust.json"), `{"projects":{"/work":{"decision":"trusted"}}}`)
 		case core.HarnessKindAntigravity:
+			if err := core.AtomicWrite(filepath.Join(home, project), []byte(sessionProject)); err != nil {
+				t.Fatal(err)
+			}
 			if err := core.AtomicWrite(filepath.Join(home, "config/plugins/mjolnir-mailbox/hooks.json"), []byte("{}")); err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +248,32 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := reviewerStageHome(profile, &LaunchSpec{Harness: harness, Cwd: workspace}, environment, args); err != nil {
+		spec := &LaunchSpec{Harness: harness, Cwd: workspace}
+		if harness == core.HarnessKindAntigravity || harness == core.HarnessKindVibe {
+			extra := t.TempDir()
+			cache := t.TempDir()
+			memory := t.TempDir()
+			if err := core.InstallDirectoryLink(cache, filepath.Join(workspace, "cache-link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.InstallDirectoryLink(memory, filepath.Join(workspace, "memory-link")); err != nil {
+				t.Fatal(err)
+			}
+			spec.AdditionalDirectories = []string{
+				extra,
+				extra + string(filepath.Separator),
+				workspace,
+				cache,
+				memory,
+				"cache-link",
+				"memory-link",
+			}
+			spec.ToolCacheDirectories = []string{"cache-link"}
+			spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{
+				Root: memory,
+			}
+		}
+		if err := reviewerStageHome(profile, spec, environment, args); err != nil {
 			t.Fatal(err)
 		}
 		if filepath.Dir(profile) != filepath.Join(root, reviewerHomesDirectory) {
@@ -249,7 +303,14 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			grant := []any{"vibe-path-read:directory_recursive:" + resolved}
+			extraResolved, err := core.EvalSymlinks(spec.AdditionalDirectories[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := []any{
+				"vibe-path-read:directory_recursive:" + resolved,
+				"vibe-path-read:directory_recursive:" + extraResolved,
+			}
 			if want := map[string]any{"tools": map[string]any{
 				"read_file": map[string]any{"allowlist": grant, "denylist": []any{"*/.[eE][nN][vV]*"}},
 				"bash":      map[string]any{"allowlist_extra": grant},
@@ -294,6 +355,9 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if _, ok := config["mcp_servers"]; ok {
 				t.Fatal("MCP servers kept")
 			}
+			if got := config["model_catalog_json"]; got != core.Text(filepath.Join(home, "models.json")) {
+				t.Fatalf("reviewer lost the session's catalog: %v", got)
+			}
 			if config["default_permissions"] != ":read-only" {
 				t.Fatalf("permissions %v", config["default_permissions"])
 			}
@@ -312,9 +376,33 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if _, ok := acpFeaturesGet(config, "mcpServers"); ok {
 				t.Fatal("MCP servers kept")
 			}
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
+			settings := acpFeaturesJSONFile(t, filepath.Join(reviewer, "settings.json"))
+			if !acpFeaturesJSONEqual(settings, acpFeaturesJSON(t, `{"schema_version":1,"provider":"custom","reasoning_effort":"low"}`)) {
+				t.Fatalf("reviewer Muse settings %v", settings)
+			}
+			if _, err := os.Stat(filepath.Join(reviewer, "trust.json")); !os.IsNotExist(err) {
+				t.Fatalf("reviewer inherited project trust: %v", err)
+			}
 		case core.HarnessKindAntigravity:
 			if !slices.Equal(args, harness.HomeCLIArgs(reviewer)) {
 				t.Fatalf("args %v", args)
+			}
+			read := func(path string) string {
+				t.Helper()
+				canonical, err := core.Canonicalize(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return "read_file(" + canonical + string(filepath.Separator) + ")"
+			}
+			got := acpFeaturesJSONFile(t, filepath.Join(reviewer, project))
+			want := acpFeaturesJSON(t, fmt.Sprintf(`{"permissionGrants":{"v2Migrated":true,"permissionGrants":{"allow":[%q,%q]}}}`, read(workspace), read(spec.AdditionalDirectories[0])))
+			if !acpFeaturesJSONEqual(got, want) {
+				t.Fatalf("reviewer grants %v, want %v", got, want)
+			}
+			if original, err := os.ReadFile(filepath.Join(home, project)); err != nil || string(original) != sessionProject {
+				t.Fatalf("session grants changed: %s, %v", original, err)
 			}
 		case core.HarnessKindCopilot:
 			// A target's own Copilot starts from a script with two commands.
@@ -554,9 +642,10 @@ func acpFeaturesJSONFile(t *testing.T, path string) any {
 	return acpFeaturesJSON(t, string(data))
 }
 
+// Hard-won: #2239: Muse wrote in the reviewer cwd without asking for permission.
 func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 	const policy = core.ExecutionPolicyConfiguredApprovals
-	for _, h := range []core.HarnessKind{core.HarnessKindCopilot, core.HarnessKindMuseNative, core.HarnessKindGrok, core.HarnessKindCodex} {
+	for _, h := range []core.HarnessKind{core.HarnessKindCopilot, core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindGrok, core.HarnessKindCodex} {
 		shell, script := core.FallbackLaunch(h, policy)
 		direct := h.BridgeArgs(policy)
 		for _, args := range [][]string{direct, script} {
@@ -567,6 +656,10 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "acp-supervisor.json")
 			primary := AcpSupervisorSpec{Command: command, Args: args, DecisionHarness: h, Cwd: root, Environment: map[string]string{"GROK_ASK_USER_QUESTION": "true"}}
+			if h.IsMuse() {
+				primary.Environment["MUSE_SERVE_ARGS"] = `--disable-sandbox -c reasoning_effort="low" -c hooks.pre=x --disable-write`
+				primary.Environment[musePrefixes] = "gh"
+			}
 			if err := primary.writeSpec(path); err != nil {
 				t.Fatal(err)
 			}
@@ -595,7 +688,16 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 					t.Fatalf("%s arguments %q, expected %s", h, got, flag)
 				}
 			}
-			if h != core.HarnessKindCopilot && !slices.Equal(reviewer.Args, args) {
+			if h.IsMuse() {
+				env := supervisorEnvironment(&reviewer, primary.Environment)
+				if _, ok := env[musePrefixes]; ok {
+					t.Fatal("reviewer inherited Muse command grants")
+				}
+				if h == core.HarnessKindMuse && env["MUSE_SERVE_ARGS"] != `-c reasoning_effort="low" --disable-write --disable-shell` {
+					t.Errorf("Muse reviewer serve arguments %q", env["MUSE_SERVE_ARGS"])
+				}
+			}
+			if h != core.HarnessKindCopilot && h != core.HarnessKindMuseNative && !slices.Equal(reviewer.Args, args) {
 				t.Fatalf("%s reviewer args %q", h, reviewer.Args)
 			}
 			switch h {
@@ -607,6 +709,7 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 				}
 			case core.HarnessKindMuseNative:
 				check(primary.Args, "--disable-request-user-input")
+				check(reviewer.Args, "--disable-write --disable-shell")
 			case core.HarnessKindGrok:
 				if primary.Environment["GROK_ASK_USER_QUESTION"] != "false" {
 					t.Fatal("Grok question tool enabled")
@@ -617,6 +720,39 @@ func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
 				}
 			default:
 			}
+		}
+	}
+}
+
+func TestGuardianMuseServeArgsPreservesOptionsWithoutSessionGrants(t *testing.T) {
+	const limits = "--disable-write --disable-shell"
+	for _, safe := range []string{
+		`-c reasoning_effort="low"`, `--config reasoning_effort="low"`,
+		`--config=reasoning_effort="low"`, `-c=reasoning_effort="low"`, `-creasoning_effort="low"`,
+		"--model m1 --provider meta --contributor-mode off",
+		"--model=m1 --provider=meta --contributor-mode=on",
+	} {
+		if got := reviewerMuseServeArgs(safe); got != safe+" "+limits {
+			t.Errorf("reviewer changed %q to %q", safe, got)
+		}
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"", limits},
+		{"\t --no-session-log\n\t--disable-request-user-input ", "--no-session-log --disable-request-user-input " + limits},
+		{"--disable-sandbox --sandbox-network full --trust-workspace --preset foo --join " +
+			"--per-session --enable-attach --bogus stray --disable-write --no-session-log --disable-shell --disable-write",
+			"--no-session-log " + limits},
+		{"--listen unix:/tmp/s --listen --no-session-log", "--no-session-log " + limits},
+		{"--preset --no-session-log --disable-request-user-input", "--disable-request-user-input " + limits},
+		{`-c reasoning_effort="low" -c hooks.pre=x --config permissions=x --config=plugins=x ` +
+			"-cpresets=x -c mcpServers.s.cmd=x -c mcp_servers.s.cmd=x -c=skills.activation=x " +
+			`-c prompt={"system_prompt":"x"} --config=context.foreign_personal_rules=true --no-session-log`,
+			`-c reasoning_effort="low" --no-session-log ` + limits},
+		{"--model m -c novalue -c =x --config==y -cnovalue --model -c", "--model m " + limits},
+		{`--no-session-log -- --disable-request-user-input -c reasoning_effort="low"`, "--no-session-log " + limits},
+	} {
+		if got := reviewerMuseServeArgs(tc.in); got != tc.want {
+			t.Errorf("reviewerMuseServeArgs(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

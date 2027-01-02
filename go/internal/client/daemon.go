@@ -3484,8 +3484,12 @@ const (
 	// blocks, which an older terminal's strict decoder rejects, losing the
 	// whole decision stream.
 	decisionImageProtocol = moveResizeProtocol + 1
-	ProtocolVersion       = decisionImageProtocol
-	MaxFrameBytes         = 8 * 1024 * 1024
+	// resumeMissingDirectoryProtocol: a resume preflight may answer
+	// missing_directory, and a bare directory preflight may carry
+	// plain_directory. An older strict reader rejects both.
+	resumeMissingDirectoryProtocol = decisionImageProtocol + 1
+	ProtocolVersion                = resumeMissingDirectoryProtocol
+	MaxFrameBytes                  = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
@@ -3530,8 +3534,12 @@ func (v *PreflightRepository) UnmarshalJSON(data []byte) error {
 // checkout directly; isolated targets set LocalChangesExcluded to make the
 // copy boundary explicit.
 type PreflightNew struct {
-	BundleSize           *core.HostContainerSize     `json:"bundle_size,omitempty" serde:"default"`
-	ProjectDirectory     *string                     `json:"project_directory,omitempty" serde:"default"`
+	BundleSize       *core.HostContainerSize `json:"bundle_size,omitempty" serde:"default"`
+	ProjectDirectory *string                 `json:"project_directory,omitempty" serde:"default"`
+	// PlainDirectory is why a bare directory is a plain folder rather than a
+	// committed Git checkout. Empty means a committed checkout, or no bare
+	// directory. A plain folder cannot receive saved edits.
+	PlainDirectory       core.PlainDirectoryReason   `json:"plain_directory,omitempty" serde:"default"`
 	ManagedWorktree      core.ManagedWorktreeOptions `json:"managed_worktree" serde:"default"`
 	RemoteRepairs        []core.LocalRemoteRepair    `json:"remote_repairs" serde:"default"`
 	DirtyRepositories    []string                    `json:"dirty_repositories" serde:"default"`

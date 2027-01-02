@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -164,6 +165,18 @@ func scanQuotaSources(held controller.Controller, reader quotaSourceReader, prob
 // the store. Called on a blocking thread.
 type QuotaCacheLoader = func(*accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool)
 
+func loadQuotaPublication(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
+	cached, err := store.LoadQuotaPublication(request.CacheIdentity())
+	if err != nil {
+		slog.Warn("could not read the stored quota report", "error", err)
+		return wiretypes.ProfileQuota{}, false
+	}
+	if cached == nil {
+		return wiretypes.ProfileQuota{}, false
+	}
+	return *cached, true
+}
+
 // When a profile is next due for a probe, in epoch seconds: one interval
 // after its last report, or the refused check's own next check
 // (`ProfileQuota::next_check_at`) when that is later. A refused probe keeps
@@ -201,6 +214,13 @@ func (b QuotaRefreshBatch) clone() QuotaRefreshBatch {
 		b.RejectedLogins = rejected
 	}
 	return b
+}
+
+func (b *QuotaRefreshBatch) checksIdentity(profileID, identity string) bool {
+	matches := func(request accounts.QuotaRefreshRequest) bool {
+		return request.ProfileID == profileID && request.CacheIdentity() == identity
+	}
+	return slices.ContainsFunc(b.Profiles, matches) || slices.ContainsFunc(b.Extra, matches)
 }
 
 // sameQuotaRequest is Rust's derived equality of two requests: an absent
@@ -242,12 +262,63 @@ func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLau
 		grantRenewal{launcher: launcher, gate: core.UpgradeGate()},
 		&updatesTx,
 	)
+	ctx, cancel := context.WithCancel(context.Background())
+	logins := profilesTx.Subscribe()
+	goLogged("the quota login watcher", func() {
+		watchQuotaLogins(ctx, logins, quotaPollMinimumWait, updatesTx)
+	})
 	stopped := make(chan struct{})
 	goLogged("the quota refresher", func() {
 		defer close(stopped)
+		defer cancel()
 		runQuotaRefresher(cache, profilesRx, updatesTx)
 	})
 	return profilesTx, updatesRx, stopped
+}
+
+// A provider hold can outlast the login it belongs to. Watch the local
+// markers independently without waking the provider or the launch path.
+func watchQuotaLogins(ctx context.Context, batches *async.WatchReceiver[QuotaRefreshBatch], interval time.Duration, updates async.MpscSender[QuotaUpdate]) {
+	defer batches.Close()
+	var beat <-chan time.Time
+	var pending <-chan struct{}
+	for {
+		batch := batches.BorrowAndUpdate()
+		requests := slices.DeleteFunc(slices.Concat(batch.Profiles, batch.Extra), func(r accounts.QuotaRefreshRequest) bool {
+			return !r.UsesQuotaLogin()
+		})
+		if len(requests) == 0 {
+			beat = nil
+		} else if beat == nil && pending == nil {
+			beat = time.After(interval)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-batches.ChangedReady():
+			if batches.Changed(ctx) != nil {
+				return
+			}
+		case <-pending:
+			pending = nil
+		case <-beat:
+			beat = nil
+			for i := range requests {
+				request := &requests[i]
+				if !request.QuotaLoginChanged() {
+					continue
+				}
+				// A single reconciliation covers the whole batch. Wait for it
+				// even if the file reverts and the scan publishes no change.
+				done := make(chan struct{})
+				if updates.Send(ctx, QuotaUpdateLocalLoginChanged{request.ProfileID, request.CacheIdentity(), done}) != nil {
+					return
+				}
+				pending = done
+				break
+			}
+		}
+	}
 }
 
 // owedStart is a re-check a refresh-all owes a profile, now that its check
@@ -894,10 +965,7 @@ func (p *profileChecks) finish(ctx context.Context, joined async.JoinResult[acco
 	}
 	// A profile that changed or left while its check ran gets nothing
 	// recorded from it; its current identity is checked once this ends.
-	current := slices.ContainsFunc(slices.Concat(batch.Profiles, batch.Extra), func(candidate accounts.QuotaRefreshRequest) bool {
-		return candidate.ProfileID == profileID && candidate.CacheIdentity() == request.CacheIdentity()
-	})
-	if current {
+	if batch.checksIdentity(profileID, request.CacheIdentity()) {
 		quotas.FinishProbe(&joined.Value)
 	} else {
 		slog.Debug("a quota check finished for a changed profile", "profile_id", profileID)

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1256,7 +1257,7 @@ func TestAnUnreadableLoginSettlesTheEntryOfATargetThatLeftAndCameBack(t *testing
 	}
 	first := consumeTargets(registry, target)
 	registry.Mu.Lock()
-	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed")
+	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed", "renewed")
 	registry.Mu.Unlock()
 	if _, ok := pending().(core.LoginDeliveryStatePending); !ok {
 		t.Fatalf("delivery state: %#v", pending())
@@ -1290,7 +1291,8 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	registry := &DeliveryRegistry{}
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
-	fingerprint := profile.fingerprint(&target)
+	reading, _ := profile.forTarget(&target)
+	fingerprint, copyFingerprint := loginFingerprints(&target, reading)
 	if fingerprint == nil {
 		t.Fatal("a readable login")
 	}
@@ -1302,7 +1304,7 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	rejected := func() bool {
 		registry.Mu.Lock()
 		defer registry.Mu.Unlock()
-		return registry.Logins.DeliveryMismatch(&target, *fingerprint, &observed)
+		return registry.Logins.DeliveryMismatch(&target, copyFingerprint, &observed)
 	}
 	if !rejected() {
 		t.Fatal("the rejected install was forgotten")
@@ -1314,8 +1316,8 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	if !rejected() {
 		t.Fatal("the returning pass forgot what the worker read back")
 	}
-	// A changed profile login ends it.
-	next := `{"auth_mode":"chatgpt","tokens":{"access_token":"next"},"last_refresh":"2026-09-26T21:00:00Z"}`
+	// A metadata edit ends it even with the same access token.
+	next := `{"auth_mode":"chatgpt","tokens":{"access_token":"access"},"last_refresh":"2026-09-26T21:00:00Z"}`
 	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(next), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1323,6 +1325,90 @@ func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
 	profile.beginDelivery(nil, pass)
 	if rejected() {
 		t.Fatal("a changed profile login did not end the rejection")
+	}
+	_ = loginInstallMismatch(profile, &target, pass.Generation, login, observed)
+	if rejected() || registry.Logins.DeliveryMismatch(&target, core.LoginCopyFingerprint(target.Harness, []byte(next)), &observed) {
+		t.Fatal("late reply reinstated rejection")
+	}
+	if _, ok := registry.Logins.DeliveryState(target.ProfileID, target.SessionID).(core.LoginDeliveryStatePending); !ok {
+		t.Fatal("late reply concluded edited copy")
+	}
+}
+
+// credentialStateFailsRelay plays a worker whose credential_state read fails.
+// Its first argument is the protocol it negotiates.
+const credentialStateFailsRelay = `
+import json, sys
+protocol, session = int(sys.argv[1]), sys.argv[2]
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "credential-state-fails", "session_id": session}}
+    else:
+        print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "error",
+                          "error": {"code": "internal", "message": method + " failed", "retryable": False}}), flush=True)
+        continue
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`
+
+// A failure-triggered pass pinned login A; the profile moved to B before the
+// pass registered, so the entry is B's and reconciliation reads B. When the
+// worker's credential_state read then fails, the pass settles the copy it
+// delivered (B), not its pinned reading (A): the entry ends without another
+// pass.
+func TestAFailedAttemptSettlesTheCopyReconciliationUsedNotThePinnedOne(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	write := func(login []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(codexLogin(t, "2026-09-25T21:00:00Z"))
+	target := deliveryRegistrationTarget()
+	target.Harness = core.HarnessKindCodex
+	target.ProfileHome = home
+	target.Spec = core.NewCommandSpec(core.TestPython(), []string{"-u", "-c", credentialStateFailsRelay,
+		strconv.FormatUint(uint64(core.RelayProtocolVersion), 10), target.SessionID}).
+		WithPurpose("credential state failure test relay")
+	registry := &DeliveryRegistry{}
+	profile := NewProfileLogin(nil, registry)
+	_, pinned := profile.Refresh(ctx, nil, &target, true)
+	if pinned == nil {
+		t.Fatal("the pass reads its own login")
+	}
+	write(codexLogin(t, "2026-09-25T22:00:00Z"))
+	profile.Refresh(ctx, nil, &target, false)
+	publication := newSyncPublication(consumeTargets(registry, target), nil)
+	profile.beginDelivery(nil, publication.PassTargetOf(&target))
+	state := func() core.LoginDeliveryState {
+		registry.Mu.Lock()
+		defer registry.Mu.Unlock()
+		return registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
+	}
+	if _, ok := state().(core.LoginDeliveryStatePending); !ok {
+		t.Fatalf("delivery state before the attempt: %#v", state())
+	}
+	pass := &passContext{
+		relays:       SessionRelaysDirect{},
+		skills:       failedCanonicalSkills("no skills in this test"),
+		slopcopLogin: HostSlopcopLoginUnknown{},
+		login:        PassLoginShared{Profile: profile},
+		profile:      profile,
+		publication:  publication,
+		triggeredBy:  &target.SessionID,
+		ownLogin:     pinned,
+	}
+	result := reconcileTarget(ctx, pass, &target, 0, false)
+	if result.outcome == nil || !slices.ContainsFunc(result.outcome.StepFailures, func(failure core.StepFailure) bool {
+		return failure.Step == core.SyncStepHarnessLogin
+	}) {
+		t.Fatalf("the credential_state read should fail the login step: %#v", result)
+	}
+	if _, ok := state().(core.LoginDeliveryStateConcluded); !ok {
+		t.Fatalf("delivery state after the failed attempt: %#v", state())
 	}
 }
 
@@ -1344,7 +1430,8 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 	registry := &DeliveryRegistry{}
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
-	fingerprint := profile.fingerprint(&target)
+	reading, _ := profile.forTarget(&target)
+	fingerprint, copyFingerprint := loginFingerprints(&target, reading)
 	if fingerprint == nil {
 		t.Fatal("a readable login")
 	}
@@ -1363,7 +1450,7 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 	_ = loginInstallMismatch(profile, &target, inFlight.Generation, login, observed)
 	registry.Mu.Lock()
 	defer registry.Mu.Unlock()
-	if !registry.Logins.DeliveryMismatch(&target, *fingerprint, &observed) {
+	if !registry.Logins.DeliveryMismatch(&target, copyFingerprint, &observed) {
 		t.Fatal("the old install's reply was lost")
 	}
 	if _, ok := registry.Logins.DeliveryState("profile", "child").(core.LoginDeliveryStatePending); !ok {
@@ -1550,8 +1637,7 @@ func TestCanonicalSkillsCacheRetainsLiveSources(t *testing.T) {
 // A Codex session holds its profile's login without the refresh token. The
 // pass's expected identity and the one the worker publishes for that copy
 // must be the same, or the delivery stays pending although the session holds
-// exactly what was sent; the profile's own file, still holding the grant,
-// is not what the worker holds.
+// exactly what was sent. Before protocol 138 only the stripped file matches.
 func TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor(t *testing.T) {
 	ctx := t.Context()
 	home := t.TempDir()
@@ -1575,30 +1661,38 @@ func TestAPushedStrippedCodexCopySettlesTheDeliveryItWasSentFor(t *testing.T) {
 	registry := &DeliveryRegistry{}
 	profile := NewProfileLogin(nil, registry)
 	profile.Refresh(ctx, nil, &target, false)
-	expected := profile.fingerprint(&target)
-	if expected == nil || *expected != snapshot.Fingerprint {
-		t.Fatalf("the pass expects %v, the worker holds %s", expected, snapshot.Fingerprint)
+	reading, _ := profile.forTarget(&target)
+	expected, _ := loginFingerprints(&target, reading)
+	token, ok := core.CodexAccessTokenFingerprint(copied)
+	if !ok || expected == nil || *expected != token {
+		t.Fatalf("the pass expects %v, the worker holds %s", expected, token)
 	}
 	state := func() core.LoginDeliveryState {
 		registry.Mu.Lock()
 		defer registry.Mu.Unlock()
 		return registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
 	}
-	publish := func(held string) {
+	publish := func(protocol uint32, held string) {
 		registry.Mu.Lock()
 		defer registry.Mu.Unlock()
 		publication := core.NewWorkerPublication(&held, nil, 1)
+		publication.SetProtocol(&protocol)
 		registry.Logins.ObserveWorker(target.ProfileID, target.SessionID, &publication)
 	}
 	pass := consumeTargets(registry, target).PassTargetOf(&target)
 	profile.beginDelivery(nil, pass)
 	// The worker holds the profile's own file, an older install.
-	publish(core.CredentialFingerprint(canonical))
+	publish(137, core.CredentialFingerprint(canonical))
 	if _, pending := state().(core.LoginDeliveryStatePending); !pending {
 		t.Fatalf("the full file is not the stripped copy: %#v", state())
 	}
-	publish(snapshot.Fingerprint)
+	publish(137, snapshot.Fingerprint)
 	if _, settled := state().(core.LoginDeliveryStateConcluded); !settled {
 		t.Fatalf("the stripped copy the pass sent: %#v", state())
+	}
+	publish(138, token)
+	profile.beginDelivery(nil, pass)
+	if _, settled := state().(core.LoginDeliveryStateConcluded); !settled {
+		t.Fatalf("the upgraded worker already holds this token: %#v", state())
 	}
 }

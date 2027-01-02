@@ -1,3 +1,4 @@
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
 // Activity renders the daemon's retained sequence. Decisions renders its open
 // items in server order, with locally deferred items in FIFO order afterward.
 
@@ -6,6 +7,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { sessionTitle } from '../../api/types';
 import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
 import { acknowledgeWorkOnOpen, sameCursor, useServerNow, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
@@ -62,17 +64,17 @@ function firstVisibleActivityEntry(main: HTMLElement, inset = 0): HTMLElement | 
   return entry && entry.getBoundingClientRect().top < viewport.bottom ? entry : null;
 }
 
-function continuationName(main: HTMLElement, inset: number): string | null {
+function continuationSessionId(main: HTMLElement, inset: number): string | null {
   const entry = firstVisibleActivityEntry(main, inset);
-  const name = entry?.dataset.prioritySessionTitle;
-  if (!entry || !name) return null;
+  const id = entry?.dataset.prioritySessionId;
+  if (!entry || !id) return null;
   const viewport = main.getBoundingClientRect();
   const heading = entry.querySelector<HTMLElement>('[data-priority-session-name]');
   if (heading) {
     const box = heading.getBoundingClientRect();
     if (box.top >= viewport.top + inset && box.top < viewport.bottom) return null;
   }
-  return name;
+  return id;
 }
 
 function useRememberedScroll(
@@ -110,7 +112,7 @@ function useRememberedScroll(
       ui.setPriorityAnchor(tab, anchorOf(entry, main));
     }
     const refreshContinuation = () => {
-      setContinuedSession(tab === 'activity' ? continuationName(main, barRef.current?.getBoundingClientRect().height ?? 0) : null);
+      setContinuedSession(tab === 'activity' ? continuationSessionId(main, barRef.current?.getBoundingClientRect().height ?? 0) : null);
     };
     refreshContinuation();
 
@@ -236,7 +238,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   const navigate = useUiStore(state => state.navigate);
   const [expanded, setExpanded] = useState(false);
   const showHeader = !item.session_id || previous?.session_id !== item.session_id;
-  const sessionName = row ? row.title || row.id : undefined;
+  const sessionName = row ? sessionTitle(row) : undefined;
   const go = row && item.actions.open_session ? (
     <button type="button" className="mt-1 text-xs text-muted hover:underline" onClick={() => navigate(priorityDestination(row))}>{t('Go to Session')}</button>
   ) : null;
@@ -249,7 +251,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   );
 
   if (item.kind === 'launch' && item.launch) {
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName}>
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id}>
       <LaunchFailureAlert historical={!liveLaunch} failure={liveLaunch ?? {
         id: item.launch.launch_id,
         workspace_id: item.launch.workspace_id ?? '',
@@ -261,12 +263,12 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   }
   if (!row) return null;
   if (item.kind === 'follow_up' || item.kind === 'update') {
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName}>
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id}>
       <FollowUpCard item={item} row={row} workspaceName={workspaceName} now={now} activity />
     </li>;
   }
   if (item.kind === 'decision') {
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(t('Decision'))}
       {item.headline && <MarkdownContent className="font-semibold" text={item.headline} />}
       {!item.historical && openCard?.summary && <MarkdownContent compact className="mt-1 line-clamp-2 text-muted" text={openCard.summary} />}
@@ -277,7 +279,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
     </li>;
   }
   if (item.kind === 'response') {
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(t('Your decision'))}
       {item.headline && <MarkdownContent compact className="font-semibold" text={item.headline} />}
       {item.response?.dismissed && <p>{t('Dismissed')}</p>}
@@ -289,7 +291,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   if (item.kind === 'failure') {
     const badge = item.failure_attention === 'unreachable' ? 'unreachable' : 'failed';
     const detail = item.headline || (!item.historical ? row.launch_error || row.activity || '' : '');
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} data-priority-live-failure={!item.historical ? 'true' : undefined} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id} data-priority-live-failure={!item.historical ? 'true' : undefined} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(badgeLabel(badge), item.historical ? undefined : badge)}
       {detail && <MarkdownContent compact className={item.headline ? 'font-semibold' : 'line-clamp-3'} text={detail} />}
       {!detail && !item.historical && <p className="text-[13px] text-muted">
@@ -302,7 +304,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   }
   if (item.kind === 'form' && item.form) {
     const prompt = item.form.message || item.headline || '';
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(t('Input request'))}
       {prompt && (item.historical ? <MarkdownContent compact className="font-semibold" text={prompt} /> : <>
         <div className="flex min-w-0 items-start gap-2">
@@ -322,7 +324,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
       {go}
     </li>;
   }
-  return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+  return <li role="listitem" data-priority-entry={item.id} data-priority-session-id={item.session_id} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
     {header(t('Update'))}
     {item.headline && <MarkdownContent compact className="font-semibold" text={item.headline} />}
     {go}
@@ -409,7 +411,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
   const pendingDecisionId = useUiStore(state => state.pendingDecisionId);
   const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
-  const continuedSession = useRememberedScroll(rootRef, tab, navRef, tab === 'activity' ? entries : priorityNotifications?.items ?? []);
+  const continuedId = useRememberedScroll(rootRef, tab, navRef, tab === 'activity' ? entries : priorityNotifications?.items ?? []);
 
   const visibleItems = useMemo(() => visiblePriorityNotificationItems(priorityNotifications, pendingPriorityActions), [priorityNotifications, pendingPriorityActions]);
   const groups = useMemo(() => {
@@ -603,7 +605,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}
               className={`min-h-10 rounded-full border px-4 text-sm font-medium ${tab === value ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-raised text-fg'}`}>{label}</button>
           ))}
-          {tab === 'activity' && <span data-priority-continuation aria-hidden="true" className="min-w-24 flex-1 truncate text-right text-xs font-semibold text-muted">{continuedSession}</span>}
+          {tab === 'activity' && <span data-priority-continuation aria-hidden="true" className="min-w-24 flex-1 truncate text-right text-xs font-semibold text-muted">{continuedId && <ClippedSessionTitle row={sessionsById[continuedId]} />}</span>}
         </div>
         {tab === 'notifications' && decisionCount > 0 && <div role="navigation" aria-label={t('Notification navigation')} className="flex flex-wrap items-center justify-between gap-2">
           <button type="button" onClick={() => stepDecision(-1)} disabled={orderedDecisions.length <= 1 || activeIndex <= 0} className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50">{t('‹ Previous')}</button>
@@ -630,7 +632,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             const suspended = group.items.some(item => item.kind === 'elicitation' || item.kind === 'native') && openRouteFor(row) === 'resume';
             return <section key={group.key} data-decision-session-group={row.id} className="flex min-w-0 flex-col gap-3">
               <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-                <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
+                <h2 className="min-w-0 truncate font-semibold text-fg"><ClippedSessionTitle row={row} /></h2>
                 {workspaceName && <span className="text-muted">{workspaceName}</span>}
                 <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">{tn(group.items.length, '%d notification', '%d notifications', group.items.length)}</span>
                 <span className="text-xs text-muted">{decisionSessionStatusLabel(row, suspended, t('Suspended'))}</span>
@@ -652,7 +654,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   if (item.kind === 'decision') {
                     const card = decisionCards.find(card => card.decision_id === item.decision_id);
                     return <li key={item.id} {...shared}>{card ? <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /> : <ActionCardShell active={id === activeId} data-priority-loading="decision">
-                      <div className="flex gap-2 text-xs text-muted"><ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge><span>{row.title || row.id}</span></div>
+                      <div className="flex gap-2 text-xs text-muted"><ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge><span>{sessionTitle(row)}</span></div>
                       <p role="status" className="mt-3 text-sm text-muted">{t('Loading decision…')}</p>
                     </ActionCardShell>}</li>;
                   }

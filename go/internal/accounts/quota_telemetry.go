@@ -766,10 +766,13 @@ type quotaLogin struct {
 	account string
 }
 
-func loginForReading(source string, reading *wiretypes.ProfileQuota) quotaLogin {
+func (p *QuotaUsageProfile) loginForReading(source string, reading *wiretypes.ProfileQuota) quotaLogin {
 	login := quotaLogin{source: source}
 	if hash := QuotaAccountIdentity(nil, reading); hash != nil {
 		login.account = *hash
+	}
+	if login == p.legacyMuseHome {
+		login.account = ""
 	}
 	return login
 }
@@ -785,6 +788,19 @@ type QuotaUsageProfile struct {
 	CacheIdentities []string
 	Current         *QuotaReportPublication
 	KeepUnmeasured  bool
+	legacyMuseHome  quotaLogin
+}
+
+// NewQuotaUsageProfile recognizes older Muse probes that recorded a home
+// hash when Meta omitted the email. Only the configured source can verify
+// that hash. The same profile name may have used other homes in the past.
+func NewQuotaUsageProfile(id string, profile *core.HarnessProfile, identities []string) QuotaUsageProfile {
+	usage := QuotaUsageProfile{ProfileID: id, CacheIdentities: identities}
+	if home := QuotaAccountIdentity(profile, nil); home != nil {
+		request := QuotaRefreshRequestForProfile(id, profile, "")
+		usage.legacyMuseHome = quotaLogin{source: request.CacheIdentity(), account: *home}
+	}
+	return usage
 }
 
 // WeeklyQuotaUsage measures the selected hours once. The first result is
@@ -833,7 +849,7 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 				if !ok {
 					point = samplePoint{ts: quotaRowTimestamp(&history[i]), missingWeekly: true}
 				}
-				point.identity = loginForReading(identity, &history[i])
+				point.identity = profile.loginForReading(identity, &history[i])
 				point.price = history[i].MonthlyPriceUsd
 				point.noAllowance = history[i].IsUsagePriced() || history[i].IsNotReported()
 				readings = append(readings, point)
@@ -892,7 +908,7 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 			if reading == nil {
 				continue
 			}
-			login := loginForReading(pub.CacheIdentity, reading)
+			login := profile.loginForReading(pub.CacheIdentity, reading)
 			current := slices.DeleteFunc(measured, func(m measuredInterval) bool {
 				return m.identity != login || !sameQuotaPlan(m.price, reading.MonthlyPriceUsd)
 			})
@@ -1511,6 +1527,7 @@ func reserveProfiles(config *core.Config, advertisedModels map[string][]core.Ses
 		input := ReserveProfileInput{
 			ProfileID:         profileID,
 			Harness:           profile.Kind,
+			Home:              profile.Home,
 			MayConsumeCredits: profile.LoadBalancingMayConsumeCredits,
 			Models:            models,
 			ModelEfforts:      map[string][]string{},

@@ -966,3 +966,194 @@ it('says which uncommitted work a converted checkout loses', () => {
   ]);
   expect(warnings({ untracked_files: 0 })).toEqual([copied, ignored, staysHere]);
 });
+
+describe('resume into another directory when the working directory is gone', () => {
+  const MISSING = { kind: 'missing-directory', original_directory: '/old/worktree', target_id: 't2' };
+  const SAVED_EDITS = { ...MISSING, has_saved_uncommitted_edits: true };
+
+  function validated(directory: string, plain?: string) {
+    return {
+      project_directory: directory,
+      ...(plain && { plain_directory: plain }),
+      managed_worktree: { available: false, default_create: false },
+      remote_repairs: [],
+      dirty_repositories: [],
+      remote_repositories: [],
+      local_changes_excluded: false,
+    };
+  }
+
+  function setup(options: {
+    preflight?: unknown;
+    validate?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    compatible?: string[];
+  } = {}) {
+    seedStore([suspendedSummary()]);
+    const validations: Record<string, unknown>[] = [];
+    const actions: Record<string, unknown>[] = [];
+    const preflights: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () =>
+        jsonResponse({
+          revision: 1,
+          row: { ...suspendedDetail(), compatible_resume_targets: options.compatible ?? ['t2', 't3'] },
+        } as SessionRowResponse),
+      '/api/v1/preflight/resume': (_url, init) => {
+        preflights.push(JSON.parse(String(init?.body)));
+        return jsonResponse(options.preflight ?? MISSING);
+      },
+      '/api/v1/preflight/new': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        validations.push(body);
+        const plain = String(body.project_directory).startsWith('/plain') ? 'no_repository' : undefined;
+        return (options.validate ?? (() => jsonResponse(validated(`/canonical${body.project_directory}`, plain))))(body);
+      },
+      '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)));
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    return { validations, actions, preflights };
+  }
+
+  const type = (value: string) =>
+    fireEvent.change(screen.getByRole('textbox', { name: 'Replacement directory' }), { target: { value } });
+  const resumeButton = () => screen.getByRole('button', { name: 'Resume session' });
+
+  it('shows the missing path and target, and keeps Resume off until the typed directory validates', async () => {
+    const { validations } = setup();
+    expect(await screen.findByText('Missing directory: /old/worktree')).toBeInTheDocument();
+    expect(screen.getByText('Target: t2')).toBeInTheDocument();
+    expect(resumeButton()).toBeDisabled();
+    type('/new/dir');
+    expect(resumeButton()).toBeDisabled();
+    expect(await screen.findByText('Resume will use /canonical/new/dir.')).toBeInTheDocument();
+    expect(validations).toEqual([
+      { profile_id: 'p1', bundle_id: '', target_id: 't2', project_directory: '/new/dir' },
+    ]);
+    expect(resumeButton()).toBeEnabled();
+    expect(screen.queryByRole('checkbox', { name: /Restore saved uncommitted edits/ })).not.toBeInTheDocument();
+  });
+
+  it('refuses to resume when the replacement directory fails validation', async () => {
+    setup({ validate: () => jsonResponse({ error: 'project validation failed' }, { status: 400 }) });
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/not/there');
+    expect(await screen.findByRole('alert')).toHaveTextContent('project validation failed');
+    expect(screen.queryByText(/Resume will use/)).not.toBeInTheDocument();
+    expect(resumeButton()).toBeDisabled();
+  });
+
+  it('dispatches the canonical directory and sends no restore flag unless asked', async () => {
+    const { actions } = setup();
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/new/dir');
+    await screen.findByText('Resume will use /canonical/new/dir.');
+    fireEvent.click(resumeButton());
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({ action: 'resume', session_id: 's1', target_id: 't2', project_directory: '/canonical/new/dir' });
+    expect(actions[0]).not.toHaveProperty('restore_uncommitted_edits');
+  });
+
+  it('ignores a validation reply for text that was replaced by newer input', async () => {
+    const replies = new Map<string, (response: Response) => void>();
+    setup({
+      validate: body =>
+        new Promise<Response>(resolve => replies.set(String(body.project_directory), resolve)),
+    });
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/first');
+    await waitFor(() => expect(replies.has('/first')).toBe(true));
+    type('/second');
+    await waitFor(() => expect(replies.has('/second')).toBe(true));
+    await act(async () => {
+      replies.get('/first')?.(jsonResponse(validated('/canonical/first')));
+    });
+    expect(screen.queryByText(/Resume will use/)).not.toBeInTheDocument();
+    expect(resumeButton()).toBeDisabled();
+    await act(async () => {
+      replies.get('/second')?.(jsonResponse(validated('/canonical/second')));
+    });
+    expect(await screen.findByText('Resume will use /canonical/second.')).toBeInTheDocument();
+    expect(resumeButton()).toBeEnabled();
+  });
+
+  it('turns Resume off again as soon as the validated text is edited', async () => {
+    setup();
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/new/dir');
+    await screen.findByText('Resume will use /canonical/new/dir.');
+    type('/new/dir2');
+    expect(resumeButton()).toBeDisabled();
+    expect(screen.queryByText('Resume will use /canonical/new/dir.')).not.toBeInTheDocument();
+  });
+
+  it('offers restoring saved edits, unchecked, only when edits were saved', async () => {
+    setup({ preflight: SAVED_EDITS });
+    await screen.findByText('Missing directory: /old/worktree');
+    expect(screen.queryByRole('checkbox', { name: /Restore saved uncommitted edits/ })).not.toBeInTheDocument();
+    type('/new/dir');
+    const restore = await screen.findByRole('checkbox', { name: /Restore saved uncommitted edits/ });
+    expect(restore).not.toBeChecked();
+    expect(screen.getByText(/Staging is not kept\. Resume checks that they apply before writing anything/)).toBeInTheDocument();
+  });
+
+  it('does not offer restoring saved edits into a plain directory and says why', async () => {
+    const { actions } = setup({ preflight: SAVED_EDITS });
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/plain/dir');
+    await screen.findByText('Resume will use /canonical/plain/dir.');
+    expect(screen.queryByRole('checkbox', { name: /Restore saved uncommitted edits/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Saved edits can only be restored into a Git checkout.')).toBeInTheDocument();
+    fireEvent.click(resumeButton());
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({ project_directory: '/canonical/plain/dir' });
+    expect(actions[0]).not.toHaveProperty('restore_uncommitted_edits');
+  });
+
+  it('drops a restore choice made for a Git checkout when the directory changes to a plain one', async () => {
+    const { actions } = setup({ preflight: SAVED_EDITS });
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/new/dir');
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Restore saved uncommitted edits/ }));
+    type('/plain/dir');
+    await screen.findByText('Resume will use /canonical/plain/dir.');
+    fireEvent.click(resumeButton());
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).not.toHaveProperty('restore_uncommitted_edits');
+  });
+
+  it('sends the restore flag only when the person ticked it, and unticks it when the directory changes', async () => {
+    const { actions } = setup({ preflight: SAVED_EDITS });
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/new/dir');
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Restore saved uncommitted edits/ }));
+    type('/other/dir');
+    await screen.findByText('Resume will use /canonical/other/dir.');
+    expect(screen.getByRole('checkbox', { name: /Restore saved uncommitted edits/ })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Restore saved uncommitted edits/ }));
+    fireEvent.click(resumeButton());
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({
+      project_directory: '/canonical/other/dir',
+      restore_uncommitted_edits: true,
+    });
+  });
+
+  it('starts over when the target changes: field, validation and restore choice reset and Resume is checked again', async () => {
+    const { preflights } = setup({ preflight: SAVED_EDITS });
+    await screen.findByText('Missing directory: /old/worktree');
+    type('/new/dir');
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Restore saved uncommitted edits/ }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Resume target' }), { target: { value: 't3' } });
+    await waitFor(() => expect(preflights.map(body => body.target_id)).toEqual(['t2', 't3']));
+    await screen.findByText('Missing directory: /old/worktree');
+    expect(screen.getByRole('textbox', { name: 'Replacement directory' })).toHaveValue('');
+    expect(screen.queryByText(/Resume will use/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Restore saved uncommitted edits/ })).not.toBeInTheDocument();
+    expect(resumeButton()).toBeDisabled();
+  });
+});

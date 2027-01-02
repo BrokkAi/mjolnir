@@ -1149,10 +1149,22 @@ type MovePurpose string
 const (
 	MovePurposeManual     MovePurpose = "manual"
 	MovePurposeQuotaRetry MovePurpose = "quota_retry"
+	// MovePurposeLoginRecovery is a quota_retry check that also lets the
+	// worker's owed authentication retry through: the Move carries it.
+	MovePurposeLoginRecovery MovePurpose = "login_recovery"
 )
+
+// MinimumProtocol is the oldest worker protocol that checks this purpose.
+func (p MovePurpose) MinimumProtocol() uint32 {
+	if p == MovePurposeLoginRecovery {
+		return RelayLoginRecoveryMoveProtocol
+	}
+	return RelayIdleMoveProtocol
+}
 
 // Move carries its queue. A quota switch handles the armed recovery itself,
 // but unlike a manual Move it must wait for a foreign checkpoint barrier.
+// A login recovery Move waits like a quota switch.
 func NewMoveIdleContext(harness HarnessKind, purpose MovePurpose) IdleContext {
 	ctx := NewSuspendIdleContext(harness).ToleratingQueuedPrompts()
 	ctx.IgnoreCheckpointBarrier = purpose == MovePurposeManual

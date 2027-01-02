@@ -4862,7 +4862,7 @@ func (m dmRetryGateModel) check(s dmRetryGateState) error {
 	closing := s.close == RelayDispatchStateQueued || s.close == RelayDispatchStatePending || s.close == RelayDispatchStateInFlight
 	want := !s.question && s.goal != "paused" && s.goal != "budget" && !closing
 	completion := CompletionFacts{AcceptedOrdinal: 1, TerminalOrdinal: ptrTo(uint64(2)), AuthFailureToken: ptrTo("old")}
-	intent := RetryIntentOf(&IntentFacts{Claude: true, Completion: &completion, WithdrawnByState: v.BlocksAutomaticRetry()})
+	intent := RetryIntentOf(&IntentFacts{CopiesOmitRefreshToken: true, Completion: &completion, WithdrawnByState: v.BlocksAutomaticRetry()})
 	if (intent != nil) != want {
 		return fmt.Errorf("authentication intent for %v = %v", s, intent)
 	}
@@ -5002,6 +5002,11 @@ func (m dmQuotaModel) check(s dmQuotaState) error {
 	}
 	if op.SafeToMove(HarnessKindClaude, MovePurposeManual) == armed || !op.SafeToMove(HarnessKindClaude, MovePurposeQuotaRetry) {
 		return fmt.Errorf("wrong Move exemption for %v", s)
+	}
+	// Login recovery carries a worker's owed authentication retry, not a
+	// quota recovery, so an armed one still blocks it.
+	if op.SafeToMove(HarnessKindClaude, MovePurposeLoginRecovery) == armed {
+		return fmt.Errorf("wrong login recovery Move exemption for %v", s)
 	}
 	if m.mutant == "forget-owner" {
 		op.Continuation = ContinuationState{UserCommandID: new("user"), CompletedCommandID: new("turn"), QuotaRecovery: c.QuotaRecovery}

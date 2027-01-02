@@ -300,20 +300,42 @@ func ClaudeOauthLoginPath(environment map[string]string) (string, bool) {
 // Stripping a refresh token or rewriting the JSON cannot authorize recovery
 // of a prompt that used the same login.
 func ClaudeAccessTokenFingerprint(bytes []byte) (string, bool) {
-	return accessTokenFingerprint(bytes, "/claudeAiOauth/accessToken")
+	login, _ := jsonvalue.Parse(bytes)
+	return accessTokenFingerprint(jvString(jvPointer(login, "/claudeAiOauth/accessToken")))
 }
 
 // CodexAccessTokenFingerprint identifies a failed login across stripped and canonical files.
 func CodexAccessTokenFingerprint(bytes []byte) (string, bool) {
-	return accessTokenFingerprint(bytes, "/tokens/access_token")
+	login, _ := jsonvalue.Parse(bytes)
+	return accessTokenFingerprint(codexChatGPTAccessToken(login))
 }
 
-func accessTokenFingerprint(bytes []byte, path string) (string, bool) {
-	login, err := jsonvalue.Parse(bytes)
-	if err != nil {
+func codexAuthMode(bytes []byte) *string {
+	login, _ := jsonvalue.Parse(bytes)
+	return codexAuthModeFromJSON(login)
+}
+
+func codexAuthModeFromJSON(login any) *string {
+	mode, ok := jvString(jvGet(login, "auth_mode"))
+	if !ok {
+		return nil
+	}
+	return &mode
+}
+
+func codexAPIKeyLogin(login any) bool {
+	mode, _ := CodexLoginFromFile(CustodyLoginFilePresent{AuthMode: codexAuthModeFromJSON(login)})
+	return mode == CodexLoginApiKey
+}
+
+func codexChatGPTAccessToken(login any) (string, bool) {
+	if codexAPIKeyLogin(login) {
 		return "", false
 	}
-	token, ok := jvString(jvPointer(login, path))
+	return jvString(jvPointer(login, "/tokens/access_token"))
+}
+
+func accessTokenFingerprint(token string, ok bool) (string, bool) {
 	if !ok || token == "" {
 		return "", false
 	}
@@ -738,7 +760,7 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 		return credentialRFC3339Millis(expiry)
 	case HarnessKindClaude:
 		oauth, _ := jvGet(json, "claudeAiOauth")
-		return jvInt64(jvGet(oauth, "expiresAt"))
+		return ClaudeOAuthExpiresAtMs(oauth)
 	case HarnessKindCodex:
 		lastRefresh, ok := jvString(jvGet(json, "last_refresh"))
 		if !ok {
@@ -780,16 +802,28 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
 }
 
+// ClaudeOAuthExpiresAtMs is the `expiresAt` of a Claude login's
+// `claudeAiOauth` object (a jsonvalue value), in epoch milliseconds. It is the
+// one reading of that field: a JSON integer, or a string holding one.
+// Anything else is unknown.
+func ClaudeOAuthExpiresAtMs(oauth any) (int64, bool) {
+	value, ok := jvGet(oauth, "expiresAt")
+	if text, isText := value.(string); isText {
+		number, err := strconv.ParseInt(text, 10, 64)
+		return number, err == nil
+	}
+	return jvInt64(value, ok)
+}
+
 // CredentialExpiryMs reads CredentialExpiry out of this harness's own
 // credential JSON (a jsonvalue value).
 func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 	switch kind {
 	case HarnessKindClaude:
 		oauth, _ := jvGet(json, "claudeAiOauth")
-		return jvInt64(jvGet(oauth, "expiresAt"))
+		return ClaudeOAuthExpiresAtMs(oauth)
 	case HarnessKindCodex:
-		tokens, _ := jvGet(json, "tokens")
-		token, ok := jvString(jvGet(tokens, "access_token"))
+		token, ok := codexChatGPTAccessToken(json)
 		if !ok {
 			return 0, false
 		}
@@ -844,24 +878,126 @@ func jwtExpiryMillis(token string) (int64, bool) {
 	if len(parts) < 2 {
 		return 0, false
 	}
-	payload := parts[1]
-	// Go's decoder skips newlines, which Rust's base64 refuses.
-	if strings.ContainsAny(payload, "\r\n") {
-		return 0, false
-	}
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(payload)
-	if err != nil {
-		return 0, false
-	}
-	claims, err := jsonvalue.Parse(decoded)
-	if err != nil {
-		return 0, false
-	}
-	expiry, ok := jvInt64(jvGet(claims, "exp"))
+	expiry, ok := jvInt64(jvGet(jwtObject(parts[1]), "exp"))
 	if !ok {
 		return 0, false
 	}
 	return credentialCheckedMillis(expiry)
+}
+
+// jwtObject decodes a header or payload. These unverified values are
+// hints for refresh and cache partitioning only, never authorization.
+func jwtObject(encoded string) jsonvalue.Object {
+	// Go's decoder skips newlines, which Rust's base64 refuses.
+	if strings.ContainsAny(encoded, "\r\n") {
+		return nil
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil
+	}
+	value, err := jsonvalue.Parse(decoded)
+	if err != nil {
+		return nil
+	}
+	object, _ := value.(jsonvalue.Object)
+	return object
+}
+
+// QuotaLoginAccount is the account a parsed login file names, read without
+// any network call: Codex's ChatGPT workspace and member, or Antigravity's
+// lowercased email. It only tells logins in one profile home apart. Every
+// other harness, a Codex API-key login, and a login with no well-formed,
+// nonblank identifier give false ("unknown").
+func QuotaLoginAccount(kind HarnessKind, login any) (string, bool) {
+	switch kind {
+	case HarnessKindCodex:
+		if codexAPIKeyLogin(login) {
+			return "", false
+		}
+		return codexQuotaLoginAccount(login)
+	case HarnessKindAntigravity:
+		if email, ok := nonblankLoginString(jvGet(login, "id_token_email")); ok {
+			return normalizedLoginEmail(email)
+		}
+		claims := identityJWTClaims(jvGet(login, "id_token"))
+		if email, ok := nonblankLoginString(jvGet(claims, "email")); ok {
+			return normalizedLoginEmail(email)
+		}
+	default:
+		return "", false
+	}
+	return "", false
+}
+
+// Members can have separate allowances in the same workspace. Without
+// a workspace, only the explicit ChatGPT user ID identifies a login.
+func codexQuotaLoginAccount(login any) (string, bool) {
+	const auth = "/https:~1~1api.openai.com~1auth/"
+	tokens := [...]jsonvalue.Object{
+		identityJWTClaims(jvPointer(login, "/tokens/id_token")),
+		identityJWTClaims(jvPointer(login, "/tokens/access_token")),
+	}
+	claim := func(pointer string) string {
+		for _, claims := range tokens {
+			if value, ok := nonblankLoginString(jvPointer(claims, pointer)); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	account, ok := nonblankLoginString(jvPointer(login, "/tokens/account_id"))
+	if !ok {
+		account = claim(auth + "chatgpt_account_id")
+	}
+	member := claim(auth + "chatgpt_user_id")
+	if account == "" && member == "" {
+		return "", false
+	}
+	if member == "" {
+		member = claim("/sub")
+	}
+	var email string
+	if member == "" {
+		text, _ := jvString(jvGet(tokens[0], "email"))
+		email, _ = normalizedLoginEmail(text)
+	}
+	// Quote each opaque component so scope and field boundaries are unambiguous.
+	return fmt.Sprintf("%q %q %q", account, member, email), true
+}
+
+func nonblankLoginString(value any, ok bool) (string, bool) {
+	text, ok := jvString(value, ok)
+	return text, ok && strings.TrimSpace(text) != ""
+}
+
+func identityJWTClaims(value any, ok bool) jsonvalue.Object {
+	token, ok := jvString(value, ok)
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[2] == "" || jwtObject(parts[0]) == nil || strings.ContainsAny(parts[2], "\r\n") {
+		return nil
+	}
+	if _, err := base64.RawURLEncoding.Strict().DecodeString(parts[2]); err != nil {
+		return nil
+	}
+	return jwtObject(parts[1])
+}
+
+// normalizedLoginEmail trims and ASCII-lowercases an address, so an email
+// and the same address in a legacy ID token agree. Anything other than one
+// local part, one "@" and one domain, with no space or control character,
+// is refused.
+func normalizedLoginEmail(email string) (string, bool) {
+	email = strings.TrimSpace(email)
+	local, domain, found := strings.Cut(email, "@")
+	if !found || local == "" || domain == "" || strings.Contains(domain, "@") ||
+		strings.ContainsFunc(email, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return "", false
+	}
+	return ASCIILowercase(email), true
 }
 
 // credentialRFC3339Millis parses an RFC 3339 timestamp as chrono's
@@ -1728,10 +1864,10 @@ type CredentialSyncOutcome struct {
 	// it decides what an authentication failure means; see
 	// ClassifyAuthenticationFailure.
 	CurrentAccessToken *string
-	// UnchangedLogin is the snapshot that initially matched the failing
+	// UnchangedLogin is the login that initially matched the failing
 	// session without any credential mutation. Refusal evidence must refer to
 	// this observation, never to a later reading of the profile's login.
-	UnchangedLogin *CredentialSnapshot
+	UnchangedLogin LoginFingerprint
 	// Actions and Failure are Rust's `outcome: Result<Vec<_>, String>`:
 	// every action taken for the session, or (Failure set) why the reconcile
 	// failed. An empty action list means the copies already agreed.
@@ -2025,6 +2161,7 @@ type rejectedLoginProfile struct {
 //sumtype:decl
 type LoginFingerprint interface {
 	isLoginFingerprint()
+	Hash() string
 }
 
 type LoginFingerprintAccessToken struct{ Value string }
@@ -2033,6 +2170,27 @@ type LoginFingerprintFile struct{ Value string }
 
 func (LoginFingerprintAccessToken) isLoginFingerprint() {}
 func (LoginFingerprintFile) isLoginFingerprint()        {}
+
+func (f LoginFingerprintAccessToken) Hash() string { return f.Value }
+func (f LoginFingerprintFile) Hash() string        { return f.Value }
+
+// LoginIdentity names a present login consistently across host and session.
+// A Claude login without a token has no identity. Codex also supports API keys.
+func LoginIdentity(kind HarnessKind, data []byte) LoginFingerprint {
+	if kind == HarnessKindClaude {
+		token, ok := ClaudeAccessTokenFingerprint(data)
+		if !ok {
+			return nil
+		}
+		return LoginFingerprintAccessToken{Value: token}
+	}
+	if kind == HarnessKindCodex {
+		if token, ok := CodexAccessTokenFingerprint(data); ok {
+			return LoginFingerprintAccessToken{Value: token}
+		}
+	}
+	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, data)}
+}
 
 func (f LoginFingerprintAccessToken) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{"access_token": f.Value})
@@ -2072,10 +2230,7 @@ func UnmarshalLoginFingerprint(data []byte) (LoginFingerprint, error) {
 
 // LoginCopyFingerprint is the fingerprint of the login file a session holds
 // for the profile login bytes: of the copy CredentialCopyForHarness makes, which
-// is the file itself where copies keep the refresh token. A worker reports the
-// fingerprint of the file it holds, so the daemon and a staged home name a
-// login by this fingerprint and a profile's login and the stripped copy of it
-// are the same login (#1874). Claude is named by its access token instead.
+// is the file itself where copies keep the refresh token.
 func LoginCopyFingerprint(kind HarnessKind, bytes []byte) string {
 	return CredentialFingerprint(CredentialCopyForHarness(kind, bytes))
 }
@@ -2083,38 +2238,41 @@ func LoginCopyFingerprint(kind HarnessKind, bytes []byte) string {
 // LoginFingerprintReadFile is the identity of the login at marker, or nil
 // when there is none.
 func LoginFingerprintReadFile(kind HarnessKind, marker string) (LoginFingerprint, error) {
-	snapshot, bytes, err := ReadCredentialFile(kind, marker)
-	if err != nil {
-		return nil, err
-	}
-	if !snapshot.Present {
-		return nil, nil
-	}
-	if kind == HarnessKindClaude {
-		token, ok := ClaudeAccessTokenFingerprint(bytes)
-		if !ok {
-			return nil, nil
-		}
-		return LoginFingerprintAccessToken{Value: token}, nil
-	}
-	return LoginFingerprintFile{Value: LoginCopyFingerprint(kind, bytes)}, nil
+	login, _, err := LoginReadFile(kind, marker)
+	return login, err
 }
 
-// LoginFingerprintReadFileWhole is the identity LoginFingerprintReadFile gave
-// a non-Claude login before copies were stripped: the hash of the whole file.
-// A wake failure stored by an earlier release names the login it was staged
-// with this way, and the same login is still the profile's when its whole
-// file hashes to it. Where copies keep the refresh token it is the identity
-// LoginFingerprintReadFile gives.
-func LoginFingerprintReadFileWhole(kind HarnessKind, marker string) (LoginFingerprint, error) {
-	if kind == HarnessKindClaude {
-		return LoginFingerprintReadFile(kind, marker)
+// LoginReadFile is LoginFingerprintReadFile with the login's expiry in epoch
+// milliseconds, read from the same bytes. The expiry is nil when the login
+// names none or is identified by file.
+func LoginReadFile(kind HarnessKind, marker string) (LoginFingerprint, *int64, error) {
+	snapshot, bytes, err := ReadCredentialFile(kind, marker)
+	if err != nil {
+		return nil, nil, err
 	}
-	snapshot, _, err := ReadCredentialFile(kind, marker)
+	if !snapshot.Present {
+		return nil, nil, nil
+	}
+	identity := LoginIdentity(kind, bytes)
+	if _, ok := identity.(LoginFingerprintAccessToken); ok {
+		if expiry, ok := CredentialExpiry(kind, bytes); ok {
+			return identity, &expiry, nil
+		}
+	}
+	return identity, nil, nil
+}
+
+// LoginMatchingWakeEvidence compares both historical file identities against
+// the same reading that determines the current identity.
+func LoginMatchingWakeEvidence(kind HarnessKind, marker string, staged LoginFingerprintFile) (LoginFingerprint, error) {
+	snapshot, data, err := ReadCredentialFile(kind, marker)
 	if err != nil || !snapshot.Present {
 		return nil, err
 	}
-	return LoginFingerprintFile{Value: snapshot.Fingerprint}, nil
+	if staged.Value == snapshot.Fingerprint || staged.Value == LoginCopyFingerprint(kind, data) {
+		return staged, nil
+	}
+	return LoginIdentity(kind, data), nil
 }
 
 // LoginFailureVerdict is the one verdict on a failed turn. Its variants are
@@ -2209,11 +2367,16 @@ func loginDeliveryStateWorkerHoldsCurrentLogin() LoginDeliveryState {
 // A worker that never reports a login (older than protocol 69, or its
 // credential read failed) still publishes, with Held unknown.
 type WorkerPublication struct {
-	Held *string
+	legacyCodexFile bool
+	Held            *string
 	// RetryIntent is the rejected login the worker still owes a retry for.
 	RetryIntent *string
 	// ObservedThrough is the relay ordinal the published view had applied.
 	ObservedThrough uint64
+}
+
+func (p *WorkerPublication) SetProtocol(protocol *uint32) {
+	p.legacyCodexFile = protocol == nil || *protocol < RelayCodexTokenIdentityProtocol
 }
 
 func NewWorkerPublication(held, retryIntent *string, observedThrough uint64) WorkerPublication {
@@ -2225,6 +2388,7 @@ func NewWorkerPublication(held, retryIntent *string, observedThrough uint64) Wor
 // is the absent entry, and "published without a login" is held nil. The two
 // never share a representation.
 type workerView struct {
+	legacyCodexFile bool
 	profileID       string
 	held            *string
 	retryIntent     *string
@@ -2232,7 +2396,8 @@ type workerView struct {
 }
 
 type loginDelivery struct {
-	target CredentialSyncTarget
+	copyFingerprint string
+	target          CredentialSyncTarget
 	// generation is the generation target was taken at.
 	generation  uint64
 	fingerprint string
@@ -2243,9 +2408,9 @@ type loginDelivery struct {
 // this one. The same requested login is not reinstalled unless the held copy
 // changes.
 type installRejection struct {
-	target      CredentialSyncTarget
-	fingerprint string
-	readBack    CredentialSnapshot
+	target          CredentialSyncTarget
+	copyFingerprint string
+	readBack        CredentialSnapshot
 }
 
 // DeliveryState is the delivery state of the session's login, or nil.
@@ -2308,30 +2473,47 @@ func (r *RejectedLogins) mayChange(change DeliveryChange, pass PassTarget) bool 
 	return DeliveryEntryUpdate(change, entry, current, pass.stamped(), (*CredentialSyncTarget).Equal) == EntryUpdateReplace
 }
 
-func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint string) {
+// holds compares the identity reported by the worker's protocol in either
+// arrival order. Install rejections always refer to a specific copy.
+func (v workerView) holds(target *CredentialSyncTarget, fingerprint, copyFingerprint string) bool {
+	if v.profileID != target.ProfileID || v.held == nil {
+		return false
+	}
+	if target.Harness == HarnessKindCodex && v.legacyCodexFile {
+		fingerprint = copyFingerprint
+	}
+	return fingerprint != "" && *v.held == fingerprint
+}
+
+func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint, copyFingerprint string) {
 	if !r.mayChange(DeliveryChangeRegister, pass) {
 		return
 	}
 	target := pass.Target
 	var state LoginDeliveryState = LoginDeliveryStatePending{}
-	if held, ok := r.HeldLoginFingerprint(target.ProfileID, target.SessionID); ok && held == fingerprint {
+	if r.heldLogins[target.SessionID].holds(target, fingerprint, copyFingerprint) {
 		state = loginDeliveryStateWorkerHoldsCurrentLogin()
 	}
-	// The rejection stays while the login and the target are the ones it was
-	// recorded for, whatever the generation, and goes when either changes or
-	// the worker holds the login.
-	_, pending := state.(LoginDeliveryStatePending)
-	rejection, hasRejection := r.rejections[target.SessionID]
-	kept := pending && hasRejection && rejection.target.Equal(target) && rejection.fingerprint == fingerprint
-	if !kept {
+	// The rejection is evidence about one copy on one target. It stays while
+	// both are the ones it was recorded for, whatever the generation and
+	// whatever the worker holds: a worker that rejected this copy and kept
+	// another with the same token still reports that token, which says
+	// nothing about this copy. It goes when the copy or the target changes.
+	keptRejection := r.rejections[target.SessionID].matches(target, copyFingerprint)
+	if !keptRejection {
 		delete(r.rejections, target.SessionID)
-	} else if delivery, ok := r.deliveries[target.SessionID]; ok &&
-		delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
-		// The entry follows the new generation and keeps its state.
-		delivery.generation = pass.Generation
-		return
 	}
-	r.putDelivery(pass, fingerprint, state)
+	if _, pending := state.(LoginDeliveryStatePending); pending && keptRejection {
+		if delivery, ok := r.deliveries[target.SessionID]; ok &&
+			delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
+			// The entry follows the new generation and keeps its state.
+			// Only a pending registration gets here: when the worker already
+			// holds the login, the entry is replaced below.
+			delivery.generation = pass.Generation
+			return
+		}
+	}
+	r.putDelivery(pass, fingerprint, copyFingerprint, state)
 }
 
 // SettleDelivery: the pass has no login to deliver to this session (the
@@ -2341,33 +2523,37 @@ func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint string) {
 func (r *RejectedLogins) SettleDelivery(pass PassTarget, reason string) {
 	if r.mayChange(DeliveryChangeRegister, pass) {
 		delete(r.rejections, pass.Target.SessionID)
-		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
+		r.putDelivery(pass, "", "", LoginDeliveryStateConcluded{Reason: reason})
 	}
 }
 
 // ConcludeDelivery: a pass records what became of its install: two writes
 // with different owners. The delivery status goes to the pass's own entry
 // only; an entry that is no longer the pass's is left alone. The worker's
-// read-back, when it rejected the install, is a fact about one login on one
+// read-back, when it rejected the install, is a fact about one copy on one
 // target, so it is kept unless the consumed publication gives the session
 // another target, whatever the generation or whose entry it is now: a pass
 // that registered a new generation before the reply arrived, or a session that
 // is out of the list when the reply arrives and comes back unchanged, still
-// does not send the login again. The caller checked that fingerprint is the
-// profile's current login.
-func (r *RejectedLogins) ConcludeDelivery(pass PassTarget, fingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
-	if readBack != nil && r.isNotRetargeted(pass.Target) {
+// does not send the login again. The caller checked the copy against the current profile.
+func (r *RejectedLogins) ConcludeDelivery(pass PassTarget, fingerprint, copyFingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
+	// Registration can advance to another copy of the same login between
+	// the profile read and taking the registry lock.
+	if d := r.deliveries[pass.Target.SessionID]; d != nil && d.target.Equal(pass.Target) && d.fingerprint == fingerprint && d.copyFingerprint != "" && d.copyFingerprint != copyFingerprint {
+		return
+	}
+	if readBack != nil && copyFingerprint != "" && r.isNotRetargeted(pass.Target) {
 		if r.rejections == nil {
 			r.rejections = map[string]*installRejection{}
 		}
 		r.rejections[pass.Target.SessionID] = &installRejection{
-			target:      *pass.Target,
-			fingerprint: fingerprint,
-			readBack:    *readBack,
+			target:          *pass.Target,
+			copyFingerprint: copyFingerprint,
+			readBack:        *readBack,
 		}
 	}
 	if r.mayChange(DeliveryChangeConclude, pass) {
-		r.putDelivery(pass, fingerprint, state)
+		r.putDelivery(pass, fingerprint, copyFingerprint, state)
 	}
 }
 
@@ -2382,16 +2568,17 @@ func (r *RejectedLogins) isNotRetargeted(target *CredentialSyncTarget) bool {
 	return !ok || current.Target.Equal(target)
 }
 
-func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint string, state LoginDeliveryState) {
+func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint, copyFingerprint string, state LoginDeliveryState) {
 	if r.deliveries == nil {
 		r.deliveries = map[string]*loginDelivery{}
 	}
 	prev, hadPrev := r.deliveries[pass.Target.SessionID]
 	r.deliveries[pass.Target.SessionID] = &loginDelivery{
-		target:      *pass.Target,
-		generation:  pass.Generation,
-		fingerprint: fingerprint,
-		state:       state,
+		target:          *pass.Target,
+		generation:      pass.Generation,
+		fingerprint:     fingerprint,
+		copyFingerprint: copyFingerprint,
+		state:           state,
 	}
 	if !hadPrev || prev.target.ProfileID != pass.Target.ProfileID || prev.fingerprint != fingerprint || prev.state != state {
 		r.notifyChanged()
@@ -2401,25 +2588,28 @@ func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint string, state 
 // RecordDelivery replaces the entry whatever it is, at generation 0.
 // Production changes an entry only through the methods above; this is for
 // fixtures.
-func (r *RejectedLogins) RecordDelivery(target *CredentialSyncTarget, fingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
+func (r *RejectedLogins) RecordDelivery(target *CredentialSyncTarget, fingerprint, copyFingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
 	delete(r.rejections, target.SessionID)
-	if readBack != nil {
+	if readBack != nil && copyFingerprint != "" {
 		if r.rejections == nil {
 			r.rejections = map[string]*installRejection{}
 		}
 		r.rejections[target.SessionID] = &installRejection{
-			target:      *target,
-			fingerprint: fingerprint,
-			readBack:    *readBack,
+			target:          *target,
+			copyFingerprint: copyFingerprint,
+			readBack:        *readBack,
 		}
 	}
-	r.putDelivery(PassTargetUnpublished(target), fingerprint, state)
+	r.putDelivery(PassTargetUnpublished(target), fingerprint, copyFingerprint, state)
 }
 
-func (r *RejectedLogins) DeliveryMismatch(target *CredentialSyncTarget, fingerprint string, held *CredentialSnapshot) bool {
-	rejection, ok := r.rejections[target.SessionID]
-	return ok && rejection.target.Equal(target) && rejection.fingerprint == fingerprint &&
-		rejection.readBack.Equal(*held)
+func (r *installRejection) matches(target *CredentialSyncTarget, copyFingerprint string) bool {
+	return r != nil && r.target.Equal(target) && r.copyFingerprint != "" && r.copyFingerprint == copyFingerprint
+}
+
+func (r *RejectedLogins) DeliveryMismatch(target *CredentialSyncTarget, copyFingerprint string, held *CredentialSnapshot) bool {
+	rejection := r.rejections[target.SessionID]
+	return rejection.matches(target, copyFingerprint) && rejection.readBack.Equal(*held)
 }
 
 // ObserveWorker publishes and acknowledges under the same registry lock that
@@ -2443,6 +2633,7 @@ func (r *RejectedLogins) ObserveWorker(profileID, sessionID string, publication 
 	}
 	prev, hadPrev := r.heldLogins[sessionID]
 	next := workerView{
+		legacyCodexFile: publication.legacyCodexFile,
 		profileID:       profileID,
 		held:            credentialsCloneString(publication.Held),
 		retryIntent:     credentialsCloneString(publication.RetryIntent),
@@ -2458,7 +2649,7 @@ func (r *RejectedLogins) ObserveWorker(profileID, sessionID string, publication 
 		(prev.observedThrough != next.observedThrough && len(r.failures[sessionID]) > 0)
 	if publication.Held != nil {
 		if delivery, ok := r.deliveries[sessionID]; ok &&
-			delivery.target.ProfileID == profileID && delivery.fingerprint == *publication.Held &&
+			next.holds(&delivery.target, delivery.fingerprint, delivery.copyFingerprint) &&
 			delivery.state == LoginDeliveryState(LoginDeliveryStatePending{}) {
 			delivery.state = loginDeliveryStateWorkerHoldsCurrentLogin()
 			changed = true
@@ -2517,19 +2708,19 @@ func (r *RejectedLogins) UnreadableDelivery(pass PassTarget, reason string) {
 			}
 		}
 	} else if r.mayChange(DeliveryChangeRegister, pass) {
-		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
+		r.putDelivery(pass, "", "", LoginDeliveryStateConcluded{Reason: reason})
 	}
 }
 
 // EndDelivery: a pass records on its own entry that its delivery ended,
 // keeping what the entry saved (a rejected install). An entry that is no
 // longer the pass's is left alone.
-func (r *RejectedLogins) EndDelivery(pass PassTarget, fingerprint *string, reason string) {
+func (r *RejectedLogins) EndDelivery(pass PassTarget, fingerprint *string, copyFingerprint, reason string) {
 	if !r.mayChange(DeliveryChangeConclude, pass) {
 		return
 	}
 	delivery, ok := r.deliveries[pass.Target.SessionID]
-	if ok && (fingerprint == nil || delivery.fingerprint == *fingerprint) {
+	if ok && (fingerprint == nil || delivery.fingerprint == *fingerprint && delivery.copyFingerprint == copyFingerprint) {
 		next := LoginDeliveryStateConcluded{Reason: reason}
 		if delivery.state != next {
 			delivery.state = next
@@ -2697,12 +2888,16 @@ func (r *RejectedLogins) syncConclusion(result *CredentialSyncResult, cause *Cre
 	if profile.Kind == HarnessKindClaude && verdict == AuthenticationVerdictLoginRenewed {
 		return loginConclusionRenewed{}
 	}
-	snapshot := reached.UnchangedLogin
-	if snapshot == nil || !snapshot.Present {
+	if reached.UnchangedLogin == nil {
 		return unrefused("credential reconciliation found no unchanged login")
 	}
 	if profile.Kind != HarnessKindClaude {
-		return loginConclusionRefused{identity: LoginFingerprintFile{Value: snapshot.Fingerprint}}
+		// Any login other than the failed token is a renewal. Without a
+		// token, the unchanged file itself is the evidence.
+		if cause.LoginFingerprint != nil && reached.UnchangedLogin != LoginFingerprint(LoginFingerprintAccessToken{Value: *cause.LoginFingerprint}) {
+			return loginConclusionRenewed{}
+		}
+		return loginConclusionRefused{identity: reached.UnchangedLogin}
 	}
 	if cause.LoginFingerprint != nil && verdict == AuthenticationVerdictCurrentLoginRefused {
 		return loginConclusionRefused{identity: LoginFingerprintAccessToken{Value: *cause.LoginFingerprint}}

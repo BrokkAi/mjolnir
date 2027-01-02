@@ -133,6 +133,9 @@ type QuotaRefreshRequest struct {
 	// stores, so it is billed by usage the way Dsh and a Codex custom
 	// provider are. Other harnesses ignore it.
 	OpencodeUsagePriced bool
+	// The scan freezes this value. CacheIdentity must never consult the
+	// live file when comparing a running request with its replacement.
+	loginHash string
 }
 
 // KindMayNeedManagedQuotaHarness is whether a quota check for this harness
@@ -165,10 +168,6 @@ func (r *QuotaRefreshRequest) CacheIdentity() string {
 	}
 	hash.Write(configuration)
 	hash.Write([]byte(r.SourceHome))
-	// The ChatGPT login hashes nothing more, so its stored reports stay
-	// valid. Every other source gets its own key, so a report from a
-	// different source (including one read through the ChatGPT login before
-	// the source was decided correctly) is never reused.
 	switch source := r.CodexSource.(type) {
 	case core.CodexQuotaSourceChatGptLogin:
 	case core.CodexQuotaSourceProvider:
@@ -184,6 +183,11 @@ func (r *QuotaRefreshRequest) CacheIdentity() string {
 		hash.Write([]byte{1})
 	} else {
 		hash.Write([]byte{0})
+	}
+	if r.UsesQuotaLogin() {
+		// Even a login with no account field gets a new key. The old
+		// unscoped row may belong to anyone who signed in here (#2250).
+		hash.Write([]byte("login\x00" + r.loginHash))
 	}
 	return core.LowerHex(hash.Sum(nil))
 }
@@ -254,7 +258,7 @@ func QuotaRefreshRequestForProfile(profileID string, profile *core.HarnessProfil
 			}
 		}
 	}
-	return QuotaRefreshRequest{
+	request := QuotaRefreshRequest{
 		ProfileID:           profileID,
 		Harness:             profile.Kind,
 		AuthScheme:          profile.AuthScheme(),
@@ -264,6 +268,12 @@ func QuotaRefreshRequestForProfile(profileID string, profile *core.HarnessProfil
 		CodexSource:         core.CodexQuotaSourceOfProfile(*profile),
 		OpencodeUsagePriced: opencodeUsagePriced,
 	}
+	login, err := request.readQuotaLogin()
+	if err != nil {
+		login = unreadableQuotaLogin
+	}
+	request.loginHash = login
+	return request
 }
 
 // DefaultRateLimitHold is how long a profile's probes are held when the
@@ -319,7 +329,7 @@ func RefusedCheckSchedule(attempt uint64, retryAfter *time.Duration) (until uint
 // good reading with the hold attached, so its numbers and age stay visible.
 // With no good reading to keep, the rate-limit report itself.
 func HoldReport(previous *wiretypes.ProfileQuota, limited wiretypes.ProfileQuota) wiretypes.ProfileQuota {
-	if previous == nil || previous.Error != nil {
+	if previous == nil || previous.Error != nil || previous.ConflictsWithAccount(&limited) {
 		return limited
 	}
 	good := *previous
@@ -334,6 +344,9 @@ type QuotaRefreshOutcome struct {
 	CacheIdentity      string
 	Report             wiretypes.ProfileQuota
 	CredentialsChanged bool
+	// SourceChanged means this check saw a different login from the
+	// request. Only a new source scan can adopt that login.
+	SourceChanged bool
 }
 
 // QuotaReportPublication is one profile's authoritative quota publication.
@@ -344,7 +357,15 @@ type QuotaReportPublication struct {
 	// result.
 	LoginError        *string
 	LoginErrorHarness core.HarnessKind
-	CacheIdentity     string
+	// RefusedLogins are the access-token hashes the last grant check
+	// concluded, for good, cannot be renewed (ObserveGrant). Sorted, and
+	// replaced as a whole, never edited, so copies of a publication share it.
+	// A publication for another identity starts without them.
+	RefusedLogins []string
+	// BlockedSessions is how many sessions wait on that expired login with no
+	// other profile to move to (the failover owner is its one writer).
+	BlockedSessions int
+	CacheIdentity   string
 	// Report is the latest probe, including a failure. Display surfaces keep
 	// showing that failure through EffectiveReport.
 	Report *wiretypes.ProfileQuota
@@ -355,13 +376,28 @@ type QuotaReportPublication struct {
 	LastGood *wiretypes.ProfileQuota
 }
 
-func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.HarnessKind, check GrantCheck, rejected bool) bool {
+// ObserveGrant takes in one grant check of the profile. rejectedLogins are
+// the access-token hashes the check covered, the logins a session's turn
+// failed on. It reports whether the publication changed.
+//
+// LoginError is what people see, and it follows any failed check after a
+// rejection. The terminal refusal is a separate fact for the automatic
+// failover: only a check that concluded for good that the login cannot be
+// renewed (Cause "refused": the provider refused it; "expired": it expired
+// with no refresh token) that covered rejected logins records them, and every
+// other outcome ends it. A transient failure ("refresh", "login_source"), a deferral, a wait or
+// a renewal never concludes that a login is expired.
+func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.HarnessKind, check GrantCheck, rejectedLogins map[string]struct{}) bool {
 	var loginError *string
-	if rejected {
+	var terminal []string
+	if len(rejectedLogins) > 0 {
 		failed := false
 		switch check := check.(type) {
 		case GrantCheckFailed:
 			failed = true
+			if check.Cause == GrantCauseRefused || check.Cause == GrantCauseExpired {
+				terminal = slices.Sorted(maps.Keys(rejectedLogins))
+			}
 		case GrantCheckWaiting:
 			failed = check.DueAtMs == nil
 		default:
@@ -374,12 +410,60 @@ func (p *QuotaReportPublication) ObserveGrant(profileID string, harness core.Har
 	if loginError == nil {
 		harness = ""
 	}
-	if p.LoginErrorHarness == harness && (p.LoginError == nil) == (loginError == nil) && (loginError == nil || *p.LoginError == *loginError) {
+	changed := false
+	if !(p.LoginErrorHarness == harness && (p.LoginError == nil) == (loginError == nil) && (loginError == nil || *p.LoginError == *loginError)) {
+		p.LoginError = loginError
+		p.LoginErrorHarness = harness
+		changed = true
+	}
+	if !slices.Equal(p.RefusedLogins, terminal) {
+		p.RefusedLogins = terminal
+		changed = true
+	}
+	return changed
+}
+
+// GrantCauseRefused is the GrantCheckFailed.Cause of a check whose renewal
+// the provider refused: the login is not renewed again until it changes.
+const GrantCauseRefused = "refused"
+
+// GrantCauseExpired is the GrantCheckFailed.Cause of a check that found the
+// login's access token expired with no refresh token: nothing renews it until
+// the person signs in again. It is final, like GrantCauseRefused.
+const GrantCauseExpired = "expired"
+
+// TerminallyRefused says whether the last grant check concluded that the
+// login whose access-token hash is fingerprint cannot be renewed.
+func (p *QuotaReportPublication) TerminallyRefused(fingerprint string) bool {
+	return slices.Contains(p.RefusedLogins, fingerprint)
+}
+
+// ExpiredLogin says whether the last grant check concluded that a login
+// the profile's sessions failed on cannot be renewed.
+func (p *QuotaReportPublication) ExpiredLogin() bool {
+	return len(p.RefusedLogins) > 0
+}
+
+// SetBlockedSessions records how many sessions wait on the expired login for
+// want of another profile to move to, and reports whether it changed. The
+// daemon's failover owner is its one writer.
+func (p *QuotaReportPublication) SetBlockedSessions(count int) bool {
+	if p.BlockedSessions == count {
 		return false
 	}
-	p.LoginError = loginError
-	p.LoginErrorHarness = harness
+	p.BlockedSessions = count
 	return true
+}
+
+// ExpiredLoginBlockedSessions is how many sessions wait on the profile's
+// confirmed expired login; 0 when the login is not confirmed expired, so a
+// count left from before a recovery never shows. It is the one place the
+// count shown to people is decided.
+func (p *QuotaReportPublication) ExpiredLoginBlockedSessions() int {
+	if !p.ExpiredLogin() {
+		return 0
+	}
+	return p.BlockedSessions
 }
 
 func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.ProfileQuota {
@@ -406,6 +490,7 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.Pr
 		message := *p.LoginError
 		report.Error = &message
 	}
+	report.BlockedSessions = p.ExpiredLoginBlockedSessions()
 	return &report
 }
 
@@ -675,7 +760,8 @@ type GrantCheckRenewed struct{ DueAtMs *int64 }
 // once per change of Cause, so a login that keeps failing is not logged on
 // every attempt.
 type GrantCheckFailed struct {
-	// Cause is which step failed: "login_source", "refresh" or "refused".
+	// Cause is which step failed: "login_source", "refresh", "refused" or
+	// "expired".
 	Cause string
 	// Detail is the failure as it is logged.
 	Detail string
@@ -727,6 +813,10 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	switch refresh := refresh.(type) {
 	case GrantRefreshNotRefreshable:
 		return GrantCheckWaiting{}
+	case GrantRefreshExpired:
+		// Final: only signing in again helps, so a session that failed on
+		// this login has nothing to wait for (ObserveGrant).
+		return GrantCheckFailed{Cause: GrantCauseExpired, Detail: "the Claude login expired and holds no refresh token to renew it"}
 	case GrantRefreshDeferred:
 		// Due, but a handoff is waiting: the next daemon decides again.
 		return GrantCheckDeferred{}
@@ -738,7 +828,7 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 			"profile_id", quotaDisplay(request.ProfileID),
 			"refusal", quotaDisplay(refresh.Kind.describe()),
 		)
-		return GrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
+		return GrantCheckFailed{Cause: GrantCauseRefused, Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
 	case GrantRefreshCurrent:
 		dueAt := refresh.DueAtMs
 		return GrantCheckWaiting{DueAtMs: &dueAt}
@@ -805,7 +895,10 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 		codexClient.Shutdown(ctx, logger)
 		codexClient = nil
 	}
-	credentialBefore, credentialBeforeErr := credentialMarkerFingerprint(ctx, credentialPath)
+	credentialBefore, credentialBeforeErr := readQuotaMarker(credentialPath)
+	if err := request.checkQuotaLogin(credentialBefore, credentialBeforeErr); err != nil {
+		return rejectedQuotaProbe(ctx, logger, &request, codexClient, err)
+	}
 	profileID, harness, sourceHome, cwd := request.ProfileID, request.Harness, request.SourceHome, request.Cwd
 	environment := maps.Clone(request.Environment)
 	if environment == nil {
@@ -843,6 +936,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	}
 
 	var report wiretypes.ProfileQuota
+	var reportSource store.QuotaReportSource
 	var err error
 	switch harness {
 	// A Codex profile that authenticates with an API key against a custom
@@ -879,7 +973,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 			err = fmt.Errorf("could not read the Codex configuration: %s", source.Value)
 		default:
 			var codex CodexUsageReport
-			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot, gate)
+			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, &request, credentialPath, cacheRoot, gate)
 			if err == nil {
 				var windows []wiretypes.QuotaWindow
 				for _, window := range []*CodexUsageWindow{codex.Primary, codex.Secondary} {
@@ -987,6 +1081,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 		if err != nil {
 			break
 		}
+		reportSource.LegacyHomeHash = quotaSourceIdentity(harness, sourceHome)
 		var windows []wiretypes.QuotaWindow
 		switch usage := muse.Usage.(type) {
 		case MuseUsageOpen:
@@ -1001,14 +1096,11 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 				})
 			}
 		case MuseUsageIdle:
-			history := recentQuotaHistory(ctx, cacheIdentity, profileID, idleHistorySince(refreshedAtEpochSeconds))
-			windows = idleWindows(history, refreshedAtEpochSeconds)
+			windows = museIdleWindows(cacheIdentity, profileID, refreshedAtEpochSeconds, muse.AccountIdentityHash, reportSource.LegacyHomeHash)
+			reportSource.BorrowedWeek = len(windows) != 0
 		}
 		report = reading(windows)
 		report.AccountIdentityHash = muse.AccountIdentityHash
-		if report.AccountIdentityHash == nil {
-			report.AccountIdentityHash = quotaSourceIdentity(harness, sourceHome)
-		}
 		report.Extra = muse.Note
 		if report.Extra == nil && len(windows) == 0 {
 			idle := IdleLabel
@@ -1039,12 +1131,38 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 		}
 	case core.HarnessKindAntigravity:
 		var windows []wiretypes.QuotaWindow
-		windows, err = AntigravityUsageQuery(ctx, sourceHome, environment)
+		windows, err = antigravityUsageQuery(ctx, sourceHome, environment, credentialBefore)
 		if err == nil {
 			report = reading(windows)
 		}
 	default:
 		err = fmt.Errorf("unknown harness %q", harness)
+	}
+	credentialAfter, credentialAfterErr := readQuotaMarker(credentialPath)
+	credentialsChanged := false
+	switch {
+	case credentialBeforeErr == nil && credentialAfterErr == nil:
+		credentialsChanged = (credentialBefore == nil) != (credentialAfter == nil) || !bytes.Equal(credentialBefore, credentialAfter)
+	default:
+		failure := credentialBeforeErr
+		if failure == nil {
+			failure = credentialAfterErr
+		}
+		logger.Warn("could not fingerprint quota credentials",
+			"path", quotaDisplay(credentialPath),
+			"error", quotaDisplay(failure.Error()),
+		)
+	}
+	// Do this before saving even a failure. A 429 could otherwise borrow
+	// the previous account's windows, or a refusal could survive a restart.
+	failure := request.checkQuotaLogin(credentialAfter, credentialAfterErr)
+	if errors.Is(err, errQuotaLoginChanged) {
+		failure = err
+	}
+	if failure != nil {
+		outcome, client := rejectedQuotaProbe(ctx, logger, &request, codexClient, failure)
+		outcome.CredentialsChanged = credentialsChanged
+		return outcome, client
 	}
 	if err != nil {
 		var schedule *refusedSchedule
@@ -1065,8 +1183,10 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	// display. Only the daemon owns the writer; other callers leave
 	// persistence to it.
 	if store.DatabaseWriterInstalled() {
-		observed := report
-		if err := store.SaveQuotaReport(cacheIdentity, &observed); err != nil {
+		owner, err := store.SaveQuotaReportWithSource(cacheIdentity, &report, reportSource)
+		if err == nil {
+			report.BorrowedAccountIdentityHash = owner
+		} else {
 			slog.Warn("could not preserve quota history and reset times",
 				"profile_id", quotaDisplay(report.ProfileID),
 				"error", quotaDisplay(err.Error()),
@@ -1075,21 +1195,6 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 	} else {
 		slog.Debug("this process has no database writer; leaving quota history and reset times to the daemon",
 			"profile_id", quotaDisplay(report.ProfileID),
-		)
-	}
-	credentialAfter, credentialAfterErr := credentialMarkerFingerprint(ctx, credentialPath)
-	credentialsChanged := false
-	switch {
-	case credentialBeforeErr == nil && credentialAfterErr == nil:
-		credentialsChanged = !quotaEqualOptional(credentialBefore, credentialAfter)
-	default:
-		failure := credentialBeforeErr
-		if failure == nil {
-			failure = credentialAfterErr
-		}
-		logger.Warn("could not fingerprint quota credentials",
-			"path", quotaDisplay(credentialPath),
-			"error", quotaDisplay(failure.Error()),
 		)
 	}
 	return QuotaRefreshOutcome{
@@ -1101,7 +1206,7 @@ func refreshProfileWithGate(ctx context.Context, logger *slog.Logger, request Qu
 
 // refreshCodexChatGPT lets the grant refresher renew first. The usage
 // probe never starts on a login due for renewal.
-func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string, gate *core.Gate) (CodexUsageReport, error) {
+func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, request *QuotaRefreshRequest, credentialPath string, cacheRoot *string, gate *core.Gate) (CodexUsageReport, error) {
 	launcher, grantLauncher := CodexLauncherHost, CodexLauncherManaged
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
@@ -1109,12 +1214,11 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		launcher = codexLauncherProgram(filepath.Join(core.ManagedHarnessInstallDir(*cacheRoot, core.HarnessKindCodex), core.CodexCLIEntrypoint))
 		grantLauncher = launcher
 	}
-	grantRequest := QuotaRefreshRequest{
-		Harness: core.HarnessKindCodex, ProfileID: profileID,
-		SourceHome: filepath.Dir(credentialPath), Cwd: cwd, Environment: environment,
-		CodexSource: core.CodexQuotaSourceChatGptLogin{},
+	environment := maps.Clone(request.Environment)
+	if environment == nil {
+		environment = map[string]string{}
 	}
-	switch check := refreshCodexGrant(ctx, &grantRequest, gate, nil, grantLauncher, codexUsageRequestTimeout).(type) {
+	switch check := refreshCodexGrant(ctx, request, gate, nil, grantLauncher, codexUsageRequestTimeout).(type) {
 	case GrantCheckDeferred:
 		return CodexUsageReport{}, errors.New("Codex login renewal deferred until after the daemon handoff")
 	case GrantCheckFailed:
@@ -1150,6 +1254,9 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		if err != nil {
 			return CodexUsageReport{}, err, false
 		}
+		if facts.loginHash != request.loginHash {
+			return CodexUsageReport{}, errQuotaLoginChanged, false
+		}
 		refusedErr := slot.observe(seen, &facts.GrantFacts)
 		if cached != nil && (!cached.matchesLauncher(launcher) || !quotaEqualOptional(cached.refreshFingerprint, facts.RefreshFingerprint)) {
 			cached.Shutdown(ctx, logger)
@@ -1179,7 +1286,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 				slot.refuse(facts.RefreshFingerprint, refuseErr)
 			}
 		}
-		status := refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
+		status := refreshWithCacheRoot(ctx, logger, codexClient, request.Cwd, environment, launcher, &prepared)
 		if *codexClient != nil {
 			(*codexClient).refreshFingerprint = facts.RefreshFingerprint
 		}
@@ -1204,42 +1311,50 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 	return report, err
 }
 
-// recentQuotaHistory is this profile's probes saved since since, newest
-// first. Only the process that saves probes reads them back: elsewhere there
-// is no history, and a failed read is logged and treated as none, which
-// shows less rather than something stale.
-func recentQuotaHistory(ctx context.Context, identity string, profileID string, since uint64) []wiretypes.ProfileQuota {
+// museIdleWindows takes the week only from recent observations. The reset
+// cache can veto a carry when an anonymous idle probe relayed another
+// account's week, even after the last named probe aged out of history.
+func museIdleWindows(identity, profileID string, now uint64, account, legacyHome *string) []wiretypes.QuotaWindow {
 	if !store.DatabaseWriterInstalled() {
 		return nil
 	}
-	history, err := store.LoadQuotaHistorySince(identity, profileID, since)
+	history, err := store.LoadQuotaHistorySince(identity, profileID, idleHistorySince(now))
 	if err != nil {
-		slog.Warn("could not read the stored quota probes",
-			"profile_id", profileID,
-			"error", quotaDisplay(err.Error()),
-		)
+		slog.Warn("could not read the stored quota probes", "profile_id", profileID, "error", quotaDisplay(err.Error()))
 		return nil
 	}
-	return history
+	windows := idleWindows(history, now, account, legacyHome)
+	if len(windows) != 0 && account != nil {
+		cached, err := store.LoadQuotaCache(identity)
+		if err != nil {
+			slog.Warn("could not read the owner of the cached Muse week", "profile_id", profileID, "error", quotaDisplay(err.Error()))
+			return nil
+		}
+		if museAccountChanged(cached, account, legacyHome) {
+			return nil
+		}
+	}
+	return windows
 }
 
 type codexGrant struct {
 	core.GrantFacts
+	loginHash   string
 	accessToken *string
 }
 
 // readCodexGrant reads the expiry and the grant from the same locked snapshot.
 // A missing file still permits app-server to use its own login store.
 func readCodexGrant(marker string, rejected map[string]struct{}) (codexGrant, error) {
-	body, err := os.ReadFile(marker)
-	if errors.Is(err, fs.ErrNotExist) {
-		return codexGrant{}, nil
-	}
-	if err != nil || len(body) > core.MaxCredentialBytes {
+	body, err := readQuotaMarker(marker)
+	if err != nil {
 		return codexGrant{}, errors.New("Codex credentials are unavailable")
 	}
+	if body == nil {
+		return codexGrant{}, nil
+	}
 	document, err := jsonvalue.Parse(body)
-	if err != nil {
+	if _, ok := document.(jsonvalue.Object); err != nil || !ok {
 		return codexGrant{}, errors.New("Codex credentials are invalid")
 	}
 	var expiry, refreshed *int64
@@ -1252,7 +1367,8 @@ func readCodexGrant(marker string, rejected map[string]struct{}) (codexGrant, er
 	token, _ := jvStr(jvPointer(document, "tokens", "refresh_token"))
 	facts := codexGrantFacts(expiry, refreshed, core.CredentialHoldsRefreshToken(core.HarnessKindCodex, body))
 	facts.RefreshFingerprint = refreshFingerprint(token)
-	grant := codexGrant{GrantFacts: facts}
+	login := quotaLoginDocumentHash(core.HarnessKindCodex, document)
+	grant := codexGrant{GrantFacts: facts, loginHash: login}
 	if access, _ := jvStr(jvPointer(document, "tokens", "access_token")); access != "" {
 		grant.accessToken = &access
 	}
@@ -1277,32 +1393,17 @@ func codexGrantFacts(expiry, refreshed *int64, refreshable bool) core.GrantFacts
 	return facts
 }
 
+// codexLoginExpired: the login holds no refresh token and its access token has
+// expired, so nothing renews it until the person signs in again. Without an
+// expiry (no file, API-key mode, a token that names none) it is never expired.
+func codexLoginExpired(facts *core.GrantFacts, nowMs int64) bool {
+	return !facts.Refreshable && facts.ExpiresAtMs != nil && *facts.ExpiresAtMs <= nowMs
+}
+
 func codexLoginNeedsRefresh(facts *core.GrantFacts, now int64) bool {
 	rule, _ := core.HarnessKindCodex.RefreshRule()
 	_, exchange := core.RefreshDecisionOf(rule, facts, now, core.RefreshAdmissionOpen, facts).(core.RefreshDecisionExchange)
 	return exchange
-}
-
-func credentialMarkerFingerprint(ctx context.Context, path string) (*string, error) {
-	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("inspect credential marker: %w", err)
-	}
-	if info.Size() > core.MaxCredentialBytes {
-		return nil, fmt.Errorf("credential marker exceeds %d bytes", core.MaxCredentialBytes)
-	}
-	bytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read credential marker: %w", err)
-	}
-	if len(bytes) > core.MaxCredentialBytes {
-		return nil, fmt.Errorf("credential marker exceeds %d bytes", core.MaxCredentialBytes)
-	}
-	fingerprint := core.CredentialFingerprint(bytes)
-	return &fingerprint, nil
 }
 
 func queryKimi(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, *string, error) {

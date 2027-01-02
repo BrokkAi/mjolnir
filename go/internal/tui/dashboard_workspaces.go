@@ -13,6 +13,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -32,7 +33,7 @@ type StoppedBySuspend struct {
 type SubagentStoppedBySuspend struct {
 	sessionID string
 	parentID  string
-	title     string
+	name      chat.SessionName
 	// shown: its conversation, or its own sub-agents, were on screen.
 	shown bool
 }
@@ -266,7 +267,7 @@ func (d *DashboardState) subagentsStoppedBySuspend(next *core.StateState) []Suba
 			stopped = append(stopped, SubagentStoppedBySuspend{
 				sessionID: child.ID,
 				parentID:  parentID,
-				title:     child.ListedTitle(),
+				name:      d.sessionName(child),
 				shown:     shown,
 			})
 		}
@@ -286,12 +287,14 @@ func (d *DashboardState) leaveSubagentsStoppedBySuspend(stopped []SubagentStoppe
 	}
 	for _, parentID := range slices.Sorted(maps.Keys(parents)) {
 		var titles []string
+		var names []chat.SessionName
 		inView := false
 		for _, child := range stopped {
 			if child.parentID != parentID {
 				continue
 			}
-			titles = append(titles, child.title)
+			titles = append(titles, child.name.FitDisambiguated(NoticeNameCells, TruncateSummary))
+			names = append(names, child.name)
 			inView = inView || child.shown
 		}
 		if id, ok := d.SubagentParentID(); ok && id == parentID {
@@ -305,7 +308,7 @@ func (d *DashboardState) leaveSubagentsStoppedBySuspend(stopped []SubagentStoppe
 		d.SelectActiveSession(parentID)
 		d.clampSelections()
 		named := core.QuotedTitles(titles)
-		d.SetNotice(l10n.Count(len(titles), "Sub-agent %s was stopped by the suspend", "Sub-agents %s were stopped by the suspend", named))
+		d.SetNotice(l10n.Count(len(titles), "Sub-agent %s was stopped by the suspend", "Sub-agents %s were stopped by the suspend", named), names...)
 		// A parent that left the feed has stopped; there is nothing to
 		// reopen.
 		if d.state.Get().Sessions.ContainsKey(parentID) {

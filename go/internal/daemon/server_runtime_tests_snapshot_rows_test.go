@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -399,4 +400,58 @@ func TestBrowserOperationOmitsPrivateLifecycleNotice(t *testing.T) {
 	if view.Notice == nil || *view.Notice != diagnostic {
 		t.Fatal("browser projection changed the terminal's lifecycle notice")
 	}
+}
+
+func TestViewerRefreshesUnchangedSessionWhenPeerRenamedOrSuspended(t *testing.T) {
+	c := controllerWithProfilesS2("codex")
+	other := "Different title"
+	first := phoneSession("11111111111111111111111111111111", 0)
+	peer := phoneSession("22222222222222222222222222222222", 0)
+	insertSessionFixture(&c, first, nil)
+
+	var publisher viewerPublication
+	var runtime wiretypes.RuntimeProjection
+	check := func(collision bool) {
+		t.Helper()
+		runtime.Revision++
+		runtime.Records = c.State.Sessions
+		runtime.SessionNameSuffixes = chat.NewSessionNames(&c.State).Suffixes
+		snapshot := publishFixture(t, &publisher, &c, &runtime)
+		row, ok := snapshot.Sessions.Get(first.ID)
+		if !ok {
+			t.Fatal("missing original session")
+		}
+		for _, detail := range []bool{false, true} {
+			view := *row
+			view.Verdict.LiveDashboard = detail
+			view.Capabilities.Open = detail
+			wire, err := server.WireRowOf(&view, l10n.For("en"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"title", "given_title"} {
+				if got, _ := wire.Row.Get(key); got != first.ListedTitle() {
+					t.Errorf("%s = %v, want raw title %q", key, got, first.ListedTitle())
+				}
+			}
+			value, present := wire.Row.Get("display_title")
+			if present != collision || (collision && value != first.ListedTitle()+" · "+core.ShortID(first.ID)) {
+				t.Errorf("detail=%v collision=%v display_title=%v", detail, collision, value)
+			}
+		}
+	}
+	check(false)
+	insertSessionFixture(&c, peer, nil)
+	check(true)
+	c.State.Sessions.GetMut(peer.ID).SessionTitleOverride = &other
+	check(false)
+	c.State.Sessions.GetMut(peer.ID).SessionTitleOverride = first.SessionTitleOverride
+	check(true)
+	c.State.Sessions.GetMut(peer.ID).State = core.SessionStateStopped
+	check(false)
+	c.State.Sessions.GetMut(peer.ID).State = core.SessionStateRunning
+	check(true)
+	c.State.Sessions.Remove(peer.ID)
+	c.State.EnvironmentOwners.Remove(peer.ID)
+	check(false)
 }

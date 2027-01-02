@@ -320,7 +320,7 @@ func (d *DashboardState) renderNativeAgent(frame *chat.Frame, paneID PaneId, id 
 		return
 	}
 	agent := &pane.Agent
-	title := childPaneTitle(d, paneID, transcriptArea.Dx(), agent.Name,
+	title := childPaneTitle(d, paneID, transcriptArea.Dx(), chat.SessionName{Title: agent.Name},
 		[]string{agent.ActivityLabel(), agent.Availability.Label()})
 	tools := chat.ToolDisplayFromConfig(&d.config.Get().Advanced)
 	pane, ok = (*d.nativeAgents.Mut())[id]

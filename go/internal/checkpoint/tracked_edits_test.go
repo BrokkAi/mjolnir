@@ -22,7 +22,8 @@ func TestTrackedEditsApply(t *testing.T) {
 	snapGit(src, "commit", "-m", "more")
 	snapGit(src, "push", "origin", "main")
 	dst := filepath.Join(r.temp, "dst")
-	snapGit(r.temp, "clone", r.origin, dst)
+	// Git for Windows converts line endings by default; compare exact bytes.
+	snapGit(r.temp, "clone", "-c", "core.autocrlf=false", r.origin, dst)
 	write("staged", "stage")
 	write("both", "stage")
 	write("new file", "new")
@@ -40,6 +41,8 @@ func TestTrackedEditsApply(t *testing.T) {
 	write("script", "#!/bin/sh\n")
 	snapMustDo(os.Chmod(filepath.Join(src, "script"), 0755))
 	snapGit(src, "add", "script")
+	// Windows files have no executable bit, so Git's index records it.
+	snapGit(src, "update-index", "--chmod=+x", "script")
 	snapshot := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, src, filepath.Join(r.temp, "live"), nil, nil))
 	scratch := t.TempDir()
 	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {

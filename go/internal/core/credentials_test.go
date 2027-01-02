@@ -75,6 +75,10 @@ func codexCredentials(t *testing.T, lastRefresh string) []byte {
 	}`, codexAccessToken(t, codexFixtureExpirySeconds), lastRefresh))
 }
 
+func renewedCodexCredentials(t *testing.T) []byte {
+	return []byte(strings.Replace(string(codexCredentials(t, "2026-09-25T22:49:05.000Z")), codexAccessToken(t, codexFixtureExpirySeconds), codexAccessToken(t, codexFixtureExpirySeconds+3600), 1))
+}
+
 func kimiCredentials(t *testing.T, expiresAt int64) []byte {
 	return credentialsCompact(t, fmt.Sprintf(`{
 		"access_token": "access",
@@ -204,6 +208,21 @@ func TestUnreadableAccessTokensReportNoExpiry(t *testing.T) {
 	}
 	if _, ok := CredentialExpiry(HarnessKindClaude, []byte("{}")); ok {
 		t.Fatal("an empty login has no expiry")
+	}
+	// Claude's expiresAt is one reading for every caller: a number and the
+	// numeric string of it are the same instant, and nothing else is one.
+	claude := func(expiresAt string) []byte {
+		return []byte(`{"claudeAiOauth":{"accessToken":"a",` + expiresAt + `}}`)
+	}
+	number, ok := CredentialExpiry(HarnessKindClaude, claude(`"expiresAt":1755000000000`))
+	text, textOK := CredentialExpiry(HarnessKindClaude, claude(`"expiresAt":"1755000000000"`))
+	if !ok || !textOK || number != 1_755_000_000_000 || text != number {
+		t.Fatalf("number %d (%v), string %d (%v)", number, ok, text, textOK)
+	}
+	for _, garbage := range []string{`"other":1`, `"expiresAt":null`, `"expiresAt":"soon"`, `"expiresAt":""`, `"expiresAt":1.5`, `"expiresAt":true`} {
+		if expiry, ok := CredentialExpiry(HarnessKindClaude, claude(garbage)); ok {
+			t.Fatalf("%s: expiry %d", garbage, expiry)
+		}
 	}
 }
 
@@ -728,17 +747,13 @@ func TestARefusedLoginIsKnownUntilTheLoginFileChanges(t *testing.T) {
 			Outcomes:  outcomes,
 		}
 	}
-	// What the sync reports as unchanged is the copy the session holds, which
-	// for Codex is the profile's login without its refresh token (#1874).
-	profileSnapshot, profileBytes, err := ReadCredentialFile(HarnessKindCodex, marker)
+	matched, err := LoginFingerprintReadFile(HarnessKindCodex, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, matched := DesiredLogin(HarnessKindCodex, &profileSnapshot, profileBytes)
 	reached := func(actions []CredentialSyncAction, failure *string) []CredentialSyncOutcome {
-		unchanged := matched
 		return []CredentialSyncOutcome{{
-			UnchangedLogin: &unchanged,
+			UnchangedLogin: matched,
 			SessionID:      "child-1",
 			Actions:        actions,
 			Failure:        failure,
@@ -763,9 +778,8 @@ func TestARefusedLoginIsKnownUntilTheLoginFileChanges(t *testing.T) {
 	rejected.Observe(result(CredentialSyncReasonAuthenticationFailure, nil, nil), &profile)
 	// The session's whole sync failed (its connection) although an AWS
 	// result was merged beside it: nothing was compared either.
-	unchanged := matched
 	rejected.Observe(result(CredentialSyncReasonAuthenticationFailure, []CredentialSyncOutcome{{
-		UnchangedLogin: &unchanged,
+		UnchangedLogin: matched,
 		SessionID:      "child-1",
 		Actions:        []CredentialSyncAction{CredentialSyncActionSkillsPushed},
 		StepFailures:   []StepFailure{{Step: SyncStepSession, Detail: "worker unreachable"}},
@@ -790,7 +804,7 @@ func TestARefusedLoginIsKnownUntilTheLoginFileChanges(t *testing.T) {
 	}
 
 	// `mj login` rewrites the file.
-	if err := os.WriteFile(marker, codexCredentials(t, "2026-09-25T22:49:05.000Z"), 0o666); err != nil {
+	if err := os.WriteFile(marker, renewedCodexCredentials(t), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	if refusal := credentialsRefusal(&rejected, "codex4"); refusal != nil {
@@ -832,7 +846,7 @@ func TestAClaudeRefusalIsRecordedForTheFailedTokenOnlyWhileItIsCurrent(t *testin
 	// What a sync of the failed session saw: its copy already equals the
 	// profile's, so there is nothing to push.
 	observed := func(failed *string) *CredentialSyncResult {
-		snapshot, bytes, err := ReadCredentialFile(HarnessKindClaude, marker)
+		_, bytes, err := ReadCredentialFile(HarnessKindClaude, marker)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -840,7 +854,7 @@ func TestAClaudeRefusalIsRecordedForTheFailedTokenOnlyWhileItIsCurrent(t *testin
 		if failed != nil {
 			cause.LoginFingerprint = credentialsString(fingerprint(*failed))
 		}
-		outcome := CredentialSyncOutcome{SessionID: "child", UnchangedLogin: &snapshot, Actions: []CredentialSyncAction{}}
+		outcome := CredentialSyncOutcome{SessionID: "child", UnchangedLogin: LoginIdentity(HarnessKindClaude, bytes), Actions: []CredentialSyncAction{}}
 		if current, ok := ClaudeAccessTokenFingerprint(bytes); ok {
 			outcome.CurrentAccessToken = &current
 		}
@@ -889,19 +903,19 @@ func TestARefusedLoginObservationCannotRejectALaterHostRefresh(t *testing.T) {
 	if err := os.WriteFile(marker, previous, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	observed := CredentialSnapshotOf(HarnessKindCodex, previous)
+	observed := LoginIdentity(HarnessKindCodex, previous)
 	result := &CredentialSyncResult{
 		ProfileID: "codex4",
 		Trigger:   &CredentialSyncCause{SessionID: "failed-session", Ordinal: 1, Reason: CredentialSyncReasonAuthenticationFailure},
 		Outcomes: []CredentialSyncOutcome{{
 			SessionID:      "failed-session",
-			UnchangedLogin: &observed,
+			UnchangedLogin: observed,
 			Actions:        []CredentialSyncAction{},
 		}},
 	}
 	// The host refreshes after the sync made its observation, before
 	// delivery.
-	if err := os.WriteFile(marker, codexCredentials(t, "2026-09-25T22:49:05.000Z"), 0o666); err != nil {
+	if err := os.WriteFile(marker, renewedCodexCredentials(t), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	profile := NewHarnessProfile(HarnessKindCodex, home)
@@ -1101,7 +1115,7 @@ func TestAStrippedCodexCopyHasTheIdentityOfItsProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	profile, err := LoginFingerprintReadFile(HarnessKindCodex, host)
+	profile, expiry, err := LoginReadFile(HarnessKindCodex, host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,15 +1123,47 @@ func TestAStrippedCodexCopyHasTheIdentityOfItsProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profile == nil || profile != copied {
+	token, ok := CodexAccessTokenFingerprint(full)
+	if !ok || expiry == nil || *expiry != codexFixtureExpirySeconds*1000 || profile != (LoginFingerprintAccessToken{Value: token}) || profile != copied {
 		t.Fatalf("profile %v, copy %v", profile, copied)
 	}
 	renewed := codexLogin(t, "2026-01-02T00:00:00Z", credentialsString("host-refresh-2"))
 	if err := os.WriteFile(host, renewed, 0o666); err != nil {
 		t.Fatal(err)
 	}
+	if after, _ := LoginFingerprintReadFile(HarnessKindCodex, host); after != copied {
+		t.Fatal("metadata alone renewed the login")
+	}
+	if err := os.WriteFile(host, renewedCodexCredentials(t), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if after, _ := LoginFingerprintReadFile(HarnessKindCodex, host); after == copied {
 		t.Fatal("a renewed login is another login")
+	}
+	key := []byte(`{"OPENAI_API_KEY":"fixture"}`)
+	if err := os.WriteFile(host, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if login, expiry, err := LoginReadFile(HarnessKindCodex, host); err != nil || expiry != nil || login != (LoginFingerprintFile{Value: CredentialFingerprint(key)}) {
+		t.Fatalf("API key %v %v %v", login, expiry, err)
+	}
+	var previous LoginFingerprint
+	for _, apiKey := range []string{"one", "two"} {
+		data := []byte(fmt.Sprintf(`{"auth_mode":"apikey","OPENAI_API_KEY":%q,"tokens":{"access_token":%q}}`, apiKey, codexAccessToken(t, codexFixtureExpirySeconds)))
+		if err := os.WriteFile(host, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if fp, ok := CodexAccessTokenFingerprint(data); ok || fp != "" {
+			t.Fatal("used leftover token")
+		}
+		if expiry, ok := CredentialExpiry(HarnessKindCodex, data); ok || expiry != 0 {
+			t.Fatal("used leftover expiry")
+		}
+		login, expiry, err := LoginReadFile(HarnessKindCodex, host)
+		if err != nil || expiry != nil || login == previous || login != (LoginFingerprintFile{Value: LoginCopyFingerprint(HarnessKindCodex, data)}) {
+			t.Fatalf("key rotation %v %v %v", login, expiry, err)
+		}
+		previous = login
 	}
 }
 
@@ -1376,7 +1422,7 @@ func TestDeliveryRegistrationConsumesAMatchingHeldLoginInEitherOrder(t *testing.
 			// There is no second worker report to undo registration.
 			rejected.ObserveWorker(profile, session, publication(current))
 		}
-		rejected.StartDelivery(PassTargetUnpublished(&target), current)
+		rejected.StartDelivery(PassTargetUnpublished(&target), current, current)
 		if !reportFirst {
 			if state := rejected.DeliveryState(profile, session); state != LoginDeliveryState(LoginDeliveryStatePending{}) {
 				t.Fatalf("state %#v", state)
@@ -1391,9 +1437,79 @@ func TestDeliveryRegistrationConsumesAMatchingHeldLoginInEitherOrder(t *testing.
 		}
 		// A later attempt after the actor retires needs fresh evidence.
 		rejected.RetainHeldLogins(func(string) bool { return false })
-		rejected.StartDelivery(PassTargetUnpublished(&target), current)
+		rejected.StartDelivery(PassTargetUnpublished(&target), current, current)
 		if state := rejected.DeliveryState(profile, session); state != LoginDeliveryState(LoginDeliveryStatePending{}) {
 			t.Fatalf("state %#v", state)
+		}
+	}
+}
+
+func TestCodexDeliveryAcrossWorkerUpgrade(t *testing.T) {
+	target := deliveryTarget("helper", "home", false)
+	target.Harness = HarnessKindCodex
+	pass := PassTargetUnpublished(&target)
+	data := codexCredentials(t, "2026-09-25T20:00:00Z")
+	token, _ := CodexAccessTokenFingerprint(data)
+	file := LoginCopyFingerprint(target.Harness, data)
+	for _, protocol := range []uint32{137, 138} {
+		for _, first := range []bool{true, false} {
+			var r RejectedLogins
+			held := token
+			if protocol == 137 {
+				held = file
+			}
+			view := NewWorkerPublication(&held, nil, 2)
+			view.SetProtocol(&protocol)
+			observe := func() { r.ObserveWorker(target.ProfileID, target.SessionID, &view) }
+			if first {
+				observe()
+			}
+			r.StartDelivery(pass, token, file)
+			if !first {
+				observe()
+			}
+			for range 2 {
+				if _, ok := r.DeliveryState(target.ProfileID, target.SessionID).(LoginDeliveryStateConcluded); !ok {
+					t.Fatalf("protocol %d first %v still pending", protocol, first)
+				}
+				r.StartDelivery(pass, token, file)
+			}
+			for i, failed := range []string{"older", token} {
+				var want LoginFailureVerdict = LoginFailureVerdictRenewed{}
+				if failed == token {
+					want = LoginFailureVerdictRefused{}
+				}
+				cause := &CredentialSyncCause{SessionID: target.SessionID, Ordinal: uint64(i + 1), Reason: CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failed}
+				r.Accept(target.ProfileID, cause)
+				profile := NewHarnessProfile(target.Harness, target.ProfileHome)
+				current := LoginIdentity(target.Harness, data)
+				r.Conclude(&CredentialSyncResult{ProfileID: target.ProfileID, Trigger: cause, Outcomes: []CredentialSyncOutcome{{SessionID: target.SessionID, UnchangedLogin: current}}}, &profile)
+				if verdict := r.FailureVerdict(target.ProfileID, cause, current, true); verdict != want {
+					t.Fatalf("protocol %d verdict %T want %T", protocol, verdict, want)
+				}
+			}
+		}
+	}
+}
+
+func TestCodexTokenReplacedByAPIKeyWhileRetryOwed(t *testing.T) {
+	target := deliveryTarget("helper", "home", false)
+	profile := NewHarnessProfile(HarnessKindCodex, target.ProfileHome)
+	failed := "failed"
+	cause := &CredentialSyncCause{SessionID: target.SessionID, Ordinal: 1, Reason: CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &failed}
+	key := LoginIdentity(HarnessKindCodex, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"key"}`))
+	held := key.Hash()
+	var r RejectedLogins
+	r.Accept(target.ProfileID, cause)
+	r.Conclude(&CredentialSyncResult{ProfileID: target.ProfileID, Trigger: cause, Outcomes: []CredentialSyncOutcome{{SessionID: target.SessionID, UnchangedLogin: key}}}, &profile)
+	for _, step := range []struct {
+		intent *string
+		want   LoginFailureVerdict
+	}{{&failed, LoginFailureVerdictRetryOwed{}}, {nil, LoginFailureVerdictRenewed{}}} {
+		view := NewWorkerPublication(&held, step.intent, cause.Ordinal)
+		r.ObserveWorker(target.ProfileID, target.SessionID, &view)
+		if got := r.FailureVerdict(target.ProfileID, cause, key, true); got != step.want {
+			t.Fatalf("verdict %T want %T", got, step.want)
 		}
 	}
 }
@@ -1440,16 +1556,16 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	var rejected RejectedLogins
 	first := rejected.ConsumeTargets([]CredentialSyncTarget{old})
 	stale := first.PassTargetOf(&first.Targets()[0])
-	rejected.StartDelivery(stale, "renewed")
+	rejected.StartDelivery(stale, "renewed", "renewed")
 	current := func(rejected *RejectedLogins) LoginDeliveryState { return rejected.DeliveryState("old", "child") }
 	expect("registered", current(&rejected), pending)
 	// The worker rejects the install: the entry saves what it read back.
 	readBack := CredentialSnapshotOf(HarnessKindClaude, claudeLoginWithToken(t, "kept"))
-	rejected.ConcludeDelivery(stale, "renewed", concluded("rejected"), &readBack)
+	rejected.ConcludeDelivery(stale, "renewed", "renewed", concluded("rejected"), &readBack)
 	expectMismatch(&rejected, &old, "renewed", &readBack, true)
 	// An unreadable login ends the entry and keeps the mismatch.
 	staleEnd := "profile has no current readable login"
-	rejected.EndDelivery(stale, nil, staleEnd)
+	rejected.EndDelivery(stale, nil, "", staleEnd)
 	expectMismatch(&rejected, &old, "renewed", &readBack, true)
 
 	// The session moves to a profile that takes no login; the new profile's pass
@@ -1461,10 +1577,10 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	}
 	rejected.SettleDelivery(fresh, "not an eligible login target")
 	expect("the old profile's wait has no entry", current(&rejected), nil)
-	rejected.StartDelivery(stale, "renewed")
+	rejected.StartDelivery(stale, "renewed", "renewed")
 	rejected.SettleDelivery(stale, "stale")
-	rejected.EndDelivery(stale, nil, "stale")
-	rejected.ConcludeDelivery(stale, "renewed", pending, nil)
+	rejected.EndDelivery(stale, nil, "", "stale")
+	rejected.ConcludeDelivery(stale, "renewed", "renewed", pending, nil)
 	expect("old entry", current(&rejected), nil)
 	expect("new entry", rejected.DeliveryState("new", "child"), concluded("not an eligible login target"))
 
@@ -1476,9 +1592,9 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	if back.Generation <= stale.Generation {
 		t.Fatalf("generation %d did not advance past %d", back.Generation, stale.Generation)
 	}
-	rejected.StartDelivery(stale, "renewed")
+	rejected.StartDelivery(stale, "renewed", "renewed")
 	expect("stale start", current(&rejected), nil)
-	rejected.StartDelivery(back, "renewed")
+	rejected.StartDelivery(back, "renewed", "renewed")
 	expect("returned start", current(&rejected), pending)
 
 	// A publication that leaves a session's target unchanged keeps its
@@ -1495,12 +1611,12 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	rejected = RejectedLogins{}
 	before := rejected.ConsumeTargets([]CredentialSyncTarget{old})
 	pass := before.PassTargetOf(&before.Targets()[0])
-	rejected.StartDelivery(pass, "renewed")
+	rejected.StartDelivery(pass, "renewed", "renewed")
 	expect("pending entry", current(&rejected), pending)
 	rejected.ConsumeTargets([]CredentialSyncTarget{})
 	returned := rejected.ConsumeTargets([]CredentialSyncTarget{old})
 	pass = returned.PassTargetOf(&returned.Targets()[0])
-	rejected.EndDelivery(pass, nil, "refused: not the pass's own entry")
+	rejected.EndDelivery(pass, nil, "", "refused: not the pass's own entry")
 	expect("not the pass's own entry", current(&rejected), pending)
 	rejected.UnreadableDelivery(pass, "profile has no current readable login")
 	expect("unreadable", current(&rejected), concluded("profile has no current readable login"))
@@ -1511,22 +1627,22 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	rejected = RejectedLogins{}
 	before = rejected.ConsumeTargets([]CredentialSyncTarget{old})
 	pass = before.PassTargetOf(&before.Targets()[0])
-	rejected.StartDelivery(pass, "renewed")
-	rejected.ConcludeDelivery(pass, "renewed", concluded("rejected"), &readBack)
+	rejected.StartDelivery(pass, "renewed", "renewed")
+	rejected.ConcludeDelivery(pass, "renewed", "renewed", concluded("rejected"), &readBack)
 	rejected.ConsumeTargets([]CredentialSyncTarget{})
 	returned = rejected.ConsumeTargets([]CredentialSyncTarget{old})
 	back = returned.PassTargetOf(&returned.Targets()[0])
 	if back.Generation <= pass.Generation {
 		t.Fatalf("generation %d did not advance past %d", back.Generation, pass.Generation)
 	}
-	rejected.StartDelivery(back, "renewed")
+	rejected.StartDelivery(back, "renewed", "renewed")
 	expectMismatch(&rejected, &old, "renewed", &readBack, true)
 	expect("the entry follows the new generation and keeps its state", current(&rejected), concluded("rejected"))
 	// The returned pass owns the entry: it can conclude it.
-	rejected.EndDelivery(back, nil, "ended")
+	rejected.EndDelivery(back, nil, "", "ended")
 	expect("ended", current(&rejected), concluded("ended"))
 	// A different login ends the rejection.
-	rejected.StartDelivery(back, "next login")
+	rejected.StartDelivery(back, "next login", "next login")
 	expectMismatch(&rejected, &old, "renewed", &readBack, false)
 	expectMismatch(&rejected, &old, "next login", &readBack, false)
 
@@ -1536,26 +1652,26 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 	// does not write it; the rejection is about the login and the target, so it
 	// is kept. The same holds when the reply arrives while the session is out of
 	// the list, and a session that now has another target keeps nothing.
-	inFlight := func(returnsBeforeReply bool) *RejectedLogins {
+	inFlight := func(old CredentialSyncTarget, returnsBeforeReply bool) *RejectedLogins {
 		rejected := &RejectedLogins{}
 		before := rejected.ConsumeTargets([]CredentialSyncTarget{old})
 		pass := before.PassTargetOf(&before.Targets()[0])
-		rejected.StartDelivery(pass, "renewed")
+		rejected.StartDelivery(pass, "renewed", "first file")
 		rejected.ConsumeTargets([]CredentialSyncTarget{})
 		if returnsBeforeReply {
 			returned := rejected.ConsumeTargets([]CredentialSyncTarget{old})
-			rejected.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed")
+			rejected.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed", "first file")
 		}
-		rejected.ConcludeDelivery(pass, "renewed", concluded("rejected"), &readBack)
+		rejected.ConcludeDelivery(pass, "renewed", "first file", concluded("rejected"), &readBack)
 		if !returnsBeforeReply {
 			returned := rejected.ConsumeTargets([]CredentialSyncTarget{old})
-			rejected.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed")
+			rejected.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed", "first file")
 		}
 		return rejected
 	}
 	for _, returnsBeforeReply := range []bool{true, false} {
-		rejected := inFlight(returnsBeforeReply)
-		expectMismatch(rejected, &old, "renewed", &readBack, true)
+		rejected := inFlight(old, returnsBeforeReply)
+		expectMismatch(rejected, &old, "first file", &readBack, true)
 		want := concluded("rejected")
 		if returnsBeforeReply {
 			// The entry is the returning pass's, which the old pass cannot
@@ -1564,11 +1680,73 @@ func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
 		}
 		expect("in flight", rejected.DeliveryState("old", "child"), want)
 	}
+	// A metadata edit changes the stripped file reported by a protocol 137 worker
+	// even though the delivery is still for the same access token.
+	codex := old
+	codex.Harness = HarnessKindCodex
+	legacy := inFlight(codex, false)
+	returned = legacy.ConsumeTargets([]CredentialSyncTarget{codex})
+	editedPass := returned.PassTargetOf(&returned.Targets()[0])
+	legacy.StartDelivery(editedPass, "renewed", "edited file")
+	expectMismatch(legacy, &codex, "first file", &readBack, false)
+	token := "renewed"
+	legacy.EndDelivery(editedPass, &token, "first file", "stale")
+	legacy.ConcludeDelivery(editedPass, token, "first file", concluded("stale"), &readBack)
+	expectMismatch(legacy, &codex, "first file", &readBack, false)
+	expect("late reply", legacy.DeliveryState(codex.ProfileID, codex.SessionID), pending)
+	protocol := uint32(137)
+	for _, file := range []string{"first file", "edited file"} {
+		report := NewWorkerPublication(&file, nil, 1)
+		report.SetProtocol(&protocol)
+		legacy.ObserveWorker(codex.ProfileID, codex.SessionID, &report)
+		want := pending
+		if file == "edited file" {
+			want = loginDeliveryStateWorkerHoldsCurrentLogin()
+		}
+		expect(file, legacy.DeliveryState(codex.ProfileID, codex.SessionID), want)
+	}
+	// The same edit in the other order: the protocol 137 worker reports the
+	// edited file before the pass registers it, and registering settles it.
+	early := inFlight(codex, true)
+	edited := "edited file"
+	report := NewWorkerPublication(&edited, nil, 1)
+	report.SetProtocol(&protocol)
+	early.ObserveWorker(codex.ProfileID, codex.SessionID, &report)
+	expect("edited file reported first", early.DeliveryState(codex.ProfileID, codex.SessionID), pending)
+	returned = early.ConsumeTargets([]CredentialSyncTarget{codex})
+	early.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed", edited)
+	expect("edited file registered", early.DeliveryState(codex.ProfileID, codex.SessionID), loginDeliveryStateWorkerHoldsCurrentLogin())
+
+	// A rejection is about one copy, not about the token. The worker rejected
+	// copy Y and kept copy X, which has the same access token, so it reports
+	// that token and registering Y sees the worker "holding" it. The rejection
+	// stays: only a changed copy or target clears it.
+	tokenHeld := codex
+	tokenHeld.ProfileID = "old"
+	held := "tok"
+	tokenIdentity := uint32(RelayCodexTokenIdentityProtocol)
+	snapX := CredentialSnapshotOf(HarnessKindClaude, claudeLoginWithToken(t, "copy x"))
+	snapZ := CredentialSnapshotOf(HarnessKindClaude, claudeLoginWithToken(t, "copy z"))
+	var sameToken RejectedLogins
+	registered := sameToken.ConsumeTargets([]CredentialSyncTarget{tokenHeld})
+	pass = registered.PassTargetOf(&registered.Targets()[0])
+	sameToken.StartDelivery(pass, "tok", "copyY")
+	sameToken.ConcludeDelivery(pass, "tok", "copyY", concluded("rejected"), &snapX)
+	report = NewWorkerPublication(&held, nil, 1)
+	report.SetProtocol(&tokenIdentity)
+	sameToken.ObserveWorker(tokenHeld.ProfileID, tokenHeld.SessionID, &report)
+	sameToken.StartDelivery(pass, "tok", "copyY")
+	expect("the worker holds the token", sameToken.DeliveryState(tokenHeld.ProfileID, tokenHeld.SessionID), loginDeliveryStateWorkerHoldsCurrentLogin())
+	expectMismatch(&sameToken, &tokenHeld, "copyY", &snapX, true)
+	expectMismatch(&sameToken, &tokenHeld, "copyY", &snapZ, false)
+	sameToken.StartDelivery(pass, "tok", "copyZ")
+	expectMismatch(&sameToken, &tokenHeld, "copyY", &snapX, false)
+
 	var retargeted RejectedLogins
 	before = retargeted.ConsumeTargets([]CredentialSyncTarget{old})
 	pass = before.PassTargetOf(&before.Targets()[0])
 	retargeted.ConsumeTargets([]CredentialSyncTarget{newTarget})
-	retargeted.ConcludeDelivery(pass, "renewed", pending, &readBack)
+	retargeted.ConcludeDelivery(pass, "renewed", "renewed", pending, &readBack)
 	expectMismatch(&retargeted, &old, "renewed", &readBack, false)
 }
 

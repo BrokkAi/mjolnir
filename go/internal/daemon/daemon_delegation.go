@@ -593,6 +593,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 	tick := intervalTicks(cancellation, 250*time.Millisecond)
 	quotaOpen := true
 	refreshOpen := true
+	blockedOpen := true
 	for {
 		if config, probed, started := pol.StartQuotaSourceScan(); started {
 			held := controller.Controller{Config: config, State: core.NewStateState()}
@@ -612,7 +613,10 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 			loop.startReady()
 			loop.startCompletions()
 		}
-		var quotaReady, refreshReady <-chan struct{}
+		var quotaReady, refreshReady, blockedReady <-chan struct{}
+		if blockedOpen {
+			blockedReady = state.loginBlockedFeed.Ready()
+		}
 		if quotaOpen {
 			quotaReady = pol.QuotaRx.Ready()
 		}
@@ -661,6 +665,14 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 			case closed:
 				refreshOpen = false
 				slog.Error("delegation quota refresh intent feed stopped")
+			}
+		case <-blockedReady:
+			update, ok, closed := state.loginBlockedFeed.TryRecv()
+			switch {
+			case ok:
+				pol.LoginBlocked(update)
+			case closed:
+				blockedOpen = false
 			}
 		case <-quotaReady:
 			update, ok, closed := pol.QuotaRx.TryRecv()

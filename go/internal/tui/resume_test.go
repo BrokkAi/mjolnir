@@ -846,6 +846,24 @@ func TestASessionItsHarnessHasNotNamedIsListedByItsCreatedTitle(t *testing.T) {
 	}
 }
 
+func TestNarrowResumeListKeepsBothShortIDs(t *testing.T) {
+	first, second := stoppedSession(), stoppedSession()
+	first.ID = "01234567000000000000000000000000"
+	second.ID = "89abcdef000000000000000000000000"
+	title := "Shared session title"
+	first.SessionTitleOverride, second.SessionTitleOverride = &title, &title
+	dashboard := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{first, second}))
+	dashboard.setSessionVerdict(first.ID, wiretypes.SessionVerdict{ContainerUpgrade: core.RecoveryHoldCommittedUpgrade})
+	openResumeDialog(dashboard, 1, nil)
+	resumeSwitchToHel(t, dashboard)
+	screen := strings.Join(drawn(dashboard, 60, 34), "\n")
+	for _, want := range []string{core.ShortID(first.ID) + unavailableMark(), core.ShortID(second.ID)} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("missing %q:\n%s", want, screen)
+		}
+	}
+}
+
 // The active tab is highlighted whether or not the strip has focus, so the
 // current tab is visible at a glance.
 func TestTheActiveTabIsHighlightedWithoutFocus(t *testing.T) {

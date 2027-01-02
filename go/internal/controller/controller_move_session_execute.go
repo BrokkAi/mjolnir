@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -346,7 +347,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	// needs no staged reload, so the gate waits until the hold
 	// shows a reload still has to be sent (below).
 	if !operation.InPlaceState.IsFenced() && !operation.InPlaceState.HandoffComplete() {
-		if err := EnsureWorkerSupportsInPlaceMove(id, protocolVersion, idleMovePurpose(operation)); err != nil {
+		if err := EnsureWorkerSupportsInPlaceMove(id, c.State.Sessions.Index(id).HarnessKind, protocolVersion, idleMovePurpose(operation)); err != nil {
 			return err
 		}
 	}
@@ -417,8 +418,8 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 			var refusal string
 			var refused bool
 			switch {
-			case stoppingChildren && operation.QuotaStopReason != nil:
-				refusal, refused = "automatic quota Move would stop existing sub-agents", true
+			case stoppingChildren && operation.IsAutomaticSwitch():
+				refusal, refused = "automatic Move would stop existing sub-agents", true
 			case stoppingChildren && operation.AcceptedPreparation != nil && !operation.AcceptedPreparation.StopsSubagents:
 				refusal, refused = "sub-agents appeared after preparation; prepare and confirm Move again before stopping them", true
 			default:
@@ -432,7 +433,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 				}
 				return fmt.Errorf("%s; close or finish those children before moving to this harness", refusal)
 			}
-			stopConfirmed := operation.QuotaStopReason == nil &&
+			stopConfirmed := !operation.IsAutomaticSwitch() &&
 				(operation.AcceptedPreparation == nil || operation.AcceptedPreparation.StopsSubagents)
 			if stopConfirmed && stoppingChildren {
 				if err := executor.StopBorrowedWorkersBeforeQuiesce(ctx); err != nil {
@@ -647,8 +648,8 @@ type inPlacePostHoldState struct {
 	// worker is the Move's lifecycle preparation, asked for the Windows
 	// helper once the worker reports its reload status.
 	worker LifecycleWorker
-	// memorySeed is that helper, nil until prepared or when none is needed.
-	memorySeed *workerstaging.WindowsStoreRunner
+	// The target helpers, empty until prepared or when none is needed.
+	inPlaceStagingHelpers
 }
 
 // The in-place swap once the worker holds dispatch: settle a committed
@@ -707,17 +708,17 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	}
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
-			seed, err := c.inPlaceMemorySeed(id, state.worker)
+			helpers, err := c.inPlaceStagingHelpers(id, state.destProfile, state.worker)
 			if err != nil {
 				return err
 			}
-			state.memorySeed = seed
-			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, idleMovePurpose(operation)); err != nil {
-				return err
-			}
+			state.inPlaceStagingHelpers = helpers
 			sourceHarness := state.destProfile.Kind
 			if session := c.State.Sessions.GetShared(id); session != nil {
 				sourceHarness = session.HarnessKind
+			}
+			if err := EnsureWorkerSupportsInPlaceMove(id, sourceHarness, state.protocolVersion, idleMovePurpose(operation)); err != nil {
+				return err
 			}
 			operational, err := conn.Client.Status(ctx)
 			if err != nil {
@@ -733,6 +734,13 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				}
 				if !operational.SafeToMove(sourceHarness, core.MovePurposeQuotaRetry) {
 					return errors.New("automatic quota Move aborted because the session is working")
+				}
+			} else if operation.LoginRecovery != nil {
+				if err := checkLoginRecoveryMove(operation.LoginRecovery, &operational); err != nil {
+					return err
+				}
+				if !operational.SafeToMove(sourceHarness, core.MovePurposeLoginRecovery) {
+					return ErrLoginRecoveryMoveBusy
 				}
 			} else if !operation.AcknowledgeInterruption {
 				if !(operational.SafeToMove(sourceHarness, core.MovePurposeManual) && !inPlaceRestartBlockedByWork(&operational)) {
@@ -777,7 +785,11 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 		}
 		var utilityHandoff *string
 		if !nativeContinuity {
-			handoff, err := c.prepareInPlaceHandoff(ctx, id, &previousSession, &sourceBackend, state.destProfile, !state.hadPriorExpectedStoreID, executor)
+			// Until the reload commits, the source's native summary is still
+			// owed, on the first pass and after a preparation yield alike. A
+			// started reload has left the source.
+			handoff, err := c.prepareInPlaceHandoff(ctx, id, &previousSession, &sourceBackend, state.destProfile,
+				*state.reloadProgress == inPlaceReloadProgressBeforeCommit, executor)
 			if err != nil {
 				return err
 			}
@@ -903,6 +915,9 @@ func (c *Controller) executeInPlaceQuiesce(ctx context.Context, executor core.Co
 // Both kinds of Move carry the accepted interruption decision through to
 // the worker. An automatic retry never has permission to interrupt.
 func idleMovePurpose(operation *core.MoveOperation) core.MovePurpose {
+	if operation.LoginRecovery != nil {
+		return core.MovePurposeLoginRecovery
+	}
 	if operation.QuotaStopReason != nil {
 		return core.MovePurposeQuotaRetry
 	}
@@ -933,10 +948,21 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			WorkerProtocol:  state.protocolVersion,
 			// Prepared before the session permit, as a refresh's is.
 			WindowsMemorySeedRunner: state.memorySeed,
+			CatalogWorker:           state.catalogWorker,
 		}, workerstaging.LaunchHistoryStored{}, nil)
 	if err != nil {
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
+	}
+	// The destination login may have changed since preparation. Check the
+	// copy the worker would install before asking it to commit the reload.
+	if login := operation.LoginRecovery; login != nil && state.destProfile.Kind.CopiesOmitRefreshToken() {
+		storedAuth := accounts.UsesStoredLogin(c.State.Sessions.Index(id).LastProfile, state.destProfile, staged.Site)
+		token, signedIn := staged.Login.(core.LoginFingerprintAccessToken)
+		if err := CheckRecoveryLogin(storedAuth, token.Value, signedIn, login.RejectedLogin, staged.LoginExpiresAtMs, core.EpochMillis()); err != nil {
+			c.State.Sessions.Insert(id, *previousSession)
+			return fmt.Errorf("%w: %w", ErrLoginRecoveryDestinationUnusable, err)
+		}
 	}
 	aws := launchConfig.WorkerAWS(sourceBackend.HostOS())
 	aws.StagedAwsProfile = staged.AwsProfile
@@ -965,6 +991,9 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	reload := core.RelayRequestRestartHarnessInPlace{
 		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
 		LaunchConfig: *launchConfig, CandidateID: &candidate, IdleFor: idleMovePurpose(operation),
+		// The worker checks that it still owes the failed turn's retry in
+		// the decision that checks it is idle.
+		LoginRecovery: operation.LoginRecovery,
 	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,
@@ -1006,6 +1035,12 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			committedFailure = &message
 		}
 	}
+	loginSuperseded := false
+	if isRejected {
+		if detail, ok := rejected.Err.Detail.(core.RelayErrorDetailLoginRecoverySuperseded); ok && detail.OperationID == operation.OperationID {
+			loginSuperseded = true
+		}
+	}
 	reloadInProgress := false
 	if isRejected {
 		if detail, ok := rejected.Err.Detail.(core.RelayErrorDetailReloadInProgress); ok && detail.OperationID == operation.OperationID {
@@ -1022,13 +1057,21 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			return err
 		}
 		*state.reloadProgress = inPlaceReloadProgressFailedAfterCommit
-	case isRejected && rejected.Err.Code == core.RelayErrorCodeInvalidState && rejected.Err.Detail == nil:
+	case isRejected && rejected.Err.Code == core.RelayErrorCodeInvalidState && (rejected.Err.Detail == nil || loginSuperseded):
 		*state.reloadProgress = inPlaceReloadProgressBeforeCommit
 		c.State.Sessions.Insert(id, *previousSession)
+		// The worker refused before it committed: the session keeps its
+		// profile, and the Move ends as superseded.
+		if loginSuperseded {
+			return ErrLoginRecoveryMoveSuperseded
+		}
 		// Only a retryable pre-commit refusal leaves the same quota
 		// assessment waiting for work. Committed reloads have typed details.
 		if operation.QuotaStopReason != nil && rejected.Err.Retryable {
 			return ErrQuotaMoveBusy
+		}
+		if operation.LoginRecovery != nil && rejected.Err.Retryable {
+			return ErrLoginRecoveryMoveBusy
 		}
 	case reloadInProgress:
 		*state.reloadProgress = inPlaceReloadProgressUnknown

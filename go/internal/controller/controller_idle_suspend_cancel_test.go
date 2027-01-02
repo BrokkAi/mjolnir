@@ -112,13 +112,13 @@ func checkIdleSuspendCancelled(t *testing.T, local, sealed bool) {
 	e.borrowerLive = !sealed
 	previous := *session
 	finished, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
-		capture := &suspendCapture{manager: &channels.Control}
+		capture := &suspendCapture{manager: &channels.Control, retry: CheckpointRetryWithoutCheckpoint}
 		defer capture.release()
 		var held controllerRelayLease
 		defer dropHeldRelay(&held)
 		_, done, err := c.prepareCheckpointStop(
 			ctx, &admission, id, e, &attempt, &previous, &held, true, capture,
-			true, false, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint, false, "",
+			true, false, SuspendSettlementSuspend, false, "",
 		)
 		return done, err
 	})

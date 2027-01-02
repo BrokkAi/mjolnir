@@ -693,6 +693,7 @@ export interface ViewerSession {
   managed_checkout_kind?: ManagedCheckoutKind;
   workspace_id?: string;
   title: string;
+  display_title?: string;
   given_title?: string;
   subagent_parent_id?: string;
   subagent_task_name?: string;
@@ -776,6 +777,7 @@ export type SummaryField =
   | 'workspace_id'
   | 'bundle_id'
   | 'title'
+  | 'display_title'
   | 'given_title'
   | 'subagent_parent_id'
   | 'subagent_session_ids'
@@ -824,6 +826,10 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 };
 
 export type SessionRow = ViewerSession | SessionSummary;
+
+export function sessionTitle(row: SessionRow | undefined, fallback = row?.id ?? ''): string {
+  return (row?.display_title ?? row?.title) || fallback;
+}
 
 /** Whether recovery keeps this session from resuming. */
 export function hasRecoveryHold(row: Pick<SessionRow, 'verdict'>): boolean {
@@ -900,6 +906,12 @@ export interface ViewerQuota {
   account_verification_url?: string;
   /** Opaque key shared by profiles that read the same account quota. */
   account_identity_hash?: string;
+  /**
+   * Present only while sessions wait on this profile's confirmed expired
+   * login. `login_command` is the full command that signs in again; the daemon
+   * supplies it because it knows the instance the command must name.
+   */
+  expired_login?: { blocked_sessions: number; login_command: string };
 }
 
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
@@ -1774,6 +1786,14 @@ export interface PreflightResumeRequest {
 export type PreflightResume =
   | { kind: 'ready' }
   | { kind: 'converting-raw-checkout'; preview: RawConversionPreview }
+  | {
+      /** An attached session whose recorded working directory is confirmed gone on a bare target. */
+      kind: 'missing-directory';
+      original_directory: string;
+      target_id: string;
+      /** Omitted when false. */
+      has_saved_uncommitted_edits?: boolean;
+    }
   | { kind: 'unavailable'; detail: string };
 
 /* -------------------------------------------------------------------------- */
@@ -2000,6 +2020,8 @@ export interface NewSessionPreflightRequest {
 
 export interface PreflightNew {
   project_directory?: string;
+  /** Why a bare-target directory is not a committed Git checkout; omitted or empty when it is one. */
+  plain_directory?: string;
   managed_worktree: ManagedWorktreeOptions;
   remote_repairs: LocalRemoteRepair[];
   dirty_repositories: string[];
@@ -2347,6 +2369,10 @@ export type ControllerAction =
       queue: ResumeQueueDisposition;
       additional_mounts?: AdditionalMountWire[] | null;
       resource_allocation?: SessionResourceAllocation | null;
+      /** A replacement for a confirmed-missing working directory; the validated, canonical path. */
+      project_directory?: string;
+      /** Sent only when the person opted in. */
+      restore_uncommitted_edits?: boolean;
     }
   | { action: 'move'; request: MoveSessionRequest }
   | { action: 'open'; session_id: string }

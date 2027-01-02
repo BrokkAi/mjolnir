@@ -4791,13 +4791,18 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 	case report == nil:
 		status = l10n.T("no quota report yet")
 	default:
-		if label, ok := report.ErrorLabel(); ok {
-			if report.AccountVerificationURL != nil {
-				status = l10n.F("error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s", core.MjCommand("quota --refresh"), *report.AccountVerificationURL)
-			} else if limit, ok := report.RateLimitLabel(now); ok {
-				status = l10n.F("error: %s (%s)", label, limit)
-			} else {
-				status = l10n.F("error: %s", label)
+		if problem := report.Problem(now); problem != nil {
+			words := l10n.Current()
+			switch problem := problem.(type) {
+			case wiretypes.QuotaProblemVerification:
+				status = l10n.F("error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s", core.MjCommand("quota --refresh"), problem.URL)
+			case wiretypes.QuotaProblemExpiredLogin:
+				label, _ := report.DisplayErrorLabel()
+				status = l10n.F("error: %s; run `%s`", label, core.MjCommand("login "+core.MjProfileOption(id)))
+			case wiretypes.QuotaProblemRefusedCheck:
+				status = l10n.F("error: %s (%s)", problem.Fallback.In(words), problem.Countdown().In(words))
+			case wiretypes.QuotaProblemError:
+				status = l10n.F("error: %s", problem.Message.In(words))
 			}
 		} else if label, ok := report.WindowlessLabel(); ok {
 			status = label

@@ -1189,6 +1189,17 @@ func RelayRequestMethodName(request RelayRequest) string {
 	panic(fmt.Sprintf("unknown relay request %T", request))
 }
 
+// LoginRecoveryMoveProtocol is the oldest relay protocol whose worker can carry
+// this harness's owed authentication retry through a login_recovery Move.
+// Protocol 137 understands the move purpose. Codex workers identify
+// tokens from 138 and owe authentication retries from 139.
+func (k HarnessKind) LoginRecoveryMoveProtocol() uint32 {
+	if k == HarnessKindCodex {
+		return RelayCodexLoginRetryProtocol
+	}
+	return RelayLoginRecoveryMoveProtocol
+}
+
 // RelayRequestMinimumProtocol is the oldest protocol that understands this
 // method or command payload. Form answers landed in protocol 2, hidden
 // context in 3, project-memory sync in 4, user shell commands in 5, the
@@ -1200,7 +1211,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayKeepS3Protocol
 	case RelayRequestRequestQuiesce:
 		if request.IdleFor != "" {
-			return RelayIdleMoveProtocol
+			return request.IdleFor.MinimumProtocol()
 		}
 		if request.Park {
 			return RelayParkCommitProtocol
@@ -1311,7 +1322,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 			return RelayChildOracleProtocol
 		}
 		if request.IdleFor != "" {
-			return RelayIdleMoveProtocol
+			return request.IdleFor.MinimumProtocol()
 		}
 		return RelayInPlaceMoveProtocol
 	case RelayRequestHoldInPlaceMoveDispatch, RelayRequestDiscardHeldMoveCommands, RelayRequestSubmitFront,
@@ -2729,6 +2740,10 @@ type RelayRequestRestartHarnessInPlace struct {
 	CandidateID     *string            `json:"candidate_id,omitempty"`
 	// Empty for an acknowledged interruption or a legacy request.
 	IdleFor MovePurpose `json:"idle_for,omitempty"`
+	// LoginRecovery is the failed turn an expired-login Move carries. The
+	// worker refuses the reload, in the decision that checks IdleFor, unless
+	// it still owes that turn's authentication retry. Protocol 137.
+	LoginRecovery *MoveLoginRecovery `json:"login_recovery,omitempty"`
 }
 
 func (RelayRequestRestartHarnessInPlace) isRelayRequest() {}
@@ -5523,6 +5538,36 @@ func (v *RelayErrorDetailReloadFailedAfterCommit) UnmarshalJSON(data []byte) err
 	return json.Unmarshal(data, (*plain)(v))
 }
 
+// RelayErrorDetailLoginRecoverySuperseded: an expired-login Move's reload was
+// refused before it committed because the worker no longer owes the
+// authentication retry that authorized it. The session keeps its profile.
+type RelayErrorDetailLoginRecoverySuperseded struct {
+	OperationID string `json:"operation_id"`
+}
+
+func (RelayErrorDetailLoginRecoverySuperseded) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of
+// RelayErrorDetailLoginRecoverySuperseded.
+func (v RelayErrorDetailLoginRecoverySuperseded) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailLoginRecoverySuperseded
+	return relayInternalJSON("kind", "login_recovery_superseded", plain(v))
+}
+
+// UnmarshalJSON requires operation_id. A bare null is a no-op, as for any Go
+// Unmarshaler; UnmarshalRelayErrorDetailJSON refuses it before this runs, for
+// want of a "kind".
+func (v *RelayErrorDetailLoginRecoverySuperseded) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayErrorDetailLoginRecoverySuperseded](), "operation_id"); err != nil {
+		return err
+	}
+	type plain RelayErrorDetailLoginRecoverySuperseded
+	return json.Unmarshal(data, (*plain)(v))
+}
+
 type RelayErrorDetailDesynchronized struct {
 	RequestedAfter    uint64 `json:"requested_after"`
 	RequestedDigest   string `json:"requested_digest"`
@@ -5606,6 +5651,7 @@ func (e ElicitationNotPending) Error() string {
 var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetail, error){
 	"reload_in_progress":         relayInternalVariant[RelayErrorDetailReloadInProgress, RelayErrorDetail]("kind", false),
 	"reload_failed_after_commit": relayInternalVariant[RelayErrorDetailReloadFailedAfterCommit, RelayErrorDetail]("kind", false),
+	"login_recovery_superseded":  relayInternalVariant[RelayErrorDetailLoginRecoverySuperseded, RelayErrorDetail]("kind", false),
 	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
 	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
 	"elicitation_not_pending":    relayInternalVariant[RelayErrorDetailElicitationNotPending, RelayErrorDetail]("kind", false),

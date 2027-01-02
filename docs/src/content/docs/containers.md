@@ -302,22 +302,16 @@ session launches. Apple container and Docker through a VM file share also
 mount `cow` attachments read-only, on both local and SSH hosts. Explicit
 `rw` attachments stay writable.
 
-New rootless Podman session containers run as uid and gid `0:0` in Podman's
+Rootless Podman session containers run as uid and gid `0:0` in Podman's
 default user namespace. Container uid 0 maps to the account running Mjolnir,
 so read-write attachments, the workspace, and the mbx cache are writable and
-files created there belong to you on the host. Mjolnir sets
-`HOME=/home/hel` when creating these containers. A root login shell can reset
-`HOME` to `/root`, the root account's passwd home; Mjolnir writes inherited Git
-identity and behavior settings to `/home/hel/.gitconfig`. The worker's
-session-global Git config includes that file by absolute path, independent of
-the worker or harness `HOME`. The include path is stored with the worker launch
-settings and is applied when a worker restarts, resumes, or upgrades. Harness
-profiles remain staged under `/var/lib/hel/profiles/<session>`. This avoids
-copying and changing ownership of image layers. Existing containers keep the
-user and HOME recorded when they were created; Podman exec uses those saved
-defaults when a stopped legacy session resumes, and the same absolute Git
-config include applies. Docker and Apple container keep their existing
-image-user behavior.
+files created there belong to you on the host. Mjolnir does not set `HOME`, so
+sessions use the root account's home, `/root`, unless the image or the target's
+environment sets another. Inherited Git identity and behavior settings go to
+the global Git config of that home. Harness profiles remain staged under
+`/var/lib/hel/profiles/<session>`. This avoids copying and changing ownership
+of image layers. Docker and Apple container keep their existing image-user
+behavior.
 
 ## Build cache (mbx)
 

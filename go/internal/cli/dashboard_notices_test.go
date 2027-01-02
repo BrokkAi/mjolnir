@@ -309,6 +309,10 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		pre := startResumeCheck(t, d)
 		d.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", pre.Launch)
 	}
+	missingDirectoryDialog := func(d *tui.DashboardState) {
+		pre := startResumeCheck(t, d)
+		d.ShowMissingDirectoryDialog(pre.Launch.(tui.DashboardActionResumeSession), core.ResumeRepositorySourcePreflightMissingDirectory{TargetID: "podman"})
+	}
 	closed := (*tui.DashboardState).CancelModal
 	mounts := tui.DashboardActionValidateSessionMounts{TargetTemplateID: "podman", Launch: launch}
 	origin := tui.DashboardActionReplaceResumeRepositoryOrigin{SessionID: "session-1", RepositoryID: "project", Launch: launch}
@@ -336,6 +340,11 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 	}
 	projectAnswer := func(update dashboardIoUpdate) dashboardIoUpdate {
 		answer := update.(dashboardIoUpdateProjectValidation)
+		answer.resolved, answer.err = "/work", nil
+		return answer
+	}
+	replacementAnswer := func(update dashboardIoUpdate) dashboardIoUpdate {
+		answer := update.(dashboardIoUpdateReplacementDirectoryValidation)
 		answer.resolved, answer.err = "/work", nil
 		return answer
 	}
@@ -410,6 +419,8 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		{name: "attached directory, passed", open: wizard, action: tui.DashboardActionValidateMountSource{TargetTemplateID: "podman", Source: "/opt"}, answer: mountAnswer},
 		{name: "attached directory, wizard closed", open: wizard, action: tui.DashboardActionValidateMountSource{TargetTemplateID: "podman", Source: "/opt"}, leave: closed, answer: asReported},
 		{name: "project directory, passed", open: wizard, action: tui.DashboardActionValidateProjectDirectory{TargetTemplateID: "podman", Directory: "/work"}, answer: projectAnswer},
+		{name: "replacement directory, passed", open: missingDirectoryDialog, action: tui.DashboardActionValidateReplacementDirectory{TargetTemplateID: "podman", Directory: "/work"}, answer: replacementAnswer},
+		{name: "replacement directory, dialog closed", open: missingDirectoryDialog, action: tui.DashboardActionValidateReplacementDirectory{TargetTemplateID: "podman", Directory: "/work"}, leave: closed, answer: asReported},
 		{name: "project directory, wizard closed", open: wizard, action: tui.DashboardActionValidateProjectDirectory{TargetTemplateID: "podman", Directory: "/work"}, leave: closed, answer: asReported},
 		{
 			name: "recent projects, wizard closed", open: wizard, action: tui.DashboardActionLoadMountHistory{}, leave: closed,

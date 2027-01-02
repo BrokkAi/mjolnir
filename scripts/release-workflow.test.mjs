@@ -553,6 +553,8 @@ for (const { label, publishLatest, extraTags, expectedTags, absentTags } of [
     absentTags: ['latest'],
   },
 ]) {
+  // Hard-won: d1432308fd: the registry answered "not found" for an image and a
+  // tag it had just accepted, and the job failed although both were published.
   test(`daemon manifest tags when ${label}`, t => {
     const dir = fixture(t);
     // The per-arch jobs upload bare digest-file names; the merge step prefixes
@@ -563,10 +565,16 @@ for (const { label, publishLatest, extraTags, expectedTags, absentTags } of [
     writeFileSync(join(dir, 'bin/docker'), `#!/bin/bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$FIXTURE/args"
+if [ ! -e "$RUNNER_TEMP/seen-$3" ]; then
+  touch "$RUNNER_TEMP/seen-$3"
+  echo 'ERROR: ghcr.io/test/mjolnir/daemon: not found' >&2
+  exit 1
+fi
 case "$*" in
   *imagetools\\ inspect*) echo 'sha256:deadbeef' ;;
 esac
 `, { mode: 0o755 });
+    writeFileSync(join(dir, 'bin/sleep'), '#!/bin/bash\n', { mode: 0o755 });
     const output = join(dir, 'github-output');
     writeFileSync(output, '');
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(publishImage, 'Create multi-arch manifest')], {
@@ -580,6 +588,7 @@ esac
         EXTRA_TAGS: extraTags,
         PUBLISH_LATEST: publishLatest,
         REVISION: 'abcdef1234567890',
+        RUNNER_TEMP: join(dir, 'bin'),
         GITHUB_OUTPUT: output,
       },
     });

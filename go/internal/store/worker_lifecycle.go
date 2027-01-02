@@ -132,8 +132,8 @@ func AdoptReplacementNativeSession(ctx context.Context, sessionID, opened string
 // ownership through the snapshot read. A live swap retains its owner; an
 // abandoned failed boot can be retried. The boot of a parked session's Move is
 // left to Move recovery, whether it is ready or failed.
-// Only an activation returns a new AWS selection.
-func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot, receipt *ParkedMoveReceipt) (*core.WorkerAWS, error) {
+// Only an activation returns committed worker settings.
+func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot, receipt *ParkedMoveReceipt) (*WorkerActivation, error) {
 	sessionID := owner.SessionID()
 	ctx := owner.ScopeBlocking(context.Background())
 	intent, err := LoadWorkerRestart(sessionID)
@@ -197,16 +197,11 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	case core.WorkerRestartMachineEffectWait:
 		return nil, nil
 	case core.WorkerRestartMachineEffectActivateIntent:
-		if opened := operational.NativeSessionID; opened != nil {
-			if err := AdoptReplacementNativeSession(ctx, sessionID, *opened); err != nil {
-				return nil, err
-			}
-		}
-		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID, operational, receipt)
+		activation, err := activateWorkerRestart(ctx, sessionID, intent.OperationID, operational, receipt, operational.NativeSessionID)
 		if err != nil {
 			return nil, err
 		}
-		return &aws, nil
+		return &activation, nil
 	case core.WorkerRestartMachineEffectRetireIntent:
 		return nil, FinishWorkerRestart(ctx, sessionID, intent.OperationID)
 	}

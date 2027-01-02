@@ -308,6 +308,28 @@ type attemptError struct {
 	episode     failureEpisode
 }
 
+// transientDiscoveryError marks the error a reader gets for a failed attempt
+// of the transient kind, which the catalog retries on its own.
+type transientDiscoveryError struct{ error }
+
+func (e transientDiscoveryError) Unwrap() error { return e.error }
+
+// DiscoveryIsTransient reports whether err is a discovery failure the catalog
+// retries on its own, as opposed to a lasting one (a rejected login, an
+// unsupported machine) or an error that is not a failed attempt at all (a
+// cancelled read).
+func DiscoveryIsTransient(err error) bool {
+	return errors.As(err, new(transientDiscoveryError))
+}
+
+// forReader is err, a reader's view of the failure, marked with its kind.
+func (a *attemptError) forReader(err error) error {
+	if a.episode.cause == transientFailure {
+		return transientDiscoveryError{err}
+	}
+	return err
+}
+
 func newAttemptError(err error, homeDigest *[32]byte, login accounts.CredentialObservation) *attemptError {
 	diagnostics, rejected, reason := safeDiscoveryFailure(err)
 	episode := failureEpisode{cause: transientFailure, homeDigest: homeDigest}
@@ -729,10 +751,16 @@ func (c *ProfileCatalog) currentNotice() NoticeCallback {
 	return c.notice
 }
 
+// Revision counts the publications so far. It changes whenever what the
+// catalog offers may have: a reader that decided on a failed read compares it
+// to know when to read again.
+func (c *ProfileCatalog) Revision() uint64 { return c.revisions.Borrow() }
+
 func (c *ProfileCatalog) publish() {
-	// Only the wake-up matters to readers; concurrent publishes may store
-	// the same revision, and each still wakes every waiter.
-	c.revisions.SendReplace(c.revisions.Borrow() + 1)
+	// The increment happens under the cell's lock, so two concurrent
+	// publishes never store the same revision: a reader that compared
+	// revisions sees every publication.
+	c.revisions.SendModify(func(revision *uint64) { *revision++ })
 	c.publisherMu.Lock()
 	publisher := c.publisher
 	c.publisherMu.Unlock()
@@ -2180,7 +2208,7 @@ func (c *ProfileCatalog) fetch(ctx context.Context, config *core.Config, id stri
 				return core.ProfileConfig{}, ctx.Err()
 			}
 			if failure != nil {
-				return core.ProfileConfig{}, failure.reason
+				return core.ProfileConfig{}, failure.forReader(failure.reason)
 			}
 			defaultModel = outcome.choices.Model
 		default:
@@ -2390,6 +2418,10 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 // or waits for the owner's next attempt. The refusal, when the failure
 // carries one, travels with it.
 func (e entry) failedEntryError(servedFromCache bool) error {
+	return e.attempt.err.forReader(e.failedReason(servedFromCache))
+}
+
+func (e entry) failedReason(servedFromCache bool) error {
 	reason := e.attempt.err.reason
 	if !servedFromCache || e.retryAt == nil {
 		return reason

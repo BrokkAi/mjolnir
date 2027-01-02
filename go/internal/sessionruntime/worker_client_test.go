@@ -4342,9 +4342,9 @@ func TestATriggeredSyncReportsTheSessionItReachedWithNothingToChange(t *testing.
 
 	session := SessionID
 	triggered := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
-	unchanged := core.CredentialSnapshotOf(core.HarnessKindCodex, codexLogin(t, "2026-09-25T20:00:00.000Z"))
+	unchanged := core.LoginIdentity(core.HarnessKindCodex, codexLogin(t, "2026-09-25T20:00:00.000Z"))
 	requireEqual(t, []core.CredentialSyncOutcome{{
-		UnchangedLogin:     &unchanged,
+		UnchangedLogin:     unchanged,
 		CurrentAccessToken: nil,
 		SessionID:          SessionID,
 		Actions:            []core.CredentialSyncAction{},
@@ -5999,6 +5999,16 @@ func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
 	}
 	if lines := strings.Count(string(installs), "\n"); lines != 1 {
 		t.Fatalf("install attempts: %d", lines)
+	}
+	edited := strings.Replace(string(codexLogin(t, "2026-09-25T22:00:00Z")), "access-2026-09-25T22", "access-2026-09-25T21", 1)
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(edited), 0644); err != nil {
+		t.Fatal(err)
+	}
+	handle.SyncProfileNow(target.ProfileID, nil)
+	next()
+	installs, err = os.ReadFile(attempts)
+	if err != nil || strings.Count(string(installs), "\n") != 2 {
+		t.Fatalf("expected retry after metadata edit: %q %v", installs, err)
 	}
 }
 

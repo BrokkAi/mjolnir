@@ -978,7 +978,8 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 			if tc.manifest != "" {
 				publishTestGeneration(t, id, 1, "private-mirror", tc.manifest)
 			}
-			// Resume preflight and Resume give the same answer.
+			// Resume preflight and Resume refuse alike, except that a preflight
+			// offers another directory only where one can be launched in.
 			check := func(what string, err error) {
 				t.Helper()
 				refusal, ok := core.RefusalOf(err)
@@ -998,8 +999,25 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 					t.Fatalf("%s: want localized verification refusal without mirror details, got %v", what, err)
 				}
 			}
-			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())
-			check("preflight", err)
+			preflight, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())
+			switch {
+			case tc.name == "attached no copy":
+				// Resume asks for another directory; so does its preflight.
+				missing, ok := preflight.(core.ResumeRepositorySourcePreflightMissingDirectory)
+				if err != nil || !ok || missing.OriginalDirectory != missingCheckout || missing.TargetID != session.TargetTemplateID {
+					t.Fatalf("preflight: want a request for another directory than %q, got %#v: %v", missingCheckout, preflight, err)
+				}
+			case tc.want == restore:
+				// This fixture's mirror cannot supply native history, which a
+				// launch in another directory needs, so choosing one would fail
+				// with the verification refusal. Preflight gives it up front.
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.Words().IsZero() || strings.Contains(err.Error(), "private-mirror") {
+					t.Fatalf("preflight: want the localized verification refusal without mirror details, got %#v: %v", preflight, err)
+				}
+			default:
+				check("preflight", err)
+			}
 			var accepted atomic.Bool
 			err = store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
 				_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(

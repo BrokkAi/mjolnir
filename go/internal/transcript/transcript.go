@@ -48,7 +48,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 21
+const ToolSummaryVersion uint8 = 22
 
 const errorLineBytes = 256
 const editSnippetBytes = 512

@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -412,5 +413,100 @@ func (s *teSourceStop) reconcile() {
 	controller.Config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
 	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil, nil); err != nil {
 		t.Fatalf("the restored source must admit an ordinary Move: %s", alternateErrorText(err))
+	}
+}
+
+// Only the actor can inspect and release the cut. Without one, even a
+// successful startup probe must leave the open barrier and boot intent intact.
+func (s *teSourceStop) pendingBoot() {
+	t, ctx, id := s.t, s.ctx, s.id
+	reject := s.mode == "pending_reject"
+	marker := filepath.Join(s.root, "source-restarted")
+	// The stand-in exits with its last client. Keep the original relay
+	// (and its live barrier) across removal of the manager's actor.
+	target := LatchRelayTarget(filepath.Join(s.dataDirectory(), "relay"), nil, ReleaseSupportSupported, false)
+	witness, err := sessionruntime.ConnectStandaloneSession(ctx, &target)
+	requireNoError(t, err)
+	defer witness.Close()
+	unavailable := filepath.Join(s.root, "proxy-not-ready")
+	absent := s.mode == "pending_no_actor" || s.mode == "pending_late_socket"
+	observe := s.mode == "pending_no_actor" || s.mode == "pending_actor_attach"
+	if absent || observe {
+		if observe {
+			var attach *sessionruntime.SessionManagerChannels
+			if s.mode == "pending_actor_attach" {
+				attach = s.channels
+			}
+			checkBootRelayOwner(t, ctx, s.root+"/hel", target, attach)
+		}
+		requireNoError(t, s.channels.Targets.Send([]sessiontypes.RelaySessionTarget{}))
+		teWaitForActorGone(t, ctx, s.channels, id)
+		proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
+		if !observe {
+			// The worker is alive before its socket is ready. Fail the
+			// first proxy, so one ordinary connect could never recover it.
+			proxy = fmt.Sprintf("if [ ! -f %s ]; then touch %s; exit 1; fi; %s", core.PosixQuote(unavailable), core.PosixQuote(unavailable), proxy)
+		}
+		core.InstallScriptOnlyFake(s.root, "hel", teRestartScript("echo starting", "touch "+core.PosixQuote(marker), proxy))
+		requireNoError(t, os.WriteFile(filepath.Join(s.root, "launch.json"), teLaunchJSON(t, id), 0o666))
+	}
+	owner, err := store.WorkerPermitAcquire(ctx, id, &s.admission)
+	requireNoError(t, err)
+	scope := owner.Scope(ctx)
+	bootID := owner.BootID()
+	requireNoError(t, owner.BeginRestart(scope, s.controller.State.Sessions.Index(id).Target, ""))
+	requireNoError(t, store.AdvanceWorkerRestart(scope, id, bootID, store.WorkerRestartPhaseSwapping))
+	requireNoError(t, store.AdvanceWorkerRestart(scope, id, bootID, store.WorkerRestartPhaseAwaitingReadiness))
+	owner.Release()
+	before, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	err = s.controller.recoverMoveSourceStop(ctx, &s.admission, &s.operation, core.ProcessExecutor{}, &s.channels.Control)
+	if absent {
+		after, readErr := store.ReadDurableSessionRecord(id)
+		requireNoError(t, readErr)
+		if after.State != before.State || optionalString(after.NativeSessionID) != optionalString(before.NativeSessionID) {
+			t.Fatal("startup probe changed the durable source without an actor")
+		}
+	}
+	if s.mode == "pending_late_socket" && !teExists(unavailable) {
+		t.Fatalf("did not reach pre-socket worker: %v", err)
+	}
+	latest, syncErr := witness.Sync(ctx)
+	requireNoError(t, syncErr)
+	if open := latest.Operational.Get().CheckpointBarrier != nil; open != (reject || absent) {
+		t.Fatalf("barrier open = %v after recovery, want %v, recovery error %v", open, reject || absent, err)
+	}
+	if teExists(marker) {
+		t.Fatal("probe replaced the live worker")
+	}
+	if absent {
+		requireErrorContains(t, err, "did not become available")
+		pending, loadErr := store.LoadWorkerRestart(id)
+		requireNoError(t, loadErr)
+		if pending == nil || pending.OperationID != bootID {
+			t.Fatal("lost pending restart without an actor")
+		}
+		if s.controller.State.Sessions.Index(id).State != core.SessionStateClosing {
+			t.Fatal("restored source without an actor")
+		}
+		return
+	}
+	if reject {
+		if err == nil || !strings.Contains(alternateErrorText(err), "injected release refusal") {
+			t.Fatalf("expected release refusal, got %v", err)
+		}
+		if s.controller.State.Sessions.Index(id).State != core.SessionStateClosing {
+			t.Fatal("restored source despite open cut")
+		}
+		return
+	}
+	requireNoError(t, err)
+	if pending, err := store.LoadWorkerRestart(id); err != nil || pending != nil {
+		t.Fatalf("pending after successful probe = %+v, %v", pending, err)
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if record.State != core.SessionStateRunning || record.NativeSessionID == nil || *record.NativeSessionID != "native-session" {
+		t.Fatalf("restored state %v, native ID %v", record.State, record.NativeSessionID)
 	}
 }

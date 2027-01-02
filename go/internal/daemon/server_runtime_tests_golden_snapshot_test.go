@@ -337,11 +337,12 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		}},
 	})
 
-	quotaController := controllerWithProfiles("agy", "agy-new", "claude", "claude-unknown", "codex")
+	quotaController := controllerWithProfiles("agy", "agy-new", "claude", "claude-expired", "claude-unknown", "codex")
 	for id, kind := range map[string]core.HarnessKind{
 		"agy":            core.HarnessKindAntigravity,
 		"agy-new":        core.HarnessKindAntigravity,
 		"claude":         core.HarnessKindClaude,
+		"claude-expired": core.HarnessKindClaude,
 		"claude-unknown": core.HarnessKindClaude,
 	} {
 		profile := quotaController.Config.Profiles[id]
@@ -408,6 +409,11 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 	pending.Error = scope("account verification required")
 	pending.AccountVerificationURL = scope("https://accounts.google.com/v3/signin/continue?plt=FAKE")
 	quotaReports["agy-new"] = pending
+	// Two sessions wait on this profile's confirmed expired login.
+	expired := quotaReport("claude-expired", core.HarnessKindClaude, []wiretypes.QuotaWindow{})
+	expired.Error = scope(wiretypes.RefusedLoginMessage("claude-expired"))
+	expired.BlockedSessions = 2
+	quotaReports["claude-expired"] = expired
 	quotaViews := viewerTestViews()
 	quotaSnapshot := viewerSnapshot(&quotaController, nil, quotaReports, &quotaViews, 1)
 	profiles := make([]any, 0, len(quotaSnapshot.Profiles))
@@ -423,7 +429,7 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 			{Key: "quota", Value: viewerTestValue(t, profile.Quota)},
 		})
 	}
-	section("viewer quota windows", "Antigravity, unverified Antigravity, Claude, unknown Claude, and Codex profiles", jsonvalue.Object{
+	section("viewer quota windows", "Antigravity, unverified Antigravity, Claude, expired-login Claude, unknown Claude, and Codex profiles", jsonvalue.Object{
 		{Key: "profiles", Value: profiles},
 	})
 

@@ -16,7 +16,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestEc2ReplacementFencingGroupReservation(t *testing.T) {
@@ -388,12 +390,33 @@ func TestEc2ReplacementFencingBorrowedEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	groups, err := ec2FenceGroups(identity)
+	if err != nil || len(groups) != 1 || groups[0].environment == nil {
+		t.Fatalf("expected one environment: %#v %v", groups, err)
+	}
+	backend, err := targets.BackendLocator(parent.Target, &parent, &core.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := workerstaging.CatalogCacheFor(&backend)
+	cache.WithEnvironment(groups[0].environment.ID).Store("profile", "key", "catalog")
+	stale := row
+	stale.ReplacementID = "superseded"
+	if _, skipped, err := state.fenceEc2Group(ctx, &stale, identity, groups[0]); err != nil || !skipped {
+		t.Fatalf("stale fence skipped=%v err=%v", skipped, err)
+	}
+	if _, ok := cache.Load("profile", "key"); !ok {
+		t.Fatal("skipped fence evicted the catalog")
+	}
 	summary, err := state.fenceConfirmedDeadEc2Host(ctx, row, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(summary.FencedSessions) != 3 || !slices.Contains(summary.DeadReviewers, reviewer.ID) {
 		t.Fatalf("summary: %#v", summary)
+	}
+	if _, ok := cache.Load("profile", "key"); ok {
+		t.Fatal("fenced environment retained its catalog")
 	}
 	for _, id := range []string{parent.ID, child.ID, reviewer.ID} {
 		s, err := store.ReadDurableSessionRecord(id)

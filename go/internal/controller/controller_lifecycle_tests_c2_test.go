@@ -569,7 +569,7 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	if !startup.CancellationRequested() {
 		t.Fatal("the worker probe was never cancelled")
 	}
-	requireClosingRollback(t, sessionID, workerRoot, "suspend was cancelled")
+	requireClosingRollback(t, sessionID, workerRoot, "operation was cancelled")
 	lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendRequest), "the suspend request")
 	_, err = controller.RecordFailedClose(sessionID, core.SessionFailureClose, l10n.Msg("%s", "cancelled suspend is pending"), reason)
 	requireNoError(t, err)
@@ -614,7 +614,7 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 		SuspendSettlementSuspend,
 	)
 	err = lifecycleCError(t, err, "the cancelled suspend with a request recovered")
-	requireSettled(err, "suspend was cancelled")
+	requireSettled(err, "operation was cancelled")
 
 	controller.State.Sessions.IndexMut(sessionID).State = core.SessionStateClosing
 	PersistControllerFixture(&controller)

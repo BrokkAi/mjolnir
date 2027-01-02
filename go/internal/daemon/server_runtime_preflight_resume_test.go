@@ -1,14 +1,20 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -32,7 +38,7 @@ func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 	checkout, _, _ := controller.CheckoutWithNetworkRemote(t)
 	config, state, id := phoneRawMirrorSession(t, checkout, controller.FixtureFetchURL, true)
 
-	refused := runResumePreflight(config, state, id, nil, "ssh-bare", false, new(atomic.Bool))
+	refused := runResumePreflight(t.Context(), config, state, id, nil, "ssh-bare", false, new(atomic.Bool))
 	unavailable, ok := refused.Value.(server.PreflightResumeUnavailable)
 	if refused.Failed || !ok {
 		t.Fatalf("an incompatible target answered %#v", refused)
@@ -46,7 +52,7 @@ func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := captureLifecycleLogs(t)
-	refused = runResumePreflight(config, state, id, nil, "podman", false, new(atomic.Bool))
+	refused = runResumePreflight(t.Context(), config, state, id, nil, "podman", false, new(atomic.Bool))
 	unavailable, ok = refused.Value.(server.PreflightResumeUnavailable)
 	if refused.Failed || !ok || !strings.Contains(unavailable.Detail, "No recovery copy could be verified") {
 		t.Fatalf("an unreadable recovery copy answered %#v", refused)
@@ -60,7 +66,7 @@ func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 	}
 
 	state.EnvironmentOwners.Remove(id)
-	failed := runResumePreflight(config, state, id, nil, "podman", false, new(atomic.Bool))
+	failed := runResumePreflight(t.Context(), config, state, id, nil, "podman", false, new(atomic.Bool))
 	controllerFailure, ok := failed.Err.(server.PreflightFailureController)
 	if !failed.Failed || !ok || !strings.Contains(controllerFailure.Message, "environment owner binding") {
 		t.Fatalf("a missing environment binding answered %#v", failed)
@@ -80,7 +86,7 @@ func TestAResumePreflightWordsAConversionItsRecoveryCopyCannotMake(t *testing.T)
 	installIsolatedWriter(t)
 	checkout, _, remote := controller.CheckoutWithNetworkRemote(t)
 	config, state, id := phoneRawMirrorSession(t, checkout, remote, true)
-	result := runResumePreflight(config, state, id, nil, "podman", false, new(atomic.Bool))
+	result := runResumePreflight(t.Context(), config, state, id, nil, "podman", false, new(atomic.Bool))
 	unavailable, ok := result.Value.(server.PreflightResumeUnavailable)
 	if result.Failed || !ok || strings.Contains(unavailable.Detail, remote) {
 		t.Fatalf("a recovery copy without a network origin answered %#v", result)
@@ -182,12 +188,27 @@ const (
 
 // attachedPreflightFixture is a stopped session attached to directory on the
 // named bare target, with no environment of its own.
-func attachedPreflightFixture(target, directory string) (core.Config, core.StateState, string) {
+func attachedPreflightFixture(t *testing.T, target, directory string) (core.Config, core.StateState, string) {
+	t.Helper()
+	config := controller.ResumeCompatibilityConfig()
 	session := controller.RawSessionOn(target, directory)
+	recordRuntime(&session, config)
+	// Admission refuses a stopped session that has no copy to restore, so an
+	// offer to choose another directory needs a verified one.
+	archive := controller.WriteCheckpointGateArchive(t.TempDir(), session.ID, 7)
+	session.Checkpoint = &archive
 	state := core.NewStateState()
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
 	state.Sessions.Insert(session.ID, session)
-	return controller.ResumeCompatibilityConfig(), state, session.ID
+	return config, state, session.ID
+}
+
+// recordRuntime records the target's settings on the session, as provisioning
+// does. Without them Resume cannot tell which system the session ran on, and
+// refuses to bring it to a Windows host.
+func recordRuntime(session *core.SessionRecord, config core.Config) {
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets[session.TargetTemplateID])
+	session.TargetRuntime = &settings
 }
 
 // directoryProbeExecutor answers every command with one scripted outcome, as
@@ -204,20 +225,26 @@ func (e *directoryProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOut
 	return e.output, e.err
 }
 
-func requireResumeUnavailable(t *testing.T, result resumePreflightResult, want string) {
+// requireMissingDirectory checks the wire answer: a resume whose attached
+// directory is confirmed gone answers with that directory and the target, not
+// with prose.
+func requireMissingDirectory(t *testing.T, result resumePreflightResult, directory, target string) {
 	t.Helper()
-	answer, ok := result.Value.(server.PreflightResumeUnavailable)
-	if result.Failed || !ok || answer.Detail != want || answer.Words.English() != want {
-		t.Fatalf("got %#v, want unavailable %q", result, want)
+	if result.Failed {
+		t.Fatalf("got a failed preflight %#v, want missing-directory", result)
 	}
-}
-
-func requireMissingDirectoryGuidance(t *testing.T, result resumePreflightResult, sessionID, directory string) {
-	t.Helper()
-	want := "The working directory " + directory + " no longer exists. Choose another directory with `" +
-		core.MjCommand("resume --session "+sessionID+" --project-directory <path>") +
-		"`, or recreate the original directory (for a Git worktree, run `git worktree add`)."
-	requireResumeUnavailable(t, result, want)
+	encoded, err := json.Marshal(result.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"kind": "missing-directory", "original_directory": directory, "target_id": target}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %s, want %v", encoded, want)
+	}
 }
 
 func requireReady(t *testing.T, what string, result resumePreflightResult) {
@@ -235,9 +262,9 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 	}
 	t.Run("local directory", func(t *testing.T) {
 		directory := filepath.Join(t.TempDir(), "work tree")
-		config, state, id := attachedPreflightFixture("local-bare", directory)
+		config, state, id := attachedPreflightFixture(t, "local-bare", directory)
 		ask := func() resumePreflightResult {
-			return runResumePreflightWithExecutor(config, state, id, nil, "local-bare", false, core.ProcessExecutor{})
+			return runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "local-bare", false, core.ProcessExecutor{})
 		}
 		if err := os.Mkdir(directory, 0o755); err != nil {
 			t.Fatal(err)
@@ -246,7 +273,7 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		if err := os.Remove(directory); err != nil {
 			t.Fatal(err)
 		}
-		requireMissingDirectoryGuidance(t, ask(), id, directory)
+		requireMissingDirectory(t, ask(), directory, "local-bare")
 		if err := os.WriteFile(directory, []byte("a file"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -267,11 +294,11 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 			{"unreachable host", directoryProbeExecutor{err: os.ErrDeadlineExceeded}, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				config, state, id := attachedPreflightFixture("ssh-bare", directory)
+				config, state, id := attachedPreflightFixture(t, "ssh-bare", directory)
 				probe := tc.probe
-				result := runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe)
+				result := runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "ssh-bare", false, &probe)
 				if tc.missing {
-					requireMissingDirectoryGuidance(t, result, id, directory)
+					requireMissingDirectory(t, result, directory, "ssh-bare")
 				} else {
 					requireReady(t, tc.name, result)
 				}
@@ -287,7 +314,7 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		// session keeps; one repointed at another host is not, however
 		// absent the directory looks from there.
 		retained := func(configuredHost string) (core.Config, core.StateState, string) {
-			config, state, id := attachedPreflightFixture("ssh-bare", directory)
+			config, state, id := attachedPreflightFixture(t, "ssh-bare", directory)
 			template := config.Targets["ssh-bare"].(core.TargetTemplateSshBare)
 			runtime := core.TargetRuntimeSettingsFromTemplate(template)
 			runtime.Kind = "ssh-host-bare"
@@ -302,43 +329,113 @@ func TestResumePreflightGivesReplacementGuidanceOnlyOnConfirmedAbsence(t *testin
 		}
 		config, state, id := retained("builder")
 		probe := absent
-		requireMissingDirectoryGuidance(t, runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe), id, directory)
+		requireMissingDirectory(t, runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "ssh-bare", false, &probe), directory, "ssh-bare")
 		config, state, id = retained("other-builder")
 		probe = absent
-		requireReady(t, "a target repointed at another host", runResumePreflightWithExecutor(config, state, id, nil, "ssh-bare", false, &probe))
+		requireReady(t, "a target repointed at another host", runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "ssh-bare", false, &probe))
 	})
 
 	t.Run("borrowed checkout", func(t *testing.T) {
 		// A sub-agent that works in its parent's directory has no directory of
 		// its own to replace, even when the parent's is gone.
-		config, state, parentID := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
+		config, state, parentID := attachedPreflightFixture(t, "local-bare", filepath.Join(t.TempDir(), "gone"))
 		child := *state.Sessions.GetShared(parentID)
 		child.ID = "0123456789abcdef0123456789abcde1"
 		state.EnvironmentOwners.Insert(child.ID, parentID)
 		state.Sessions.Insert(child.ID, child)
-		requireReady(t, "a borrowed checkout", runResumePreflightWithExecutor(config, state, child.ID, nil, "local-bare", false, core.ProcessExecutor{}))
+		requireReady(t, "a borrowed checkout", runResumePreflightWithExecutor(t.Context(), config, state, child.ID, nil, "local-bare", false, core.ProcessExecutor{}))
 		// The control: the owner's own directory is gone and is asked for.
 		owner := state.Sessions.GetShared(parentID)
-		requireMissingDirectoryGuidance(t, runResumePreflightWithExecutor(config, state, parentID, nil, "local-bare", false, core.ProcessExecutor{}), parentID, *owner.ProjectDirectory)
+		requireMissingDirectory(t, runResumePreflightWithExecutor(t.Context(), config, state, parentID, nil, "local-bare", false, core.ProcessExecutor{}), *owner.ProjectDirectory, "local-bare")
 	})
 
 	t.Run("sessions that are not attached", func(t *testing.T) {
 		// A managed worktree whose directory is gone from the disk is not an
 		// attached directory the user can replace.
-		config, state, _ := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
+		config, state, _ := attachedPreflightFixture(t, "local-bare", filepath.Join(t.TempDir(), "gone"))
 		managed := controller.ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+		recordRuntime(&managed, config)
 		state.EnvironmentOwners.Insert(managed.ID, managed.ID)
 		state.Sessions.Insert(managed.ID, managed)
-		requireReady(t, "a managed worktree", runResumePreflightWithExecutor(config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{}))
+		requireReady(t, "a managed worktree", runResumePreflightWithExecutor(t.Context(), config, state, managed.ID, nil, "local-bare", false, core.ProcessExecutor{}))
 	})
 
 	t.Run("another target", func(t *testing.T) {
 		// The directory belongs to the session's own target; asked about
 		// another one, the session is not resumed in place.
-		config, state, id := attachedPreflightFixture("local-bare", filepath.Join(t.TempDir(), "gone"))
-		result := runResumePreflightWithExecutor(config, state, id, nil, "podman", false, core.ProcessExecutor{})
-		requireResumeUnavailable(t, result, "This session has no checkpoint to restore on the selected target.")
+		config, state, id := attachedPreflightFixture(t, "local-bare", filepath.Join(t.TempDir(), "gone"))
+		result := runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "podman", false, core.ProcessExecutor{})
+		if _, offered := result.Value.(server.PreflightResumeMissingDirectory); offered {
+			t.Fatalf("got %#v, want no request for another directory on a different target", result)
+		}
+		if runtime.GOOS == "windows" {
+			// The container runs Linux, which is refused before anything else.
+			want := "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead."
+			if answer, ok := result.Value.(server.PreflightResumeUnavailable); result.Failed || !ok || answer.Detail != want || answer.Words.English() != want {
+				t.Fatalf("got %#v, want unavailable %q", result, want)
+			}
+		}
 	})
+}
+
+// cancelAfterProbe answers the directory probe "absent" and then cancels the
+// request, so the recovery copy is verified for a request that is gone.
+type cancelAfterProbe struct {
+	core.ProcessExecutor
+	cancel context.CancelFunc
+}
+
+func (e cancelAfterProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	e.cancel()
+	return core.CommandOutput{Stdout: []byte("absent\n")}, nil
+}
+
+// An abandoned request stops reading the recovery copy and gives up its
+// preflight slot, and the cancellation is not logged as a failure.
+func TestAbandonedMissingDirectoryPreflightStopsVerifyingAndReleasesItsSlot(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const directory = "/home/dev/project"
+	logs, _ := captureFailureEvents(t)
+
+	// Without cancellation the fixture reaches the verified copy and offers
+	// another directory, so the cancelled run below stops at that step.
+	config, state, id := attachedPreflightFixture(t, "ssh-bare", directory)
+	probe := directoryProbeExecutor{output: core.CommandOutput{Stdout: []byte("absent\n")}}
+	requireMissingDirectory(t, runResumePreflightWithExecutor(t.Context(), config, state, id, nil, "ssh-bare", false, &probe), directory, "ssh-bare")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := runResumePreflightWithExecutor(ctx, config, state, id, nil, "ssh-bare", false, cancelAfterProbe{cancel: cancel})
+	if !result.Failed {
+		t.Fatalf("a cancelled request answered %#v, want no answer", result)
+	}
+
+	// The same work under the backend's slot: it ends, and the slot is free.
+	slots := async.NewSemaphore(1)
+	slot, err := slots.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	_, err = cancellableBlocking(ctx, slot, func(*atomic.Bool) resumePreflightResult {
+		return runResumePreflightWithExecutor(ctx, config, state, id, nil, "ssh-bare", false, cancelAfterProbe{cancel: cancel})
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled preflight failed with %v, want the cancellation", err)
+	}
+	waiting, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	next, err := slots.Acquire(waiting)
+	if err != nil {
+		t.Fatalf("the abandoned preflight kept its slot: %v", err)
+	}
+	next.Release()
+	if got := logs.String(); got != "" {
+		t.Fatalf("a cancelled preflight logged %q", got)
+	}
 }
 
 // Resume refuses a replacement directory where nothing is restored: a parked
@@ -422,5 +519,53 @@ func TestResumeReplacementDirectoryIsStoredWithTheRequestAndReachesTheStore(t *t
 	}
 	if _, present := members["project_directory"]; present {
 		t.Fatalf("an absent directory was stored: %s", plain)
+	}
+}
+
+// The bare-directory preflight says why a folder is plain, and the reason is
+// the one Resume's saved-edit check refuses on, so a client that offers to
+// restore saved edits into a directory agrees with the Resume it then asks for
+// (#2429).
+func TestNewPreflightPlainDirectoryAgreesWithTheSavedEditsCheck(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		command.Dir = dir
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	plain, unborn, committed := t.TempDir(), t.TempDir(), t.TempDir()
+	git(unborn, "init", "--quiet")
+	git(committed, "init", "--quiet")
+	git(committed, "commit", "--quiet", "--allow-empty", "-m", "first")
+	config := controller.ResumeCompatibilityConfig()
+	for _, tc := range []struct {
+		name, directory string
+		want            core.PlainDirectoryReason
+	}{
+		{"folder without a repository", plain, core.PlainDirectoryNoRepository},
+		{"repository without a commit", unborn, core.PlainDirectoryNoCommit},
+		{"committed checkout", committed, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := tc.directory
+			result, err := runNewPreflightWithExecutor(config, "", "local-bare", &directory, core.ProcessExecutor{})
+			if err != nil || result.PlainDirectory != tc.want {
+				t.Fatalf("preflight says %q (%v), want %q", result.PlainDirectory, err, tc.want)
+			}
+			// The wire form names the reason only for a plain folder.
+			encoded, err := json.Marshal(result)
+			if err != nil || strings.Contains(string(encoded), `"plain_directory"`) != (tc.want != "") || (tc.want != "" && !strings.Contains(string(encoded), `"plain_directory":"`+string(tc.want)+`"`)) {
+				t.Fatalf("wrote %s (%v), want plain_directory %q", encoded, err, tc.want)
+			}
+			prepared, err := controller.PrepareDirectoryProject(config.Targets["local-bare"], directory, core.ProcessExecutor{})
+			if err != nil || prepared.Plain != result.PlainDirectory {
+				t.Fatalf("the saved-edits check reads %q (%v), the preflight %q", prepared.Plain, err, result.PlainDirectory)
+			}
+		})
 	}
 }

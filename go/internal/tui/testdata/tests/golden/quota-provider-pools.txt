@@ -178,7 +178,7 @@ background runs (x..end, colour):
 │  claude7    ━━━━━───────  41% 6d0h     ready                   ⟲1                                                                ▐
 │    ↳ fable  ━━━━━━━━━━━━ 100% 6d0h                                                                                               ▐
 │  claude-aws: pay-per-use                                                                                                         ▐
-│  claude-login: login required                                                                                                    ▐
+│  claude-login: login expired, 2 sessions waiting                                                                                 ▐
 │OPENAI                                                                                                                            ▐
 │ + week ~15%             ▉                          1d4h▉                         3d19h▉                        5d20h▉    6d10h ⟲1▐
 │ + 5H ~50%                                                         ▉                                                         4h43m▐
@@ -284,7 +284,7 @@ background runs (x..end, colour):
 │  claude7    ━━━────  41% 6d0h    ready               ⟲1  │
 │    ↳ fable  ━━━━━━━ 100% 6d0h                            │
 │  claude-aws: pay-per-use                                 │
-│  claude-login: login required                            │
+│  claude-login: login expired, 2 sessions waiting         │
 │OPENAI                                                    │
 │ + week ~15%   ▉        1d4h▉      3d19h▉      5d20h▉6d10h│
 │ + 5H ~50%                     ▉                     4h43m│
@@ -374,10 +374,10 @@ background runs (x..end, colour):
 │    ready                  ⟲1             │
 │    ↳ fable  ━━━━━━━━━━━━ 100% 6d0h       │
 │  claude-aws: pay-per-use                 │
-│  claude-login: login required            │
+│  claude-login: login expired, 2 sessions │
+│  waiting                                 │
 │OPENAI                                    │
 │ + week ~15%▉    1d4h▉   3d19h▉  5d20h▉   │
-│ + 5H ~50%             ▉             4h43m│
 ╰──────────────────────────────────────────╯
 background runs (x..end, colour):
 0: 0..1 Rgb(49, 51, 53) NONE, 1..30 Rgb(49, 51, 53) BOLD, 30..44 Rgb(49, 51, 53) NONE
@@ -408,9 +408,9 @@ background runs (x..end, colour):
 25: 0..44 Rgb(49, 51, 53) NONE
 26: 0..44 Rgb(49, 51, 53) NONE
 27: 0..44 Rgb(49, 51, 53) NONE
-28: 0..1 Rgb(49, 51, 53) NONE, 1..7 Rgb(49, 51, 53) BOLD, 7..44 Rgb(49, 51, 53) NONE
-29: 0..9 Rgb(49, 51, 53) NONE, 9..13 Rgb(16, 163, 127) NONE, 13..14 Rgb(49, 51, 53) NONE, 14..22 Rgb(37, 72, 63) NONE, 22..23 Rgb(49, 51, 53) NONE, 23..31 Rgb(37, 72, 63) NONE, 31..32 Rgb(49, 51, 53) NONE, 32..39 Rgb(37, 72, 63) NONE, 39..40 Rgb(49, 51, 53) NONE, 40..43 Rgb(37, 72, 63) NONE, 43..44 Rgb(49, 51, 53) NONE
-30: 0..7 Rgb(49, 51, 53) NONE, 7..24 Rgb(16, 163, 127) NONE, 24..25 Rgb(49, 51, 53) NONE, 25..43 Rgb(37, 72, 63) NONE, 43..44 Rgb(49, 51, 53) NONE
+28: 0..44 Rgb(49, 51, 53) NONE
+29: 0..1 Rgb(49, 51, 53) NONE, 1..7 Rgb(49, 51, 53) BOLD, 7..44 Rgb(49, 51, 53) NONE
+30: 0..9 Rgb(49, 51, 53) NONE, 9..13 Rgb(16, 163, 127) NONE, 13..14 Rgb(49, 51, 53) NONE, 14..22 Rgb(37, 72, 63) NONE, 22..23 Rgb(49, 51, 53) NONE, 23..31 Rgb(37, 72, 63) NONE, 31..32 Rgb(49, 51, 53) NONE, 32..39 Rgb(37, 72, 63) NONE, 39..40 Rgb(49, 51, 53) NONE, 40..43 Rgb(37, 72, 63) NONE, 43..44 Rgb(49, 51, 53) NONE
 31: 0..44 Rgb(49, 51, 53) NONE
 === Unicode all periods and status labels (132x68) ===
 ╭ Profiles (refreshed 16s ago)─────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -432,7 +432,7 @@ background runs (x..end, colour):
 │  claude7    ━━━━━───────  41% 6d0h     ready                   ⟲1                                                                │
 │    ↳ fable  ━━━━━━━━━━━━ 100% 6d0h                                                                                               │
 │  claude-aws: pay-per-use                                                                                                         │
-│  claude-login: login required                                                                                                    │
+│  claude-login: login expired, 2 sessions waiting                                                                                 │
 │OPENAI                                                                                                                            │
 │ - week ~15%             ▉                          1d4h▉                         3d19h▉                        5d20h▉    6d10h ⟲1│
 │          WEEK                          BANK                                                                                      │
@@ -756,7 +756,7 @@ background runs (x..end, colour):
 |  claude7    =====-------  41% 6d0h     ready                   B1                                                                #
 |    > fable  ============ 100% 6d0h                                                                                               #
 |  claude-aws: pay-per-use                                                                                                         #
-|  claude-login: login required                                                                                                    #
+|  claude-login: login expired, 2 sessions waiting                                                                                 #
 |OPENAI                                                                                                                            #
 | + week ~15%#############|==========================1d4h|=========================3d19h|========================5d20h|====6d10h B1#
 | + 5H ~50%#########################################################|=========================================================4h43m#
@@ -862,7 +862,7 @@ background runs (x..end, colour):
 |  claude7    ===----  41% 6d0h    ready               B1  |
 |    > fable  ======= 100% 6d0h                            |
 |  claude-aws: pay-per-use                                 |
-|  claude-login: login required                            |
+|  claude-login: login expired, 2 sessions waiting         |
 |OPENAI                                                    |
 | + week ~15%###|========1d4h|======3d19h|======5d20h|=====|
 | + 5H ~50%#####################|=====================4h43m|
@@ -952,10 +952,10 @@ background runs (x..end, colour):
 |    ready                  B1             |
 |    > fable  ============ 100% 6d0h       |
 |  claude-aws: pay-per-use                 |
-|  claude-login: login required            |
+|  claude-login: login expired, 2 sessions |
+|  waiting                                 |
 |OPENAI                                    |
 | + week ~15%|====1d4h|===3d19h|==5d20h|===|
-| + 5H ~50%#############|=============4h43m|
 +------------------------------------------+
 background runs (x..end, colour):
 0: 0..1 Rgb(49, 51, 53) NONE, 1..30 Rgb(49, 51, 53) BOLD, 30..44 Rgb(49, 51, 53) NONE
@@ -986,9 +986,9 @@ background runs (x..end, colour):
 25: 0..44 Rgb(49, 51, 53) NONE
 26: 0..44 Rgb(49, 51, 53) NONE
 27: 0..44 Rgb(49, 51, 53) NONE
-28: 0..1 Rgb(49, 51, 53) NONE, 1..7 Rgb(49, 51, 53) BOLD, 7..44 Rgb(49, 51, 53) NONE
-29: 0..9 Rgb(49, 51, 53) NONE, 9..13 Rgb(16, 163, 127) REVERSED, 13..14 Rgb(16, 163, 127) NONE, 14..43 Rgb(37, 72, 63) NONE, 43..44 Rgb(49, 51, 53) NONE
-30: 0..7 Rgb(49, 51, 53) NONE, 7..24 Rgb(16, 163, 127) REVERSED, 24..25 Rgb(16, 163, 127) NONE, 25..43 Rgb(37, 72, 63) NONE, 43..44 Rgb(49, 51, 53) NONE
+28: 0..44 Rgb(49, 51, 53) NONE
+29: 0..1 Rgb(49, 51, 53) NONE, 1..7 Rgb(49, 51, 53) BOLD, 7..44 Rgb(49, 51, 53) NONE
+30: 0..9 Rgb(49, 51, 53) NONE, 9..13 Rgb(16, 163, 127) REVERSED, 13..14 Rgb(16, 163, 127) NONE, 14..43 Rgb(37, 72, 63) NONE, 43..44 Rgb(49, 51, 53) NONE
 31: 0..44 Rgb(49, 51, 53) NONE
 === Ascii all periods and status labels (132x68) ===
 + Profiles (refreshed 16s ago)-----------------------------------------------------------------------------------------------------+
@@ -1010,7 +1010,7 @@ background runs (x..end, colour):
 |  claude7    =====-------  41% 6d0h     ready                   B1                                                                |
 |    > fable  ============ 100% 6d0h                                                                                               |
 |  claude-aws: pay-per-use                                                                                                         |
-|  claude-login: login required                                                                                                    |
+|  claude-login: login expired, 2 sessions waiting                                                                                 |
 |OPENAI                                                                                                                            |
 | - week ~15%#############|==========================1d4h|=========================3d19h|========================5d20h|====6d10h B1|
 |          WEEK                          BANK                                                                                      |
@@ -1174,7 +1174,7 @@ background runs (x..end, colour):
 │  claude7    ━━━━━───────  41% 6d0h     ready                   ⟲1                                                                ▐
 │    ↳ fable  ━━━━━━━━━━━━ 100% 6d0h                                                                                               ▐
 │  claude-aws: pay-per-use                                                                                                         ▐
-│  claude-login: login required                                                                                                    ▐
+│  claude-login: login expired, 2 sessions waiting                                                                                 ▐
 │OPENAI                                                                                                                            ▐
 │ + week ~15%█████████████▉==========================1d4h▉=========================3d19h▉========================5d20h▉====6d10h ⟲1▐
 │ + 5H ~50%█████████████████████████████████████████████████████████▉=========================================================4h43m▐
@@ -1323,7 +1323,7 @@ background runs (x..end, colour):
 │  claude7      ╸─────   3% 6d0h    ready              ⟲1  │
 │    ↳ fable    ━━━━━━ 100% 6d0h                           │
 │  claude-aws: pay-per-use                                 │
-│  claude-login: login required                            │
+│  claude-login: login expired, 2 sessions waiting         │
 │OPENAI                                                    │
 │ + week ~15%   ▉        1d4h▉      3d19h▉      5d20h▉6d10h│
 │ + 5H ~50%                     ▉                     4h43m│
@@ -1754,7 +1754,7 @@ background runs (x..end, colour):
 │    ↳ fable  ━━━━━━━━━━━━ 100% Nov 24…                                    ▐
 │    Fable resets Nov 24 at 1pm                                            ▐
 │  claude-aws: pay-per-use                                                 ▐
-│  claude-login: login required                                            ▐
+│  claude-login: login expired, 2 sessions waiting                         ▐
 │OPENAI                                                                    ▐
 │ + week ~15%     ▉            1d4h▉          3d19h▉          5d20h▉  6d10h▐
 │ + 5H ~50%                             ▉                             4h43m│

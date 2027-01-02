@@ -150,6 +150,12 @@ func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //no
 	var modes []string
 	for _, mode := range []string{
 		"empty",
+		"pending_managed",
+		"pending_in_place",
+		"pending_late_socket",
+		"pending_reject",
+		"pending_no_actor",
+		"pending_actor_attach",
 		"late_request",
 		"late_reject",
 		"reject",
@@ -177,6 +183,9 @@ func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //no
 		modes = append(modes, mode)
 	}
 	if !teInChild(t, child, modes, func(test *targets.IsolatedTest, root string, mode string) {
+		if mode == "pending_reject" {
+			mode = "reject"
+		}
 		test.Env("MJ_TEST_MOVE_RECOVERY_MODE", mode).
 			Env("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT", filepath.Join(root, "data", "workers", core.LatchRelaySession)).
 			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
@@ -347,7 +356,7 @@ func (s *teSourceStop) run() {
 		return
 	}
 	requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, "suspend-operation"))
-	if mode == "reject" || mode == "stays_open" {
+	if mode == "reject" || mode == "pending_reject" || mode == "stays_open" {
 		core.InstallScriptOnlyFake(root, "hel", "case \"$1 $2\" in\n'worker liveness') echo alive;;\n*) exit 1;;\nesac\n")
 		requireNoError(t, os.WriteFile(filepath.Join(root, "launch.json"), teLaunchJSON(t, id), 0o666))
 	}
@@ -358,7 +367,19 @@ func (s *teSourceStop) run() {
 	requireNoError(t, err)
 	_, err = waitForCheckpointBarrier(ctx, lease.ConnectionMut(), id, barrier, 10*time.Second, interruptWhileRunning, core.HarnessKindCodex)
 	requireNoError(t, err)
+	if mode == "pending_in_place" {
+		operation.InPlace = true
+		_, closed, err := closeCheckpointBarrier(ctx, lease.ConnectionMut(), &barrier)
+		requireNoError(t, err)
+		if !closed {
+			t.Fatal("could not close fixture barrier")
+		}
+	}
 	lease.Release()
+	if strings.HasPrefix(mode, "pending_") {
+		s.pendingBoot()
+		return
+	}
 	if mode == "handoff_wait" || mode == "handoff_readmission" {
 		s.handoff()
 		return

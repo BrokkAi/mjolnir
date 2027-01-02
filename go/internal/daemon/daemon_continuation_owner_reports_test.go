@@ -35,7 +35,7 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 		duration := int64(5 * 3600)
 		return wiretypes.QuotaWindow{Label: label, ModelScope: scope, RemainingPercent: &remaining, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}
 	}
-	stored := wiretypes.ProfileQuota{ProfileID: "claude", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{window("5H", nil, 70, now+3*3600)}, RefreshedAtEpochSeconds: uint64(now)}
+	stored := wiretypes.ProfileQuota{AccountIdentityHash: new("old"), ProfileID: "claude", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{window("5H", nil, 0, now+3*3600)}, RefreshedAtEpochSeconds: uint64(now)}
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +62,7 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 	blocked.Snapshot.Materialized.LastTurnOutcome.CompletedAtMs = now * 1000
 	for _, remaining := range []uint8{0, 17} {
 		observed := core.DeepClone(stored)
+		observed.AccountIdentityHash = new("new")
 		opus, sonnet := "opus", "sonnet"
 		observed.Windows = []wiretypes.QuotaWindow{window("5H (Opus)", &opus, remaining, reset), window("5H (Sonnet)", &sonnet, 0, now+1800)}
 		if got := accounts.SurfaceQuotaReport(&observed); len(got.Windows) != 0 {

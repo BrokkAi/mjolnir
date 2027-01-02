@@ -666,6 +666,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		if published := owner.sessions.GetShared(sessionID); published != nil && published.Connected && published.Operational != nil {
 			state := published.Operational.Get()
 			observed := core.NewWorkerPublication(state.HeldLoginFingerprint, state.AuthenticationRetryIntent, published.ProjectionOrdinal)
+			observed.SetProtocol(state.RelayProtocolVersion)
 			workerPublication = &observed
 		}
 		// The runtime owner serializes view publication and retirement.

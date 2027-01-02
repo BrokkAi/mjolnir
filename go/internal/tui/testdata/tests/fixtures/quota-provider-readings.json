@@ -594,6 +594,7 @@
     "harness": "claude",
     "error": "login refused; sign in again",
     "windows": [],
-    "refreshed_at_epoch_seconds": 1795026385
+    "refreshed_at_epoch_seconds": 1795026385,
+    "blocked_sessions": 2
   }
 }

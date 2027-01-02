@@ -60,42 +60,73 @@ func ForgetRetainedMoveSource(operationID string) error {
 // credentials from whichever MoveOperation row is currently persisted for
 // sessionID, without overwriting any other field (so background cleanup can
 // never clobber a newer Move admitted concurrently for the same session).
-func RemoveRevokedMoveGrantedKeys(sessionID string, revoked []core.GrantedMoveKey, updatedAt string) error {
+//
+// It returns the persisted grants this call removed, taken from the row read
+// inside the transaction and only after the commit succeeds. It returns nil
+// when nothing matched (no Move, a replaced Move, or grants an earlier call
+// already removed) and on any failure, so a caller can act on exactly the
+// grants this call retired.
+//
+// When finishedOnly is true, the decision is made on the same row in the same
+// transaction: a Move whose persisted phase is active keeps its grants, since
+// a newer Move may have admitted them after the caller looked. A row whose
+// phase is not a current active phase (finished, or a legacy or malformed
+// row recovery is cleaning up) is cleaned as before.
+func RemoveRevokedMoveGrantedKeys(sessionID string, revoked []core.GrantedMoveKey, updatedAt string, finishedOnly bool) ([]core.GrantedMoveKey, error) {
 	if len(revoked) == 0 {
-		return nil
+		return nil, nil
 	}
 	revoked = slices.Clone(revoked)
-	_, err := submitDatabaseWrite("remove_revoked_move_granted_keys", func(connection *Connection) (struct{}, error) {
+	return submitDatabaseWrite("remove_revoked_move_granted_keys", func(connection *Connection) ([]core.GrantedMoveKey, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
-			return struct{}{}, err
+			return nil, err
 		}
 		defer tx.Rollback()
 		current, err := loadMoveGrantedKeysWith(tx, sessionID)
 		if err != nil || current == nil {
-			return struct{}{}, err
+			return nil, err
 		}
-		before := len(current.Keys)
-		current.Keys = slices.DeleteFunc(slices.Clone(current.Keys), func(key core.GrantedMoveKey) bool {
-			return slices.ContainsFunc(revoked, func(candidate core.GrantedMoveKey) bool {
+		if finishedOnly && current.Active {
+			return nil, nil
+		}
+		var removed []core.GrantedMoveKey
+		kept := make([]core.GrantedMoveKey, 0, len(current.Keys))
+		for _, key := range current.Keys {
+			if slices.ContainsFunc(revoked, func(candidate core.GrantedMoveKey) bool {
 				return reflect.DeepEqual(candidate, key)
-			})
-		})
-		if len(current.Keys) != before {
-			encoded, err := databaseMarshalJSON(current.Keys)
-			if err != nil {
-				return struct{}{}, err
-			}
-			if _, err := tx.Exec(`UPDATE session_moves
-                 SET operation_json=json_set(operation_json, '$.granted_keys', json(?2), '$.updated_at', ?3)
-                 WHERE session_id=?1 AND operation_id=?4`,
-				sessionID, string(encoded), updatedAt, current.OperationID); err != nil {
-				return struct{}{}, err
+			}) {
+				removed = append(removed, key)
+			} else {
+				kept = append(kept, key)
 			}
 		}
-		return struct{}{}, tx.Commit()
+		if len(removed) == 0 {
+			return nil, nil
+		}
+		encoded, err := databaseMarshalJSON(kept)
+		if err != nil {
+			return nil, err
+		}
+		result, err := tx.Exec(`UPDATE session_moves
+             SET operation_json=json_set(operation_json, '$.granted_keys', json(?2), '$.updated_at', ?3)
+             WHERE session_id=?1 AND operation_id=?4`,
+			sessionID, string(encoded), updatedAt, current.OperationID)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if updated != 1 {
+			return nil, fmt.Errorf("removing revoked Move grants changed %d rows, want 1", updated)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return removed, nil
 	})
-	return err
 }
 
 // MarkPreparedMoveDestinationReleased records retirement without restoring
@@ -330,6 +361,18 @@ func AcceptMoveOperation(operation *core.MoveOperation, newMove bool, dropped *l
 				operation.SourceReport.Directory = report.ReportDir
 			}
 		}
+		// The persisted grants are the only record of credentials still owed
+		// revocation. Read them here, in the transaction that replaces the
+		// row, so neither a new Move nor a retry can resurrect grants that
+		// background cleanup retired after the caller loaded its copy.
+		current, err := loadMoveGrantedKeysWith(tx, operation.Selection.SessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		operation.GrantedKeys = []core.GrantedMoveKey{}
+		if current != nil {
+			operation.GrantedKeys = current.Keys
+		}
 		if err := saveMoveOperationWith(tx, operation); err != nil {
 			return struct{}{}, err
 		}
@@ -511,6 +554,9 @@ func LoadMoveOperation(sessionID string) (*core.MoveOperation, error) {
 type MoveGrantedKeys struct {
 	OperationID string
 	Keys        []core.GrantedMoveKey
+	// Active is whether the persisted phase is a current active MovePhase.
+	// A legacy or malformed phase is not active here.
+	Active bool
 }
 
 // LoadMoveGrantedKeys reads credential ownership even when a Move's recovery
@@ -527,9 +573,10 @@ func LoadMoveGrantedKeys(sessionID string) (*MoveGrantedKeys, error) {
 
 func loadMoveGrantedKeysWith(connection Queryer, sessionID string) (*MoveGrantedKeys, error) {
 	var operationID string
-	var grants *string
-	err := connection.QueryRow(`SELECT operation_id, json_extract(operation_json, '$.granted_keys')
-             FROM session_moves WHERE session_id=?1`, sessionID).Scan(&operationID, &grants)
+	var grants, phase *string
+	err := connection.QueryRow(`SELECT operation_id, json_extract(operation_json, '$.granted_keys'),
+                    json_extract(operation_json, '$.phase')
+             FROM session_moves WHERE session_id=?1`, sessionID).Scan(&operationID, &grants, &phase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -542,7 +589,8 @@ func loadMoveGrantedKeysWith(connection Queryer, sessionID string) (*MoveGranted
 			return nil, err
 		}
 	}
-	return &MoveGrantedKeys{OperationID: operationID, Keys: keys}, nil
+	active := phase != nil && core.MovePhase(*phase).IsActive()
+	return &MoveGrantedKeys{OperationID: operationID, Keys: keys, Active: active}, nil
 }
 
 // HasActiveInPlaceMove reports whether a durable in-place Move currently owns

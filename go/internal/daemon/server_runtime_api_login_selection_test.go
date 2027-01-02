@@ -31,11 +31,11 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
-	snapshot, _, err := core.ReadCredentialFile(core.HarnessKindCodex, path)
+	snapshot, err := core.LoginFingerprintReadFile(core.HarnessKindCodex, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := core.CredentialSyncResult{ProfileID: "codex-high", Trigger: &core.CredentialSyncCause{SessionID: "child-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "child-1", UnchangedLogin: &snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
+	result := core.CredentialSyncResult{ProfileID: "codex-high", Trigger: &core.CredentialSyncCause{SessionID: "child-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "child-1", UnchangedLogin: snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
 	registry := &sessionruntime.DeliveryRegistry{}
 	registry.Logins.Observe(&result, &profile)
 	backend, exports := selectionBackend(t, sameModels)

@@ -460,7 +460,7 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 			controller := lifecycleCController(core.DefaultConfig(), session.ID, session)
 			attempt.controller = &controller
 			requireNoError(t, attempt.waitForStop(ctx, probe))
-			requireClosingRollback(t, session.ID, workerRoot, "suspend was cancelled")
+			requireClosingRollback(t, session.ID, workerRoot, "operation was cancelled")
 			return
 		}
 		if result == nil {
@@ -662,7 +662,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			}
 			reached <- found
 		}()
-		capture := &suspendCapture{manager: &channels.Control}
+		capture := &suspendCapture{manager: &channels.Control, retry: CheckpointRetryWithoutCheckpoint}
 		defer capture.release()
 		_, _, stopErr := controller.prepareCheckpointStop(
 			ctx,
@@ -677,7 +677,6 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			false,
 			false,
 			SuspendSettlementSuspend,
-			CheckpointRetryWithoutCheckpoint,
 			false,
 			core.MovePurposeQuotaRetry,
 		)
@@ -771,7 +770,7 @@ func TestReceiptWithoutRequestNeverBypassesWorkerExitWait(t *testing.T) {
 		t.Fatal("the wait succeeded without a request")
 	}
 	requireSuspendPending(t, err)
-	if !strings.Contains(strings.Join(core.ErrorChain(err), ": "), "worker did not record the suspend request") {
+	if !strings.Contains(strings.Join(core.ErrorChain(err), ": "), "worker did not record the stop request") {
 		t.Fatalf("%v", err)
 	}
 	if got := executor.count("wait for suspend worker exit"); got != 0 {
@@ -974,7 +973,7 @@ func TestACancellationThatKillsTheRemoteWaitIsRecordedAndTheWaitContinuesUncance
 	if got := cancellable.count("wait for suspend worker exit"); got != 2 {
 		t.Fatalf("waits = %d", got)
 	}
-	requireClosingRollback(t, session.ID, root, "suspend was cancelled")
+	requireClosingRollback(t, session.ID, root, "operation was cancelled")
 }
 
 func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) {

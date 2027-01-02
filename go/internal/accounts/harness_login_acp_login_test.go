@@ -600,6 +600,11 @@ func acpBridge(t *testing.T, directory, methods string) string {
 
 func acpBridgeScript(t *testing.T, directory, methods string) string {
 	t.Helper()
+	return "#!/bin/sh\nread -r line\n" + acpBridgeResponses(t, directory, methods)
+}
+
+func acpBridgeResponses(t *testing.T, directory, methods string) string {
+	t.Helper()
 	authMethods, err := jsonvalue.Parse([]byte(methods))
 	if err != nil {
 		t.Fatal(err)
@@ -615,15 +620,13 @@ func acpBridgeScript(t *testing.T, directory, methods string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf("#!/bin/sh\n"+
-		"read -r line\n"+
-		"printf '%%s\\n' '%s'\n"+
+	return fmt.Sprintf("printf '%%s\\n' %s\n"+
 		"while read -r line; do\n"+
 		"  printf '%%s\\n' \"$line\" >> %s\n"+
 		"  case \"$line\" in\n"+
 		"    *'\"id\":2'*) printf '%%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}' ;;\n"+
 		"  esac\n"+
-		"done\n", response, filepath.Join(directory, "requests"))
+		"done\n", core.PosixQuote(string(response)), core.PosixQuote(filepath.Join(directory, "requests")))
 }
 
 func TestAnAPIKeyProfileReportsNoInteractiveLogin(t *testing.T) {
@@ -765,11 +768,125 @@ func TestOpencodeTerminalFallbackUsesThePinnedEntrypoint(t *testing.T) {
 		name:        "Login with opencode",
 		description: &description,
 	}
-	command, err := method.terminalCommand(core.HarnessKindOpenCode, "/home/opencode", "/pinned/opencode", map[string]string{})
+	command := method.terminalCommand(core.HarnessKindOpenCode, "/home/opencode", "sh", []string{"-c", "wrapper"}, "/pinned/opencode", nil)
+	if command == nil || command.command != "/pinned/opencode" || !slices.Equal(command.args, []string{"auth", "login", "--standalone"}) {
+		t.Fatalf("%#v", command)
+	}
+}
+
+// acpRecordLogin is the shell text of a fake terminal login. It records its
+// arguments, three environment variables and its working directory.
+func acpRecordLogin(marker string) string {
+	return "{ for a; do printf 'arg=%s\\n' \"$a\"; done\n" +
+		"printf 'env=%s|%s|%s\\n' \"$MJ_BASE\" \"$MJ_OVERRIDE\" \"$MJ_EXTRA\"\n" +
+		"printf 'cwd=%s\\n' \"$(pwd -P)\"; } > " + core.PosixQuote(marker) + "\n"
+}
+
+// The standard method re-runs the same bridge with its login environment.
+func acpTerminalBridge(t *testing.T, directory, method string, gated bool) string {
+	t.Helper()
+	script := "#!/bin/sh\nif [ -n \"$MJ_TEST_TERMINAL_LOGIN\" ]; then\n" +
+		acpRecordLogin(filepath.Join(directory, "login-record")) +
+		"exit 0\nfi\nread -r line\n"
+	if gated {
+		script += `case "$line" in
+  *'"clientCapabilities":{"auth":{"terminal":true}}'*) ;;
+  *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[]}}'; exit ;;
+esac
+`
+	}
+	return acpWriteScript(directory, "bridge.sh", script+acpBridgeResponses(t, directory, "["+method+"]"))
+}
+
+// acpRunTerminalLogin signs in with a base environment the method's own
+// environment must merge into, and checks what the login command saw: its
+// arguments, MJ_BASE|MJ_OVERRIDE|MJ_EXTRA, and the profile directory as its
+// working directory. It also checks that the bridge got no authenticate.
+func acpRunTerminalLogin(t *testing.T, directory, bridge string, kind core.HarnessKind, bridgeArgs []string, wantMethod string, wantArgs []string, wantEnvironment string) {
+	t.Helper()
+	environment := acpHome(directory)
+	delete(environment, "DISPLAY")
+	environment["SSH_TTY"] = "headless"
+	environment["MJ_BASE"] = "base"
+	environment["MJ_OVERRIDE"] = "base"
+	// The entrypoint differs from the bridge and does not exist: running it fails.
+	entrypoint := filepath.Join(directory, "not-the-entrypoint")
+	outcome, err := signIn(t.Context(), kind, directory, bridge, bridgeArgs, entrypoint, environment, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if command == nil || command.command != "/pinned/opencode" || !slices.Equal(command.args, []string{"auth", "login", "--standalone"}) {
-		t.Fatalf("%#v", command)
+	if signedIn, ok := outcome.(acpLoginOutcomeSignedIn); !ok || signedIn.Method != wantMethod {
+		t.Fatalf("%#v", outcome)
+	}
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ""
+	for _, arg := range wantArgs {
+		want += "arg=" + arg + "\n"
+	}
+	want += "env=" + wantEnvironment + "\ncwd=" + resolved + "\n"
+	got, err := os.ReadFile(filepath.Join(directory, "login-record"))
+	if err != nil || string(got) != want {
+		t.Fatalf("login record = %q, %v; want %q", got, err, want)
+	}
+	if requests, err := os.ReadFile(filepath.Join(directory, "requests")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected request after initialize: %s, %v", requests, err)
+	}
+}
+
+func TestACPTerminalLoginStandardMethod(t *testing.T) {
+	acpLoginTestLock.Lock()
+	defer acpLoginTestLock.Unlock()
+	spaced := "/profiles/with space/home"
+	for _, test := range []struct {
+		name       string
+		kind       core.HarnessKind
+		id         string
+		gated      bool
+		argsJSON   string
+		bridgeArgs []string
+		wantArgs   []string
+	}{
+		// The bridge answers only an initialize that sets auth.terminal and
+		// not the general terminal capability.
+		{"needs the auth.terminal capability", core.HarnessKindCodex, "standard-login", true, `,"args":["login"]`, nil, []string{"login"}},
+		{"runs the original argv before the method args", core.HarnessKindCodex, "standard-login", false, `,"args":["login","--flag"]`, []string{"--home", spaced}, []string{"--home", spaced, "login", "--flag"}},
+		{"beats the known fallback", core.HarnessKindMuse, "muse-login", false, `,"args":["standard"]`, []string{"--home", spaced}, []string{"--home", spaced, "standard"}},
+		{"accepts empty args", core.HarnessKindCodex, "standard-login", false, `,"args":[]`, []string{"--home", spaced}, []string{"--home", spaced}},
+		{"headless typed chat-gpt", core.HarnessKindCodex, "chat-gpt", false, `,"args":["--login"]`, nil, []string{"--login"}},
+		{"preserves Antigravity home", core.HarnessKindAntigravity, "standard-login", false, `,"args":["--login"]`, []string{"acp", "--gemini-dir", spaced}, []string{"acp", "--gemini-dir", spaced, "--login"}},
+		{"accepts omitted args", core.HarnessKindCodex, "standard-login", false, ``, []string{"--home", spaced}, []string{"--home", spaced}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			method := fmt.Sprintf(`{"id":%q,"name":"Terminal login","type":"terminal"%s,"env":{"MJ_TEST_TERMINAL_LOGIN":"1","MJ_OVERRIDE":"method","MJ_EXTRA":"extra"}}`, test.id, test.argsJSON)
+			bridge := acpTerminalBridge(t, directory, method, test.gated)
+			acpRunTerminalLogin(t, directory, bridge, test.kind, test.bridgeArgs, test.id, test.wantArgs, "base|method|extra")
+		})
+	}
+}
+
+func TestACPTerminalLoginLegacyCommand(t *testing.T) {
+	acpLoginTestLock.Lock()
+	defer acpLoginTestLock.Unlock()
+	for _, test := range []struct{ name, typeJSON string }{
+		{"without a type", ``},
+		{"with type agent", `"type":"agent",`},
+		{"with type terminal", `"type":"terminal",`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			login := acpWriteScript(directory, "login.sh", "#!/bin/sh\n"+acpRecordLogin(filepath.Join(directory, "login-record")))
+			// The nested arguments and environment win over the top-level
+			// ones; top-level variables the nested ones do not name remain.
+			method := fmt.Sprintf(`{"id":"legacy-login","name":"Legacy login",%s"args":["top-level"],"env":{"MJ_OVERRIDE":"top-level","MJ_EXTRA":"extra"},`+
+				`"_meta":{"terminal-auth":{"command":%q,"args":["nested","--flag"],"env":{"MJ_OVERRIDE":"nested"}}}}`, test.typeJSON, login)
+			bridge := acpBridge(t, directory, "["+method+"]")
+			// The bridge's own arguments are not passed to an explicit command.
+			acpRunTerminalLogin(t, directory, bridge, core.HarnessKindCodex, []string{"--home", "/profiles/with space/home"},
+				"legacy-login", []string{"nested", "--flag"}, "base|nested|extra")
+		})
 	}
 }

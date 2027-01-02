@@ -173,7 +173,7 @@ func TestHarnessLaunchWithGithubCredentialsLeavesOutTheAccountsGitConfigVariable
 		environment := map[string]string{"HOME": home, "PATH": os.Getenv("PATH")}
 		want := ""
 		if configured {
-			if err := ConfigureGithubCLI(root, environment, &home, nil, false); err != nil {
+			if err := ConfigureGithubCLI(root, environment, &home, false); err != nil {
 				t.Fatal(err)
 			}
 			want = sessionGitConfigParameters(root)
@@ -213,7 +213,7 @@ func TestCredentialFreeGitIdentityScope(t *testing.T) {
 		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "count@example.org",
 		"GIT_CONFIG_PARAMETERS": "'include.path=included'",
 	}
-	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, true))
 	spec := AcpSupervisorSpecFrom(&core.WorkerLaunchConfig{Environment: env, NoGithubCredentials: true})
 	launch := supervisorEnvironment(&spec, nil)
 	check := func(command *exec.Cmd, want string) {
@@ -245,7 +245,7 @@ func TestSessionGitProbeUsesSessionPath(t *testing.T) {
 		"GIT_CONFIG": override,
 	}
 	t.Setenv("PATH", t.TempDir())
-	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, true))
 	if env["GIT_CONFIG"] != override {
 		t.Fatal("setup removed the session's git config override")
 	}
@@ -267,7 +267,7 @@ func TestSessionGitProbeInvalidGlobalConfig(t *testing.T) {
 			"HOME": root, "PATH": os.Getenv("PATH"), "LC_ALL": "C",
 			"GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1",
 		}
-		err := ConfigureGithubCLI(t.TempDir(), env, &root, nil, credentialFree)
+		err := ConfigureGithubCLI(t.TempDir(), env, &root, credentialFree)
 		if credentialFree {
 			if err == nil || !strings.Contains(err.Error(), "broken.gitconfig") || !strings.Contains(err.Error(), "line 1") {
 				t.Errorf("expected Git to identify the invalid file and line, got %v", err)
@@ -285,7 +285,7 @@ func TestSessionGitProbeWithoutGit(t *testing.T) {
 			"HOME": root, "PATH": t.TempDir(),
 			"GIT_CONFIG_PARAMETERS": "'user.name=Author'",
 		}
-		err := ConfigureGithubCLI(root, env, &root, nil, credentialFree)
+		err := ConfigureGithubCLI(root, env, &root, credentialFree)
 		if credentialFree {
 			if !errors.Is(err, exec.ErrNotFound) {
 				t.Fatalf("credential-free setup without git: %v", err)
@@ -305,7 +305,7 @@ func TestCredentialFreeGitWithoutLauncher(t *testing.T) {
 	shell, err := core.POSIXShell()
 	runtimeRelayMust(t, err)
 	env := map[string]string{"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1"}
-	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, true))
 	env["PATH"] = filepath.Dir(git) + string(os.PathListSeparator) + env["PATH"]
 
 	testSupportGit(repo, "init", "-q")

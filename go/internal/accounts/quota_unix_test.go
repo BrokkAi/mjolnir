@@ -51,6 +51,13 @@ func fakeCodexAppServer(directory, script string) (map[string]string, string) {
 // expiring expiresIn from now, last refreshed refreshedAgo before now.
 func writeCodexAuth(t *testing.T, home string, expiresIn, refreshedAgo time.Duration) {
 	t.Helper()
+	writeCodexLogin(t, home, expiresIn, refreshedAgo, "chatgpt", "refresh")
+}
+
+// writeCodexLogin is writeCodexAuth for a login of authMode holding
+// refreshToken: "" is a session copy, which carries none (#1874).
+func writeCodexLogin(t *testing.T, home string, expiresIn, refreshedAgo time.Duration, authMode, refreshToken string) {
+	t.Helper()
 	now := time.Now().UTC()
 	expiry := now.Add(expiresIn).Unix()
 	segment := func(value any) string {
@@ -63,10 +70,10 @@ func writeCodexAuth(t *testing.T, home string, expiresIn, refreshedAgo time.Dura
 	accessToken := segment(jsonvalue.Object{{Key: "alg", Value: "RS256"}, {Key: "typ", Value: "JWT"}}) + "." +
 		segment(jsonvalue.Object{{Key: "exp", Value: expiry}}) + ".signature-is-never-checked"
 	body, err := jsonvalue.Marshal(jsonvalue.Object{
-		{Key: "auth_mode", Value: "chatgpt"},
+		{Key: "auth_mode", Value: authMode},
 		{Key: "tokens", Value: jsonvalue.Object{
 			{Key: "access_token", Value: accessToken},
-			{Key: "refresh_token", Value: "refresh"},
+			{Key: "refresh_token", Value: refreshToken},
 			{Key: "id_token", Value: "id"},
 			{Key: "account_id", Value: "account"},
 		}},
@@ -97,16 +104,17 @@ func codexRequestLog(t *testing.T, log string) []any {
 	return messages
 }
 
+// codexQuotaRequest is the request production builds for a native-login Codex
+// profile at directory, so it carries whatever the constructor captures of the
+// login (the account it names) rather than a literal that omits it.
 func codexQuotaRequest(directory string, environment map[string]string) QuotaRefreshRequest {
-	return QuotaRefreshRequest{
-		ProfileID:   "codex",
-		Harness:     core.HarnessKindCodex,
-		AuthScheme:  core.AuthSchemeNativeLogin{},
-		SourceHome:  directory,
-		Environment: environment,
-		Cwd:         directory,
-		CodexSource: core.CodexQuotaSourceChatGptLogin{},
+	profile := core.HarnessProfile{
+		Enabled:     true,
+		Kind:        core.HarnessKindCodex,
+		Home:        directory,
+		Environment: core.EnvironmentFromMap(environment),
 	}
+	return QuotaRefreshRequestForProfile("codex", &profile, directory)
 }
 
 // codexStarts is how many times the fake app-server has started. Each start
@@ -148,7 +156,7 @@ printf '%s\n' '{"id":1,"result":{}}'
 read_and_log
 read_and_log
 case "$line" in *'"refreshToken":true'*)
-    echo '{"tokens":{"access_token":"rotated","refresh_token":"next"},"last_refresh":"2099-01-01T00:00:00Z"}' > "$CODEX_AUTH_FILE" ;;
+    echo '{"tokens":{"access_token":"rotated","refresh_token":"next","account_id":"account"},"last_refresh":"2099-01-01T00:00:00Z"}' > "$CODEX_AUTH_FILE" ;;
 esac
 printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 read_and_log
@@ -1013,7 +1021,7 @@ while IFS= read -r line; do
         *'"method":"initialize"'*)
             printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"refreshToken":true'*)
-            printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"grant-b"}}' > "$CODEX_AUTH_FILE"
+            printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"grant-b","account_id":"account"}}' > "$CODEX_AUTH_FILE"
             printf '{"id":%s,"result":{"account":{"type":"chatgpt"}}}\n' "$id" ;;
         *'"method":"account/read"'*)
             printf '{"id":%s,"result":{"account":{"type":"chatgpt"}}}\n' "$id" ;;

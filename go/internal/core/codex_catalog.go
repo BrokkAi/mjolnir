@@ -5,10 +5,13 @@
 // Codex advertises the models a session may pick from a JSON file named by
 // the top-level `model_catalog_json` key in its `config.toml`. The file is an
 // object with a `models` array; each entry is an object whose `slug` is the
-// model name. Codex fetches this list from its own service only for ChatGPT
-// logins, so a profile that authenticates with an API key against another
-// provider would otherwise advertise OpenAI's built-in model names. Mjolnir
-// therefore fetches the provider's catalog and stages it as `models.json`.
+// model name. Codex can discover an API-key provider's models itself, but only
+// from a list in Codex's own format, and it uses a catalog file when the
+// configuration names one. Mjolnir fetches the provider's catalog and stages it
+// as `models.json` instead, because providers also answer with an OpenAI-style
+// `data` list, the profile's own model overrides are merged into the list, and
+// the Guardian reviewer is chosen from it. The request itself is in
+// codex_catalog_fetch.go (#2751).
 //
 // "Guardian" is Codex's review mode: before an action leaves the sandbox a
 // second model reviews it and returns an allow or deny outcome. Codex picks

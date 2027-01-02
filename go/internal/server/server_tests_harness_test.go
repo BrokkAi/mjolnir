@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -276,11 +277,11 @@ type viewerTestBackend struct {
 	settingsReview bool
 	// The API tests' `FakeBackend`: the login failures it reports, and
 	// whether it discovers the fixed profile choices.
-	loginErrors        map[string]string
+	loginErrors        map[string]l10n.Message
 	fixedProfileConfig bool
 }
 
-func (b *viewerTestBackend) ProfileLoginErrors() (map[string]string, error) {
+func (b *viewerTestBackend) ProfileLoginErrors() (map[string]l10n.Message, error) {
 	return b.loginErrors, nil
 }
 

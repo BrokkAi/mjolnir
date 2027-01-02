@@ -74,7 +74,7 @@ func (w workerSwapPurpose) actionPhrase() string {
 	case workerSwapPurposeRestart:
 		return "restart session worker"
 	default:
-		return "upgrade older worker before suspend"
+		return "upgrade older worker before stopping the session"
 	}
 }
 
@@ -83,7 +83,7 @@ func (w workerSwapPurpose) swapAdmissionLabel() string {
 	case workerSwapPurposeRestart:
 		return "worker swap for restart"
 	default:
-		return "worker swap for suspend"
+		return "worker swap before stopping the session"
 	}
 }
 
@@ -96,6 +96,14 @@ func (w workerSwapPurpose) interruptCommandPrefix() string {
 	}
 }
 
+// Older session failures still refer to these upgrade refusals.
+const (
+	_ = l10n.Text("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `%s`) and retry")
+	_ = l10n.Text("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `%s`) and retry")
+	_ = l10n.Text("cannot upgrade older worker before suspend: container upgrade owns target; wait for the container upgrade to finish and retry")
+	_ = l10n.Text("cannot upgrade older worker before suspend: another worker restart is already in progress; wait for it to finish and retry")
+)
+
 // busyRefusal is the refusal for a worker the swap found working: noLongerIdle
 // is whether it was idle when the swap first looked.
 func (w workerSwapPurpose) busyRefusal(sessionID string, noLongerIdle bool) core.Refusal {
@@ -106,9 +114,9 @@ func (w workerSwapPurpose) busyRefusal(sessionID string, noLongerIdle bool) core
 	case w == workerSwapPurposeRestart:
 		return core.RefusalPreconditionf("cannot restart session worker: worker is not idle; wait for active work to finish (or run `%s`) and retry `%s`", interrupt, core.MjCommand("restart --session "+sessionID))
 	case noLongerIdle:
-		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `%s`) and retry", interrupt)
+		return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: worker is no longer idle; wait for active work to finish (or run `%s`) and retry", interrupt)
 	default:
-		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `%s`) and retry", interrupt)
+		return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: worker is not idle; wait for active work to finish (or run `%s`) and retry", interrupt)
 	}
 }
 
@@ -116,14 +124,14 @@ func (w workerSwapPurpose) containerUpgradeRefusal() core.Refusal {
 	if w == workerSwapPurposeRestart {
 		return core.RefusalPreconditionf("cannot restart session worker: container upgrade owns target; wait for the container upgrade to finish and retry")
 	}
-	return core.RefusalPreconditionf("cannot upgrade older worker before suspend: container upgrade owns target; wait for the container upgrade to finish and retry")
+	return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: container upgrade owns target; wait for the container upgrade to finish and retry")
 }
 
 func (w workerSwapPurpose) restartInProgressRefusal() core.Refusal {
 	if w == workerSwapPurposeRestart {
 		return core.RefusalPreconditionf("cannot restart session worker: another worker restart is already in progress; wait for it to finish and retry")
 	}
-	return core.RefusalPreconditionf("cannot upgrade older worker before suspend: another worker restart is already in progress; wait for it to finish and retry")
+	return core.RefusalPreconditionf("cannot upgrade older worker before stopping the session: another worker restart is already in progress; wait for it to finish and retry")
 }
 
 func (w workerSwapPurpose) drainingContext() string {
@@ -241,6 +249,9 @@ type installedWorkerRestart struct {
 	// launch and waits for readiness holding nothing, so it leaves the
 	// restart intent for the caller to retire after EndResumableWork.
 	SwapAdmission *core.UpgradeWork
+	// An interrupting Move commits to checkpoint-only recovery only when
+	// the replacement is admitted, before stopping the source.
+	CheckpointSource *core.MoveOperation
 	// Checkout recovery publishes this private replacement only after stop.
 	Replacement *PreparedWorker
 	// Refresh restages the profile once the stop and the replacement install
@@ -1024,7 +1035,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 					return nil
 				}
 				readmitted = true
-				return executor.EndResumableWork("finish worker upgrade for suspend")
+				return executor.EndResumableWork("finish worker upgrade before stopping the session")
 			}
 			// The caller continues the suspend under lifecycle admission.
 			// Registered before the swap's release, so it runs after it.
@@ -1280,68 +1291,91 @@ func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.S
 	return err
 }
 
-// settlePendingCheckpointBoot waits for a worker that an earlier restart left
-// booting, and settles that restart if the worker runs without its harness. The
-// worker may still be replaying its journal, so a new restart must not stop it
-// before then. The wait can take minutes, so it holds no daemon admission. The
-// restart of a worker that is dead, or that runs its harness, stays pending.
-func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, sessionID string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, reconnect *core.CommandSpec) error {
-	pending, err := store.LoadWorkerRestart(sessionID)
+// Only wait for a boot on this source. A parked Move owns its own receipt
+// and the settings it may need to restore.
+func (c *Controller) pendingSourceBoot(id string) (bool, error) {
+	pending, err := store.LoadWorkerRestart(id)
 	if err != nil || pending == nil {
-		return err
+		return false, err
 	}
-	owner, err := store.Require(ctx, sessionID)
+	session := c.State.Sessions.GetShared(id)
+	if session == nil || !executeTargetsEqual(session.Target, pending.Target) {
+		return false, nil
+	}
+	if err := store.RequireNoStartingParkedMove(id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// connectPendingWorker runs inside the caller's resumable interval. Journal
+// recovery precedes the socket. A dead boot still needs the launch fence at
+// replacement, and a live one may answer before its harness is ready.
+func (c *Controller) connectPendingWorker(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (*core.ManagedSessionSnapshot, error) {
+	if _, err := store.Require(ctx, id); err != nil {
+		return nil, err
+	}
+	dead := func() (bool, error) {
+		output, err := workerstaging.ProbeWorkerLiveness(executor, backend, id, root)
+		return workerLivenessIsDead(output), err
+	}
+	if gone, err := dead(); err != nil || gone {
+		return nil, err
+	}
+	connection, err := sessionruntime.ConnectStartedWorkerStatusWithTimeout(ctx, reconnect, id, executor, backend, root, workerRestartTimeout)
+	if err == nil {
+		var snapshot *core.ManagedSessionSnapshot
+		snapshot, err = relayClientStatusSnapshot(ctx, connection)
+		if err == nil {
+			return snapshot, nil
+		}
+	}
+	if gone, probeErr := dead(); probeErr == nil && gone {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("wait for the worker that is still booting: %w", err)
+}
+
+func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, id string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec) (*core.ManagedSessionSnapshot, error) {
+	if pending, err := c.pendingSourceBoot(id); err != nil || !pending {
+		return nil, err
+	}
+	var snapshot *core.ManagedSessionSnapshot
+	err := suspendResumableWork(executor, "settle the pending worker boot", func() error {
+		var err error
+		snapshot, err = c.connectPendingWorker(ctx, id, executor, backend, root, reconnect)
+		return err
+	})
+	if err != nil || snapshot == nil {
+		return nil, err
+	}
+	return snapshot, c.observePendingWorker(ctx, id, *snapshot)
+}
+
+// The permit spans the observation and its publication, including waits
+// outside daemon admission. Recheck the placement before adopting anything.
+func (c *Controller) observePendingWorker(ctx context.Context, id string, snapshot core.ManagedSessionSnapshot) error {
+	owner, err := store.Require(ctx, id)
 	if err != nil {
 		return err
 	}
-	if session := c.State.Sessions.GetShared(sessionID); session == nil || !reflect.DeepEqual(session.Target, pending.Target) {
-		return nil
-	}
-	if err := executor.BeginResumableWork(); err != nil {
-		return err
-	}
-	booted, waitErr := func() (*core.ManagedSessionSnapshot, error) {
-		dead := func() (bool, error) {
-			output, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
-			return workerLivenessIsDead(output), err
-		}
-		if gone, err := dead(); err != nil || gone {
-			return nil, err
-		}
-		connection, connectErr := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, workerRoot, workerRestartTimeout)
-		if connectErr == nil {
-			defer connection.Close()
-			snapshot := connection.Snapshot()
-			return &snapshot, nil
-		}
-		if gone, err := dead(); err == nil && gone {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("wait for the worker that is still booting: %w", connectErr)
-	}()
-	if err := executor.EndResumableWork("settle the pending worker boot"); err != nil {
-		return err
-	}
-	if waitErr != nil || booted == nil {
-		return waitErr
-	}
-	if operational := booted.Operational.Get(); operational == nil || !operational.CheckpointOnly {
-		return nil
-	}
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return nil
-	}
-	return c.settleWorkerRestart(owner, *booted, nil)
+	return c.settleWorkerRestart(owner, snapshot, nil)
 }
 
 // Recovery can observe a retired boot as well as a ready replacement.
 // Publish only the selection accepted by the restart state machine.
 func (c *Controller) settleWorkerRestart(owner *store.WorkerPermit, snapshot core.ManagedSessionSnapshot, receipt *store.ParkedMoveReceipt) error {
 	id := owner.SessionID()
-	aws, err := store.ObserveWorkerRestartOutcome(owner, c.State.Sessions.Index(id).Target, &snapshot, receipt)
-	if aws != nil {
-		aws.Apply(c.State.Sessions.IndexMut(id))
+	session := c.State.Sessions.GetShared(id)
+	if session == nil {
+		return errors.New("session disappeared while observing worker restart")
+	}
+	if err := owner.VerifyTarget(session.Target); err != nil {
+		return err
+	}
+	activation, err := store.ObserveWorkerRestartOutcome(owner, session.Target, &snapshot, receipt)
+	if activation != nil {
+		activation.Apply(c.State.Sessions.IndexMut(id))
 	}
 	return err
 }
@@ -1382,26 +1416,29 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 		if target == nil {
 			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
 		}
-		if target != nil {
-			if err := owner.VerifyTarget(target); err != nil {
+		if err := owner.VerifyTarget(target); err != nil {
+			return sessionruntime.StandaloneSession{}, err
+		}
+		pending, err := store.LoadWorkerRestart(sessionID)
+		if err != nil {
+			return sessionruntime.StandaloneSession{}, err
+		}
+		if pending != nil {
+			if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
-			pending, err := store.LoadWorkerRestart(sessionID)
-			if err != nil {
+		}
+		if restart.DiscardQueuedPrompts == nil {
+			if err := owner.BeginRestart(ctx, target, ""); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
-			if pending != nil {
-				if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
+			if move := restart.CheckpointSource; move != nil {
+				if err := store.SwapMoveSourceForCheckpoint(ctx, sessionID, owner.BootID(), move); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
-			}
-			if restart.DiscardQueuedPrompts == nil {
-				if err := owner.BeginRestart(ctx, target, ""); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-				if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
+				executor.NotifyNotice(l10n.Msg("Recovering source data without starting its old harness"))
+			} else if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
+				return sessionruntime.StandaloneSession{}, err
 			}
 		}
 		// A failed stop may leave the old worker alive, so it stays outside the
@@ -1562,7 +1599,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			return sessionruntime.StandaloneSession{}, withWorkerRestartLeftNoWorker(err)
 		}
 		swapped := restart.SwapAdmission != nil
-		if swapped {
+		if swapped && executor.HoldsUpgradeAdmission() {
 			// Boot/journal recovery is durable and resumable. Match the
 			// upgrade path: readiness cannot hold daemon handoff.
 			if err := executor.BeginResumableWork(); err != nil {

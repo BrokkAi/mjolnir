@@ -7188,6 +7188,49 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
 			return err
 		}
 	}
+	// Breaking: older daemons strictly decode session_moves.operation_json
+	// and would treat a login recovery Move, which records the failed turn
+	// it carries, as absent. O(1) metadata change only, since older rows
+	// already decode without the field.
+	if version < loginRecoveryMoveRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, loginRecoveryMoveRevision)); err != nil {
+			return err
+		}
+	}
+
+	// Breaking: older daemons strictly decode session_moves.operation_json
+	// and would reject a granted Move key that records its machine.
+	// The nullable snapshot cache column is O(1) metadata;
+	// existing rows keep NULL, since nothing records their machine.
+	if version < snapshotMachineRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		present, err := tableHasColumn(tx, "host_snapshot_cache", "machine_id")
+		if err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE host_snapshot_cache ADD COLUMN machine_id TEXT"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, snapshotMachineRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
 
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {

@@ -957,7 +957,7 @@ func stageMode0600File(executor core.CommandExecutor, host *core.TargetsTargetLo
 // Returns the subset of keys whose remote cleanup failed so callers can retain
 // them for retry if a host was unreachable. A caller that retries passes
 // failures, so that each distinct one is a warning only once.
-func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor, failures *core.FailureLog) []core.GrantedMoveKey {
+func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor, failures *core.FailureLog, config *core.Config) []core.GrantedMoveKey {
 	report := func(key *core.GrantedMoveKey, message string, failure error, attributes ...any) {
 		level := failures.Level(fmt.Errorf("%s\n%s\n%s: %w", message, key.Host, key.Comment, failure))
 		attributes = append([]any{"operation_id", operationID, "host", key.Host}, attributes...)
@@ -975,6 +975,10 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 			// The grant and its files ended with the instance, and another
 			// machine can hold the address now.
 			slog.Info("the host of a Move SSH grant is a terminated EC2 instance; nothing to revoke", "operation_id", operationID, "host", key.Host)
+			continue
+		}
+		if removedSSHMachine(key.SSHTarget, (*core.MachineID)(key.MachineID), config) {
+			// The caller warns only after the store retires this grant.
 			continue
 		}
 		var host *core.TargetsTargetLocator

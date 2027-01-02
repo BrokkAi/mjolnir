@@ -846,9 +846,63 @@ func TestQuotaMoveKeepsForegroundAndProviderBlockers(t *testing.T) {
 			ACPReady:            agentBool(true),
 		}
 		row.change(&state)
-		if state.SafeToMove(row.harness, MovePurposeQuotaRetry) {
-			t.Errorf("%s: quota Move is allowed", row.name)
+		for _, purpose := range []MovePurpose{MovePurposeQuotaRetry, MovePurposeLoginRecovery} {
+			if state.SafeToMove(row.harness, purpose) {
+				t.Errorf("%s: %s Move is allowed", row.name, purpose)
+			}
 		}
+	}
+}
+
+// A login recovery Move carries the worker's owed authentication retry, so
+// that intent alone is exempt; everything else a quota Move waits for, and
+// the armed quota recovery a quota Move handles itself, still blocks it.
+func TestLoginRecoveryMoveExemptsOnlyTheAuthenticationRetryIntent(t *testing.T) {
+	rejected := "rejected-login"
+	idle := func() RelayOperationalState {
+		return RelayOperationalState{
+			Execution:           RelayExecutionStateIdle,
+			Goal:                GoalState{Known: true, Execution: &GoalExecution{Status: "idle"}},
+			BackgroundWorkKnown: agentBool(true),
+			ACPReady:            agentBool(true),
+		}
+	}
+	owed := idle()
+	owed.AuthenticationRetryIntent = &rejected
+	for purpose, want := range map[MovePurpose]bool{
+		MovePurposeManual:        false,
+		MovePurposeQuotaRetry:    false,
+		MovePurposeLoginRecovery: true,
+	} {
+		if got := owed.SafeToMove(HarnessKindClaude, purpose); got != want {
+			t.Errorf("%s Move with an owed authentication retry = %v, want %v", purpose, got, want)
+		}
+	}
+	if quiet := idle(); !quiet.SafeToMove(HarnessKindClaude, MovePurposeLoginRecovery) {
+		t.Error("an idle session blocks login recovery")
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*RelayOperationalState)
+	}{
+		{"armed quota recovery", func(s *RelayOperationalState) {
+			s.Continuation.QuotaRecovery = &QuotaRecovery{RetryAtMs: new(int64(1))}
+		}},
+		{"steering holds the queue", func(s *RelayOperationalState) { s.Steering = &SteeringOperation{Status: SteeringStatusUnconfirmed} }},
+		{"running turn", func(s *RelayOperationalState) { s.HarnessTurn = &HarnessTurn{StartedAtMs: EpochMillis()} }},
+		{"foreign checkpoint barrier", func(s *RelayOperationalState) { s.CheckpointBarrier = new("barrier") }},
+	} {
+		state := owed
+		row.change(&state)
+		if state.SafeToMove(HarnessKindClaude, MovePurposeLoginRecovery) {
+			t.Errorf("%s: login recovery Move is allowed", row.name)
+		}
+	}
+	// A barrier the Move itself holds does not block it.
+	held := owed
+	held.CheckpointBarrier = new("barrier")
+	if !held.SafeToMoveIn(NewMoveIdleContext(HarnessKindClaude, MovePurposeLoginRecovery).HoldingBarrier()) {
+		t.Error("login recovery Move blocks on its own barrier")
 	}
 }
 
@@ -870,7 +924,7 @@ func TestQuotaMovePreservesNativeAndMonitorBlockersUntilTheySettle(t *testing.T)
 			if state.QuotaMoveWorkInFlight() != (len(want) != 0) {
 				t.Errorf("quota retry disagrees with suspend blockers %q", reasons)
 			}
-			for _, purpose := range []MovePurpose{MovePurposeManual, MovePurposeQuotaRetry} {
+			for _, purpose := range []MovePurpose{MovePurposeManual, MovePurposeQuotaRetry, MovePurposeLoginRecovery} {
 				if state.SafeToMove(HarnessKindClaude, purpose) != (len(want) == 0) {
 					t.Errorf("Move purpose %v with blocker %q, background needed %v", purpose, want, needed)
 				}

@@ -190,7 +190,7 @@ func queryGated(ctx context.Context, logger *slog.Logger, home string, endpoints
 		entry.nextAllowedAt = nil
 		entry.consecutiveRateLimits = 0
 		entry.rateLimitReason = nil
-		return museUsageReport(usage, home, nil), nil
+		return museUsageReport(usage, nil), nil
 	}
 	var limited *museRateLimited
 	if !errors.As(err, &limited) {
@@ -214,7 +214,7 @@ func queryGated(ctx context.Context, logger *slog.Logger, home string, endpoints
 	entry.rateLimitReason = &reason
 	if entry.reading != nil {
 		note := RateLimitedPrefix
-		return museUsageReport(entry.reading, key, &note), nil
+		return museUsageReport(entry.reading, &note), nil
 	}
 	return MuseUsageReport{}, errors.New(reason)
 }
@@ -231,7 +231,7 @@ func cachedReport(gate *museGate, key string, now time.Time) (*MuseUsageReport, 
 	if entry.nextAllowedAt != nil && now.Before(*entry.nextAllowedAt) {
 		if entry.reading != nil {
 			note := RateLimitedPrefix
-			report := museUsageReport(entry.reading, key, &note)
+			report := museUsageReport(entry.reading, &note)
 			return &report, nil
 		}
 		reason := ""
@@ -247,34 +247,23 @@ func cachedReport(gate *museGate, key string, now time.Time) (*MuseUsageReport, 
 		}
 	}
 	if fresh && entry.reading != nil {
-		report := museUsageReport(entry.reading, key, nil)
+		report := museUsageReport(entry.reading, nil)
 		return &report, nil
 	}
 	return nil, nil
 }
 
-// museUsageReport pairs a usage reading with the account identity shared by
-// profiles that read it. Meta names the account in the key response; without
-// it, the profile home is the shared login both Muse adapters use.
-func museUsageReport(usage MuseUsage, home string, note *string) MuseUsageReport {
-	identity := museUsageAccountIdentity(usage)
-	if identity == nil {
-		identity = quotaSourceIdentity(core.HarnessKindMuse, home)
-	}
-	return MuseUsageReport{Usage: usage, Note: note, AccountIdentityHash: identity}
-}
-
-// museUsageAccountIdentity is the PII-free account hash carried by a parsed
-// Muse usage response, or nil when the response did not name the account.
-func museUsageAccountIdentity(usage MuseUsage) *string {
+// Only a provider identifier can establish a change of account. The
+// profile home groups Muse adapters for display in QuotaAccountIdentity.
+func museUsageReport(usage MuseUsage, note *string) MuseUsageReport {
+	report := MuseUsageReport{Usage: usage, Note: note}
 	switch usage := usage.(type) {
 	case MuseUsageOpen:
-		return usage.AccountIdentityHash
+		report.AccountIdentityHash = usage.AccountIdentityHash
 	case MuseUsageIdle:
-		return usage.AccountIdentityHash
-	default:
-		panic("unknown Muse usage")
+		report.AccountIdentityHash = usage.AccountIdentityHash
 	}
+	return report
 }
 
 // museAccountIdentity hashes Meta's `user_email` from a key response without
@@ -858,6 +847,13 @@ func idleHistorySince(now uint64) uint64 {
 	return now - continuity
 }
 
+// Older Muse reports used a hash of the login home when Meta omitted
+// the email. It carries no evidence of a switch.
+func museAccountChanged(report *wiretypes.ProfileQuota, account, legacyHome *string) bool {
+	return report.ConflictsWithAccount(&wiretypes.ProfileQuota{AccountIdentityHash: account}) &&
+		!quotaEqualOptional(report.AccountIdentityHash, legacyHome)
+}
+
 // idleWindows is what an idle reading at now can show, from this profile's
 // earlier probes (newest first).
 //
@@ -871,10 +867,13 @@ func idleHistorySince(now uint64) uint64 {
 //
 // A probe served from the gate during a rate limit observed nothing, and a
 // failed one neither, so neither counts.
-func idleWindows(history []wiretypes.ProfileQuota, now uint64) []wiretypes.QuotaWindow {
+func idleWindows(history []wiretypes.ProfileQuota, now uint64, account, legacyHome *string) []wiretypes.QuotaWindow {
 	var observed *wiretypes.ProfileQuota
 	for i := range history {
 		report := &history[i]
+		if museAccountChanged(report, account, legacyHome) {
+			return nil
+		}
 		if report.Error == nil && (report.Extra == nil || !strings.HasPrefix(*report.Extra, RateLimitedPrefix)) {
 			observed = report
 			break

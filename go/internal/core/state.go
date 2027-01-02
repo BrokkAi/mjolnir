@@ -5744,17 +5744,6 @@ func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
 	return owner, nil
 }
 
-// SessionNoticeName is how a notice names a session: the title the session
-// list shows (ListedTitle, which includes the title it was created with),
-// or its short id when it has no title or its record is gone (launch
-// findings B-3, R5-5 and R8-3).
-func (s *StateState) SessionNoticeName(sessionID string) string {
-	if session := s.Sessions.GetShared(sessionID); session != nil {
-		return session.NoticeName()
-	}
-	return ShortID(sessionID)
-}
-
 // NoticeName is how a notice names the session: its title, or its short ID
 // while it is named by its ID.
 func (session *SessionRecord) NoticeName() string {
@@ -6604,10 +6593,25 @@ type ResumeRepositorySourcePreflightConvertingRawCheckout struct {
 	Preview *RawConversionPreview         `json:"preview"`
 }
 
+// ResumeRepositorySourcePreflightMissingDirectory: an attached session's
+// working directory is confirmed gone, so this resume needs another existing
+// directory on the same target. The receipt is the one Ready would have
+// carried; a launch that names the replacement carries it as before.
+// HasSavedUncommittedEdits is advisory: the recovery copy holds tracked edits
+// that Resume can apply on request, and it verifies the replacement before
+// it does.
+type ResumeRepositorySourcePreflightMissingDirectory struct {
+	Receipt                  ResumeRepositorySourceReceipt `json:"receipt"`
+	OriginalDirectory        string                        `json:"original_directory"`
+	TargetID                 string                        `json:"target_id"`
+	HasSavedUncommittedEdits bool                          `json:"has_saved_uncommitted_edits,omitempty"`
+}
+
 func (ResumeRepositorySourcePreflightReady) isResumeRepositorySourcePreflight()           {}
 func (ResumeRepositorySourcePreflightRepositoryMoved) isResumeRepositorySourcePreflight() {}
 func (ResumeRepositorySourcePreflightConvertingRawCheckout) isResumeRepositorySourcePreflight() {
 }
+func (ResumeRepositorySourcePreflightMissingDirectory) isResumeRepositorySourcePreflight() {}
 
 func (v ResumeRepositorySourcePreflightReady) MarshalJSON() ([]byte, error) {
 	return stateMarshalExternal("ready", v.Value)
@@ -6620,6 +6624,11 @@ func (v ResumeRepositorySourcePreflightRepositoryMoved) MarshalJSON() ([]byte, e
 func (v ResumeRepositorySourcePreflightConvertingRawCheckout) MarshalJSON() ([]byte, error) {
 	type plain ResumeRepositorySourcePreflightConvertingRawCheckout
 	return stateMarshalExternal("converting_raw_checkout", plain(v))
+}
+
+func (v ResumeRepositorySourcePreflightMissingDirectory) MarshalJSON() ([]byte, error) {
+	type plain ResumeRepositorySourcePreflightMissingDirectory
+	return stateMarshalExternal("missing_directory", plain(v))
 }
 
 func unmarshalResumeRepositorySourcePreflight(data []byte) (ResumeRepositorySourcePreflight, error) {
@@ -6644,6 +6653,11 @@ func unmarshalResumeRepositorySourcePreflight(data []byte) (ResumeRepositorySour
 		var value plain
 		err := stateDecodeStrict(content, &value)
 		return ResumeRepositorySourcePreflightConvertingRawCheckout(value), err
+	case "missing_directory":
+		type plain ResumeRepositorySourcePreflightMissingDirectory
+		var value plain
+		err := stateDecodeStrict(content, &value)
+		return ResumeRepositorySourcePreflightMissingDirectory(value), err
 	}
 	return nil, fmt.Errorf("unknown variant `%s`", tag)
 }

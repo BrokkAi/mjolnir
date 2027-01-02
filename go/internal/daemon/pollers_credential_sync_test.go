@@ -79,7 +79,7 @@ func TestAStaleLoginStaysQuietAndEveryOtherAuthFailureReachesThePerson(t *testin
 			LoginFingerprint: pointerTo("failed-token"),
 		},
 		Outcomes: []core.CredentialSyncOutcome{{
-			UnchangedLogin:     pointerTo(core.CredentialSnapshotOf(core.HarnessKindClaude, []byte("fixture"))),
+			UnchangedLogin:     core.LoginFingerprintAccessToken{Value: "fixture"},
 			CurrentAccessToken: pointerTo("failed-token"),
 			SessionID:          "018f9dd2-a3b4",
 			Actions:            []core.CredentialSyncAction{},
@@ -114,12 +114,22 @@ func TestAStaleLoginStaysQuietAndEveryOtherAuthFailureReachesThePerson(t *testin
 		t.Fatalf("%s", claude)
 	}
 
-	codex, ok := notice(result, core.HarnessKindCodex)
+	// Codex has no locked evidence: the staged login itself names the token.
+	codexLogin := func(token string) core.CredentialSyncResult {
+		return withOutcome(result, func(outcome *core.CredentialSyncOutcome) {
+			outcome.UnchangedLogin = core.LoginFingerprintAccessToken{Value: token}
+			outcome.CurrentAccessToken = nil
+		})
+	}
+	codex, ok := notice(codexLogin("failed-token"), core.HarnessKindCodex)
 	if !ok {
 		t.Fatal("a refused Codex login reaches the person")
 	}
 	if !strings.HasSuffix(codex, "Run `mj login --profile claude-max`.") {
 		t.Fatalf("%s", codex)
+	}
+	if text, ok := notice(codexLogin("renewed-token"), core.HarnessKindCodex); ok {
+		t.Fatalf("a renewed Codex login produced a notice: %s", text)
 	}
 
 	// A stale login that the renewed one replaces needs nothing from the person.
@@ -483,6 +493,19 @@ func TestCredentialSyncNoticesNameTheSessionByItsListedTitle(t *testing.T) {
 	}
 	if !strings.HasPrefix(notice, "Session 790051c5 returned no response") {
 		t.Fatalf("%s", notice)
+	}
+
+	session.ACPSessionTitle = pointerTo(strings.Repeat("a", 80))
+	state.Sessions.Insert(sessionID, session)
+	peer := session
+	peer.ID = "bbbbbbbb111122223333"
+	state.Sessions.Insert(peer.ID, peer)
+	for _, i := range []int{5, 6} {
+		var colliding CredentialSyncNotices
+		got, ok := colliding.notice(&results[i], &state)
+		if !ok || !strings.Contains(got, strings.Repeat("a", 28)+"… · 790051c5") {
+			t.Fatalf("credential notice lost the session ID: %q", got)
+		}
 	}
 }
 

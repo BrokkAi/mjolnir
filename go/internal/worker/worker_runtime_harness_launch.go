@@ -190,7 +190,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if err != nil {
 		return nil, err
 	}
-	miseData := accountMiseData(core.ThisMachineOS(), harness, account, environment, harnessinstall.ContainerHome())
+	miseData := accountMiseData(core.ThisMachineOS(), harness, account, environment)
 	applyEnvOverrides(environment, miseData)
 	applyEnvOverrides(spec.Environment, miseData)
 	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent}, core.JevPrivateEnvironment...) {
@@ -436,24 +436,16 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 	return nil
 }
 
-// accountMiseData is what a harness needs so that mise keeps finding the
-// tools installed outside the session:
-//
-//   - MISE_DATA_DIR for Muse and OpenCode, which run with XDG_DATA_HOME in
-//     their staged home, where mise would otherwise look (#2225).
-//   - MISE_SHARED_INSTALL_DIRS for tools under a container's own home, unless
-//     environment already names shared directories (#2254).
-//
+// accountMiseData is MISE_DATA_DIR for Muse and OpenCode, which run with
+// XDG_DATA_HOME in their staged home, where mise would otherwise look (#2225).
 // It is empty when environment already names a data directory.
 //
 // It is decided at launch because only then is it known whether the checkout
 // has a recipe: projectToolsApplyEnvironment has already named the project
-// tools' directory if it does. Such a session must not get the shared tools
-// either: mise would report the recipe's tools as present and never create
-// the shims that session has on PATH. The result goes into the launch and
-// never into the session's config, where a recipe added later would take it
-// for the image's choice.
-func accountMiseData(host core.SshHostOs, harness core.HarnessKind, account, environment map[string]string, containerHome string) map[string]string {
+// tools' directory if it does. The result goes into the launch and never into
+// the session's config, where a recipe added later would take it for the
+// image's choice.
+func accountMiseData(host core.SshHostOs, harness core.HarnessKind, account, environment map[string]string) map[string]string {
 	settings := map[string]string{}
 	if directory, _ := core.LookupEnvironmentForTarget(environment, "MISE_DATA_DIR", host); directory != "" {
 		return settings
@@ -461,11 +453,6 @@ func accountMiseData(host core.SshHostOs, harness core.HarnessKind, account, env
 	if harness.NestedHome() {
 		if directory := harnessinstall.MiseDataDirectory(host, account); directory != "" {
 			settings["MISE_DATA_DIR"] = directory
-		}
-	}
-	if shared, _ := core.LookupEnvironmentForTarget(environment, "MISE_SHARED_INSTALL_DIRS", host); shared == "" {
-		if installs := harnessinstall.ContainerMiseInstalls(account, containerHome); installs != "" {
-			settings["MISE_SHARED_INSTALL_DIRS"] = installs
 		}
 	}
 	return settings

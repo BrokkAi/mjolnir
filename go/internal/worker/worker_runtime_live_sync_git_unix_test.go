@@ -48,7 +48,7 @@ while read -r command; do
 done
 `)
 	env := map[string]string{"PATH": path, "HOME": home}
-	if err := ConfigureGitSetupGeneration(root, env, &home, nil, false); err != nil {
+	if err := ConfigureGitSetupGeneration(root, env, &home, false); err != nil {
 		t.Fatal(err)
 	}
 	launch, err := json.Marshal(map[string]any{
@@ -114,7 +114,7 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 	for _, missing := range []string{"", launcherGit, launcherGitSSH} {
 		var oldBin string
 		if missing != "" {
-			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, nil, true); err != nil {
+			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, true); err != nil {
 				t.Fatal(err)
 			}
 			setup, err := currentGitSetupPath(root)
@@ -196,7 +196,7 @@ func TestLiveSyncGitPrivateSettings(t *testing.T) {
 	target := map[string]string{"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
-	for _, key := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath}, core.JevPrivateEnvironment...) {
+	for _, key := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.SessionNitroMbxEnv}, core.JevPrivateEnvironment...) {
 		target[key] = "target"
 		t.Setenv(key, "ambient")
 		script.WriteString("if printenv " + key + " >/dev/null; then exit 99; fi\n")
@@ -205,7 +205,7 @@ func TestLiveSyncGitPrivateSettings(t *testing.T) {
 	core.InstallFakeCommand(bin, "git", script.String())
 	for _, attached := range []bool{false, true} {
 		if attached {
-			if err := ConfigureGitSetupGeneration(root, maps.Clone(target), nil, nil, false); err != nil {
+			if err := ConfigureGitSetupGeneration(root, maps.Clone(target), nil, false); err != nil {
 				t.Fatal(err)
 			}
 		}

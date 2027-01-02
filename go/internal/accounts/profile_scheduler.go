@@ -1461,6 +1461,11 @@ func schedulerCompareOptional(left, right *string) int {
 type UnavailableProfile struct {
 	ProfileID string
 	Reason    l10n.Message
+	// DiscoveryFailed says the profile's model discovery failed for a reason
+	// that may pass (the catalog retries it), so the profile may be offered
+	// later. A lasting reason (a refused login, an unsupported machine) is
+	// false.
+	DiscoveryFailed bool
 }
 
 func UnavailableReasons(profiles []UnavailableProfile) l10n.Message {

@@ -146,7 +146,7 @@ fi
 			path := fakes + string(os.PathListSeparator) + systemPath
 			// The session inherited a setting that outranks the repository's.
 			inherited := map[string]string{"HOME": home, "PATH": path, "GIT_CONFIG_PARAMETERS": "'user.email'='inherited@example.invalid'"}
-			if err := worker.ConfigureGitSetupGeneration(root, inherited, &home, nil, credentialFree); err != nil {
+			if err := worker.ConfigureGitSetupGeneration(root, inherited, &home, credentialFree); err != nil {
 				t.Fatal(err)
 			}
 			setupName, err := os.ReadFile(filepath.Join(root, "current-git-setup"))

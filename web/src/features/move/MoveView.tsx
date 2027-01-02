@@ -1,3 +1,4 @@
+import { sessionTitle } from '../../api/types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
@@ -527,7 +528,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           ...(autoProvider ? { expected_provider: autoProvider } : {}),
         },
       });
-      pushToast('success', notice ?? (resize ? t('Container size change accepted') : tf('Moving %s.', detail?.title || sessionId)));
+      pushToast('success', notice ?? (resize ? t('Container size change accepted') : tf('Moving %s.', sessionTitle(detail, sessionId))));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'move_consent_required' &&
@@ -618,7 +619,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       {detail && (
         <>
           <article className="flex flex-col gap-1 rounded-xl border border-line bg-surface p-4">
-            <h2 className="text-base font-semibold text-fg">{detail.title || detail.id}</h2>
+            <h2 className="text-base font-semibold text-fg">{sessionTitle(detail)}</h2>
             <p className="whitespace-pre-wrap break-words text-xs text-muted">
               {detail.profile_id} · {detail.target_id} · {detail.display_location ? visiblePath(detail.display_location) : detail.lifecycle}
             </p>

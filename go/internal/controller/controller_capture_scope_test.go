@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,8 +29,9 @@ import (
 // refused capture restores, which this fixture does not have.
 type scopeExecutor struct {
 	teProcessBase
-	id        string
-	interrupt context.CancelFunc
+	id            string
+	interrupt     context.CancelFunc
+	probeCommands *[]string
 	// refuseStart refuses every start, for a rollback with no refused capture.
 	refuseStart bool
 	hold        workerBootHold
@@ -40,7 +42,8 @@ type scopeExecutor struct {
 type workerBootHold interface {
 	// AdmissionYielded reports each time an executor gives up or takes back the
 	// daemon's upgrade admission.
-	AdmissionYielded(yielded bool)
+	AdmissionYielded(yielded bool) error
+	HoldsUpgradeAdmission() bool
 	// Release lets the worker go on once the daemon waits without admission.
 	// It fails if the daemon does not do that.
 	Release(ctx context.Context) error
@@ -48,14 +51,22 @@ type workerBootHold interface {
 
 var errScopeHarnessStart = errors.New("the fixture has no harness to restore")
 
+const (
+	scopeStop  = "stop Mjolnir worker daemon"
+	scopeStart = "start detached Mjolnir worker"
+)
+
 func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	start := command.Purpose == "start detached Mjolnir worker"
-	if start {
+	start := command.Purpose == scopeStart
+	if start || e.probeCommands != nil && command.Purpose == scopeStop {
 		move, err := store.LoadMoveOperation(e.id)
 		if err != nil {
 			return core.CommandOutput{}, err
 		}
-		if e.refuseStart || move != nil && move.Error != nil {
+		if e.probeCommands != nil && move != nil && move.SourceCheckpointOnly {
+			*e.probeCommands = append(*e.probeCommands, command.Purpose)
+		}
+		if start && (e.refuseStart || move != nil && move.Error != nil) {
 			return core.CommandOutput{}, errScopeHarnessStart
 		}
 	}
@@ -66,16 +77,20 @@ func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, e
 	return output, err
 }
 
+func (e scopeExecutor) HoldsUpgradeAdmission() bool {
+	return e.hold == nil || e.hold.HoldsUpgradeAdmission()
+}
+
 func (e scopeExecutor) BeginResumableWork() error {
 	if e.hold != nil {
-		e.hold.AdmissionYielded(true)
+		return e.hold.AdmissionYielded(true)
 	}
 	return nil
 }
 
 func (e scopeExecutor) EndResumableWork(string) error {
 	if e.hold != nil {
-		e.hold.AdmissionYielded(false)
+		return e.hold.AdmissionYielded(false)
 	}
 	return nil
 }
@@ -118,6 +133,10 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 
 	config := seedCaptureWorker(t, root, id, profile)
 	session := store.CheckpointTestSession(id)
+	if mode == "booting_restart" {
+		// Only the booting worker knows which native session its journal recovered.
+		session.NativeSessionID = nil
+	}
 	session.TargetTemplateID = "local"
 	session.NoProjectMemory = true
 	session.State = core.SessionStateClosing
@@ -162,7 +181,8 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	defer firstWorker.Close()
 	first := daemon()
 	admission := store.SessionAdmission(id)
-	probe := scopeExecutor{id: id}
+	var probeCommands []string
+	probe := scopeExecutor{id: id, probeCommands: &probeCommands}
 	var hold workerBootHold
 	if holdBoot != nil {
 		hold = holdBoot(t, root)
@@ -174,6 +194,14 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	}
 	var relay MoveSourceRelay
 	err := controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil, nil)
+	if !slices.Equal(probeCommands, []string{scopeStop, scopeStart}) {
+		t.Fatalf("probe commands with durable SourceCheckpointOnly: %v (prepare: %v)", probeCommands, err)
+	}
+	saved, loadErr := store.LoadMoveOperation(id)
+	requireNoError(t, loadErr)
+	if saved == nil || !saved.SourceCheckpointOnly {
+		t.Fatalf("lost SourceCheckpointOnly after the probe: %+v", saved)
+	}
 	pending, loadErr := store.LoadWorkerRestart(id)
 	requireNoError(t, loadErr)
 	if unsettled {
@@ -282,6 +310,9 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		defer func() {
 			stop()
 			requireNoError(t, <-released)
+			if !executor.HoldsUpgradeAdmission() {
+				t.Error("daemon did not reacquire upgrade admission")
+			}
 		}()
 	}
 	if mode == "booting_rollback" {
@@ -318,6 +349,13 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		requireNoError(t, err)
 		if pinned == nil {
 			t.Fatal("no capture was pinned")
+		}
+		if mode == "booting_restart" {
+			saved, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			if saved == nil || saved.RecoverySession == nil || optionalString(saved.RecoverySession.NativeSessionID) != "native-session" {
+				t.Fatal("the sealed Move source lost the native session recovered from the worker journal")
+			}
 		}
 		// Capture stops the worker; its settings remain.
 		launch, _, err := readLaunchConfig(&backend, id, root, executor)
@@ -367,5 +405,118 @@ func captureWorkerManager(t *testing.T, ctx context.Context, backend core.Target
 		_, err = channels.Control.WaitForSession(ctx, id, 10*time.Second)
 		requireNoError(t, err)
 		return channels
+	}
+}
+
+// sourceProbeExecutor stands in for the host's liveness probe and counts the
+// resumable intervals and every other command a decision runs.
+type sourceProbeExecutor struct {
+	teProcessBase
+	liveness      core.CommandOutput
+	livenessErr   error
+	readmitErr    error
+	began, ended  int
+	others        []string
+	livenessCalls int
+}
+
+func (e *sourceProbeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		e.livenessCalls++
+		return e.liveness, e.livenessErr
+	}
+	e.others = append(e.others, command.Purpose)
+	return core.CommandOutput{}, errors.New("unexpected command " + command.Purpose)
+}
+
+func (e *sourceProbeExecutor) BeginResumableWork() error { e.began++; return nil }
+
+func (e *sourceProbeExecutor) EndResumableWork(string) error { e.ended++; return e.readmitErr }
+
+// Without a lease, only death or a worker that cannot start its harness
+// permits checkpoint-only replacement. Reuse a direct observation if present.
+func TestUnleasedMoveSourceRecoversOnlyFromADeadOrHarnesslessWorker(t *testing.T) {
+	ctx := t.Context()
+	errReadmit := errors.New("admission was not regained")
+	snapshot := func(state core.RelayOperationalState) *core.ManagedSessionSnapshot {
+		return &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(state)}
+	}
+	alive := core.CommandOutput{Stdout: []byte("alive\n")}
+	dead := core.CommandOutput{Stdout: []byte("dead\n")}
+	for _, test := range []struct {
+		name                        string
+		observed                    *core.ManagedSessionSnapshot
+		liveness                    core.CommandOutput
+		livenessErr, readmitErr     error
+		checkpointOnly, unreachable bool
+		wantRefusal                 bool
+	}{
+		{name: "confirmed dead", liveness: dead},
+		{name: "live checkpoint-only over status", liveness: alive, checkpointOnly: true},
+		{name: "observed checkpoint-only", observed: snapshot(core.RelayOperationalState{CheckpointOnly: true})},
+		{name: "observed failed preparation", observed: snapshot(core.RelayOperationalState{
+			HarnessPreparation: core.HarnessPreparationFailed{Step: "install", Error: "unavailable"},
+		})},
+		{name: "observed unknown state", observed: &core.ManagedSessionSnapshot{}, wantRefusal: true},
+		{name: "observed closing", observed: snapshot(core.RelayOperationalState{Execution: core.RelayExecutionStateClosing}), wantRefusal: true},
+		{name: "observed closed", observed: snapshot(core.RelayOperationalState{Execution: core.RelayExecutionStateClosed}), wantRefusal: true},
+		{name: "observed ready", observed: snapshot(core.RelayOperationalState{NativeSessionID: ctlStr("native")}), wantRefusal: true},
+		{name: "observed starting", observed: snapshot(core.RelayOperationalState{ACPReady: new(false)}), wantRefusal: true},
+		{name: "observed preparing", observed: snapshot(core.RelayOperationalState{
+			HarnessPreparation: core.HarnessPreparationPreparing{Step: "install", SinceMs: 1},
+		}), wantRefusal: true},
+		{name: "host says starting", liveness: core.CommandOutput{Stdout: []byte("starting\n")}, wantRefusal: true},
+		{name: "unknown liveness", livenessErr: errors.New("probe failed"), wantRefusal: true},
+		{name: "liveness command failed", liveness: core.CommandOutput{Status: 1, Stdout: []byte("dead\n")}, wantRefusal: true},
+		{name: "alive but unreachable over status", liveness: alive, unreachable: true, wantRefusal: true},
+		{name: "healthy live worker", liveness: alive, wantRefusal: true},
+		// A dead worker is recovered only while the daemon holds admission again.
+		{name: "dead but not readmitted", liveness: dead, readmitErr: errReadmit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Route liveness through the executor on every host, including
+			// Windows where a missing local root answers without a command.
+			const root = "/remote/worker"
+			backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "probe.example"}}
+			relayRoot := t.TempDir()
+			reconnect := LatchRelayTarget(relayRoot, nil, ReleaseSupportSupported, false).Spec
+			if test.checkpointOnly {
+				// A checkpoint-only worker opens the journal a harness worker left.
+				seed, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
+				requireNoError(t, err)
+				_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
+				requireNoError(t, err)
+				seed.Shutdown()
+				reconnect.Env[core.LatchCheckpointOnly] = "1"
+			}
+			if test.unreachable {
+				// The test binary exits without a relay handshake.
+				reconnect = core.NewCommandSpec(os.Args[0], []string{"-test.run=^$"})
+			}
+			executor := &sourceProbeExecutor{liveness: test.liveness, livenessErr: test.livenessErr, readmitErr: test.readmitErr}
+			err := requireUnleasedSourceRepair(ctx, executor, &backend, core.LatchRelaySession, root, &reconnect, test.observed)
+			switch {
+			case test.readmitErr != nil:
+				if !errors.Is(err, test.readmitErr) {
+					t.Fatalf("error = %v, want %v", err, test.readmitErr)
+				}
+			case test.wantRefusal:
+				if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() {
+					t.Fatalf("error = %v, want a nonfinal refusal", err)
+				}
+			default:
+				requireNoError(t, err)
+			}
+			wantProbes := 0
+			if test.observed == nil {
+				wantProbes = 1
+			}
+			if executor.livenessCalls != wantProbes || len(executor.others) != 0 {
+				t.Fatalf("probes = %d (want %d), other commands %v", executor.livenessCalls, wantProbes, executor.others)
+			}
+			if executor.began != executor.ended || executor.began != wantProbes {
+				t.Fatalf("resumable intervals began %d, ended %d, want %d", executor.began, executor.ended, wantProbes)
+			}
+		})
 	}
 }

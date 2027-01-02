@@ -465,6 +465,9 @@ type DurableRelay struct {
 	// promotion at configuration stamps ReadyMs into a new record.
 	harnessLaunch        *atomic.Pointer[harnessLaunchRecord]
 	harnessLaunchPending harnessLaunchRecord
+	// rawLaunch is the initial checkout snapshot's one pending write. Until
+	// the coordinator finishes it, configuration cannot advertise readiness.
+	rawLaunch *pendingRawLaunch
 	// firstBridgeBeganMs is when this worker process began to start its first
 	// bridge; 0 before that.
 	firstBridgeBeganMs int64
@@ -1773,11 +1776,7 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 	// The worker alone decides whether it still owes a retry of a failed
 	// turn (the durable intent, apart from its submit gate); the daemon only
 	// reads the answer. authentication_retry_waiting is retired.
-	if r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindClaude {
-		_, state.HeldLoginFingerprint = r.loginIdentity.snapshot()
-	} else {
-		state.HeldLoginFingerprint = r.loginIdentity.fileFingerprint()
-	}
+	state.HeldLoginFingerprint = r.loginIdentity.heldFingerprint()
 	if _, rejected, ok := r.authenticationRetryIntent(); ok {
 		state.AuthenticationRetryIntent = &rejected
 	}
@@ -1799,21 +1798,36 @@ func (r *DurableRelay) isAcpReady() bool {
 	return r.harnessLaunchRecord() != nil
 }
 
+// The first configuration takes write. The gate stays in place until the
+// write finishes, even across bridge restarts.
+type pendingRawLaunch struct {
+	write func(context.Context) error
+}
+
+func (r *DurableRelay) deferReadyForRawLaunch() bool {
+	return r.rawLaunch != nil && !r.SealedByClose() && !r.isQuiesced() && r.snapshot.NativeSessionID != nil
+}
+
 func (r *DurableRelay) setAcpReady(ready bool) {
 	if r.harnessLaunch == nil {
 		return
 	}
 	if !ready {
+		r.harnessLaunchPending.ReadyMs = 0
 		r.harnessLaunch.Store(nil)
 		return
 	}
+	r.promoteHarnessLaunch(core.EpochMillis())
+}
+
+func (r *DurableRelay) promoteHarnessLaunch(configuredMs int64) {
 	// A second configuration of an open session is not a new harness: the
 	// instant stays that of the first, or work started in between would read
 	// as part of the harness. The pending root and helpers follow
 	// readiness: a reconfiguration promotes what its preparation recorded,
 	// and while no harness is configured there is no record at all.
 	launch := r.harnessLaunchPending
-	launch.ReadyMs = max(core.EpochMillis(), 1)
+	launch.ReadyMs = max(configuredMs, 1)
 	if current := r.harnessLaunchRecord(); current != nil {
 		launch.ReadyMs, launch.bridgeStart = current.ReadyMs, current.bridgeStart
 	}
@@ -2396,7 +2410,10 @@ func (r *DurableRelay) recordAdmittedObservation(observation core.RelayObservati
 	ready, notReady := true, false
 	switch observation.(type) {
 	case core.RelayObservationSessionConfigured:
-		acpReady, sessionSetup = &ready, &notReady
+		if !r.deferReadyForRawLaunch() {
+			acpReady = &ready
+		}
+		sessionSetup = &notReady
 	case core.RelayObservationAgentInitialized:
 		acpReady, sessionSetup = &notReady, &ready
 	case core.RelayObservationSessionRestarted, core.RelayObservationClosing, core.RelayObservationClosed:

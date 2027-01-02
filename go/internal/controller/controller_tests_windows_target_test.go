@@ -59,7 +59,7 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 	for _, tc := range []struct{ id, target string }{{windowsID, "podman"}, {posixID, "winbox"}} {
 		_, err := controller.ResumeSessionControlled(t.Context(), tc.id, "codex", tc.target, store.SessionResumeOptions{}, executor)
 		refused(err, "resume")
-		repairErr := controller.PreflightResumeRepair(t.Context(), tc.id, nil, tc.target, executor)
+		_, repairErr := controller.PreflightResumeRepair(t.Context(), tc.id, nil, tc.target, executor)
 		_, sourcesErr := controller.PreflightResumeRepositorySources(t.Context(), tc.id, nil, tc.target, executor)
 		for _, preflight := range []error{repairErr, sourcesErr} {
 			refusal, ok := core.RefusalOf(preflight)

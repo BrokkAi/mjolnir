@@ -92,13 +92,13 @@ func TestWindowsRulesFindTheAccountsMiseDirectories(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			account := map[string]string{"UserProfile": `C:\Users\me`, "LocalAppData": `C:\Users\me\AppData\Local`}
-			harnessinstall.ApplyTargetSettings(windows, account, test.target, "")
+			harnessinstall.ApplyTargetSettings(windows, account, test.target)
 			environment := maps.Clone(account)
 			core.ApplyEnvironmentForTarget(environment, map[string]string{
 				"XDG_CONFIG_HOME": `C:\staged`, "XDG_DATA_HOME": `C:\staged\opencode\.data`,
 			}, windows)
 			core.ApplyEnvironmentForTarget(environment,
-				accountMiseData(windows, core.HarnessKindOpenCode, account, environment, ""), windows)
+				accountMiseData(windows, core.HarnessKindOpenCode, account, environment), windows)
 			for name, want := range map[string]string{"MISE_CONFIG_DIR": test.config, "MISE_DATA_DIR": test.data} {
 				spellings := 0
 				for key := range environment {
@@ -143,7 +143,7 @@ func TestMiseConfigDirectoryLayers(t *testing.T) {
 			account := map[string]string{"HOME": "/login"}
 			maps.Copy(account, layer(tc.account))
 			config := core.WorkerLaunchConfig{TargetEnvironment: layer(tc.target), Environment: layer(profile)}
-			harnessinstall.ApplyTargetSettings(core.SshHostOsPosix, account, config.TargetEnvironment, "")
+			harnessinstall.ApplyTargetSettings(core.SshHostOsPosix, account, config.TargetEnvironment)
 			applyEnvOverrides(account, launchOverrides(&config))
 			want := profile
 			if profile == absent {

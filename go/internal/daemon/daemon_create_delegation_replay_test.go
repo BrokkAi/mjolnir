@@ -445,11 +445,11 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	publish(nil)
 	expect(held, "")
 	profile := config.Profiles[held]
-	snapshot, _, err := core.ReadCredentialFile(core.HarnessKindCodex, filepath.Join(profile.Home, "auth.json"))
+	snapshot, err := core.LoginFingerprintReadFile(core.HarnessKindCodex, filepath.Join(profile.Home, "auth.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused := core.CredentialSyncResult{ProfileID: held, Trigger: &core.CredentialSyncCause{SessionID: "session-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "session-1", UnchangedLogin: &snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
+	refused := core.CredentialSyncResult{ProfileID: held, Trigger: &core.CredentialSyncCause{SessionID: "session-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "session-1", UnchangedLogin: snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
 	registry.Logins.Observe(&refused, &profile)
 	expect("other", "mj login --profile held")
 	confirm("mj login --profile held")

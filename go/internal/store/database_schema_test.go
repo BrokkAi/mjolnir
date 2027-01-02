@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = carriedCommandsRevision
+const minimumCompatibleVersion int64 = snapshotMachineRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2842,7 +2842,11 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= resumeIntentRevision && version < carriedCommandsRevision {
+	if version >= loginRecoveryMoveRevision && version < snapshotMachineRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", loginRecoveryMoveRevision)
+	} else if version >= carriedCommandsRevision && version < loginRecoveryMoveRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", carriedCommandsRevision)
+	} else if version >= resumeIntentRevision && version < carriedCommandsRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", resumeIntentRevision)
 	} else if version >= sourceStateRevision && version < resumeIntentRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", sourceStateRevision)
@@ -2873,6 +2877,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < snapshotMachineRevision {
+		schemaTestExecWhenColumn(t, connection, "host_snapshot_cache", "machine_id", "ALTER TABLE host_snapshot_cache DROP COLUMN machine_id")
+	}
 	if version < configResultWordsRevision {
 		schemaTestExecWhenColumn(t, connection, "api_config_results", "words", "ALTER TABLE api_config_results DROP COLUMN words")
 	}
@@ -6837,6 +6844,24 @@ func TestSchemaResumeIntentMigration(t *testing.T) {
 	}
 }
 
+// A Move may now record the failed turn a login recovery carries, which
+// older strict Move decoders reject, so the migration raises the floor past
+// every build that cannot read it.
+func TestSchemaLoginRecoveryMoveMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	prev := loginRecoveryMoveRevision - 1
+	stampSchemaVersion(t, path, prev)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), prev, carriedCommandsRevision)
+	dtOK(t, db.Close())
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(prev), minimumCompatibleVersion)
+}
+
 func TestSchemaCarriedCommandsMigrationRaisesTheFloor(t *testing.T) {
 	path := dtDatabase(t, "store.sqlite3")
 	dtOK(t, schemaTestWriter(t, path).Close())
@@ -6848,8 +6873,8 @@ func TestSchemaCarriedCommandsMigrationRaisesTheFloor(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, schemaVersion, carriedCommandsRevision)
-	schemaTestIncompatible(t, state.ensureSupportedBy(prev), carriedCommandsRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(prev), minimumCompatibleVersion)
 }
 
 func TestSchemaConfigResultWordsMigration(t *testing.T) {
@@ -6860,4 +6885,74 @@ func TestSchemaConfigResultWordsMigration(t *testing.T) {
 	defer db.Close()
 	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
 	schemaTestExec(t, db, "SELECT error,words FROM api_config_results")
+}
+
+// Host snapshot cache rows record the machine that holds the archive, and a
+// Move's granted keys carry it too; older daemons strictly decode the Move
+// record, so the migration raises the floor past them. Rows written before
+// the column keep NULL, and a fixture that rewinds the version while the
+// column is still present migrates again.
+func TestSchemaSnapshotMachineMigrationKeepsOldRowsAndRaisesTheFloor(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	path := DatabasePath()
+	t.Cleanup(func() { discardIdleReaders(path) })
+	dtOK(t, schemaTestWriter(t, path).Close())
+	prev := snapshotMachineRevision - 1
+	stampSchemaVersion(t, path, prev)
+	old := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, old), prev, loginRecoveryMoveRevision)
+	if schemaTestHasColumn(t, old, "host_snapshot_cache", "machine_id") {
+		t.Fatal("the rewound store must not have host_snapshot_cache.machine_id")
+	}
+	schemaTestExec(t, old, `INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at)
+ VALUES('old','local','sha-old','/cache/old.hel.zip','2027-01-01T00:00:00Z')`)
+	dtOK(t, old.Close())
+
+	db := schemaTestWriter(t, path)
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(prev), minimumCompatibleVersion)
+	var column string
+	schemaTestRow(t, db, "SELECT type FROM pragma_table_info('host_snapshot_cache') WHERE name='machine_id'", nil, &column)
+	dtEqual(t, column, "TEXT")
+	var retained *string
+	schemaTestRow(t, db, "SELECT machine_id FROM host_snapshot_cache WHERE session_id='old'", nil, &retained)
+	dtTrue(t, retained == nil)
+
+	machine := core.MachineID("machine-a")
+	id, err := RecordHostSnapshotCacheEntry("new", "local", "sha-new", "/cache/new.hel.zip", "2027-01-02T00:00:00Z", &machine)
+	dtOK(t, err)
+	_, err = RecordHostSnapshotCacheEntry("none", "local", "sha-none", "/cache/none.hel.zip", "2027-01-03T00:00:00Z", nil)
+	dtOK(t, err)
+	entries, err := ListAllHostSnapshotCacheEntries()
+	dtOK(t, err)
+	dtEqual(t, len(entries), 3)
+	dtTrue(t, entries[0].SessionID == "old" && entries[0].MachineID == nil)
+	dtTrue(t, entries[1].ID == id && entries[1].MachineID != nil && *entries[1].MachineID == machine)
+	dtTrue(t, entries[2].SessionID == "none" && entries[2].MachineID == nil)
+
+	// The column may already exist when a fixture rewinds the version.
+	rewound := schemaTestOpen(t, path)
+	rewindSchemaMetadata(t, rewound, prev)
+	dtOK(t, rewound.Close())
+	forgetVerifiedSchema(path)
+	again := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, again), schemaVersion, minimumCompatibleVersion)
+	schemaTestRow(t, again, "SELECT machine_id FROM host_snapshot_cache WHERE id=?1", []any{id}, &retained)
+	dtTrue(t, retained != nil && *retained == "machine-a")
+}
+
+func TestGrantedMoveKeyMachineIDRoundTripsStrictlyAndIsOmittedWhenAbsent(t *testing.T) {
+	machine := "machine-a"
+	with := core.GrantedMoveKey{Host: "box", Comment: "key", MachineID: &machine}
+	text, err := json.Marshal(with)
+	dtOK(t, err)
+	dtEqual(t, string(text), `{"host":"box","comment":"key","machine_id":"machine-a"}`)
+	var decoded core.GrantedMoveKey
+	dtOK(t, json.Unmarshal(text, &decoded))
+	dtTrue(t, reflect.DeepEqual(decoded, with))
+	text, err = json.Marshal(core.GrantedMoveKey{Host: "box", Comment: "key"})
+	dtOK(t, err)
+	dtEqual(t, string(text), `{"host":"box","comment":"key"}`)
+	dtTrue(t, json.Unmarshal([]byte(`{"host":"box","comment":"key","machine_id":"a","extra":1}`), &decoded) != nil)
 }

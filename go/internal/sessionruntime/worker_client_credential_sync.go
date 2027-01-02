@@ -949,7 +949,7 @@ func (c *coordinatorLoop) onTargetsChanged(ctx context.Context) {
 		}
 		if oldPass, found := previousPublication.PassTarget(id); found {
 			c.rejected.Mu.Lock()
-			c.rejected.Logins.EndDelivery(oldPass, nil, reason)
+			c.rejected.Logins.EndDelivery(oldPass, nil, "", reason)
 			c.rejected.Mu.Unlock()
 		}
 	}
@@ -1660,7 +1660,7 @@ func (GithubSyncUnavailable) isGithubSync() {}
 // took, and the failure of each step that failed. Every step runs whether or
 // not another failed.
 type SessionSync struct {
-	UnchangedLogin *core.CredentialSnapshot
+	UnchangedLogin core.LoginFingerprint
 	// CurrentAccessToken is the access-token hash of the profile's login as
 	// this sync read it.
 	CurrentAccessToken *string
@@ -1671,6 +1671,10 @@ type SessionSync struct {
 	// acknowledge delivery through that observation so a child cannot be held
 	// on a stale view.
 	reportsHeldLogin bool
+	// reconciledLogin is the login this sync selected and delivered
+	// (ReconcileOn's effectiveLogin), nil when it selected none. Settlement
+	// of the session's delivery entry names this copy.
+	reconciledLogin *CanonicalLogin
 }
 
 // ScopeExpectation is the role, role session and session policy credentials
@@ -1824,7 +1828,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 		return targetResult{reason: err.Error(), loginSkipped: true}
 	}
 	defer delivery.Release()
-	requested := pass.profile.fingerprint(target)
+
 	// A failed GitHub token lookup is that step's failure, not the session's:
 	// skills and logins are independent of it.
 	var logged []core.SyncStep
@@ -1839,9 +1843,11 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 			github = GithubSyncKnown{Token: token}
 		}
 	}
+	// The session whose failure asked for this pass keeps the pass's own
+	// reading as refusal evidence only. It is delivered the newest login
+	// (SessionCanonical.Pinned), so settlement below names the copy
+	// reconciliation used, not this one.
 	var pinned *CanonicalLogin
-	// The session whose failure asked for this pass is delivered, and judged
-	// against, the reading the pass took.
 	if pass.triggeredBy != nil && *pass.triggeredBy == target.SessionID {
 		pinned = pass.ownLogin
 	}
@@ -1855,8 +1861,20 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 	awaitsWorkerObservation := pass.runtime != nil && sync != nil && sync.reportsHeldLogin &&
 		(sync.UnchangedLogin != nil || slices.Contains(sync.Actions, core.CredentialSyncActionPushed)) &&
 		!slices.ContainsFunc(sync.Failures, func(failure core.StepFailure) bool { return failure.Step == core.SyncStepHarnessLogin })
+	// The copy this attempt delivered is the one reconciliation read. Only an
+	// attempt that returned no sync (it failed before reading) falls back to
+	// the profile's current reading.
+	var requested *string
+	var requestedCopy string
+	if sync != nil && sync.reconciledLogin != nil {
+		requested, requestedCopy = loginFingerprints(target, sync.reconciledLogin)
+	} else {
+		reading, _ := pass.profile.forTarget(target)
+		requested, requestedCopy = loginFingerprints(target, reading)
+	}
 	if !deferred && !awaitsWorkerObservation && !target.SkipsLoginFileSync && requested != nil {
-		if current := pass.profile.fingerprint(target); current != nil && *current == *requested {
+		currentLogin, _ := pass.profile.forTarget(target)
+		if current, currentCopy := loginFingerprints(target, currentLogin); current != nil && *current == *requested && currentCopy == requestedCopy {
 			var reason string
 			switch {
 			case err != nil:
@@ -1867,7 +1885,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 				reason = "credential sync did not reach the session"
 			}
 			pass.profile.rejected.Mu.Lock()
-			pass.profile.rejected.Logins.EndDelivery(pass.publication.PassTargetOf(target), requested, reason)
+			pass.profile.rejected.Logins.EndDelivery(pass.publication.PassTargetOf(target), requested, requestedCopy, reason)
 			pass.profile.rejected.Mu.Unlock()
 		}
 	}
@@ -1925,7 +1943,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 
 const notALoginTarget = "not an eligible login target: shares the profile login or uses another authentication scheme"
 
-func loginDisposition(target *core.CredentialSyncTarget, unchangedLogin *core.CredentialSnapshot, actions []core.CredentialSyncAction, failures []core.StepFailure) string {
+func loginDisposition(target *core.CredentialSyncTarget, unchangedLogin core.LoginFingerprint, actions []core.CredentialSyncAction, failures []core.StepFailure) string {
 	if index := slices.IndexFunc(failures, func(failure core.StepFailure) bool { return failure.Step == core.SyncStepHarnessLogin }); index >= 0 {
 		return "login sync failed: " + failures[index].Detail
 	}
@@ -2706,28 +2724,53 @@ type passLoginReader interface {
 
 // CurrentClaudeAccessToken is the hash of the access token in the profile's
 // Claude login as its store holds it now, or nil when a session on target
-// does not sign in with the profile's Claude login or it cannot be read. This is the answer to "is the token that
-// failed still current?" for every consumer that is not itself a sync pass
-// (#1547).
+// does not sign in with the profile's Claude login or the profile holds none.
+// A login that cannot be read (an I/O failure, a locked Keychain) is the
+// error, not nil. This is the answer to "is the token that failed still
+// current?" for every consumer that is not itself a sync pass (#1547).
 //
 // A plain read, without the native login lock: only a sync pass, which reads
 // under the lock, creates a refusal. This only re-checks whether the login has
 // changed since, so during a renewal it can lag but never invent one.
-func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) *string {
+func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) (*string, error) {
 	if profile.Kind != core.HarnessKindClaude ||
 		!core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(target)))).HoldsPullableCopy() {
-		return nil
+		return nil, nil
 	}
+	fingerprint, _, found, err := StoredRecoveryAccessToken(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
+	}
+	return &fingerprint, nil
+}
+
+// StoredRecoveryAccessToken is the hash of the access token in the profile's
+// stored login as its store holds it now (the same read, without the native
+// login lock, as CurrentClaudeAccessToken), for a harness whose session copies
+// omit the refresh token (Claude, Codex ChatGPT). found is false when the
+// profile holds no login or none with an access token: a signed-out store, or
+// a Codex API-key file, which core.LoginIdentity names by its file and a
+// recovery cannot use. An unreadable store (an I/O failure, a locked
+// Keychain, a stopped task) is the error, so a caller can tell it from
+// absence. expiresAtMs is the login's expiry from the same bytes, nil when it
+// names none.
+func StoredRecoveryAccessToken(ctx context.Context, profile *core.HarnessProfile) (fingerprint string, expiresAtMs *int64, found bool, err error) {
 	store := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home)
 	_, bytes, err := boundedLoginAccess(store).readBlocking(ctx, profile.Kind)
 	if err != nil {
-		return nil
+		return "", nil, false, err
 	}
-	fingerprint, ok := core.ClaudeAccessTokenFingerprint(bytes)
-	if !ok {
-		return nil
+	token, found := core.LoginIdentity(profile.Kind, bytes).(core.LoginFingerprintAccessToken)
+	if !found {
+		return "", nil, false, nil
 	}
-	return &fingerprint
+	if expiry, ok := core.CredentialExpiry(profile.Kind, bytes); ok {
+		expiresAtMs = &expiry
+	}
+	return token.Value, expiresAtMs, true, nil
 }
 
 // ProfileLogin serializes reads and adoption of the single profile login.
@@ -2859,24 +2902,16 @@ func (p *ProfileLogin) forTarget(target *core.CredentialSyncTarget) (*CanonicalL
 	return login, nil
 }
 
-func (p *ProfileLogin) fingerprint(target *core.CredentialSyncTarget) *string {
-	login, err := p.forTarget(target)
-	if err != nil {
-		return nil
+func loginFingerprints(target *core.CredentialSyncTarget, login *CanonicalLogin) (*string, string) {
+	if login == nil || !login.Credential.Present {
+		return nil, ""
 	}
-	if target.Harness == core.HarnessKindClaude {
-		fingerprint, ok := core.ClaudeAccessTokenFingerprint(login.Bytes)
-		if !ok {
-			return nil
-		}
-		return &fingerprint
+	identity := core.LoginIdentity(target.Harness, login.Bytes)
+	if identity == nil {
+		return nil, ""
 	}
-	if !login.Credential.Present {
-		return nil
-	}
-	// What the session will hold, which is what its worker reports back.
-	fingerprint := core.LoginCopyFingerprint(target.Harness, login.Bytes)
-	return &fingerprint
+	value := identity.Hash()
+	return &value, core.LoginCopyFingerprint(target.Harness, login.Bytes)
 }
 
 func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, pass core.PassTarget) {
@@ -2893,7 +2928,8 @@ func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, pass core.Pa
 		p.rejected.Logins.SettleDelivery(pass, notALoginTarget)
 		return
 	}
-	fingerprint := p.fingerprint(target)
+	login, _ := p.forTarget(target)
+	fingerprint, copyFingerprint := loginFingerprints(target, login)
 	p.rejected.Mu.Lock()
 	defer p.rejected.Mu.Unlock()
 	if fingerprint == nil {
@@ -2904,7 +2940,7 @@ func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, pass core.Pa
 		p.rejected.Logins.UnreadableDelivery(pass, "profile has no current readable login")
 		return
 	}
-	p.rejected.Logins.StartDelivery(pass, *fingerprint)
+	p.rejected.Logins.StartDelivery(pass, *fingerprint, copyFingerprint)
 }
 
 func (p *ProfileLogin) send(event PassEvent) {
@@ -3187,6 +3223,7 @@ func ReconcileOn(ctx context.Context, relay *RelayClient, target *core.Credentia
 	if !target.SkipsLoginFileSync {
 		if effectiveLogin.Err == nil {
 			login := effectiveLogin.Value
+			sync.reconciledLogin = login
 			// The session whose failure asked for this pass is delivered the
 			// newest login, like every session. Whether that login is the
 			// rejected one is only known from a reading under the native lock
@@ -3216,7 +3253,9 @@ func ReconcileOn(ctx context.Context, relay *RelayClient, target *core.Credentia
 			snapshot, err := reconcileCredentialsObserved(ctx, relay, target, login.Access, &login.Credential, login.Bytes,
 				&sync.Actions, deliveryOwner{profile: canonical.profile, generation: canonical.Generation}, observed["credential_state"])
 			if err == nil {
-				sync.UnchangedLogin = snapshot
+				if snapshot != nil && snapshot.Present {
+					sync.UnchangedLogin = core.LoginIdentity(target.Harness, login.Bytes)
+				}
 				// A pull made the session's copy the profile's, so the login
 				// read above is no longer the profile's: the verdict is
 				// unknown, never "renewed" or "refused".
@@ -3695,14 +3734,13 @@ func reconcileCredentialsObserved(ctx context.Context, relay *RelayClient, targe
 		}
 		session = snapshot
 	}
-	if owner != nil {
-		if fingerprint := owner.fingerprint(target); fingerprint != nil {
-			owner.rejected.Mu.Lock()
-			mismatch := owner.rejected.Logins.DeliveryMismatch(target, *fingerprint, &session)
-			owner.rejected.Mu.Unlock()
-			if mismatch {
-				return nil, errors.New("worker did not retain the installed profile login")
-			}
+	if owner != nil && canonicalLogin.Present {
+		copyFingerprint := core.LoginCopyFingerprint(target.Harness, canonicalBytes)
+		owner.rejected.Mu.Lock()
+		mismatch := owner.rejected.Logins.DeliveryMismatch(target, copyFingerprint, &session)
+		owner.rejected.Mu.Unlock()
+		if mismatch {
+			return nil, errors.New("worker did not retain the installed profile login")
 		}
 	}
 	canonical := canonicalLogin
@@ -3859,19 +3897,12 @@ func reconcileCredentialsObserved(ctx context.Context, relay *RelayClient, targe
 func loginInstallMismatch(owner *ProfileLogin, target *core.CredentialSyncTarget, generation uint64, requested []byte, observed core.CredentialSnapshot) error {
 	const reason = "worker did not retain the installed profile login"
 	if owner != nil {
-		if fingerprint := owner.fingerprint(target); fingerprint != nil {
-			var requestedFingerprint *string
-			if target.Harness == core.HarnessKindClaude {
-				if value, ok := core.ClaudeAccessTokenFingerprint(requested); ok {
-					requestedFingerprint = &value
-				}
-			} else {
-				value := core.LoginCopyFingerprint(target.Harness, requested)
-				requestedFingerprint = &value
-			}
-			if requestedFingerprint != nil && *requestedFingerprint == *fingerprint {
+		if login, err := owner.forTarget(target); err == nil {
+			fingerprint, currentCopy := loginFingerprints(target, login)
+			requestedCopy := core.LoginCopyFingerprint(target.Harness, requested)
+			if fingerprint != nil && requestedCopy == currentCopy {
 				owner.rejected.Mu.Lock()
-				owner.rejected.Logins.ConcludeDelivery(core.PassTarget{Target: target, Generation: generation}, *fingerprint, core.LoginDeliveryStateConcluded{Reason: reason}, &observed)
+				owner.rejected.Logins.ConcludeDelivery(core.PassTarget{Target: target, Generation: generation}, *fingerprint, requestedCopy, core.LoginDeliveryStateConcluded{Reason: reason}, &observed)
 				owner.rejected.Mu.Unlock()
 			}
 		}

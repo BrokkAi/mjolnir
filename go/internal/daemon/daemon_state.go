@@ -195,6 +195,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		sessionManager:        sessionManager,
 		ownerField:            owner,
 		rejectedLogins:        &sessionruntime.DeliveryRegistry{},
+		loginBlockedFeed:      async.NewUnbounded[loginBlockedUpdate](),
 		credentialTargets:     async.NewWatchCell([]core.CredentialSyncTarget{}),
 		availabilityRequested: async.NewNotify(),
 		recentLaunch:          recentLaunch,
@@ -215,7 +216,10 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		ec2ImdsReconcile:      ec2ImdsReconcile,
 		keepS3CleanupWake:     keepS3CleanupWake,
 	}
-	state.rejectedLogins.Logins.OnChange = state.mailboxWake.wakeUnchecked
+	state.rejectedLogins.Logins.OnChange = func() {
+		state.noteLoginEvidence()
+		state.mailboxWake.wakeUnchecked()
+	}
 	state.nextNoticeID.Store(1)
 	*state.configMutation.Lock() = clock
 	state.configMutation.Unlock()

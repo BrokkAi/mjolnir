@@ -1296,7 +1296,6 @@ type Acceptance struct {
 	Fingerprint string
 	Queue       ResumeQueueDisposition
 	Timestamp   string
-	CarriedKeys []GrantedMoveKey
 }
 
 // MoveMachineAccept is move_machine::accept.
@@ -1313,13 +1312,14 @@ func MoveMachineAccept(image Acceptance) MoveOperation {
 		QuotaStopReason:              nil,
 		QuotaCompletedCommandID:      nil,
 		QuotaContinuation:            nil,
+		LoginRecovery:                nil,
 		PreparedDestination:          nil,
 		AcceptedPreparation:          nil,
 		AcknowledgeInterruption:      false,
 		TransferRoute:                nil,
 		Consent:                      selection.Consent,
 		SkipKeepPaths:                slices.Clone(selection.SkipKeepPaths),
-		GrantedKeys:                  image.CarriedKeys,
+		GrantedKeys:                  []GrantedMoveKey{},
 		GrantedEc2Rules:              []GrantedEc2Rule{},
 		InPlaceContinuationCommandID: nil,
 		InPlaceState:                 InPlaceMoveState{Kind: InPlaceMoveStateUnfenced},

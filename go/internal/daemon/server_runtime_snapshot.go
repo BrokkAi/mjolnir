@@ -342,6 +342,7 @@ var phoneCommandsBaseCommands async.OnceLock[[]server.ViewerMjCommand]
 type viewerMoveRecoveries = map[string]sessiontypes.ViewerMoveRecovery
 
 type viewerRecordSelection struct {
+	suffixes            core.SnapshotMap[string, string]
 	ids                 map[string]struct{}
 	children            server.ViewerChildren
 	failedLaunchRetries *map[string]struct{}
@@ -378,6 +379,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		revision,
 		records,
 		selection.children,
+		selection.suffixes,
 		failedLaunchRetries,
 	)
 	availability := metadata.Availability.Get()
@@ -468,6 +470,14 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		if next, ok := quota.NextCheckAt(); ok {
 			viewerQuota.NextCheckAtEpochSeconds = &next
+		}
+		// ProfileQuota.Problem decides whether the page shows the expired
+		// login, the same as every other surface.
+		if expired, ok := quota.Problem(now).(wiretypes.QuotaProblemExpiredLogin); ok {
+			viewerQuota.ExpiredLogin = &server.ViewerExpiredLogin{
+				BlockedSessions: expired.BlockedSessions,
+				LoginCommand:    core.MjCommand("login " + core.MjProfileOption(profile.ID)),
+			}
 		}
 		for index := range quota.Windows {
 			window := &quota.Windows[index]

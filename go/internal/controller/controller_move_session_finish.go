@@ -247,9 +247,13 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			lastError, lastFailure = nil, nil
 		}
 		status = "completed"
-	} else if errors.Is(resultErr, ErrQuotaMoveBusy) && !operation.CancellationRequested && !executor.CancellationRequested() {
+	} else if (errors.Is(resultErr, ErrQuotaMoveBusy) || errors.Is(resultErr, ErrLoginRecoveryMoveBusy) ||
+		errors.Is(resultErr, ErrLoginRecoveryMoveSuperseded) || errors.Is(resultErr, ErrLoginRecoveryDestinationUnusable)) && !operation.CancellationRequested && !executor.CancellationRequested() {
 		// Dispatch was released before reload. Retire this attempt without
-		// answering the worker's quota stop, including across daemon restart.
+		// answering the worker's quota stop (a login recovery Move has none),
+		// including across daemon restart. A login recovery the worker no
+		// longer owes is no failure of the Move either: the session keeps its
+		// profile, and its next view ends the failover.
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindUnfencedCancellationSettled})
 		operation.QuotaCompletedCommandID = nil
 		status = QuotaMoveDeferred
@@ -511,24 +515,15 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 		}
 		backendTargets = append(backendTargets, &backend)
 	}
-	remaining := cleanupInterruptedMoveCredentials(
-		operation.OperationID,
-		operation.GrantedKeys,
-		backendTargets,
-		executor,
-		failures,
-	)
+	c.cleanupMoveCredentials(operation, backendTargets, executor, failures)
+}
+
+func (c *Controller) cleanupMoveCredentials(operation *core.MoveOperation, candidates []*core.TargetsTargetLocator, executor core.CommandExecutor, failures *core.FailureLog) {
+	id := operation.Selection.SessionID
+	remaining := cleanupInterruptedMoveCredentials(operation.OperationID, operation.GrantedKeys, candidates, executor, failures, &c.Config)
 	if len(remaining) != len(operation.GrantedKeys) {
-		var revoked []core.GrantedMoveKey
-		for _, key := range operation.GrantedKeys {
-			if !slices.ContainsFunc(remaining, func(kept core.GrantedMoveKey) bool {
-				return reflect.DeepEqual(kept, key)
-			}) {
-				revoked = append(revoked, key)
-			}
-		}
 		timestamp := now()
-		if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp); err != nil {
+		if err := c.retireMoveGrants(id, operation.GrantedKeys, remaining, timestamp, !operation.IsActive()); err != nil {
 			// The keys are still recorded, so they still count as remaining.
 			// Revoking a key again is harmless.
 			slog.Log(context.Background(), failures.Level(err), "could not record revoked Move SSH grants; keeping them for the next cleanup", "session_id", id, "error", err)
@@ -537,6 +532,27 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 		operation.GrantedKeys = remaining
 		operation.UpdatedAt = timestamp
 	}
+}
+
+// Report only grants this transaction actually retired. Another cleanup
+// can win the race, or a newer Move can have carried the grants forward.
+func (c *Controller) retireMoveGrants(id string, granted, remaining []core.GrantedMoveKey, timestamp string, finishedOnly bool) error {
+	var retired []core.GrantedMoveKey
+	for _, key := range granted {
+		if !slices.ContainsFunc(remaining, func(kept core.GrantedMoveKey) bool { return reflect.DeepEqual(kept, key) }) {
+			retired = append(retired, key)
+		}
+	}
+	deleted, err := store.RemoveRevokedMoveGrantedKeys(id, retired, timestamp, finishedOnly)
+	if err != nil {
+		return err
+	}
+	for _, key := range deleted {
+		if removedSSHMachine(key.SSHTarget, (*core.MachineID)(key.MachineID), &c.Config) {
+			warnRemovedHost(l10n.Msg("SSH machine %s was removed. The Move key %s may still be in authorized_keys.", *key.MachineID, key.Comment))
+		}
+	}
+	return nil
 }
 
 func (c *Controller) reopenUnfencedMoveAdmission(ctx context.Context, admission *core.SessionAdmission, id string, state core.SessionState, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {

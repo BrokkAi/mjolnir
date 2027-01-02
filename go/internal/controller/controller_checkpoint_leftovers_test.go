@@ -146,9 +146,9 @@ func TestExpiredHostSnapshotCacheSweepDeletesOverdueAndKeepsFresh(t *testing.T) 
 	overdueAt := core.FormatChronoRFC3339(now.Add(-49 * time.Hour))
 	freshAt := core.FormatChronoRFC3339(now.Add(-1 * time.Hour))
 
-	_, err := store.RecordHostSnapshotCacheEntry("sess-old", "local", "sha-old", overduePath, overdueAt)
+	_, err := store.RecordHostSnapshotCacheEntry("sess-old", "local", "sha-old", overduePath, overdueAt, new(core.MachineID(core.LocalMachineID)))
 	requireNoError(t, err)
-	_, err = store.RecordHostSnapshotCacheEntry("sess-new", "local", "sha-new", freshPath, freshAt)
+	_, err = store.RecordHostSnapshotCacheEntry("sess-new", "local", "sha-new", freshPath, freshAt, new(core.MachineID(core.LocalMachineID)))
 	requireNoError(t, err)
 
 	swept := SweepExpiredHostSnapshotCache(core.ProcessExecutor{}, now, func() bool { return false })
@@ -267,6 +267,7 @@ func leftoverRecordOverdue(t *testing.T, session string, destination string, at 
 		"sha-"+session,
 		".cache/mjolnir/snapshot-cache/"+session+"/archive.hel.zip",
 		core.FormatChronoRFC3339(at.Add(-49*time.Hour)),
+		nil,
 	)
 	requireNoError(t, err)
 }
@@ -408,7 +409,7 @@ func TestAPathSpecificRemovalFailureOnAReachableHostDoesNotStarveItsOtherRows(t 
 	record := func(session string, path string, ageHours int64) {
 		t.Helper()
 		_, err := store.RecordHostSnapshotCacheEntry(session, host, "sha", path,
-			core.FormatChronoRFC3339(now.Add(-time.Duration(ageHours)*time.Hour)))
+			core.FormatChronoRFC3339(now.Add(-time.Duration(ageHours)*time.Hour)), nil)
 		requireNoError(t, err)
 	}
 	archive := func(name string) string {

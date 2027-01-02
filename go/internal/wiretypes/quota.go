@@ -215,12 +215,39 @@ type ProfileQuota struct {
 	// the hold, whichever is later. Readers that predate it fall back to the
 	// hold's end.
 	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty"`
-	// AccountIdentityHash is a PII-free SHA-256 hex identity for the account
-	// or shared login behind a reading, used to deduplicate shared logins
-	// across multiple configured profiles. It hashes the provider's account
-	// identifier when exposed, and Muse's two adapters also share one identity
-	// when they read the same home.
+	// AccountIdentityHash is the PII-free hash of the provider account
+	// behind the reading, when known. A shared home is only a grouping
+	// hint and does not identify the owner of a cached allowance.
 	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
+	// BorrowedAccountIdentityHash guards reuse of windows from an older
+	// account when the current probe did not identify one. It is never
+	// evidence of the current login for display or usage attribution.
+	BorrowedAccountIdentityHash *string `json:"-"`
+	// BlockedSessions is how many sessions wait on this profile's confirmed
+	// expired login. Absent (zero) when the login is not confirmed expired.
+	// Only QuotaReportPublication.EffectiveReport sets it; older readers
+	// ignore it.
+	BlockedSessions int `json:"blocked_sessions,omitzero"`
+}
+
+// ConflictsWithAccount reports whether carrying data between these
+// readings would cross a known account boundary.
+func (q *ProfileQuota) ConflictsWithAccount(other *ProfileQuota) bool {
+	a, b := q.windowOwner(), other.windowOwner()
+	return a != "" && b != "" && a != b
+}
+
+func (q *ProfileQuota) windowOwner() string {
+	if q == nil {
+		return ""
+	}
+	if id := q.AccountIdentityHash; id != nil && *id != "" {
+		return *id
+	}
+	if id := q.BorrowedAccountIdentityHash; id != nil {
+		return *id
+	}
+	return ""
 }
 
 // HashAccountIdentity hashes a provider account identifier into the PII-free
@@ -338,10 +365,25 @@ func (c *PaidCredits) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// RefusedLoginMessage is actionable refusal text shared by profile, doctor,
-// and session views.
+// RefusedLoginWords is the actionable refusal sentence shared by profile,
+// doctor, and session views.
+func RefusedLoginWords(profileID string) l10n.Message {
+	return l10n.Msg("login refused; automatic renewal failed; run `%s`", core.MjCommand("login "+core.MjProfileOption(profileID)))
+}
+
+// RefusedLoginMessage is RefusedLoginWords in English, as stored in
+// publications and carried in reports.
 func RefusedLoginMessage(profileID string) string {
-	return fmt.Sprintf("login refused; automatic renewal failed; run `%s`", core.MjCommand("login --profile "+profileID))
+	return RefusedLoginWords(profileID).English()
+}
+
+// ExpiredLoginWords is what a profile's confirmed expired login says when
+// count sessions wait on it.
+func ExpiredLoginWords(profileID string, count int) l10n.Message {
+	return l10n.CountMsg(count,
+		"login expired; %d session is waiting for it; run `%s`",
+		"login expired; %d sessions are waiting for it; run `%s`",
+		count, core.MjCommand("login "+core.MjProfileOption(profileID)))
 }
 
 // PrimaryWeeklyWindow is the primary seven-day allowance used for weekly
@@ -485,43 +527,92 @@ func (q *ProfileQuota) NextCheckAt() (uint64, bool) {
 	return max(next, until), true
 }
 
-// RateLimitLabel is `quota check refused · next in N min` from a refused
-// check until the next one runs. The provider refused the check, not the
-// account; the windows beside it are the last good reading.
-//
-// It is in English: `mj api` reports it.
-func (q *ProfileQuota) RateLimitLabel(now uint64) (string, bool) {
-	return q.rateLimitLabel(now, l10n.For(l10n.English))
-}
-
-// DisplayRateLimitLabel is RateLimitLabel in the interface's language, for
-// the terminal.
+// DisplayRateLimitLabel is `quota check refused · next in N min` from a
+// refused check until the next one runs, in the interface's language. The
+// provider refused the check, not the account; the windows beside it are the
+// last good reading. It is the note beside a good reading; for a failed
+// report, Problem decides what shows.
 func (q *ProfileQuota) DisplayRateLimitLabel(now uint64) (string, bool) {
-	return q.rateLimitLabel(now, l10n.Current())
+	minutes, ok := q.refusedCheckMinutes(now)
+	if !ok {
+		return "", false
+	}
+	return QuotaProblemRefusedCheck{Minutes: minutes}.Countdown().In(l10n.Current()), true
 }
 
-func (q *ProfileQuota) rateLimitLabel(now uint64, l l10n.Localizer) (string, bool) {
+// refusedCheckMinutes is the time until the next check, rounded up to whole
+// minutes, while that check is still ahead.
+func (q *ProfileQuota) refusedCheckMinutes(now uint64) (uint64, bool) {
 	next, ok := q.NextCheckAt()
 	if !ok || next <= now {
-		return "", false
+		return 0, false
 	}
 	remaining := next - now
 	minutes := remaining / 60
 	if remaining%60 != 0 {
 		minutes++
 	}
-	return l.F("quota check refused · next in %d min", minutes), true
+	return minutes, true
 }
 
-// RefusedCheckWithoutReading is the refused-check label when there is no
-// good reading behind it, so the label stands in for the reading. With a
-// good reading, the reading is shown and the label is a note beside it.
-// Only the terminal shows it, in the interface's language.
-func (q *ProfileQuota) RefusedCheckWithoutReading(now uint64) (string, bool) {
+// QuotaProblem is what a failed quota report shows in place of a reading.
+// ProfileQuota.Problem is the only place that decides which one applies.
+//
+//sumtype:decl
+type QuotaProblem interface {
+	isQuotaProblem()
+}
+
+// QuotaProblemVerification: the provider refuses the account until its owner
+// verifies it at URL.
+type QuotaProblemVerification struct{ URL string }
+
+// QuotaProblemExpiredLogin: the login is confirmed expired and
+// BlockedSessions sessions wait on it.
+type QuotaProblemExpiredLogin struct{ BlockedSessions int }
+
+// QuotaProblemRefusedCheck: the provider refused the last check and the next
+// one is Minutes (rounded up) away. Fallback is the failure the report would
+// show without the countdown.
+type QuotaProblemRefusedCheck struct {
+	Minutes  uint64
+	Fallback l10n.Message
+}
+
+// QuotaProblemError: the reading failed for a reason the report states.
+type QuotaProblemError struct{ Message l10n.Message }
+
+func (QuotaProblemVerification) isQuotaProblem() {}
+func (QuotaProblemExpiredLogin) isQuotaProblem() {}
+func (QuotaProblemRefusedCheck) isQuotaProblem() {}
+func (QuotaProblemError) isQuotaProblem()        {}
+
+// Countdown is the refused-check wording, `quota check refused · next in N
+// min`.
+func (p QuotaProblemRefusedCheck) Countdown() l10n.Message {
+	return l10n.Msg("quota check refused · next in %d min", p.Minutes)
+}
+
+// Problem is what the failed report shows at time now, or nil when it has no
+// error. The order is fixed here and nowhere else: a verification hold, then
+// an expired login with waiting sessions, then a refused check that has not
+// yet been retried, then the failure itself. An expired login outranks the
+// countdown because the countdown only says when the daemon asks again, and
+// asking cannot renew a login.
+func (q *ProfileQuota) Problem(now uint64) QuotaProblem {
 	if q.Error == nil {
-		return "", false
+		return nil
 	}
-	return q.DisplayRateLimitLabel(now)
+	if q.AccountVerificationURL != nil {
+		return QuotaProblemVerification{URL: *q.AccountVerificationURL}
+	}
+	if q.BlockedSessions > 0 {
+		return QuotaProblemExpiredLogin{BlockedSessions: q.BlockedSessions}
+	}
+	if minutes, ok := q.refusedCheckMinutes(now); ok {
+		return QuotaProblemRefusedCheck{Minutes: minutes, Fallback: q.failureMessage()}
+	}
+	return QuotaProblemError{Message: q.failureMessage()}
 }
 
 func (q *ProfileQuota) WeeklyWindow() *QuotaWindow {
@@ -636,7 +727,7 @@ func (q *ProfileQuota) FiveHourProjectsExhaustion() bool {
 
 func (q *ProfileQuota) Compact() string {
 	if q.Error != nil {
-		return string(q.errorText())
+		return q.errorText().English()
 	}
 	seenResets := map[string]bool{}
 	hasLongWindow := slices.ContainsFunc(q.Windows, func(window QuotaWindow) bool {
@@ -679,7 +770,7 @@ func (q *ProfileQuota) ErrorLabel() (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return string(q.errorText()), true
+	return q.errorText().English(), true
 }
 
 // DisplayErrorLabel is ErrorLabel in the interface's language, for the
@@ -688,7 +779,7 @@ func (q *ProfileQuota) DisplayErrorLabel() (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return q.errorText().T(), true
+	return q.errorText().In(l10n.Current()), true
 }
 
 // QuotaBilling is how a profile is billed.
@@ -713,27 +804,41 @@ func HarnessBilling(harness core.HarnessKind) QuotaBilling {
 	}
 }
 
-// errorText is what a failed quota reading shows in place of the reading.
-// As a string it is English, as the API and the logs carry it.
-func (q *ProfileQuota) errorText() l10n.Text {
-	if q.AccountVerificationURL != nil {
-		return "verification required"
+// errorText is what a failed quota reading shows in place of the reading,
+// without a countdown. Its English is what the API and the logs carry. It
+// is only for a report with an error.
+func (q *ProfileQuota) errorText() l10n.Message {
+	switch problem := q.Problem(math.MaxUint64).(type) {
+	case QuotaProblemVerification:
+		return l10n.Msg("verification required")
+	case QuotaProblemExpiredLogin:
+		return l10n.CountMsg(problem.BlockedSessions, "login expired, %d session waiting", "login expired, %d sessions waiting", problem.BlockedSessions)
+	case QuotaProblemRefusedCheck:
+		return problem.Fallback
+	case QuotaProblemError:
+		return problem.Message
 	}
+	panic("quota error text of a report without an error")
+}
+
+// failureMessage is the failure the report states, by the markers the usage
+// adapters emit.
+func (q *ProfileQuota) failureMessage() l10n.Message {
 	err := *q.Error
 	// This is the stable user-facing marker emitted by the Claude usage
 	// adapter. Keep the display contract independent of the controller
 	// package.
 	switch {
 	case strings.HasPrefix(err, "login refused;"):
-		return "login required"
+		return l10n.Msg("login required")
 	case err == "login expired":
-		return "login expired"
+		return l10n.Msg("login expired")
 	case strings.HasPrefix(err, "rate limited"):
 		// The provider is throttling the usage endpoint, which is not the
 		// same as the quota being unknown for good.
-		return "rate limited"
+		return l10n.Msg("rate limited")
 	default:
-		return "unavailable"
+		return l10n.Msg("unavailable")
 	}
 }
 

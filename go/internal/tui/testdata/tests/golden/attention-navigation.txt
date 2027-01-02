@@ -9,19 +9,19 @@
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -52,19 +52,19 @@ attention levels: asks=Waiting, remote=Waiting, done=Unread, quiet=Idle, missing
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
+│  ? ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│› × ACP pretty name                       ⋯ ││                                                                                            │
+│› × ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Stopped  podman  codex-1                  ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -93,19 +93,19 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  × ACP pretty name                       ⋯ ││                                                                                            │
+│  × ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Review failed  podman  codex-1            ││                                      ✦  M J O L N I R                                      │
 │  │ Choose a path                           ││                                                                                            │
 │  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -138,19 +138,19 @@ rank relation: Failed>Unreachable=true, Unreachable>Waiting=true
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  ? ACP pretty name · asks          ⋯ ││                               ✦  M J O L N I R                               │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                  Select a session to open its conversation.                  │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
-│  ✓ ACP pretty name                 ⋯ ││                                                                              │
+│  ✓ ACP pretty name · done          ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[3] quiet ────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · quiet         ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -182,19 +182,19 @@ workspace badge cells: ?1; marker fg=Rgb(240, 205, 145); failure color=false
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  ? ACP pretty name · asks          ⋯ ││                               ✦  M J O L N I R                               │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                  Select a session to open its conversation.                  │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
-│  × ACP pretty name                 ⋯ ││                                                                              │
+│  × ACP pretty name · done          ⋯ ││                                                                              │
 │  Unreachable  podman  codex-1        ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[3] quiet ────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · quiet         ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -226,19 +226,19 @@ workspace badge cells: ×1; marker fg=Rgb(244, 154, 165); failure color=true
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  ? ACP pretty name · asks          ⋯ ││                               ✦  M J O L N I R                               │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                  Select a session to open its conversation.                  │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
-│  × ACP pretty name                 ⋯ ││                                                                              │
+│  × ACP pretty name · done          ⋯ ││                                                                              │
 │  Unreachable  podman  codex-1        ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[3] quiet ────────────────────────────││                                                                              │
-│  × ACP pretty name                 ⋯ ││                                                                              │
+│  × ACP pretty name · quiet         ⋯ ││                                                                              │
 │  Error  podman  codex-1              ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -313,19 +313,19 @@ workspace summary: None; badge: absent
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -356,19 +356,19 @@ action: Open { session_id: "asks" }; selected: Some("asks"); prompt focused: tru
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -399,7 +399,7 @@ action: SelectWorkspace { workspace_id: "other" }
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · remote              ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
@@ -442,7 +442,7 @@ selected: Some("remote")
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · remote              ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
@@ -485,19 +485,19 @@ action: SelectWorkspace { workspace_id: "default" }
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -528,19 +528,19 @@ selected: Some("asks")
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -571,19 +571,19 @@ action: Open { session_id: "asks" }; selected: Some("asks")
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
+│› ? ACP pretty name · done                ⋯ ││                                                                                            │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -623,19 +623,19 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -665,17 +665,17 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ?1 ────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -707,19 +707,19 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│› ? ACP pretty name · asks                ⋯ ││                                      ✦  M J O L N I R                                      │
 │  Question  podman  codex-1                 ││                                                                                            │
 │  │ Choose a path                           ││                         Select a session to open its conversation.                         │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -749,19 +749,19 @@ action: Open { session_id: "asks" }; folded projects: {}
 │  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› · ACP pretty name                       ⋯ ││                                                                                            │
+│› · ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                      ✦  M J O L N I R                                      │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -793,19 +793,19 @@ action: None; notice: Some("Nothing is waiting for you.")
 │  <age>     Choose a path                                       ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[1] asks ───────────────────────────────────────────────────────││                                                                                                                                    │
-│  ? ACP pretty name                                           ⋯ ││                                                          ✦  M J O L N I R                                                          │
+│  ? ACP pretty name · asks                                    ⋯ ││                                                          ✦  M J O L N I R                                                          │
 │  Question  podman  codex-1                                     ││                                                                                                                                    │
 │  │ Choose a path                                               ││                                             Select a session to open its conversation.                                             │
 │  │                                                             ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[2] done ───────────────────────────────────────────────────────││                                                                                                                                    │
-│  ✓ ACP pretty name                                           ⋯ ││                                                                                                                                    │
+│  ✓ ACP pretty name · done                                    ⋯ ││                                                                                                                                    │
 │  Idle  podman  codex-1                                         ││                                                                                                                                    │
 │  │ No messages yet                                             ││                                                                                                                                    │
 │  │                                                             ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[3] quiet ──────────────────────────────────────────────────────││                                                                                                                                    │
-│  · ACP pretty name                                           ⋯ ││                                                                                                                                    │
+│  · ACP pretty name · quiet                                   ⋯ ││                                                                                                                                    │
 │  Idle  podman  codex-1                                         ││                                                                                                                                    │
 │  │ No messages yet                                             ││                                                                                                                                    │
 │  │                                                             │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -879,19 +879,19 @@ footer: Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ c
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  ? ACP pretty name · asks          ⋯ ││                               ✦  M J O L N I R                               │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                  Select a session to open its conversation.                  │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
-│  ✓ ACP pretty name                 ⋯ ││                                                                              │
+│  ✓ ACP pretty name · done          ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[3] quiet ────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · quiet         ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -922,17 +922,17 @@ workspace tabs: │ Default ?1  Other ?1               ≡ ││               
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  ? ACP pretty name · asks          ⋯ ││                               ✦  M J O L N I R                               │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                  Select a session to open its conversation.                  │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ✓1 ──────────────────────────││                                                                              │
-│  ✓ ACP pretty name                 ⋯ ││                                                                              │
+│  ✓ ACP pretty name · done          ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │                                      ││                                                                              │
 │[3] quiet ────────────────────────────││                                                                              │
-│  · ACP pretty name                 ⋯ ││                                                                              │
+│  · ACP pretty name · quiet         ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
@@ -962,15 +962,15 @@ folded heading: │[2] done ✓1 ───────────────�
 ││ ?1 Other              │                                                                                             │
 │╰───────────────────────╯                                                                                             │
 │[1] asks ─────────││                                                                                                  │
-│  ? ACP pretty na…││                                                                                                  │
+│  ? ACP pr… · asks││                                                                                                  │
 │  Question        ││                                                                                                  │
 │                  ││                                                                                                  │
 │[2] done ─────────││                                         ✦  M J O L N I R                                         │
-│  ✓ ACP pretty na…││                                                                                                  │
+│  ✓ ACP pr… · done││                                                                                                  │
 │  Idle            ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │[3] quiet ────────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · ACP p… · quiet││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -1004,15 +1004,15 @@ Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u w
 ││ ×1 Other              │                                                                                             │
 │╰───────────────────────╯                                                                                             │
 │[1] asks ─────────││                                                                                                  │
-│  ? ACP pretty na…││                                                                                                  │
+│  ? ACP pr… · asks││                                                                                                  │
 │  Question        ││                                                                                                  │
 │                  ││                                                                                                  │
 │[2] done ─────────││                                         ✦  M J O L N I R                                         │
-│  ✓ ACP pretty na…││                                                                                                  │
+│  ✓ ACP pr… · done││                                                                                                  │
 │  Idle            ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │[3] quiet ────────││                                                                                                  │
-│  · ACP pretty na…││                                                                                                  │
+│  · ACP p… · quiet││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -1049,17 +1049,17 @@ attention dropdown action: SelectWorkspace { workspace_id: "other" }
 │  Priority  2 notifications · 2 updates     ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
+│  ? ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
 │  │ Choose a path                           ││                                                                                            │
 │  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -1092,17 +1092,17 @@ priority session ids: ["asks", "done", "quiet"]; project headings: true
 │  Priority  2 notifications · 2 updates     ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
+│  ? ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
 │  │ Choose a path                           ││                                                                                            │
 │  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -1135,17 +1135,17 @@ notice: Some("Projects are not grouped in priority order; see Settings → Advan
 │  Priority  1 notification · 1 update       ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
-│  ✓ ACP pretty name                       ⋯ ││                                                                                            │
+│  ✓ ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                      ✦  M J O L N I R                                      │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
@@ -1179,19 +1179,19 @@ Important notices: [Notification { session_id: "done", session_title: "ACP prett
 │  Priority  1 update                        ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · asks                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                      ✦  M J O L N I R                                      │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
-│  ! ACP pretty name                       ⋯ ││                                                                                            │
+│  ! ACP pretty name · done                ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[3] quiet ──────────────────────────────────││                                                                                            │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  · ACP pretty name · quiet               ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │

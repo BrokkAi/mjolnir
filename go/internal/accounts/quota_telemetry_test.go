@@ -1057,6 +1057,24 @@ func reserveTestConfig(t *testing.T) core.Config {
 	return config
 }
 
+func TestMuseAdaptersShareOneReservePoolWithoutAnEmail(t *testing.T) {
+	now := int64(1_700_000_000)
+	config := reserveTestConfig(t)
+	home := t.TempDir()
+	var reports []QuotaProjectionInput
+	for _, kind := range []core.HarnessKind{core.HarnessKindMuse, core.HarnessKindMuseNative} {
+		id := kind.ID()
+		config.Profiles[id] = core.NewHarnessProfile(kind, home)
+		report := reserveRefreshReport(id, kind, 50, now+86_400, nil, nil, now)
+		reports = append(reports, QuotaProjectionInput{ProfileID: id, Report: report})
+	}
+	profiles := reserveProfiles(&config, nil, nil, reports)
+	resolution := ResolvePhysicalPools(profiles, now)
+	if len(resolution.Pools) != 1 || len(resolution.Pools[0].MemberProfiles) != 2 {
+		t.Fatalf("adapters with the same home used separate pools: %+v", resolution.Pools)
+	}
+}
+
 func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(t *testing.T) {
 	now := int64(1_700_000_000)
 	currentHour := core.HourStartMs(now * 1000)
@@ -2051,6 +2069,60 @@ func TestWeeklyUsageExcludesUnidentifiedIntervalsAndPlanJumps(t *testing.T) {
 	for _, row := range []core.ProfileQuotaUsage{rows[0], live["p"]} {
 		if row.ConsumedBasisPoints == nil || *row.ConsumedBasisPoints != 100 || row.CoveredSeconds == nil || *row.CoveredSeconds != 300 || !row.Partial {
 			t.Fatalf("want 1%% measured across 300 seconds, got %+v", row)
+		}
+	}
+}
+
+func TestWeeklyUsageMuseLegacyHome(t *testing.T) {
+	for _, kind := range []core.HarnessKind{core.HarnessKindMuse, core.HarnessKindMuseNative} {
+		config := core.NewHarnessProfile(kind, t.TempDir())
+		request := QuotaRefreshRequestForProfile("p", &config, "")
+		source := request.CacheIdentity()
+		home := quotaSourceIdentity(kind, config.Home)
+		a, b := wiretypes.HashAccountIdentity(core.HarnessKindMuse, "a"), wiretypes.HashAccountIdentity(core.HarnessKindMuse, "b")
+		for _, tc := range []struct {
+			name, source string
+			hashes       []*string
+			start        int64
+			want         uint64
+		}{
+			{"transition", source, []*string{home, nil, nil}, 1000, 600},
+			{"bracketing", source, []*string{home, nil, nil}, 1300, 300},
+			{"direct switch", source, []*string{&a, &b}, 1000, 0},
+			{"missing account", source, []*string{&a, nil}, 1000, 0},
+			{"account switch", source, []*string{&a, nil, nil, &b}, 1000, 0},
+			{"retired source", "retired", []*string{home, nil, nil}, 1000, 0},
+		} {
+			t.Run(kind.ID()+"/"+tc.name, func(t *testing.T) {
+				var history []wiretypes.ProfileQuota
+				for i, hash := range tc.hashes {
+					q := telemetrySampleReport("p", uint64(1000+i*300), nil, &telemetryRemaining{remaining: uint8(90 - 3*i), reset: schedulerI64(9000)})
+					q.Harness, q.AccountIdentityHash = kind, hash
+					history = append(history, q)
+				}
+				profile := NewQuotaUsageProfile("p", &config, []string{tc.source})
+				for _, current := range []QuotaReportPublication{
+					{CacheIdentity: tc.source, Report: &history[len(history)-1]},
+					{CacheIdentity: tc.source, Report: &history[0]},
+					{CacheIdentity: tc.source, LastGood: &history[0]},
+				} {
+					profile.Current = &current
+					rows, live := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, [][2]int64{{tc.start * 1000, 1899999}}, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
+						return history, nil
+					})
+					if len(rows) != 1 {
+						t.Fatalf("want one profile, got %+v", rows)
+					}
+					for _, row := range []core.ProfileQuotaUsage{rows[0], live["p"]} {
+						if tc.want == 0 && row.ConsumedBasisPoints == nil {
+							continue
+						}
+						if tc.want == 0 || row.ConsumedBasisPoints == nil || *row.ConsumedBasisPoints != tc.want || row.CoveredSeconds == nil || *row.CoveredSeconds != tc.want {
+							t.Fatalf("want %d seconds at one basis point per second, got %+v", tc.want, row)
+						}
+					}
+				}
+			})
 		}
 	}
 }

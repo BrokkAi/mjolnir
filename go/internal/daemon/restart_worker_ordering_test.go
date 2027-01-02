@@ -287,8 +287,8 @@ esac
 		}
 		pending, pErr := store.LoadWorkerRestart(id)
 		must(pErr)
-		// The stand-in reconnects but never writes the suspend capability file.
-		if err == nil || !strings.Contains(err.Error(), "upgraded worker did not advertise origin-delta suspend capability") || pending != nil || len(read("reconnect")) == 0 {
+		// The stand-in reconnects but never writes the checkpoint capability file.
+		if err == nil || !strings.Contains(err.Error(), "upgraded worker did not advertise origin-delta checkpoint capability") || pending != nil || len(read("reconnect")) == 0 {
 			t.Fatalf("%s: %v, restart %+v, starts %q, reconnects %q", mode, err, pending, read("started"), read("reconnect"))
 		}
 		capacity.released()

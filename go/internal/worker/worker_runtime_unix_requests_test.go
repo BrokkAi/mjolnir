@@ -282,6 +282,34 @@ func requestsCodexLogin(t *testing.T, refreshed string) []byte {
 	return encoded
 }
 
+func TestCodexHeldLoginChangesFromTokenToAPIKey(t *testing.T) {
+	home := t.TempDir()
+	endpoint := CredentialEndpoint{Harness: core.HarnessKindCodex, Home: home, Marker: filepath.Join(home, "auth.json")}
+	relay, err := openRelay(t, t.TempDir(), "credential-lock-race", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setVerdictHarness(t, relay, endpoint.Harness)
+	for _, data := range [][]byte{requestsCodexLogin(t, "2026-09-25T20:00:00Z"), []byte(`{"OPENAI_API_KEY":"fixture"}`)} {
+		if err := os.WriteFile(endpoint.Marker, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readHeldLogin(t.Context(), &endpoint, relay.loginIdentity); err != nil {
+			t.Fatal(err)
+		}
+		want, ok := core.CodexAccessTokenFingerprint(data)
+		if !ok {
+			want = core.CredentialFingerprint(data)
+		}
+		if got := relay.OperationalState().HeldLoginFingerprint; got == nil || *got != want {
+			t.Fatalf("held %v want %s", got, want)
+		}
+		if _, token := relay.loginIdentity.snapshot(); !ok && token != nil {
+			t.Fatal("API key retained a failed-turn token")
+		}
+	}
+}
+
 // Hard-won: #1485: an install used bytes captured before waiting for the harness refresh lock.
 func TestCredentialInstallReportsTheNewerFileFoundAfterWaitingForNativeLock(t *testing.T) {
 	home := t.TempDir()
@@ -309,8 +337,7 @@ func TestCredentialInstallReportsTheNewerFileFoundAfterWaitingForNativeLock(t *t
 		t.Fatal(err)
 	}
 	identity := relay.loginIdentity
-	fingerprint := core.CredentialFingerprint(initial)
-	identity.observeFile(&fingerprint)
+	identity.installLogin(core.LoginIdentity(core.HarnessKindCodex, initial))
 	install := core.Spawn(func() core.RelayResponseEnvelope {
 		return credentialResponse(context.Background(), core.RelayRequestEnvelope{
 			RequestID:       "credential-lock-race",
@@ -350,7 +377,8 @@ func TestCredentialInstallReportsTheNewerFileFoundAfterWaitingForNativeLock(t *t
 		t.Fatalf("fingerprint %s, want %s", state.Fingerprint, want)
 	}
 	held2 := relay.OperationalState().HeldLoginFingerprint
-	if held2 == nil || *held2 != state.Fingerprint {
+	token, found := core.CodexAccessTokenFingerprint(latest)
+	if !found || held2 == nil || *held2 != token {
 		t.Fatalf("held login fingerprint %v", held2)
 	}
 	stored, err := os.ReadFile(marker)

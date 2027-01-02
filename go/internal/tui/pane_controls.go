@@ -412,16 +412,17 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 // childPaneTitle is the title of a pane that shows a child's conversation
 // read-only in place of a chat (a native child, a stopped sub-agent): the
 // child's name first, then as many of its status words as fit, dropped from
-// the end. A name too long for the row alone ends in an ellipsis.
+// the end. A name too long for the row alone is cut the way a session list
+// cuts it: the title ends in an ellipsis and the generated short ID stays.
+// The padding beside the text gives way before that ID does.
 //
 // Like the chat title, it stops short of the chips at the right of the title
 // row (the `N waiting` chip).
-func childPaneTitle(dashboard *DashboardState, pane PaneId, width int, name string, status []string) chat.Line {
+func childPaneTitle(dashboard *DashboardState, pane PaneId, width int, name chat.SessionName, status []string) chat.Line {
 	room := max(max(width-2, 0)-paneTitleReserve(dashboard, width, 0), 0)
-	var fitted *chat.Line
 	for shown := len(status); shown >= 0; shown-- {
 		var title strings.Builder
-		title.WriteString(" " + name)
+		title.WriteString(" " + name.String())
 		for _, word := range status[:shown] {
 			title.WriteString(" · ")
 			title.WriteString(word)
@@ -429,15 +430,18 @@ func childPaneTitle(dashboard *DashboardState, pane PaneId, width int, name stri
 		title.WriteString(" ")
 		line := chat.RawLine(title.String())
 		if line.Width() <= room {
-			fitted = &line
-			break
+			return line
 		}
 	}
-	if fitted == nil {
-		line := chat.TruncateLineToWidth(chat.RawLine(" "+name+" "), room)
-		fitted = &line
+	if name.Suffix == "" {
+		return chat.RawLine(chat.TruncateToCells(" "+name.Title+" ", room, chat.TruncatePlain))
 	}
-	return *fitted
+	// The short ID tells two equal titles apart, so the padding gives way
+	// before any of its cells do.
+	padding := min(max(room-max(name.ShortIDWidth(), 1), 0), 2)
+	lead := min(padding, 1)
+	fitted := name.Fit(room-padding, chat.TruncateSummary)
+	return chat.RawLine(strings.Repeat(" ", lead) + fitted + strings.Repeat(" ", padding-lead))
 }
 
 // paneTitleReserve is the columns a conversation's own title must leave clear

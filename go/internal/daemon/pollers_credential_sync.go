@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -114,16 +115,18 @@ func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credential
 
 // currentProfileLoginBy is the login a session on target copies from profile,
 // as its store holds it now; nil when such a session uses no copied login. A
-// file login is named by nameFile.
+// file login is named by nameFile. A login that cannot be read is the error;
+// one that is not there is nil with a nil error.
 func currentProfileLoginBy(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs, nameFile func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
 	kind := profile.Kind
 	if kind == core.HarnessKindClaude {
 		// A plain read (also for the Keychain): only the sync pass reads under
 		// the native lock and creates a refusal; this re-checks it and may lag.
-		if token := sessionruntime.CurrentClaudeAccessToken(ctx, profile, target); token != nil {
-			return core.LoginFingerprintAccessToken{Value: *token}, nil
+		token, err := sessionruntime.CurrentClaudeAccessToken(ctx, profile, target)
+		if err != nil || token == nil {
+			return nil, err
 		}
-		return nil, nil
+		return core.LoginFingerprintAccessToken{Value: *token}, nil
 	}
 	file, ok := kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreFile)
 	if !ok {
@@ -251,7 +254,8 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 	// waits out the per-session cooldown upstream.
 	if trigger := result.Trigger; trigger != nil {
 		sessionID := trigger.SessionID
-		session := state.SessionNoticeName(sessionID)
+		names := chat.NewSessionNames(state)
+		session := names.Notice(sessionID)
 		var syncFailure *string
 		if result.Failure != nil {
 			syncFailure = result.Failure
@@ -331,10 +335,13 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 		key := credentialFailureKeyOf(result.ProfileID, &sessionID, failure.Step)
 		details[key] = append(details[key], failure.Detail)
 	}
-	for _, key := range sortedCredentialFailureKeys(details) {
-		session := state.SessionNoticeName(key.session)
-		failures[key] = l10n.Msg("Credential sync for profile %s (session %s) failed: %s",
-			result.ProfileID, session, strings.Join(details[key], "; "))
+	if len(details) > 0 {
+		names := chat.NewSessionNames(state)
+		for _, key := range sortedCredentialFailureKeys(details) {
+			session := names.Notice(key.session)
+			failures[key] = l10n.Msg("Credential sync for profile %s (session %s) failed: %s",
+				result.ProfileID, session, strings.Join(details[key], "; "))
+		}
 	}
 	// A key that stopped failing is forgotten silently, so the same failure
 	// after a clean cycle is reported again. A result can end only the

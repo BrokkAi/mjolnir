@@ -68,6 +68,7 @@ const (
 	DialogControlSessionCpuReportRecent
 	DialogControlSessionCpuReportClose
 	DialogControlKeep
+	DialogControlRestoreEdits
 	// dialogControlConfirmButtonBase is ConfirmButton(0); ConfirmButton(n)
 	// follows it.
 	dialogControlConfirmButtonBase
@@ -234,7 +235,7 @@ type RenameEditor struct {
 	sessionID string
 	// sessionName is the name the Sessions list shows, which the dialog
 	// names it by.
-	sessionName string
+	sessionName chat.SessionName
 	title       chat.TextInput
 	form        chat.Dialog[DialogControl]
 }
@@ -639,7 +640,7 @@ type ConfirmDialog struct {
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
 	// to the id when it is nil.
-	sessionName *string
+	sessionName *chat.SessionName
 	form        chat.Dialog[DialogControl]
 }
 
@@ -697,7 +698,7 @@ func newConfirmDialog(confirmation Confirmation) ConfirmDialog {
 
 // namingSession names the session in the body by name rather than by its
 // id.
-func (d ConfirmDialog) namingSession(name string) ConfirmDialog {
+func (d ConfirmDialog) namingSession(name chat.SessionName) ConfirmDialog {
 	d.sessionName = &name
 	return d
 }
@@ -762,7 +763,7 @@ func dialogForm(controls []DialogControl, initial DialogControl) chat.Dialog[Dia
 			kind = chat.ControlKindTextField{}
 		case DialogControlTargetList:
 			kind = chat.ControlKindChoiceList{Len: 0, Selected: 0}
-		case DialogControlImportManagedWorktree:
+		case DialogControlImportManagedWorktree, DialogControlRestoreEdits:
 			kind = chat.ControlKindCheckbox{}
 		default:
 			kind = chat.ControlKindButton{}
@@ -872,16 +873,11 @@ func confirmationSessionID(confirmation Confirmation) (string, bool) {
 // the user sees in the session list, with the id only when the record is
 // gone.
 func (d *DashboardState) confirmDialog(confirmation Confirmation) ConfirmDialog {
-	var name *string
+	dialog := newConfirmDialog(confirmation)
 	if sessionID, ok := confirmationSessionID(confirmation); ok {
 		if session := d.SessionRecord(sessionID); session != nil {
-			listed := sessionName(session)
-			name = &listed
+			return dialog.namingSession(d.sessionName(session))
 		}
-	}
-	dialog := newConfirmDialog(confirmation)
-	if name != nil {
-		return dialog.namingSession(*name)
 	}
 	return dialog
 }
@@ -1663,7 +1659,7 @@ func (d *DashboardState) beginRename() {
 	given, _ := session.GivenName()
 	d.mode = ModeRename{&RenameEditor{
 		sessionID:   session.ID,
-		sessionName: sessionName(session),
+		sessionName: d.sessionName(session),
 		title:       chat.TextInputFromValue(given).WithMaxChars(64),
 		form: dialogForm(
 			[]DialogControl{DialogControlField, DialogControlCancel, DialogControlSave},
@@ -2459,17 +2455,18 @@ func (d *DashboardState) showRestartQuestion(sessionID string, question Confirma
 	}) {
 		return
 	}
-	name := FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
+	label := d.SessionNoticeLabel(sessionID)
+	name := label.String()
 	container, _ := question.(ConfirmationRestartContainer)
 	switch {
 	case container.Preview.Settings != nil:
 		// Only the preview holds the new settings: another upgrade question
 		// would be about the stored ones.
-		d.SetFailureNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name))
+		d.SetFailureNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name), label)
 	case container.UpgradeOnly:
-		d.SetFailureNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name))
+		d.SetFailureNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name), label)
 	default:
-		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
+		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name), label)
 	}
 }
 

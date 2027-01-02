@@ -59,7 +59,7 @@ func TestATitleFromTheHarnessReachesTheConversationHeaderWithTheRow(t *testing.T
 		"bundle-1",
 		&chat.ChatSessionContext{Config: ctrl.Config, Session: record},
 		fixture.Control,
-		chat.SessionHeaderIdentity{Title: record.ListedTitle()},
+		chat.SessionHeaderIdentity{Title: dashboard.ListedSessionName(&record)},
 		"",
 		chat.NewNotices(),
 	)
@@ -120,6 +120,16 @@ func TestATitleFromTheHarnessReachesTheConversationHeaderWithTheRow(t *testing.T
 	}
 	if got := chats[sessionID].HeaderTitle(); got != "r5 suspend probe" {
 		t.Fatalf("header title = %q, want %q", got, "r5 suspend probe")
+	}
+
+	// A peer can change the open header even though its own record is unchanged.
+	peer := titled
+	peer.ID = "sibling-session"
+	ctrl.State.Sessions.Insert(peer.ID, peer)
+	dashboard.SetState(ctrl.State)
+	refreshOpenChats(chats, ctrl, dashboard, core.NewSnapshotMap[string, wiretypes.RuntimeSessionView]())
+	if got, want := active.HeaderTitle(), harnessTitle+" · "+core.ShortID(sessionID); got != want {
+		t.Fatalf("header after peer joined = %q, want %q", got, want)
 	}
 }
 
@@ -191,7 +201,7 @@ func titledPaneChat() *chat.ActiveChat {
 		chat.SessionHeaderIdentity{
 			Target:  "podman-target",
 			Profile: "fake",
-			Title:   "S4",
+			Title:   chat.SessionName{Title: "S4"},
 		},
 		"",
 		chat.NewNotices(),

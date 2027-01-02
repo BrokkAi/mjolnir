@@ -296,7 +296,7 @@ func TestALaterAuthWarningDoesNotDisplaceTheFailedTurnsReconciliation(t *testing
 			Partial:   false,
 			Outcomes: []core.CredentialSyncOutcome{{
 				SessionID:          cause.SessionID,
-				UnchangedLogin:     policyTestPtr(core.CredentialSnapshotOf(core.HarnessKindClaude, []byte("fixture"))),
+				UnchangedLogin:     core.LoginFingerprintAccessToken{Value: "fixture"},
 				CurrentAccessToken: cause.LoginFingerprint,
 				Actions:            []core.CredentialSyncAction{},
 				StepFailures:       nil,
@@ -1662,5 +1662,29 @@ func TestCodexRejectedLoginSchedulesGrantAndSync(t *testing.T) {
 	p.Quota(QuotaUpdateGrant{Request: request, RejectedLogins: rejected, Check: accounts.GrantCheckWaiting{DueAtMs: &due}})
 	if trigger, ok, _ := triggers.TryRecv(); !ok || trigger.ProfileID != "x" || trigger.Cause != nil || len(p.batch.RejectedLogins) != 0 {
 		t.Fatalf("expected sync and cleared rejection: %#v", trigger)
+	}
+}
+
+func TestAccountSwitchAfterAnonymousFailureDropsVerificationAndLastGood(t *testing.T) {
+	old := &wiretypes.ProfileQuota{AccountIdentityHash: new("old")}
+	for _, test := range []struct {
+		good  *wiretypes.ProfileQuota
+		owner *string
+	}{
+		{nil, old.AccountIdentityHash},
+		{old, nil},
+	} {
+		good := test.good
+		reports := accounts.QuotaReportMap{"test": {LastGood: good, Report: &wiretypes.ProfileQuota{
+			AccountIdentityHash: test.owner, Error: new("verify"), AccountVerificationURL: new("https://example.com/verify"),
+		}}}
+		failure := accounts.QuotaRefreshOutcome{Report: wiretypes.ProfileQuota{ProfileID: "test", Error: new("offline")}}
+		if !publishQuotaOutcome(&reports, &failure) || reports["test"].Report.AccountVerificationURL == nil || reports["test"].LastGood != good {
+			t.Fatal("anonymous failure lost the prior account's state")
+		}
+		failure.Report.AccountIdentityHash = new("new")
+		if !publishQuotaOutcome(&reports, &failure) || reports["test"].Report.AccountVerificationURL != nil || reports["test"].LastGood != nil {
+			t.Fatal("account switch kept the prior account's state")
+		}
 	}
 }

@@ -367,6 +367,62 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			dtEqual(t, startupDetachedTexts(tc.name), wantSaved)
 		})
 	}
+	for _, tc := range []struct {
+		name     string
+		inherits bool
+	}{
+		{"new", false},
+		{"inherited", true},
+	} {
+		t.Run("acceptance retry after failed Move with identical "+tc.name+" prompt", func(t *testing.T) {
+			record := session("retry-"+tc.name, "project")
+			record.DraftInput = "same text"
+			dtOK(t, SaveSession(&record))
+			a := StartupStepPrompt{Text: record.DraftInput, EncodedDraft: &record.DraftInput, InheritedDraft: &record.DraftInput}
+			id := "A-" + tc.name
+			enqueue(record.ID, id, string(dtMust(json.Marshal(a))))
+			dtOK(t, SetStartupDeliveryPhase(id, "delivering", nil))
+
+			// The worker accepted A, but its ordinal cannot yet be recorded.
+			ordinal := uint64(1)
+			dtMust(raw.Exec(`CREATE TRIGGER block_acceptance BEFORE UPDATE OF phase ON startup_steps
+			WHEN NEW.phase='accepted'
+			BEGIN SELECT RAISE(ABORT, 'injected acceptance failure'); END`))
+			t.Cleanup(func() { _, _ = raw.Exec("DROP TRIGGER IF EXISTS block_acceptance") })
+			for range 2 {
+				if err := SetStartupDeliveryAccepted(id, &ordinal); err == nil || !strings.Contains(err.Error(), "injected acceptance failure") {
+					t.Fatalf("recording A's acceptance returned %v", err)
+				}
+			}
+
+			operation := moveTestOperation(&record)
+			operation.OperationID = "move-" + tc.name
+			dtOK(t, SaveMoveOperation(&operation))
+			b := StartupStepPrompt{Text: record.DraftInput, EncodedDraft: &record.DraftInput, MoveOperationID: &operation.OperationID}
+			wantSeed := record.DraftInput
+			if tc.inherits {
+				b.InheritedDraft = &record.DraftInput
+				wantSeed = ""
+			}
+			enqueue(record.ID, "B-"+tc.name, string(dtMust(json.Marshal(b))))
+			operation.Phase = core.MovePhaseFailed
+			dtOK(t, SaveMoveOperation(&operation))
+			check := func(stage, want string) {
+				t.Helper()
+				seed := dtMust(LoadSessionRecord(record.ID)).DraftInput
+				detached := startupDetachedTexts(record.ID)
+				t.Logf("%s: seed=%q detached=%q", stage, seed, detached)
+				dtEqual(t, seed, want)
+				dtEqual(t, detached, []string{b.Text})
+			}
+			check("after Move failure", wantSeed)
+
+			// A's retry clears any remaining inherited seed. B is independently recoverable.
+			dtMust(raw.Exec("DROP TRIGGER block_acceptance"))
+			dtOK(t, SetStartupDeliveryAccepted(id, &ordinal))
+			check("after A's acceptance retry", "")
+		})
+	}
 	t.Run("delayed first terminal save", func(t *testing.T) {
 		record := session("inherited", "project")
 		record.DraftInput = "queued"

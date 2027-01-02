@@ -293,13 +293,15 @@ with socket.socket(socket.AF_UNIX) as connection:
         # v2.51.0 expects /home/hel (for git config --global) and `gh` on PATH
         # (present in legacy agent-dev images, absent from session-base:latest;
         # without `gh`, v2.51.0 runs `apt-get` in parallel with harness prep).
+        legacy_home = "RUN mkdir -p /home/hel\n" if variant == "old" else ""
         # Include run_id in the label so concurrent runs never share image IDs.
         self.podman(
             "build", "--pull=never", "--quiet", "--tag", tag, "-f", "-", str(context),
             input=(
                 f"FROM {base_image}\n"
                 "USER 0:0\n"
-                "RUN mkdir -p /home/hel /usr/local/bin && printf '#!/bin/sh\\nexit 0\\n' >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh\n"
+                f"{legacy_home}"
+                "RUN mkdir -p /usr/local/bin && printf '#!/bin/sh\\nexit 0\\n' >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh\n"
                 f"LABEL dev.mj.test.container-upgrade={run_id}-{variant}\n"
             ),
         )

@@ -368,11 +368,46 @@ func TestFileSummaryOperandSelection(t *testing.T) {
 		{"echo > 'a;b'", `echo > a\;b`},
 		{"cat 'a&b' 'a<b' 'a>b'", `cat a\&b a\<b +1`},
 		{"cat 'a(b)'", `cat a\(b\)`},
+		{"which go", "which go"},
+		{"which -a python3", "which python3"},
+		{"which -s git", "which git"},
+		{"which -as go", "which go"},
+		{"which --all go", "which go"},
+		{"which -- go", "which go"},
+		{"which go git", "which go git"},
+		{"which go git cargo", "which go git +1"},
+		{"which /usr/bin/git", "which git"},
+		{`which "$tool"`, "which"},
+		{"which -x 4 go", "which"},
+		{"which --unknown go", "which"},
+		{"which -a go 2>/dev/null && go version", "which go && go version"},
+		{"which", "which"},
 	})
 	if got := transcriptExecuteSummary(transcriptCommand([]string{"cat", "dir/{a,b}"})); got != "cat {a,b}" {
 		t.Errorf("argv %q", got)
 	}
 	if got := transcriptExecuteSummary(transcriptCommand([]string{"sort", "-o", "/tmp/results.csv", "src/input.csv"})); got != "sort -o results.csv input.csv" {
 		t.Errorf("sort argv %q", got)
+	}
+	if got := transcriptExecuteSummary(transcriptCommand([]string{"which", "-a", "go", "git"})); got != "which go git" {
+		t.Errorf("which argv %q", got)
+	}
+	cached := newTranscriptTestCall("cached-which", "Bash").kind(acp.ToolKindExecute).
+		rawInput(transcriptCommand("which go")).build()
+	stale := ToolCallPresentation(cached)
+	stale.Summary = "which"
+	stale.SummaryVersion = ToolSummaryVersion - 1
+	item := core.TranscriptItem{
+		StableID:        "tool:cached-which",
+		Position:        1,
+		CreatedAtMs:     1,
+		LastChangedAtMs: 1,
+		Body: core.TranscriptBodyTool{
+			Call:         core.OpaqueToolCallFromValue(transcriptTestJSON(cached)),
+			Presentation: &stale,
+		},
+	}
+	if got := TranscriptItemText(&item); got != "which go" {
+		t.Errorf("stale cached which got %q, want %q", got, "which go")
 	}
 }

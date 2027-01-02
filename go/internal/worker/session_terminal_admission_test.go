@@ -231,11 +231,11 @@ func TestIdleSuspendAndTerminalInputShareAdmission(t *testing.T) {
 	events, receiver := newRuntimeEventChannel(2)
 	owner := weak.Make(cell)
 	bridge := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
-	if bridge.tryRetireBridge(core.MovePurposeQuotaRetry) {
+	if bridge.tryRetireBridge(core.MovePurposeQuotaRetry, nil) == bridgeRetired {
 		t.Fatal("quota Move retired the bridge during terminal input")
 	}
 	release()
-	if !bridge.tryRetireBridge(core.MovePurposeQuotaRetry) {
+	if bridge.tryRetireBridge(core.MovePurposeQuotaRetry, nil) != bridgeRetired {
 		t.Fatal("released input blocked bridge retirement")
 	}
 	late := core.RuntimeEventNativeAgent{Event: core.NativeAgentEventSpawned{SessionID: "late"}}

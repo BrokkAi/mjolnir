@@ -563,7 +563,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			if err := store.SaveMoveOperation(moveTransfer.Operation); err != nil {
 				return nil, err
 			}
-			if err := transferMoveSnapshot(ctx, moveTransfer, backend, workerRoot, fresh.remoteArchive, computedDestKeep, executor); err != nil {
+			if err := c.transferMoveSnapshot(ctx, moveTransfer, backend, workerRoot, fresh.remoteArchive, computedDestKeep, executor); err != nil {
 				return nil, err
 			}
 			moveTransfer.AlreadyTransferred = true
@@ -638,7 +638,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 		stagedProfile = staged
 	}
 	if moveTransfer != nil && !fresh.legacyMoveTransfer && !moveTransfer.AlreadyTransferred {
-		if err := transferMoveSnapshot(ctx, moveTransfer, backend, workerRoot, fresh.remoteArchive, computedDestKeep, executor); err != nil {
+		if err := c.transferMoveSnapshot(ctx, moveTransfer, backend, workerRoot, fresh.remoteArchive, computedDestKeep, executor); err != nil {
 			return nil, err
 		}
 		moveTransfer.AlreadyTransferred = true
@@ -690,18 +690,17 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 
 // Stream the archive and `.mj/keep/` from the Move's source target to this
 // destination.
-func transferMoveSnapshot(ctx context.Context, transfer *moveDirectTransfer, backend *core.TargetsTargetLocator, workerRoot string, remoteArchive string, destKeepDir *string, executor core.CommandExecutor) error {
+func (c *Controller) transferMoveSnapshot(ctx context.Context, transfer *moveDirectTransfer, backend *core.TargetsTargetLocator, workerRoot string, remoteArchive string, destKeepDir *string, executor core.CommandExecutor) error {
 	restoring := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageRestoring})
 	defer restoring.End()
-	_, err := transferMoveSnapshotToDestination(
+	_, err := c.transferMoveSnapshotToDestination(
 		ctx,
 		transfer.Operation,
-		&transfer.SourceBackend,
-		transfer.SourceWorkerRoot,
+		transfer.Source,
+		transfer.DestMachineID,
 		backend,
 		workerRoot,
 		remoteArchive,
-		transfer.SourceKeepDir,
 		destKeepDir,
 		&restoring,
 	)

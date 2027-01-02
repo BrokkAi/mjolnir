@@ -204,17 +204,22 @@ func ldDesired(kind HarnessKind, canon ldSnap) ldSnap {
 	return modelSome(ldLogin{g: canon.v.g, refresh: !kind.CopiesOmitRefreshToken()})
 }
 
-// ldFp is the identity a login is judged by: Claude's token hash, the file a
-// session holds for it for the others (LoginCopyFingerprint), which is the
-// whole file where copies keep the refresh token.
-func ldFp(kind HarnessKind, snap ldSnap) string {
+// ldIdentity uses model token names for Claude and Codex ChatGPT.
+func ldIdentity(kind HarnessKind, snap ldSnap) LoginFingerprint {
 	if !snap.ok {
-		return ""
+		return nil
 	}
-	if kind == HarnessKindClaude {
-		return ldTok(snap.v.g)
+	if kind.CopiesOmitRefreshToken() {
+		return LoginFingerprintAccessToken{Value: ldTok(snap.v.g)}
 	}
-	return ldSnapshot(kind, ldDesired(kind, snap)).Fingerprint
+	return LoginFingerprintFile{Value: ldSnapshot(kind, ldDesired(kind, snap)).Fingerprint}
+}
+
+func ldFp(kind HarnessKind, snap ldSnap) string {
+	if id := ldIdentity(kind, snap); id != nil {
+		return id.Hash()
+	}
+	return ""
 }
 
 type ldMutant int
@@ -311,6 +316,8 @@ const (
 	ldMutantGateIgnoresSteerHold
 	// e4639b18a: the daemon predicts the worker's retry.
 	ldMutantDaemonPredictsRetry
+	ldMutantClaudeOnlyHold
+	ldMutantRefuseUntriedToken
 	// 34aa81bbf: the published intent is the submit gate's, not the durable
 	// intent.
 	ldMutantPublishIntentOnlyWhenGateOpen
@@ -333,7 +340,7 @@ var ldMutantNames = [...]string{
 	"WorkerInstallsUnconditionally", "NoRefusalConcluded", "FailedTokenJudgedCurrent",
 	"UnlockedEvidenceAccepted", "SharedEvidenceSlot", "RetryOnlyOnInstall",
 	"WithdrawalBeforePromptBlocksRetry", "RestartCountsAsNewerInput", "GateIgnoresSteerHold",
-	"DaemonPredictsRetry", "PublishIntentOnlyWhenGateOpen", "ViewFieldsRecordedSeparately",
+	"DaemonPredictsRetry", "ClaudeOnlyHold", "RefuseUntriedToken", "PublishIntentOnlyWhenGateOpen", "ViewFieldsRecordedSeparately",
 	"RetryOwedIgnored",
 }
 
@@ -629,6 +636,7 @@ type ldEvents struct {
 	regressed                    bool
 	falseConfirmation            bool
 	refusedWithoutEvidence       bool
+	refusedUntriedToken          bool
 	refusedAReplacedLogin        bool
 	retriedIntoBusy              bool
 	staleWake                    bool
@@ -1161,9 +1169,9 @@ func (m ldDelivery) intent(w *ldWorker, faithful bool) modelOpt[ldPair] {
 		}
 	}
 	record := RetryIntentOf(&IntentFacts{
-		Claude:           m.kind == HarnessKindClaude,
-		WithdrawnByState: false,
-		Completion:       completion,
+		CopiesOmitRefreshToken: m.kind.CopiesOmitRefreshToken(),
+		WithdrawnByState:       false,
+		Completion:             completion,
 	})
 	if record == nil {
 		return modelOpt[ldPair]{}
@@ -1347,7 +1355,7 @@ func (m ldDelivery) saveRegistry(s *ldState, i int, r *RejectedLogins) {
 func (m ldDelivery) endDelivery(s *ldState, i int, requested string, passStamp uint8) {
 	if requested != "" && s.daemon.published.ok && ldFp(m.kind, s.daemon.published.v.login) == requested {
 		r := m.registry(s, i)
-		r.EndDelivery(m.passTarget(s, i, ldMemberThis, passStamp), &requested, "")
+		r.EndDelivery(m.passTarget(s, i, ldMemberThis, passStamp), &requested, requested, "")
 		m.saveRegistry(s, i, r)
 	}
 }
@@ -1366,7 +1374,7 @@ func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 		case ldMutantUnreadableClearsMismatch:
 			r.SettleDelivery(pass, "")
 		case ldMutantUnreadableDoesNotRegister:
-			r.EndDelivery(pass, nil, "")
+			r.EndDelivery(pass, nil, "", "")
 		default:
 			r.UnreadableDelivery(pass, "")
 		}
@@ -1374,7 +1382,7 @@ func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 		if m.mutant == ldMutantRegisterClearsRejection && before != nil && before.generation != pass.Generation {
 			delete(r.rejections, id)
 		}
-		r.StartDelivery(pass, fp)
+		r.StartDelivery(pass, fp, fp)
 	}
 	entry := r.deliveries[id]
 	if s.daemon.member[i] != ldMemberThis && entry != before {
@@ -1446,7 +1454,7 @@ func (m ldDelivery) consume(s *ldState, i int) {
 	s.daemon.retargeted[i] = false
 	if inPlace {
 		r := m.registry(s, i)
-		r.EndDelivery(m.passTarget(s, i, ldMemberThis, old), nil, "")
+		r.EndDelivery(m.passTarget(s, i, ldMemberThis, old), nil, "", "")
 		m.saveRegistry(s, i, r)
 	}
 }
@@ -1477,15 +1485,6 @@ func (m ldDelivery) registerPass(s *ldState, slot int) {
 		}
 	}
 	m.endPassIfDone(s)
-}
-
-// currentFingerprint is the login the pass's readings were taken of, as the
-// daemon's registry sees it now.
-func (m ldDelivery) currentFingerprint(s *ldState) LoginFingerprint {
-	if !s.canon.ok {
-		return nil
-	}
-	return LoginFingerprintAccessToken{Value: ldTokRef(s.canon.v.g)}
 }
 
 // verdict is the parent's wait on the child whose turn failed, from the
@@ -1541,6 +1540,11 @@ func (m ldDelivery) verdict(s *ldState, i int) (LoginFailureVerdict, bool) {
 			}
 		}
 	}
+	current := ldIdentity(m.kind, s.canon)
+	if m.mutant == ldMutantClaudeOnlyHold && m.kind != HarnessKindClaude {
+		// Suppress the current-vs-failed comparison on Codex.
+		current = LoginFingerprintAccessToken{Value: failed}
+	}
 	return holdVerdict(&holdFacts{
 		failed:       &failed,
 		conclusion:   conclusion,
@@ -1550,7 +1554,7 @@ func (m ldDelivery) verdict(s *ldState, i int) (LoginFailureVerdict, bool) {
 		actorConnected: w.alive &&
 			(w.life == ldLifeLive || w.life == ldLifeMoved) &&
 			m.mutant != ldMutantNoViewMeansNoPublication,
-		current: m.currentFingerprint(s),
+		current: current,
 	}), true
 }
 
@@ -1872,8 +1876,7 @@ func (m ldDelivery) conclude(s *ldState, i int, pass ldPass) {
 			entry.CurrentAccessToken = &current
 		}
 		if outcome.unchanged.ok {
-			snapshot := ldSnapshot(m.kind, outcome.unchanged.v)
-			entry.UnchangedLogin = &snapshot
+			entry.UnchangedLogin = ldIdentity(m.kind, outcome.unchanged.v)
 		}
 		if outcome.failed {
 			failureText := "the login step failed"
@@ -1890,6 +1893,9 @@ func (m ldDelivery) conclude(s *ldState, i int, pass ldPass) {
 	}
 	profile := NewHarnessProfile(m.kind, "/profile")
 	conclusion := (&RejectedLogins{}).syncConclusion(&result, &cause, &profile)
+	if m.mutant == ldMutantRefuseUntriedToken && len(outcomes) > 0 && outcomes[0].UnchangedLogin != nil {
+		conclusion = loginConclusionRefused{identity: outcomes[0].UnchangedLogin}
+	}
 	var concl ldConcl
 	switch conclusion := conclusion.(type) {
 	case loginConclusionRefused:
@@ -1921,11 +1927,14 @@ func (m ldDelivery) conclude(s *ldState, i int, pass ldPass) {
 				}) == AuthenticationVerdictCurrentLoginRefused &&
 					basis.cause == modelSome(ldPair{uint8(i), failure.ordinal})
 			}
-			if !evidenced {
+			if m.kind == HarnessKindClaude && !evidenced {
 				s.ev.refusedWithoutEvidence = true
 			}
 			if pass.outcome.ok && pass.outcome.v.superseded {
 				s.ev.refusedAReplacedLogin = true
+			}
+			if m.kind == HarnessKindCodex && g != failure.token {
+				s.ev.refusedUntriedToken = true
 			}
 			s.daemon.refusal = modelSome(g)
 			concl = ldConcl{kind: ldConclRefused, g: g}
@@ -2057,7 +2066,7 @@ func (m ldDelivery) complete(s *ldState, i int, flight ldFlight, delivered bool)
 				if m.mutant == ldMutantNewerEntryDropsEvidence && flight.reregistered {
 					evidence = nil
 				}
-				r.ConcludeDelivery(pass, job.reqFp, ldConcluded, evidence)
+				r.ConcludeDelivery(pass, job.reqFp, job.reqFp, ldConcluded, evidence)
 				if flight.reregistered && r.DeliveryMismatch(pass.Target, job.reqFp, &readBack) {
 					s.ev.lateReplyRejectionRemembered = true
 				}
@@ -2381,7 +2390,7 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 				cause = modelSome(ldPair{trigger.i, failure.v.ordinal})
 			}
 		}
-		reading := ldReading{locked: action.flag, cause: cause, error: s.unreadable}
+		reading := ldReading{locked: action.flag && m.kind == HarnessKindClaude, cause: cause, error: s.unreadable}
 		if !s.unreadable {
 			reading.login = s.canon
 		}
@@ -2433,7 +2442,7 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 		r := m.registry(&s, i)
 		pass := m.passTarget(&s, i, ldMemberOther, s.daemon.stamp[i])
 		if m.qRegisters {
-			r.StartDelivery(pass, "other")
+			r.StartDelivery(pass, "other", "other")
 		} else {
 			r.SettleDelivery(pass, "")
 		}
@@ -3078,7 +3087,7 @@ func (s ldState) Key() string {
 			b.WriteString(rejection.target.ProfileID)
 			b.WriteString(rejection.target.ProfileHome)
 			b.WriteByte(',')
-			b.WriteString(rejection.fingerprint)
+			b.WriteString(rejection.copyFingerprint)
 			b.WriteByte(',')
 			b.WriteString(rejection.readBack.Fingerprint)
 			b.WriteByte(',')
@@ -3552,6 +3561,7 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.ev.regressed)
 	ldKeyBool(&b, s.ev.falseConfirmation)
 	ldKeyBool(&b, s.ev.refusedWithoutEvidence)
+	ldKeyBool(&b, s.ev.refusedUntriedToken)
 	ldKeyBool(&b, s.ev.refusedAReplacedLogin)
 	ldKeyBool(&b, s.ev.retriedIntoBusy)
 	ldKeyBool(&b, s.ev.staleWake)
@@ -3647,6 +3657,7 @@ func (m ldDelivery) Properties() []ldProperty {
 		ldInvariant("confirmation_comes_from_the_worker", func(s ldState) bool {
 			return !s.ev.falseConfirmation
 		}),
+		ldInvariant("a_codex_refusal_names_the_failed_token", func(s ldState) bool { return !s.ev.refusedUntriedToken }),
 		ldInvariant("a_refusal_has_locked_evidence_of_the_failed_token", func(s ldState) bool {
 			return !s.ev.refusedWithoutEvidence
 		}),
@@ -4111,10 +4122,7 @@ func TestLoginDeliveryMachineLegacyClaudeScenario(t *testing.T) {
 }
 
 // ldOn is scenario for another harness whose copies omit the refresh token.
-// The scenarios that deliver a login, and settle what the worker reports of
-// it, do not depend on whose harness it is; the ones about a failed turn's
-// retry do (Claude's worker owes one, IntentFacts.Claude), and are not run
-// for another.
+// ldOn runs the same delivery and retry scenarios for both stripped login formats.
 func ldOn(kind HarnessKind, scenario ldScenarioFn) ldScenarioFn {
 	return func(mutant ldMutant) ldDelivery {
 		model := scenario(mutant)
@@ -4153,11 +4161,18 @@ func TestLoginDeliveryMachineCodexIsCheckedAsAStrippedHarness(t *testing.T) {
 	// The stripping rules are the production ones: a policy that keeps the
 	// grant in a Codex copy, or an adoption that is not followed by the
 	// stripped push, is found on Codex as it is on Claude.
-	for _, mutant := range []ldMutant{ldMutantDesiredKeepsRefreshToken, ldMutantPulledAfterAdoption} {
+	ldCheckCodexMutants(t, ldMutantDesiredKeepsRefreshToken, ldMutantPulledAfterAdoption)
+}
+
+func ldCheckCodexMutants(t *testing.T, mutants ...ldMutant) {
+	t.Helper()
+	for _, mutant := range mutants {
+		ran := false
 		for _, row := range ldMutants {
 			if row.mutant != mutant {
 				continue
 			}
+			ran = true
 			t.Run(fmt.Sprintf("%v", mutant), func(t *testing.T) {
 				t.Parallel()
 				res := ldOn(HarnessKindCodex, ldScenarioNamed(row.scenario))(mutant).system().
@@ -4167,6 +4182,65 @@ func TestLoginDeliveryMachineCodexIsCheckedAsAStrippedHarness(t *testing.T) {
 				}
 			})
 		}
+		if !ran {
+			t.Fatalf("no mutant row for %v", mutant)
+		}
+	}
+}
+
+// ldRetryScenarios are the scenarios about a failed turn's retry: the worker
+// owes one for every harness whose copies omit the refresh token, so each
+// holds for Codex as it does for Claude (#1899).
+var ldRetryScenarios = []struct {
+	name     string
+	scenario ldScenarioFn
+}{
+	{"failure", ldFailureScenario},
+	{"refusal", ldRefusal},
+	{"evidence", ldEvidence},
+	{"profile_move", ldProfileMove},
+	{"withdrawal", ldWithdrawal},
+	{"configure", ldConfigure},
+}
+
+func TestLoginDeliveryMachineCodexRetryScenarios(t *testing.T) {
+	t.Parallel()
+	for _, row := range ldRetryScenarios {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ldCheckScenario(t, row.name, ldOn(HarnessKindCodex, row.scenario))
+		})
+	}
+	ldCheckCodexMutants(t, ldMutantClaudeOnlyHold, ldMutantRefuseUntriedToken,
+		ldMutantRetryOnlyOnInstall, ldMutantWithdrawalBeforePromptBlocksRetry, ldMutantRestartCountsAsNewerInput,
+		ldMutantGateIgnoresSteerHold, ldMutantDaemonPredictsRetry, ldMutantViewFieldsRecordedSeparately,
+		ldMutantPublishIntentOnlyWhenGateOpen, ldMutantRetryOwedIgnored)
+}
+
+// RetryIntentOf owes a retry for exactly the harnesses whose copies omit the
+// refresh token, whichever of them it is.
+func TestRetryIntentOfFollowsWhetherCopiesOmitTheRefreshToken(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			token := "rejected"
+			terminal := uint64(2)
+			record := RetryIntentOf(&IntentFacts{
+				CopiesOmitRefreshToken: kind.CopiesOmitRefreshToken(),
+				Completion: &CompletionFacts{
+					TerminalOrdinal:  &terminal,
+					AcceptedOrdinal:  1,
+					AuthFailureToken: &token,
+				},
+			})
+			if owed := kind.CopiesOmitRefreshToken(); (record != nil) != owed {
+				t.Fatalf("%s: intent = %v, want owed = %t", kind, record, owed)
+			}
+			if record != nil && (record.Ordinal != 2 || record.Rejected != token) {
+				t.Fatalf("%s: intent = %+v", kind, record)
+			}
+		})
 	}
 }
 
@@ -4237,6 +4311,8 @@ type ldMutantRow struct {
 }
 
 var ldMutants = []ldMutantRow{
+	{ldMutantClaudeOnlyHold, "failure", "a_child_is_held_while_its_worker_owes_the_retry"},
+	{ldMutantRefuseUntriedToken, "failure", "a_codex_refusal_names_the_failed_token"},
 	{ldMutantAdmissionIgnoresLifecycle, "lifecycle", "no_request_to_an_unavailable_session"},
 	{ldMutantLifecycleSkipsConnectionWait, "lifecycle", "no_request_to_an_unavailable_session"},
 	{ldMutantNoWakeOnRelease, "renewal", "a_deferred_delivery_is_woken_when_the_connection_frees"},

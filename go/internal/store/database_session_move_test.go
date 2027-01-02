@@ -1155,6 +1155,7 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	continuation := core.QuotaMoveContinuationResumeGoal
 	intent.QuotaStopReason = &reason
 	intent.QuotaContinuation = &continuation
+	intent.LoginRecovery = &core.MoveLoginRecovery{CompletedOrdinal: 7, RejectedLogin: "rejected-login"}
 	moveTestSave(t, connection, &intent)
 	var stored string
 	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID).Scan(&stored); err != nil {
@@ -1516,5 +1517,65 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 	}
 	if len(changed.AdditionalMounts) != 0 {
 		t.Fatalf("mounts = %+v", changed.AdditionalMounts)
+	}
+}
+
+func TestMoveAcceptanceCarriesOnlyGrantsPersistedAtAcceptAndFinishedOnlyCleanupSparesActiveMoves(t *testing.T) {
+	const name = "TestMoveAcceptanceCarriesOnlyGrantsPersistedAtAcceptAndFinishedOnlyCleanupSparesActiveMoves"
+	const marker = "MJ_TEST_MOVE_CARRIED_GRANTS"
+	if _, ok := os.LookupEnv(marker); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
+			Env(marker, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("carry-session", "project")
+	dtOK(t, SaveSession(&record))
+	first := core.GrantedMoveKey{Host: "host-a", Comment: "a"}
+	second := core.GrantedMoveKey{Host: "host-b", Comment: "b"}
+	granted := func() []core.GrantedMoveKey {
+		t.Helper()
+		return dtMust(LoadMoveGrantedKeys(record.ID)).Keys
+	}
+
+	finished := moveTestOperation(&record)
+	finished.Phase = core.MovePhaseCompleted
+	finished.GrantedKeys = []core.GrantedMoveKey{first, second}
+	dtOK(t, SaveMoveOperation(&finished))
+
+	// Background cleanup retires a grant after a caller read the old row. A new
+	// Move built from that stale copy must not bring the grant back.
+	if got := dtMust(RemoveRevokedMoveGrantedKeys(record.ID, []core.GrantedMoveKey{first}, "now", true)); !reflect.DeepEqual(got, []core.GrantedMoveKey{first}) {
+		t.Fatalf("finished Move cleanup removed %v", got)
+	}
+	next := moveTestOperation(&record)
+	next.OperationID = "move-two"
+	next.GrantedKeys = []core.GrantedMoveKey{first, second}
+	dtOK(t, AcceptMoveOperation(&next, true, nil))
+	if got := granted(); !reflect.DeepEqual(got, []core.GrantedMoveKey{second}) {
+		t.Fatalf("a new Move stored grants %v, want only %v", got, second)
+	}
+
+	// The same holds for a retry saved from a copy loaded before cleanup.
+	stale := dtMust(LoadMoveOperation(record.ID))
+	stale.GrantedKeys = []core.GrantedMoveKey{first, second}
+	dtOK(t, AcceptMoveOperation(stale, false, nil))
+	if got := granted(); !reflect.DeepEqual(got, []core.GrantedMoveKey{second}) {
+		t.Fatalf("a retried Move stored grants %v, want only %v", got, second)
+	}
+
+	// While the Move is active, finished-only cleanup keeps its grants; an
+	// unconditional cleanup, which recovery uses, still removes them.
+	if got := dtMust(RemoveRevokedMoveGrantedKeys(record.ID, []core.GrantedMoveKey{second}, "now", true)); got != nil {
+		t.Fatalf("finished-only cleanup removed %v from an active Move", got)
+	}
+	if got := granted(); !reflect.DeepEqual(got, []core.GrantedMoveKey{second}) {
+		t.Fatalf("an active Move holds grants %v, want %v", got, second)
+	}
+	if got := dtMust(RemoveRevokedMoveGrantedKeys(record.ID, []core.GrantedMoveKey{second}, "now", false)); !reflect.DeepEqual(got, []core.GrantedMoveKey{second}) {
+		t.Fatalf("unconditional cleanup removed %v", got)
 	}
 }

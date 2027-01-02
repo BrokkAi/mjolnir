@@ -295,7 +295,7 @@ func (c *Controller) validateLiveCheckoutPrepared(ctx context.Context, sessionID
 	if p.Err != nil && p.Launch == nil {
 		return p.Err
 	}
-	if _, err := workerlaunch.AdmitWorkerProfile(ctx, &c.Config, &c.State, sessionID, backend); err != nil {
+	if _, _, err := workerlaunch.AdmitWorkerProfile(ctx, &c.Config, &c.State, sessionID, backend); err != nil {
 		return err
 	}
 	current, err := c.currentWorkerLaunchConfig(sessionID, backend)

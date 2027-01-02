@@ -1119,10 +1119,10 @@ désactive aussi cette configuration.
 
 Nx 23.2 ou plus récent gère le partage coordonné des artefacts et de la base de
 données sous le `~/.nx` de l'hôte. Mjolnir monte ce répertoire réel sur
-`HOME/.nx` dans le conteneur ; l'état propre à chaque copie de travail reste
-privé. L'image standard utilise
-`HOME=/home/hel` ; les images Docker personnalisées avec un autre répertoire
-personnel doivent déclarer `HOME` dans l'environnement de leur cible. Les
+`/root/.nx` dans le conteneur. L'état propre à chaque copie de travail reste
+privé. Un conteneur dont le répertoire personnel n'est pas `/root` (par exemple
+une image Docker personnalisée) doit déclarer `HOME` dans l'environnement de sa
+cible. Mjolnir monte alors le répertoire sur `$HOME/.nx`. Les
 surcharges de cache Nx existantes restent intactes et peuvent désactiver le
 partage automatique de Nx. Les versions plus anciennes de Nx doivent être mises
 à niveau pour partager entre des clones indépendants. Mjolnir ne désactive

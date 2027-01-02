@@ -132,6 +132,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error)
 	// (Rust provides a default body.)
+	ClosePreflight(ctx context.Context, sessionID string) (core.SuspendPreflight, error)
 	SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error)
 	// (Rust provides a default body.)
 	PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error)
@@ -1295,7 +1296,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 		discovery := discoveries[index]
 		if discovery.err != nil {
 			slog.Warn("profile left out of model selection", "profile_id", profileID, "error", discovery.err)
-			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err)})
+			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err), DiscoveryFailed: profilecatalog.DiscoveryIsTransient(discovery.err)})
 			continue
 		}
 		choices := discovery.choices
@@ -1938,7 +1939,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			}
 			switch route {
 			case controller.CloseRouteGraceful:
-				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
+				preflight, err := a.exports.ClosePreflight(ctx, childSessionID)
 				if err != nil {
 					return nil, err
 				}
@@ -2319,25 +2320,18 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 	if progress.wakeError != nil {
 		detail, evidence := core.WakeFailureDecode(*progress.wakeError)
 		if evidence != nil && evidence.Kind == core.WakeFailureAuthentication {
-			current, err := a.currentChildProfileLogin(ctx, record, evidence.ProfileID)
+			read := core.LoginFingerprintReadFile
+			if staged, ok := evidence.StagedLogin.(core.LoginFingerprintFile); ok {
+				read = func(kind core.HarnessKind, marker string) (core.LoginFingerprint, error) {
+					return core.LoginMatchingWakeEvidence(kind, marker, staged)
+				}
+			}
+			current, err := a.currentChildProfileLoginBy(ctx, record, evidence.ProfileID, read)
 			if err != nil {
 				return nil, false, err
 			}
-			// Evidence stored by an earlier release names a stripped harness's
-			// login by its whole file. The same login is not a renewal.
-			var whole core.LoginFingerprint
-			if _, file := evidence.StagedLogin.(core.LoginFingerprintFile); file && evidence.StagedLogin != current {
-				if whole, err = a.currentChildProfileLoginBy(ctx, record, evidence.ProfileID, core.LoginFingerprintReadFileWhole); err != nil {
-					return nil, false, err
-				}
-			}
 			rejected := a.rejectedLogins.Lock()
 			verdict := rejected.WakeVerdict(evidence.StagedLogin, current)
-			if whole != nil {
-				if _, refused := rejected.WakeVerdict(evidence.StagedLogin, whole).(core.LoginFailureVerdictRefused); refused {
-					verdict = core.LoginFailureVerdictRefused{}
-				}
-			}
 			a.rejectedLogins.Unlock()
 			return childStateFromLoginVerdict(evidence.ProfileID, verdict, detail), true, nil
 		}
@@ -2415,15 +2409,33 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 
 // currentChildProfileLogin is the login profileID's store holds now for the
 // child in record, whose host decides how the profile signs in there. A child
-// without a record is read by this machine's rules.
+// without a record is read by this machine's rules. A login that cannot be
+// read counts as none: the caller wants a best effort (see
+// currentChildProfileLoginStrict).
 func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, record *core.SessionRecord, profileID string) (core.LoginFingerprint, error) {
 	return a.currentChildProfileLoginBy(ctx, record, profileID, core.LoginFingerprintReadFile)
 }
 
 func (a *ApiBackend) currentChildProfileLoginBy(ctx context.Context, record *core.SessionRecord, profileID string, read func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
+	current, err := a.currentChildProfileLoginStrictBy(ctx, record, profileID, read)
+	if err != nil {
+		slog.Warn("failed to read the child's current profile login", "profile_id", profileID, "error", err)
+		return nil, nil
+	}
+	return current, nil
+}
+
+// currentChildProfileLoginStrict is currentChildProfileLogin that reports a
+// catalog or store read failure as the error. An absent login, or a profile
+// that no longer exists, is a nil login with a nil error.
+func (a *ApiBackend) currentChildProfileLoginStrict(ctx context.Context, record *core.SessionRecord, profileID string) (core.LoginFingerprint, error) {
+	return a.currentChildProfileLoginStrictBy(ctx, record, profileID, core.LoginFingerprintReadFile)
+}
+
+func (a *ApiBackend) currentChildProfileLoginStrictBy(ctx context.Context, record *core.SessionRecord, profileID string, read func(core.HarnessKind, string) (core.LoginFingerprint, error)) (core.LoginFingerprint, error) {
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	profile, found := config.Profiles[profileID]
 	if !found {
@@ -2433,12 +2445,7 @@ func (a *ApiBackend) currentChildProfileLoginBy(ctx context.Context, record *cor
 	if record != nil {
 		target = record.HostOS(&config)
 	}
-	current, err := currentProfileLoginBy(ctx, &profile, target, read)
-	if err != nil {
-		slog.Warn("failed to read the child's current profile login", "profile_id", profileID, "error", err)
-		return nil, nil
-	}
-	return current, nil
+	return currentProfileLoginBy(ctx, &profile, target, read)
 }
 
 func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string, command string, diagnostic core.TurnDiagnostic) (string, bool, error) {
@@ -5529,8 +5536,10 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 		}
 		var profiles []accounts.QuotaUsageProfile
 		for _, id := range slices.Sorted(maps.Keys(histories)) {
-			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id], KeepUnmeasured: visible[id]}
-			if pub, ok := reports[id]; config.Profiles[id].Enabled && ok && includesProfile(id) {
+			profile := config.Profiles[id]
+			usage := accounts.NewQuotaUsageProfile(id, &profile, histories[id])
+			usage.KeepUnmeasured = visible[id]
+			if pub, ok := reports[id]; profile.Enabled && ok && includesProfile(id) {
 				usage.Current = &pub
 			}
 			profiles = append(profiles, usage)
@@ -5827,7 +5836,7 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		if err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
-		return runResumePreflight(config, state, sessionID, profileID, targetID, decided != nil, cancelled)
+		return runResumePreflight(ctx, config, state, sessionID, profileID, targetID, decided != nil, cancelled)
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -6187,13 +6196,15 @@ func (a *ApiBackend) SubagentWorkLiveness(ctx context.Context, childSessionID st
 }
 
 // Rust: `SubagentBackend::profile_login_errors`.
-func (a *ApiBackend) ProfileLoginErrors() (map[string]string, error) {
+func (a *ApiBackend) ProfileLoginErrors() (map[string]l10n.Message, error) {
 	reports := a.quotaReports.Lock()
 	defer a.quotaReports.Unlock()
-	errorsByProfile := map[string]string{}
+	errorsByProfile := map[string]l10n.Message{}
 	for id, publication := range *reports {
-		if publication.LoginError != nil {
-			errorsByProfile[id] = *publication.LoginError
+		if blocked := publication.ExpiredLoginBlockedSessions(); blocked > 0 {
+			errorsByProfile[id] = wiretypes.ExpiredLoginWords(id, blocked)
+		} else if publication.LoginError != nil {
+			errorsByProfile[id] = wiretypes.RefusedLoginWords(id)
 		}
 	}
 	return errorsByProfile, nil

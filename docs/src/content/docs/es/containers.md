@@ -348,25 +348,18 @@ y Docker a través de una carpeta compartida de VM también montan en solo
 lectura los directorios adjuntos `cow`, tanto en hosts locales como SSH. Los
 directorios adjuntos `rw` explícitos siguen siendo escribibles.
 
-Los nuevos contenedores de sesión de Podman sin root se ejecutan con uid y gid
+Los contenedores de sesión de Podman sin root se ejecutan con uid y gid
 `0:0` en el espacio de nombres de usuario predeterminado de Podman. El uid 0 del
 contenedor corresponde a la cuenta que ejecuta Mjolnir, así que los directorios
 adjuntos de lectura y escritura, el espacio de trabajo y la caché de mbx son
-escribibles y los archivos creados allí te pertenecen en el host. Mjolnir
-establece `HOME=/home/hel` al crear estos contenedores. Un shell de inicio de
-sesión de root puede restablecer `HOME` a `/root`, el directorio personal de la
-cuenta root en passwd; Mjolnir escribe la identidad de Git heredada y la
-configuración de comportamiento en `/home/hel/.gitconfig`. La configuración de Git
-global de la sesión del worker incluye ese archivo por su ruta absoluta, con
-independencia del `HOME` del worker o del harness. La ruta incluida se guarda
-con la configuración de inicio del worker y se aplica cuando un worker se
-reinicia, se reanuda o se actualiza. Los perfiles de harness siguen preparados
-en `/var/lib/hel/profiles/<session>`. Así se evita copiar las capas de la
-imagen y cambiar su propietario. Los contenedores existentes conservan el
-usuario y el HOME registrados al crearse; Podman exec usa esos valores
-predeterminados guardados cuando se reanuda una sesión antigua detenida, y se
-aplica la misma inclusión absoluta de la configuración de Git. Docker y Apple
-container conservan su comportamiento actual de usuario de imagen.
+escribibles y los archivos creados allí te pertenecen en el host. Mjolnir no
+establece `HOME`, así que las sesiones usan el directorio personal de la cuenta
+root, `/root`, salvo que la imagen o el entorno del destino establezcan otro. La
+identidad de Git heredada y la configuración de comportamiento se escriben en la
+configuración global de Git de ese directorio personal. Los perfiles de harness
+siguen preparados en `/var/lib/hel/profiles/<session>`. Así se evita copiar las
+capas de la imagen y cambiar su propietario. Docker y Apple container conservan
+su comportamiento actual de usuario de imagen.
 
 ## Caché de compilación (mbx)
 

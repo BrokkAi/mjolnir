@@ -623,8 +623,11 @@ func (e *PushEntry) Owned() PushEntry {
 // to a sentence that says what kind of item this is.
 func (e *PushEntry) Notice(runtime *wiretypes.RuntimeProjection, identity string, message *string) Notice {
 	title := "Mjolnir"
-	if record, ok := runtime.Records.Get(e.Session); ok {
+	if record := runtime.Records.GetShared(e.Session); record != nil {
 		title = record.ListedTitle()
+		if suffix := runtime.SessionNameSuffixes.GetShared(e.Session); suffix != nil {
+			title += *suffix
+		}
 	}
 	body, words := "", e.Words
 	if message != nil {

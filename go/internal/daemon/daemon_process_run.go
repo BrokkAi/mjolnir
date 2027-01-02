@@ -697,6 +697,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		workerUpgrades.Observer(),
 	)
 	state.shutdown = cancellation
+	defer state.installRemovedHostNotice()()
 	// Set as startup starts them; startupFailed awaits the ones that started.
 	var (
 		guardianClassifier    *githubrelevance.GuardianClassifier
@@ -1831,4 +1832,15 @@ func runStartupRecovery(ctx, shutdown context.Context, deferred bool, startupHol
 		}
 	}
 	return false, nil
+}
+
+// installRemovedHostNotice makes the controller's warnings about resources left
+// on a removed SSH machine global notices of this runtime, for the browser as
+// well as every other surface. The words name the machine and a count or key
+// comment, never the stored host key, so the browser sees the same text. The
+// returned function restores the previous reporter.
+func (r *RuntimeState) installRemovedHostNotice() func() {
+	return controller.InstallRemovedHostNotice(func(words l10n.Message) {
+		r.pushNoticeWithPublicTextf(words, words)
+	})
 }

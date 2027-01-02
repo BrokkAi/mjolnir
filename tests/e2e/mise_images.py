@@ -131,12 +131,10 @@ class Images(Lab):
             except OSError:
                 return False
         self.wait(ready, "local registry readiness")
-        # Milestone 1 owns the HOME assumption on session-base. This
-        # independent image-build regression supplies that base requirement.
         self.base_image = f"{self.repository}/base:fixture"
         self.images.add(self.base_image)
         self.podman("build", "-t", self.base_image, "-f", "-",
-                    input="FROM ghcr.io/brokkai/mjolnir/session-base:latest\nRUN mkdir -p /home/hel\n")
+                    input="FROM ghcr.io/brokkai/mjolnir/session-base:latest\n")
         self.podman("push", self.base_image)
         fixture_bin = self.runtime_root / "bin"
         # The fixture uses the real Python already present in session-base.

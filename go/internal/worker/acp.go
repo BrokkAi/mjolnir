@@ -537,6 +537,10 @@ const (
 	ReloadResolutionRefusedBeforeCommit
 	// The old bridge kept serving work that arrived during preparation.
 	ReloadResolutionBusy
+	// ReloadResolutionLoginRecoverySuperseded: an expired-login Move's reload
+	// was refused before its commit because the worker no longer owes the
+	// authentication retry that authorized it; the old harness state stands.
+	ReloadResolutionLoginRecoverySuperseded
 	// ReloadResolutionFailedAfterCommit: the candidate was committed and the
 	// replacement harness then failed to start.
 	ReloadResolutionFailedAfterCommit
@@ -648,6 +652,10 @@ func (a *reloadAck) discard() {
 type CommandRequestReloadLaunchConfig struct {
 	LaunchConfig *core.WorkerLaunchConfig
 	IdleFor      core.MovePurpose
+	// LoginRecovery is the failed turn an expired-login Move carries. The
+	// reload is refused, in the same decision that checks IdleFor, unless the
+	// worker still owes that turn's authentication retry.
+	LoginRecovery *core.MoveLoginRecovery
 	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
 	// the new launch prepared, which replace the running bridge's.
 	SubagentMCPSocket     *SubagentMcpSocket
@@ -670,6 +678,11 @@ type CommandRequestReloadLaunchConfig struct {
 // its leases: everything that holds this request and lets it go.
 func (r CommandRequestReloadLaunchConfig) refuse(message string) {
 	r.Resolved.answer(reloadResolutionRefused(message))
+	releaseReloadLeases(r.Leases)
+}
+
+func (r CommandRequestReloadLaunchConfig) refuseSuperseded() {
+	r.Resolved.answer(ReloadResolution{Kind: ReloadResolutionLoginRecoverySuperseded, Message: "the worker no longer owes the authentication retry that authorized this Move"})
 	releaseReloadLeases(r.Leases)
 }
 

@@ -1904,6 +1904,11 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
+    "Checking the directory…": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
+      ]
+    },
     "Checking the workspace…": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -1973,6 +1978,11 @@
     "Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.": {
       "in": [
         "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
+    "Choose an existing directory on this target to resume in.": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
       ]
     },
     "Choose an option and confirm. Cancel stops the turn.": {
@@ -3116,6 +3126,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Enter a replacement directory that passes the check to resume.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
     "Enter both CPUs and memory, or leave both empty for the target default.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -4160,6 +4175,12 @@
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
+    "Login expired. %d session is waiting for this profile.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "Login expired. %d sessions are waiting for this profile."
+    },
     "Look on this computer": {
       "in": [
         "desktop/src/app/Connections.tsx"
@@ -4248,6 +4269,11 @@
       "in": [
         "desktop/electron/tray.ts",
         "desktop/src/app/DesktopTriageSettings.tsx"
+      ]
+    },
+    "Missing directory: %s": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
       ]
     },
     "Mjolnir %s is available. To update, run: %s": {
@@ -5115,6 +5141,11 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "Or run this command in a terminal to sign in again:": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Oracle": {
       "in": [
         "web/src/features/Delegation.tsx",
@@ -5762,6 +5793,11 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
+    "Replacement directory": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
+      ]
+    },
     "Reply": {
       "in": [
         "desktop/electron/main.ts"
@@ -5853,6 +5889,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Restore saved uncommitted edits": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
+      ]
+    },
     "Restore session": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -5910,6 +5951,11 @@
     "Resume the session to answer.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Resume will use %s.": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
       ]
     },
     "Resume…": {
@@ -6129,6 +6175,16 @@
     "Save key": {
       "in": [
         "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
+    "Saved edits can only be restored into a Git checkout.": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
+      ]
+    },
+    "Saved tracked edits may be available. Staging is not kept. Resume checks that they apply before writing anything, and refuses without changing the directory if they conflict.": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
       ]
     },
     "Saving…": {
@@ -6533,6 +6589,11 @@
     "Sign in for %s": {
       "in": [
         "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
+    "Sign in in Settings": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": {
@@ -6977,6 +7038,11 @@
         "desktop/src/app/Conversation.tsx"
       ]
     },
+    "Target: %s": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
+      ]
+    },
     "Targets": {
       "in": [
         "desktop/src/app/Chrome.tsx",
@@ -7136,9 +7202,15 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "The directory could not be checked.": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
+      ]
+    },
     "The directory must exist on the selected target's host.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/MissingDirectoryResume.tsx"
       ]
     },
     "The existing checkpoint is deleted with the session, so it cannot be used to resume.": {
@@ -7533,6 +7605,11 @@
     "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade or destroy the session; it cannot be resumed.": {
       "in": [
         "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
+      ]
+    },
+    "This session's working directory no longer exists.": {
+      "in": [
+        "web/src/features/resume/MissingDirectoryResume.tsx"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

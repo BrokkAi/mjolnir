@@ -197,6 +197,7 @@ func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID stri
 // A Move source captured before the session record changes for the
 // destination: where the source worker lives and its keep directory.
 type directMoveSource struct {
+	machineID  *core.MachineID
 	backend    core.TargetsTargetLocator
 	workerRoot string
 	keepDir    *string
@@ -452,8 +453,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return c.continueCheckoutRepair(ctx, sessionID, resume, durable.intent.CheckoutSwapBootID, prep, executor, accountHolds)
 	}
 	if replacement != nil {
+		// A confirmed-absent environment holds nothing to repair, so a
+		// replacement restores from the recovery copy as a stopped session's
+		// does; without a copy it refuses below before writing anything.
 		switch condition.(type) {
-		case nil, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown:
+		case nil, resumeEnvironmentCheckoutMissing, resumeEnvironmentUnknown, resumeEnvironmentAbsent:
 		default:
 			return none, directoryReplacementRefusal()
 		}
@@ -692,6 +696,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if _, err := selection.intoSource(); err != nil {
 				return none, err
 			}
+			if replacement != nil {
+				if _, noCopy := selectedSource.(restoreSourceNone); noCopy {
+					return none, absentNoCheckpointRefusal(sessionID)
+				}
+			}
 			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
 				// A published mirror is a recovery copy even when no legacy
 				// archive exists; continue into the full restore.
@@ -705,7 +714,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				record.Target = nil
 				record.State = core.SessionStateLost
 				record.UpdatedAt = now()
-				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.", core.MjCommand("destroy --session "+sessionID)).Final()
+				refusal := absentNoCheckpointRefusal(sessionID)
 				reason := refusal.Message()
 				record.LastError = &reason
 				saved, err := store.SaveLostIfNoCheckpoint(record)
@@ -842,7 +851,20 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err != nil {
 			return none, err
 		}
-		directSource = &directMoveSource{backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
+		// A recovery_session reloaded from JSON omits MachineID. Its
+		// accepted source environment still owns the original placement,
+		// even if the session is already bound to another machine.
+		sourceMachineID := moveSourceRecord.MachineID
+		if sourceMachineID == nil && moveOperation.RecoverySession != nil {
+			source, err := store.MoveSourceEnvironment(moveOperation.OperationID)
+			if err != nil {
+				return none, err
+			}
+			if source != nil && executeTargetsEqual(source.Placement.Target, sourceLocator) {
+				sourceMachineID = source.Placement.MachineID
+			}
+		}
+		directSource = &directMoveSource{machineID: sourceMachineID, backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
 	}
 	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
@@ -1387,6 +1409,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	} else {
 		record.MachineID = nil
 	}
+	destinationMachineID := record.MachineID
 	record.ResourceAllocation = destinationResourceAllocation
 	record.AdditionalMounts = destinationMounts
 	record.Target = nil
@@ -1611,15 +1634,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err := store.SaveMoveOperation(moveOperation); err != nil {
 						return none, err
 					}
-					receipt, err := transferMoveSnapshotToDestination(
+					receipt, err := c.transferMoveSnapshotToDestination(
 						ctx,
 						moveOperation,
-						&directSource.backend,
-						directSource.workerRoot,
+						directSource,
+						destinationMachineID,
 						&localDestLocator,
 						localWorkerRootString,
 						localArchive,
-						directSource.keepDir,
 						&stagedKeep,
 						executor,
 					)
@@ -1827,9 +1849,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			moveTransfer = &moveDirectTransfer{
 				Operation:          moveOperation,
-				SourceBackend:      directSource.backend,
-				SourceWorkerRoot:   directSource.workerRoot,
-				SourceKeepDir:      directSource.keepDir,
+				Source:             directSource,
+				DestMachineID:      destinationMachineID,
 				DestKeepDir:        destKeepDir,
 				AlreadyTransferred: directAlreadyTransferred,
 			}
@@ -2406,6 +2427,78 @@ func (c *Controller) MissingResumeDirectory(sessionID, targetID string, executor
 	return attached.Path
 }
 
+// MissingResumeDirectoryOffer is what a client needs to ask for another
+// directory: the confirmed-missing original, the target it belongs to, whether
+// the recovery copy may hold tracked edits Resume can apply, and the receipt
+// that a launch into the replacement carries.
+type MissingResumeDirectoryOffer struct {
+	OriginalDirectory        string
+	TargetID                 string
+	HasSavedUncommittedEdits bool
+	Receipt                  core.ResumeRepositorySourceReceipt
+}
+
+// PreflightMissingResumeDirectory is the only preflight answer for a missing
+// attached directory; both resume preflights and their words come from it. It
+// is nil unless MissingResumeDirectory confirms the absence. It selects the
+// copy a replacement launch would select (restoreScopeNativeHistory), as
+// admission does, and refuses as admission does when no copy verifies, since
+// another directory would not help. Saved edits are read from that selection;
+// the answer is advisory, because only deriving the patch against the chosen
+// directory can say whether the edits apply. A copy whose edits cannot be
+// inspected offers none, and Resume reports the cause if the person asks for
+// them. repair holds the answers this preflight already has about the kept
+// environment (PreflightResumeRepair); they are not asked again.
+func (c *Controller) PreflightMissingResumeDirectory(ctx context.Context, sessionID, targetID string, repair ResumeRepairPreflight, executor core.CommandExecutor) (*MissingResumeDirectoryOffer, error) {
+	original := c.MissingResumeDirectory(sessionID, targetID, executor)
+	if original == "" {
+		return nil, nil
+	}
+	session := *c.State.Sessions.GetShared(sessionID)
+	offer := &MissingResumeDirectoryOffer{OriginalDirectory: original, TargetID: targetID, Receipt: AdvisoryResumeRepositoryReceipt(&session)}
+	// Admission decides from the same facts: a retained checkout without a
+	// native conversation recovers without a copy (parentRecoverySelection),
+	// and anything else needs a verified one. An environment observed absent
+	// retains nothing, as admission's resumeEnvironmentAbsent route finds;
+	// only that positive evidence counts, so an unknown one stays retained.
+	absent := resumeClassifiesEnvironment(&session) && repair.observe != nil && repair.observe() == observationAbsent
+	retained := session.Target != nil && !absent && (session.State != core.SessionStateStopped || repair.keptTarget)
+	selection, err := selectRestoreSourceContext(ctx, &session, &c.Config, restoreScopeNativeHistory, nil)
+	if err != nil {
+		return nil, err
+	}
+	source := selection.Source
+	if !retained || session.NativeSessionID != nil {
+		source, err = selection.intoSource()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !retained {
+		if _, none := source.(restoreSourceNone); none {
+			if absent {
+				return nil, absentNoCheckpointRefusal(sessionID)
+			}
+			return nil, noRecoveryCopyRefusal()
+		}
+	}
+	if id := resumeRestoreSourceId(source); id != nil {
+		offer.Receipt.CheckpointSha256 = restoreSourceIdReceiptKey(id)
+	}
+	_, err = selection.HasSavedUncommittedEdits(ctx, &session, &c.Config)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	_, deliberate := savedEditsReason(err)
+	switch {
+	case err == nil:
+		offer.HasSavedUncommittedEdits = true
+	case !deliberate:
+		slog.Warn("could not inspect saved edits; offering the replacement directory without them", "session_id", sessionID, "error", err)
+	}
+	return offer, nil
+}
+
 // The relay applies the launch prefix once, before it promotes queued work.
 // Installing context on the controller connection would be too late.
 func resumeDirectoryNotice(operationID, original, destination string, edits *replacementEdits) *core.ResumeDirectoryLaunch {
@@ -2419,6 +2512,12 @@ func resumeDirectoryNotice(operationID, original, destination string, edits *rep
 		}
 	}
 	return &core.ResumeDirectoryLaunch{OperationID: operationID, PromptContext: note}
+}
+
+// absentNoCheckpointRefusal is the final answer for a session whose target is
+// confirmed absent and that has no recovery copy to restore.
+func absentNoCheckpointRefusal(sessionID string) core.Refusal {
+	return core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.", core.MjCommand("destroy --session "+sessionID)).Final()
 }
 
 func directoryReplacementRefusal() error {

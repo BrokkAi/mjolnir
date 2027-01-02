@@ -416,7 +416,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	}
 	sshController := Controller{Config: sshConfig, State: sshState}
 	for _, live := range []*Controller{&sshController, &controller} {
-		_, err := live.checkOriginDeltaPreflight(rawSession.ID, &core.SuspendConsent{HistoryOnly: true}, nil, nil, core.ProcessExecutor{})
+		_, err := live.checkOriginDeltaPreflight(rawSession.ID, &core.SuspendConsent{HistoryOnly: true}, nil, nil, CheckpointRetryWithoutCheckpoint, core.ProcessExecutor{})
 		got := live.State.Sessions.Index(rawSession.ID)
 		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "no recorded network origin") || got.State != core.SessionStateRunning || got.Target == nil {
 			t.Errorf("%s history-only without an origin: expected refusal before closing, state %v, error %v", got.TargetTemplateID, got.State, err)
@@ -441,15 +441,15 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	// the Move before the source stops. Suspend does not copy it.
 	keep := core.MoveKeepSpec{Directory: filepath.Join(t.TempDir(), ".mj", "keep", "raw-session")}
 	requireNoError(t, os.MkdirAll(keep.Directory, 0o777))
-	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, &keep, nil, newPreflightHereExecutor())
+	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, &keep, nil, CheckpointRetryAfterRepair, newPreflightHereExecutor())
 	requireNoError(t, err)
 	requireNoError(t, os.Remove(keep.Directory))
 	requireNoError(t, os.WriteFile(keep.Directory, nil, 0o666))
-	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{DiscardUntracked: true}, &keep, nil, newPreflightHereExecutor())
+	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{DiscardUntracked: true}, &keep, nil, CheckpointRetryAfterRepair, newPreflightHereExecutor())
 	if stated, ok := core.RefusalOf(err); !ok || !strings.HasPrefix(stated.Message(), "cannot move until") || !strings.Contains(stated.Message(), keep.Directory) {
 		t.Fatalf("the Move preflight did not refuse a keep directory it cannot copy: %v", err)
 	}
-	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, nil, nil, newPreflightHereExecutor())
+	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, nil, nil, CheckpointRetryWithoutCheckpoint, newPreflightHereExecutor())
 	requireNoError(t, err)
 	policy, err = controller.explicitSuspendExportPolicy("plain-session")
 	requireNoError(t, err)

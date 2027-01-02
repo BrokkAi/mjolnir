@@ -215,6 +215,9 @@ func (r *RuntimeState) openLoginStream(command *exec.Cmd, cols uint16, rows uint
 		err := accounts.LoginTerminalServeChannels(cancellation, input, output, outputClosed, command, cols, rows)
 		close(inputClosed)
 		registration.remove()
+		// The sign-in may have given a profile the login an expired-login
+		// failover found missing.
+		r.noteLoginEvidence()
 		if r.profileCatalog != nil {
 			if catalog, installed := r.profileCatalog.Get(); installed {
 				catalog.CredentialsChanged()

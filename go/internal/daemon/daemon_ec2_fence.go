@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type ec2HostFenceSummary struct {
@@ -430,6 +431,9 @@ func (r *RuntimeState) fenceReservedEc2Group(ctx context.Context, row *core.Ec2H
 	}
 	if err != nil {
 		return empty, false, fmt.Errorf("fence EC2 environment %s: %w", envID, err)
+	}
+	if !outcome.Skipped {
+		workerstaging.ForgetCatalogCacheForEnvironment(envID)
 	}
 	return outcome, false, nil
 }

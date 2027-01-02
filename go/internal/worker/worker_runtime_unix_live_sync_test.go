@@ -659,7 +659,7 @@ func TestLiveSyncGitWithoutCredentials(t *testing.T) {
 	}
 	for _, setup := range []bool{false, true} {
 		if setup {
-			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, nil, true); err != nil {
+			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, true); err != nil {
 				t.Fatal(err)
 			}
 		}

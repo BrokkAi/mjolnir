@@ -5,6 +5,7 @@
 // alert hides at once and stays hidden here if the daemon refuses.
 
 import { TriangleAlert, X } from 'lucide-react';
+import { sessionTitle } from '../api/types';
 import type { SessionRow, ViewerLaunchFailure } from '../api/types';
 import { t } from '../l10n';
 import { MarkdownContent } from './MarkdownContent';
@@ -40,7 +41,7 @@ export function LaunchFailureAlert({ failure, rows, from, showHeader = true, his
       <div className="min-w-0 flex-1">
         {from === 'priority' && showHeader && failure.session_id && rows[failure.session_id] && (
           <p className="break-words text-sm font-semibold text-fg">
-            <span data-priority-session-name>{rows[failure.session_id].title || rows[failure.session_id].id}</span>
+            <span data-priority-session-name>{sessionTitle(rows[failure.session_id])}</span>
           </p>
         )}
         <p className={from === 'priority' && !showHeader ? 'sr-only' : 'break-words text-[13px] font-semibold text-fg'}>

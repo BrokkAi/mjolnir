@@ -26,24 +26,14 @@ container.
 
 Les nouveaux conteneurs de session s'exécutent avec l'uid et le gid `0:0` dans la correspondance
 sans root par défaut de Podman. L'uid 0 du conteneur correspond au compte qui exécute Mjolnir : les fichiers écrits
-dans les montages liés de l'hôte appartiennent donc à ce compte. Mjolnir définit `HOME=/home/hel` lors de la
-création de ces conteneurs, ce qui correspond au répertoire personnel configuré de l'image de référence.
+dans les montages liés de l'hôte appartiennent donc à ce compte. Par défaut, le conteneur
+utilise le répertoire personnel du compte root, `/root`, sauf si l'image ou l'environnement de la cible en définit un autre.
+Le provisionnement stocke les paramètres Git hérités dans la configuration Git globale de ce répertoire personnel.
 Les identifiants et les profils des harness restent préparés sous
 `/var/lib/hel/profiles/<session>`. Mjolnir ne remappe pas les couches de l'image et n'en change pas le propriétaire.
-Le shell de connexion root de Claude peut résoudre `HOME=/root` à partir de l'entrée passwd de root.
-Le provisionnement stocke les paramètres Git hérités dans `/home/hel/.gitconfig`. Le
-fichier `GIT_CONFIG_GLOBAL` global à la session du worker inclut ce chemin de manière absolue :
-Git voit donc les paramètres dans les deux contextes de shell, quel que soit HOME. Mjolnir
-stocke le chemin d'inclusion avec les paramètres de lancement du worker, afin qu'il soit appliqué
-de nouveau lorsqu'un worker redémarre, reprend ou est mis à niveau.
 
-Les conteneurs arrêtés créés par d'anciennes versions conservent leur espace de noms utilisateur
-d'origine, l'utilisateur configuré de leur image et leur HOME. Mjolnir n'ajoute pas `--user` aux commandes
-`podman exec` normales, afin que Podman utilise l'utilisateur enregistré du conteneur lors de leur
-reprise. Leurs paramètres Git hérités restent dans la configuration Git globale de l'utilisateur
-configuré. La configuration de leur worker inclut `/home/hel/.gitconfig` par chemin absolu :
-le shell de connexion root de Claude peut donc toujours lire ces paramètres. Seuls les nouveaux conteneurs
-utilisent l'identité root de la correspondance par défaut.
+Au démarrage d'un conteneur, Mjolnir crée `/opt/mise`, appartenant à l'utilisateur configuré du conteneur, s'il n'existe pas.
+Un `/opt/mise` existant est laissé tel quel.
 
 ## Windows natif
 

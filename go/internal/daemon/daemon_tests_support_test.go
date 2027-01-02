@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -35,20 +36,51 @@ const daemonTestsModule = "mj_daemon::daemon::tests"
 // is not). The writer goes when the test ends.
 func isolatedTestStore(t *testing.T, module string) bool {
 	t.Helper()
-	const key = "MJ_TEST_DURABLE_STARTUP"
-	if os.Getenv(key) == "" {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(module, t.Name())).
-			Env(key, "1").
-			IsolatedStore(t.TempDir()))
+	if !isolatedStoreChild(t, module) {
 		return false
 	}
+	installStoreWriter(t)
+	return true
+}
+
+// isolatedStoreChildKey marks the child that isolatedStoreChild starts.
+const isolatedStoreChildKey = "MJ_TEST_DURABLE_STARTUP"
+
+// isolatedStoreChild runs the calling test in an exact child with its own
+// store and reports whether the caller is that child.
+func isolatedStoreChild(t *testing.T, module string) bool {
+	t.Helper()
+	if os.Getenv(isolatedStoreChildKey) != "" {
+		return true
+	}
+	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(module, t.Name())).
+		Env(isolatedStoreChildKey, "1").
+		IsolatedStore(t.TempDir()))
+	return false
+}
+
+func installStoreWriter(t *testing.T) {
+	t.Helper()
 	writer := store.InstallIsolatedTestWriter()
 	t.Cleanup(func() {
 		if err := writer.Shutdown(); err != nil {
 			t.Errorf("shut the isolated writer down: %v", err)
 		}
 	})
-	return true
+}
+
+// isolatedStoreInBubble is isolatedTestStore for a test on a fake clock: body
+// runs in a synctest bubble that holds the child's database writer, since a
+// writer outside the bubble cannot answer a request made inside it.
+func isolatedStoreInBubble(t *testing.T, module string, body func(t *testing.T)) {
+	t.Helper()
+	if !isolatedStoreChild(t, module) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		installStoreWriter(t)
+		body(t)
+	})
 }
 
 // startupPromptTestStore is `startup_prompt_test_store`.

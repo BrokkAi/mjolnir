@@ -150,7 +150,7 @@ func readWireBytes(backend *core.TargetsTargetLocator, sessionID, root, name str
 		return nil, err
 	}
 	if len(answers) != 1 {
-		return nil, fmt.Errorf("read suspend record %s: unexpected answer count", name)
+		return nil, fmt.Errorf("read stop record %s: unexpected answer count", name)
 	}
 	return answers[0], nil
 }
@@ -461,7 +461,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		return originDeltaSuspend{}, err
 	}
 	if len(records) != 3 {
-		return originDeltaSuspend{}, errors.New("suspend record batch returned an unexpected count")
+		return originDeltaSuspend{}, errors.New("stop record batch returned an unexpected count")
 	}
 	accepted, hasAccepted, err := decodeWire[core.AcceptedSuspend](root, core.WorkerSuspendAccepted, records[0])
 	if err != nil {
@@ -491,18 +491,18 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 	// discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
 	// and failing closed avoids assuming whether an older worker acted on it.
 	if accepted.SkipsCheckoutHolders() && !attached {
-		return originDeltaSuspend{}, errors.New("accepted suspend skips checkout holders for a managed checkout")
+		return originDeltaSuspend{}, errors.New("accepted stop request skips checkout holders for a managed checkout")
 	}
 	if scope != nil {
 		if !core.HostPathEqual(scope.Checkout, checkoutPath) {
-			return originDeltaSuspend{}, errors.New("accepted suspend belongs to a different checkout")
+			return originDeltaSuspend{}, errors.New("accepted stop request belongs to a different checkout")
 		}
 		if hasRequest {
 			if !core.HostPathEqual(scope.Checkout, request.Checkout) {
-				return originDeltaSuspend{}, errors.New("accepted suspend request belongs to a different checkout")
+				return originDeltaSuspend{}, errors.New("accepted stop request belongs to a different checkout")
 			}
 			if !scope.MatchesScope(request.Checkout, request.ChildSessions) {
-				return originDeltaSuspend{}, errors.New("accepted suspend request belongs to different child sessions")
+				return originDeltaSuspend{}, errors.New("accepted stop request belongs to different child sessions")
 			}
 		}
 	}
@@ -512,7 +512,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		childSessions = slices.Clone(scope.ChildSessions)
 	case hasRequest:
 		if !core.HostPathEqual(request.Checkout, checkoutPath) {
-			return originDeltaSuspend{}, errors.New("accepted suspend request belongs to a different checkout")
+			return originDeltaSuspend{}, errors.New("accepted stop request belongs to a different checkout")
 		}
 		// A stopped borrower can still have detached writers. Keep the
 		// scope of the original stop after its worker has exited.
@@ -568,17 +568,17 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 		return nil
 	}
 	if previous == core.SessionStateClosing || (o.requestRecorded() && !staleLive) {
-		return errors.New("cannot replace an in-flight attached checkout suspend")
+		return errors.New("cannot replace an in-flight stop request for an attached checkout")
 	}
 	mode, present, err := o.liveWorkerMode(executor)
 	if err != nil {
 		return err
 	}
 	if present && mode == core.WorkerRunModeCheckpointOnly {
-		return errors.New("cannot replace an attached checkout suspend during checkpoint capture")
+		return errors.New("cannot replace a stop request for an attached checkout during checkpoint capture")
 	}
 	if staleLive && present {
-		return errors.New("cannot replace a suspend while a worker is still running in the parked session's root")
+		return errors.New("cannot replace a stop request while a worker is still running in the parked session's root")
 	}
 	children, err := store.EnvironmentQuiescenceSessionIDs(o.sessionID)
 	if err != nil {
@@ -598,7 +598,7 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 func loadMoveSuspend(controller *Controller, sessionID string, executor core.CommandExecutor) (originDeltaSuspend, error) {
 	attempt, err := originDeltaSuspendLoad(controller, sessionID, executor)
 	if err == nil && attempt.skipCheckoutHolders {
-		return originDeltaSuspend{}, errors.New("Move recovery encountered a suspend that skips checkout holders")
+		return originDeltaSuspend{}, errors.New("Move recovery encountered a stop request that skips checkout holders")
 	}
 	return attempt, err
 }
@@ -640,7 +640,7 @@ func (o *originDeltaSuspend) cancellationReason() string {
 	if o.alreadyQuiescent() {
 		return "operation cancelled before parked capture"
 	}
-	return "suspend was cancelled"
+	return "operation was cancelled"
 }
 
 func (o *originDeltaSuspend) loadClosingCancellation() error {
@@ -775,7 +775,7 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	}
 	action := "Move"
 	if request.IdleSuspend {
-		action = "Suspend"
+		action = "Operation"
 	}
 	if executor.CancellationRequested() {
 		return core.OperationCancelled(action + " was cancelled before requesting quiescence")
@@ -888,7 +888,7 @@ func (o *originDeltaSuspend) stopRecordPresent(executor core.CommandExecutor) (b
 	requestMatches := false
 	if present && request.Operation == o.operation {
 		if !request.MatchesCapture(&expected) {
-			return false, errors.New("accepted suspend request belongs to a different scope")
+			return false, errors.New("accepted stop request belongs to a different scope")
 		}
 		requestMatches = true
 	}
@@ -927,7 +927,7 @@ func (o *originDeltaSuspend) waitForStop(ctx context.Context, executor core.Comm
 			return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 		}
 		if outcome == errRecordStopCancellation {
-			if err := o.recordRollback(core.OperationCancelled("suspend was cancelled")); err != nil {
+			if err := o.recordRollback(core.OperationCancelled("operation was cancelled")); err != nil {
 				return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 			}
 			continue
@@ -952,18 +952,18 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 		return err
 	}
 	if executor.ShutdownInterrupted() {
-		return errors.New("suspend process wait was handed off")
+		return errors.New("wait for worker exit was handed off")
 	}
 	expected := o.captureScope()
 	if !present || !request.MatchesCapture(&expected) {
-		return errors.New("worker did not record the suspend request")
+		return errors.New("worker did not record the stop request")
 	}
 	worker := request.Worker
 
 	displayedNotice := ""
 	for {
 		if executor.ShutdownInterrupted() {
-			return errors.New("suspend process wait was handed off")
+			return errors.New("wait for worker exit was handed off")
 		}
 		if executor.CancellationRequested() && o.restart == nil {
 			return errRecordStopCancellation
@@ -1089,28 +1089,19 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			return nil, errors.New("reconnect plan is missing")
 		}
 		reconnect := plan.Commands[0]
-		launch, err := controller.currentWorkerLaunchConfig(sessionID, &o.backend)
-		if err != nil {
+		// Validate before probing a retained worker. A replacement resolves
+		// settings again after observation can change the native session or AWS.
+		if _, err := controller.currentWorkerLaunchConfig(sessionID, &o.backend); err != nil {
 			return nil, err
 		}
-		launch.RunMode = runMode
-		launch.SuspendCapture = nil
-		// Inspecting a possible seal during rollback must not drain the
-		// checkout or its borrowers. Only a new capture needs a scope.
+		var capture *core.SuspendCapture
 		if runMode == core.WorkerRunModeCheckpointOnly && o.restart == nil {
 			scope := o.captureScope()
-			launch.SuspendCapture = &scope
+			capture = &scope
 		}
 		restart := installedWorkerRestart{
-			Backend:              &o.backend,
-			WorkerRoot:           o.root,
-			Reconnect:            &reconnect,
-			Launch:               &launch,
-			Prepared:             false,
-			Messages:             &restartForCheckpoint,
-			StagedAwsProfile:     nil,
-			SwapAdmission:        nil,
-			DiscardQueuedPrompts: nil,
+			Backend: &o.backend, WorkerRoot: o.root, Reconnect: &reconnect,
+			Messages: &restartForCheckpoint,
 		}
 		// Quiescence proved the original worker exited. If a worker has since
 		// booted in the requested mode, observe it through the existing launch
@@ -1122,7 +1113,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 			var probeErr error
 			if executor.ShutdownInterrupted() {
-				probeErr = errors.New("retained suspend worker probe was handed off")
+				probeErr = errors.New("retained worker probe was handed off")
 			} else {
 				existing, probeErr = o.liveWorkerLaunch(executor)
 			}
@@ -1131,82 +1122,91 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, readmitted
 			}
 			if executor.ShutdownInterrupted() {
-				return nil, errors.New("retained suspend worker probe was handed off")
+				return nil, errors.New("retained worker probe was handed off")
 			}
 			if probeErr != nil {
 				return nil, probeErr
 			}
 		}
-		// Collect the live receipt while the wait is still resumable. Both
-		// reattachment and replacement must readmit even on failure.
-		settle := func(connection *sessionruntime.StandaloneSession, startErr error, label string) error {
-			if startErr != nil {
-				if err := executor.EndResumableWork(label); err != nil {
-					return err
-				}
-				return startErr
-			}
-			var receipt *store.ParkedMoveReceipt
-			owner, err := store.Require(ctx, sessionID)
-			if err == nil {
-				receipt, err = connection.ParkedMoveReceipt(ctx, sessionID)
-			}
-			if held := executor.EndResumableWork(label); held != nil {
-				err = held
-			}
-			if err == nil {
-				err = controller.settleWorkerRestart(owner, connection.Snapshot(), receipt)
-			}
-			if err != nil {
-				connection.Close()
-			}
-			return err
-		}
 		var connection sessionruntime.StandaloneSession
 		reattached := false
 		if existing != nil && existing.RunMode == runMode {
-			if err := executor.BeginResumableWork(); err != nil {
+			restart.Launch = existing
+			connection, err = controller.connectSuspendWorker(ctx, sessionID, executor, restart, true)
+			if err != nil {
 				return nil, err
 			}
-			observed, observeErr := controller.observeStartedWorker(ctx, sessionID, executor, restart)
-			if err := settle(&observed, observeErr, "reattach to the retained suspend worker"); err != nil {
-				return nil, err
-			}
-			connection = observed
 			// A worker checks its scope only at launch. An unscoped worker
 			// can report a seal, but cannot prove a checkout safe for capture.
 			execution := connection.OperationalState().Execution
 			sealed := execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed
-			reattached = launch.SuspendCapture == nil || sealed ||
-				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(*launch.SuspendCapture))
+			reattached = capture == nil || sealed ||
+				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(*capture))
 			if !reattached {
 				connection.Close()
 			}
 		}
 		if !reattached {
 			if reattachOnly {
-				return nil, errors.New("the retained suspend worker exited, or was not started with the requested run mode and capture scope")
+				return nil, errors.New("the retained worker exited, or was not started with the requested run mode and capture scope")
 			}
-			if err := controller.settlePendingCheckpointBoot(ctx, sessionID, executor, &o.backend, o.root, &reconnect); err != nil {
+			if _, err := controller.settlePendingCheckpointBoot(ctx, sessionID, executor, &o.backend, o.root, &reconnect); err != nil {
 				return nil, err
 			}
-			swap, err := takeSuspendWorkerSwap(executor, startWorkerLabel)
+			launch, err := controller.currentWorkerLaunchConfig(sessionID, &o.backend)
 			if err != nil {
 				return nil, err
 			}
-			restart.SwapAdmission = swap
-			restarted, restartErr := controller.restartWorkerWithInstalledBinary(ctx, sessionID, executor, restart)
-			// The restart released the swap on every exit, and nothing
-			// under it refilled the lifecycle slot. If a handoff closed the
-			// gate meanwhile, the restart intent stays for the next daemon.
-			if err := settle(&restarted, restartErr, "record managed clone suspend worker readiness"); err != nil {
+			launch.RunMode = runMode
+			launch.SuspendCapture = capture
+			restart.Launch = &launch
+			connection, err = controller.connectSuspendWorker(ctx, sessionID, executor, restart, false)
+			if err != nil {
 				return nil, err
 			}
-			connection = restarted
 		}
 		return adoptRestartedCheckpointRelay(ctx, admission, sessionID, manager, connection)
 	}
 }
 
-// Nested in `start_worker` in Rust.
+// The swap protects only the replacement through durable launch. Reattach
+// and restart both wait for the relay and read its receipt without admission.
+// A handoff before readmission leaves the intent for the next daemon.
+func (c *Controller) connectSuspendWorker(ctx context.Context, id string, executor core.CommandExecutor, restart installedWorkerRestart, reattach bool) (sessionruntime.StandaloneSession, error) {
+	var connection sessionruntime.StandaloneSession
+	owner, err := store.Require(ctx, id)
+	if err != nil {
+		return connection, err
+	}
+	label := "record managed clone suspend worker readiness"
+	if reattach {
+		label = "reattach to the retained suspend worker"
+		if err := executor.BeginResumableWork(); err != nil {
+			return connection, err
+		}
+		connection, err = c.observeStartedWorker(ctx, id, executor, restart)
+	} else {
+		restart.SwapAdmission, err = takeSuspendWorkerSwap(executor, startWorkerLabel)
+		if err != nil {
+			return connection, err
+		}
+		connection, err = c.restartWorkerWithInstalledBinary(ctx, id, executor, restart)
+	}
+	connected := err == nil
+	var receipt *store.ParkedMoveReceipt
+	if connected {
+		receipt, err = connection.ParkedMoveReceipt(ctx, id)
+	}
+	if readmit := executor.EndResumableWork(label); readmit != nil {
+		err = readmit
+	}
+	if err == nil {
+		err = c.settleWorkerRestart(owner, connection.Snapshot(), receipt)
+	}
+	if err != nil && connected {
+		connection.Close()
+	}
+	return connection, err
+}
+
 const startWorkerLabel = "start managed clone suspend worker"

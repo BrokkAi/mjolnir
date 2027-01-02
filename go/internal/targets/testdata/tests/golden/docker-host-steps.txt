@@ -25,7 +25,7 @@ left volume-mj-018f9dd2a3b4-d0f791-tmp
 -- initialize session container home: status 0
 docker [exec] [mj-018f9dd2a3b4-d0f791] [env] [-u] [BASHOPTS] [-u] [SHELLOPTS] [sh] [-c] [printf "%s:%s" "$(id -u)" "$(id -g)"]
 docker [exec] [mj-018f9dd2a3b4-d0f791] [env] [-u] [BASHOPTS] [-u] [SHELLOPTS] [sh] [-c] [printf "%s/" "${HOME:?container HOME is unset}"]
-docker [exec] [--user] [0] [mj-018f9dd2a3b4-d0f791] [env] [-u] [BASHOPTS] [-u] [SHELLOPTS] [sh] [-c] [set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"] [mj-home] [/home/agent] [1000:1000]
+docker [exec] [--user] [0] [mj-018f9dd2a3b4-d0f791] [env] [-u] [BASHOPTS] [-u] [SHELLOPTS] [sh] [-c] [set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"; if [ ! -e /opt/mise ] && [ ! -L /opt/mise ]; then mkdir -p -- /opt/mise; chown -- "$2" /opt/mise; fi] [mj-home] [/home/agent] [1000:1000]
 == stop ==
 -- confirm owned container writers stopped through the engine: status 0
 docker [stop] [--time] [0] [mj-018f9dd2a3b4-d0f791]

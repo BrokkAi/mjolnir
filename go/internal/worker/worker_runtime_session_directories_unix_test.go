@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -185,5 +189,122 @@ func TestPrepareManagedHarnessPreservesLiveMbxLink(t *testing.T) {
 	}
 	if got, err := os.Readlink(filepath.Join(home, "mbx", "config.toml")); err != nil || got != filepath.Join(live, "config.toml") {
 		t.Fatalf("live mbx link after preflight = %q, %v, want original policy under %q", got, err, live)
+	}
+}
+
+// SessionOpened alone can survive a failed launch. Only a configured
+// session or an explicit resume rules out taking a fresh base on retry. A
+// prompt queued before startup and an option update the harness reports
+// before configuration finishes are not such proof (#2720).
+func TestRetainedRootRetryRecordsRawLaunchBaseBeforeSessionReady(t *testing.T) {
+	native := "native"
+	// A step is one thing that reached the relay before the launch failed.
+	type step func(*testing.T, *DurableRelay)
+	observe := func(observation core.RelayObservation) step {
+		return func(t *testing.T, relay *DurableRelay) { journalTestRecord(t, relay, observation) }
+	}
+	queuePrompt := func(t *testing.T, relay *DurableRelay) { submitRelay(relay, "queued-before-startup", prompt("first")) }
+	updateOptions := func(t *testing.T, relay *DurableRelay) {
+		journalTestSessionUpdate(t, relay, acpschema.SessionUpdate{
+			Kind:               acpschema.SessionUpdateKindConfigOptionUpdate,
+			ConfigOptionUpdate: &acpschema.ConfigOptionUpdate{ConfigOptions: []acpschema.SessionConfigOption{snapshotTestThinkingOption(t)}},
+		})
+	}
+	opened := observe(core.RelayObservationSessionOpened{NativeSessionID: native})
+	configured := observe(rtSessionConfigured())
+	failedOpen := []step{opened, configured, opened}
+	// A later failed reopen cannot undo the first configuration, even
+	// when none of that first launch remains in the hot window.
+	reopened := slices.Clone(failedOpen)
+	for range core.RelayHotEventCapacity {
+		reopened = append(reopened, observe(core.RelayObservationWarning{Message: "while reopening"}))
+	}
+	for _, tc := range []struct {
+		name    string
+		history []step
+		// fresh prepares on the relay the history was written to, as the
+		// first launch of a session does, instead of after a close and reopen.
+		fresh   bool
+		ack     bool
+		config  bool
+		capture bool
+	}{
+		{name: "no native session", capture: true},
+		{name: "opened only", history: []step{opened}, capture: true},
+		{name: "configured without options", history: []step{opened, configured}},
+		{name: "configured and acknowledged", history: []step{opened, configured}, ack: true},
+		{name: "configured before a failed reopen", history: reopened},
+		{name: "failed open beyond hot window", history: reopened[2:], capture: true},
+		{name: "native session in launch config", config: true},
+		{name: "prompt queued before the first launch", history: []step{queuePrompt}, fresh: true, capture: true},
+		{name: "prompt queued before a launch that failed after opening", history: []step{queuePrompt, opened}, capture: true},
+		{name: "options updated before configuration", history: []step{opened, updateOptions}, capture: true},
+		{name: "prompt queued and options updated before configuration", history: []step{queuePrompt, opened, updateOptions}, capture: true},
+		{name: "prompt queued before a configured launch", history: []step{queuePrompt, opened, configured}},
+		{name: "prompt queued before a retry that failed after configuration", history: []step{queuePrompt, opened, configured, opened}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := core.Canonicalize(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			launch := rawReviewLaunch(t, root)
+			// The retained root holds the relay of an earlier worker; only
+			// the reopened relay is closed by the test's cleanup.
+			first, err := DurableRelayOpen(root, launch.SessionID, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, apply := range tc.history {
+				apply(t, first)
+			}
+			relay := first
+			if tc.fresh {
+				t.Cleanup(first.Shutdown)
+			} else {
+				if tc.ack {
+					acknowledgeRelay(first, "ack", first.LatestOrdinal())
+					if err := first.flushForCleanShutdown(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				first.Shutdown()
+				relay, err = openRelay(t, root, launch.SessionID, "1.0.0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.ack && len(retainedEvents(relay)) != 0 {
+					t.Fatal("reopened relay still retains acknowledged events")
+				}
+			}
+			if tc.config {
+				launch.NativeSessionID = &native
+			}
+			testSupportGit(launch.Cwd, "commit", "--allow-empty", "-qm", "advance before retry")
+			want := testSupportGit(launch.Cwd, "rev-parse", "HEAD")
+			prepared, err := prepareHarnessPrivateWith(context.Background(), root, &launch, newTestRelayCell(t, relay), async.NewWatchCell(preparationSnapshot{}), true, launchPreparationReads())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.launch.Release()
+			defer prepared.gitSetup.remove()
+			requireNoRawLaunch(t, launch)
+			if !tc.capture {
+				if prepared.rawLaunch != nil {
+					t.Fatal("retry captured a new base for an existing session")
+				}
+				return
+			}
+			if prepared.rawLaunch == nil {
+				t.Fatal("retry did not capture a launch base")
+			}
+			if err := prepared.rawLaunch.WriteIfAbsent(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, launch.Cwd, launch.SessionID)
+			if err != nil || record == nil || record.Base != want {
+				t.Fatalf("record = %+v, %v, want base %s", record, err, want)
+			}
+		})
 	}
 }

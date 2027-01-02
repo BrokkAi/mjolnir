@@ -1,3 +1,5 @@
+import { ClippedSessionTitle } from '../../components/ClippedSessionTitle';
+import { sessionTitle } from '../../api/types';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react';
@@ -17,6 +19,7 @@ import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetained
 import { useUiStore } from '../../stores/useUiStore';
 import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
 import { RecoveryHoldNotice, hasRecoveryHold } from '../lifecycle/ContainerUpgradeHold';
+import { MissingDirectoryResume, type ReplacementDirectory } from './MissingDirectoryResume';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
 import { destinationOf, UnlistedDestination } from '../destinationTarget';
@@ -119,6 +122,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [preflightError, setPreflightError] = useState('');
   const [conversionAcknowledged, setConversionAcknowledged] = useState(false);
+  const [replacement, setReplacement] = useState<ReplacementDirectory | null>(null);
   const [overrideSize, setOverrideSize] = useState(false);
   const [overrideMounts, setOverrideMounts] = useState(false);
   const [size, setSize] = useState(() => sizeFields(''));
@@ -138,6 +142,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setPreflight(null);
     setPreflightError('');
     setConversionAcknowledged(false);
+    setReplacement(null);
     setOverrideSize(false);
     setOverrideMounts(false);
     setActionError('');
@@ -200,6 +205,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setPreflightLoading(true);
     setPreflightError('');
     setConversionAcknowledged(false);
+    setReplacement(null);
     preflightResume(
       { session_id: formId, target_id: targetId, ...(profileId && { profile_id: profileId }) },
       controller.signal,
@@ -260,6 +266,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
       !preflightLoading &&
       !preflightError &&
       preflight.kind !== 'unavailable' &&
+      (preflight.kind !== 'missing-directory' || replacement !== null) &&
       !conversionBlocked &&
       !allocationError,
   );
@@ -276,11 +283,17 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         profile_id: profileId,
         target_id: targetId,
         queue,
+        ...(preflight?.kind === 'missing-directory' && replacement
+          ? {
+              project_directory: replacement.directory,
+              ...(replacement.restoreUncommittedEdits && { restore_uncommitted_edits: true }),
+            }
+          : {}),
         ...(typedSize?.size ? { resource_allocation: { kind: 'container' as const, ...typedSize.size } } : {}),
         ...(replacementMounts ? { additional_mounts: replacementMounts.map(serializeAdditionalMount) } : {}),
       });
       page.refresh();
-      pushToast('success', tf('Resuming %s.', detail.title || detail.id));
+      pushToast('success', tf('Resuming %s.', sessionTitle(detail)));
       navigate({ name: 'conversation', sessionId: detail.id });
     } catch (error) {
       setActionError(describe(error));
@@ -295,6 +308,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     profileId,
     targetId,
     queue,
+    preflight,
+    replacement,
     typedSize,
     replacementMounts,
     pushToast,
@@ -332,7 +347,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               }`}
             >
               <span className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-sm font-medium text-fg">{row.title || row.id}</span>
+                <span className="truncate text-sm font-medium text-fg"><ClippedSessionTitle row={row} /></span>
                 <span className="shrink-0 text-xs text-muted">{recency(row.updated_at)}</span>
               </span>
               <span className="overflow-hidden text-ellipsis whitespace-pre text-xs text-muted">
@@ -410,7 +425,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           {detail && (
             <>
               <div>
-                <h2 className="text-base font-semibold text-fg">{detail.title || detail.id}</h2>
+                <h2 className="text-base font-semibold text-fg">{sessionTitle(detail)}</h2>
                 <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted">
                   {detail.lifecycle} · {detail.display_location ? visiblePath(detail.display_location) : detail.target_id} · {detail.profile_id}
                 </p>
@@ -519,6 +534,15 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                       <p className="font-medium">{t('This session cannot resume with these settings.')}</p>
                       <p>{preflight.detail}</p>
                     </div>
+                  )}
+                  {preflight?.kind === 'missing-directory' && !preflightLoading && (
+                    <MissingDirectoryResume
+                      key={`${detail.id}\u001f${targetId}\u001f${profileId}`}
+                      preflight={preflight}
+                      profileId={profileId}
+                      targetId={targetId}
+                      onChange={setReplacement}
+                    />
                   )}
                   {preflight?.kind === 'converting-raw-checkout' && (
                     <div className="flex flex-col gap-2">
@@ -636,7 +660,9 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                         ? t('Waiting for the destination check.')
                         : conversionBlocked
                           ? t('Acknowledge the checkout conversion to resume.')
-                          : t('Choose a profile and a compatible target.')}
+                          : preflight?.kind === 'missing-directory'
+                            ? t('Enter a replacement directory that passes the check to resume.')
+                            : t('Choose a profile and a compatible target.')}
                     </p>
                   )}
                 </>
