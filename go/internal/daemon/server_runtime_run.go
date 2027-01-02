@@ -187,7 +187,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	if err != nil {
 		return server.ServerOptions{}, nil, err
 	}
-	actionTx, actionRx := async.NewMpsc[server.ControllerRequest](32)
+	actionTx, actionRx := server.NewControllerQueue(32)
 	// Captured before `options` is moved into the server.
 	optionsSessionTTL := server.DefaultSessionTTL()
 	controlSnapshots := snapshotRx.Clone()
@@ -271,6 +271,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionSessions := map[uint64]string{}
 		actionReplies := pendingActionReplies{}
 		defer actionReplies.releaseAll()
+		defer actionRx.Drop()
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
 		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())

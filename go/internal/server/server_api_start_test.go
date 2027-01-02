@@ -1230,6 +1230,27 @@ func TestStartCommandReplay(t *testing.T) {
 	}
 	app, server := apiApp(t, backend, nil)
 	body := `{"bundle_id":"hel","target_id":"podman","model":"gpt-6.6","command_id":"build.1","prompt":"do it"}`
+	unavailable := func(got *httptest.ResponseRecorder) {
+		t.Helper()
+		if got.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503: %d %s", got.Code, got.Body.String())
+		}
+	}
+	// Shut down with an unread start, then retry against the closed queue.
+	unread := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, body) })
+	select {
+	case <-server.actions.Ready():
+		server.actions.Drop()
+	case <-contextWithin(t).Done():
+		t.Fatal("timed out waiting for the queued start")
+	}
+	unavailable(unread.Await(t))
+	unavailable(startRequest(app, body))
+	if receipt, err := store.LookupCreateCommand("build.1"); err != nil || receipt != nil {
+		t.Fatalf("closed queue left a receipt: %+v %v", receipt, err)
+	}
+
+	app, server = apiApp(t, backend, nil)
 	first, refused := startSessionAwaitingAction(t, app, server, body)
 	refused.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("no quota")})
 	if got := first.Await(t); got.Code != 409 {
@@ -1258,9 +1279,7 @@ func TestStartCommandReplay(t *testing.T) {
 	}
 	// Simulate a dropped acknowledgement immediately after registration.
 	req.Reply.Drop()
-	if got := first.Await(t); got.Code != 503 {
-		t.Fatalf("lost response: %d %s", got.Code, got.Body.String())
-	}
+	unavailable(first.Await(t))
 	success := func(got *httptest.ResponseRecorder) {
 		t.Helper()
 		if got.Code != 201 || jsonBody(t, got)["session_id"] != "winner" || jsonBody(t, got)["turn_id"] != nil {

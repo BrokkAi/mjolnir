@@ -2081,7 +2081,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		if provision == nil {
 			return nil, publicationError
 		}
-		return nil, &errorContext{message: "discard unpublished session: " + errorChainText(provision), cause: publicationError}
+		return nil, &errorContext{message: "session creation interrupted before publication: " + errorChainText(provision), cause: publicationError}
 	}
 	if provision != nil {
 		return nil, provision

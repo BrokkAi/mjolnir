@@ -152,7 +152,7 @@ func newTestOptions(t *testing.T, snapshot ViewerSnapshot) *testServer {
 	t.Helper()
 	snapshotTx, snapshotRx := async.NewWatch(snapshot)
 	_, conversationRx := async.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
-	actionTx, actions := async.NewMpsc[ControllerRequest](8)
+	actionTx, actions := NewControllerQueue(8)
 	options, err := NewServerOptions(
 		netip.MustParseAddrPort("127.0.0.1:0"),
 		snapshotRx,

@@ -1021,6 +1021,12 @@ type ControllerRequest struct {
 	Reply  *async.OneshotSender[ActionOutcome]
 }
 
+// NewControllerQueue releases callers waiting for unread requests when the
+// controller drops its receiver. Once dequeued, the controller owns the reply.
+func NewControllerQueue(capacity int) (async.MpscSender[ControllerRequest], *async.MpscReceiver[ControllerRequest]) {
+	return async.NewMpscWithDrop(capacity, func(req ControllerRequest) { req.Reply.Drop() })
+}
+
 // CreateBundleResponse answers a bundle creation.
 type CreateBundleResponse struct {
 	Notices  []l10n.Message     `json:"-"`

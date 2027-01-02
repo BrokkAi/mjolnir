@@ -227,6 +227,11 @@ func TestCreateHeldForPublicationAcrossShutdown(t *testing.T) {
 				t.Fatalf("admitted create = %v", err)
 			}
 			sessionID := registered.Session.ID
+			// Cancelling before foreground admission would skip the
+			// publication wait and exercise a different shutdown path.
+			pollDaemonTest(t, daemonTestWait, "the create to take its session", func() bool {
+				return len(state.sessionGate().ForegroundReservationLabels(sessionID)) > 0
+			})
 			if tc.publicationFails {
 				// The phone loop cancels for the failure, then reports it.
 				cause := "another operation is already running for the new session"
