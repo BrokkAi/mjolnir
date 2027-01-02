@@ -579,3 +579,43 @@ func TestImportNativeSessionRefusesALegacyPreviewOnceTheSessionMigrated(t *testi
 	}
 	nativeTestNothingPublished(t, archives)
 }
+
+func TestGrokCaptureNormalizesWindowsSeparatorsAndMatchesUntimedWALClock(t *testing.T) {
+	windowsToSlash := func(p string) string { return strings.ReplaceAll(p, `\`, "/") }
+	session, ok := grokArtifactSession(`agent-host\sessions\`+grokV2SharedID+`\meta.json`, windowsToSlash)
+	if !ok || session != "agent-host/sessions/"+grokV2SharedID {
+		t.Fatalf("windows 2.0 session = %q, ok=%v", session, ok)
+	}
+	legacySession, ok := grokArtifactSession(`sessions\cwd\`+grokV2SharedID+`\chat_history.jsonl`, windowsToSlash)
+	if !ok || legacySession != "sessions/cwd/"+grokV2SharedID {
+		t.Fatalf("windows 1.0 session = %q, ok=%v", legacySession, ok)
+	}
+	if _, ok := grokArtifactSession(`agent-host\sessions\`+grokV2SharedID, windowsToSlash); ok {
+		t.Fatal("accepted path without file inside session directory")
+	}
+
+	// A 2.0 session with no updatedAtMs in meta.json or listingProjection and a
+	// WAL newer than session.sqlite must still agree between preview and capture.
+	directory := t.TempDir()
+	cwd := filepath.Join(directory, "app")
+	importTestInitializeRepository(t, cwd, "app")
+	home := filepath.Join(directory, "grok")
+	fixture := grokV2Write(t, home, grokV2SharedID, cwd, map[string]any{"updatedAtMs": nil},
+		[]map[string]any{grokV2User("wal untimed"), grokV2Assistant("wal untimed reply")})
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, name := range []string{"meta.json", "session.sqlite"} {
+		if err := os.Chtimes(filepath.Join(fixture.dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview, err := ReadGrokTranscript(fixture.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := nativeTestConfig()
+	state := core.NewStateState()
+	if _, err := ImportNativeSession(&config, &state,
+		grokV2Request(home, fixture.dir, grokV2SharedID, filepath.Join(directory, "archives"), &preview), nil); err != nil {
+		t.Fatalf("untimed WAL import failed: %v", err)
+	}
+}

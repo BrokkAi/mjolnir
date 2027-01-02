@@ -1200,43 +1200,58 @@ type grokCapture struct {
 // directory below the harness home.
 const grokSessionDepth = 3
 
+// grokArtifactSession extracts the slash-normalized session directory prefix
+// (the first grokSessionDepth path components) from a host-relative artifact
+// path, rejecting paths outside a session directory or with empty/dot segments.
+func grokArtifactSession(artifact string, toSlash func(string) string) (string, bool) {
+	components := strings.Split(toSlash(artifact), "/")
+	if len(components) <= grokSessionDepth {
+		return "", false
+	}
+	for _, c := range components {
+		if c == "" || c == "." || c == ".." {
+			return "", false
+		}
+	}
+	return strings.Join(components[:grokSessionDepth], "/"), true
+}
+
 // place returns where an artifact is copied: the snapshot, then the artifact's
 // path below the harness home. It refuses artifacts of more than one session.
 func (c *grokCapture) place(snapshot string, artifact string) (string, error) {
-	components := strings.Split(artifact, "/")
-	if len(components) <= grokSessionDepth || !filepath.IsLocal(filepath.FromSlash(artifact)) {
+	if !filepath.IsLocal(artifact) {
 		return "", fmt.Errorf("Grok Build artifact %s is not inside a session directory", core.RustDebugString(artifact))
 	}
-	session := strings.Join(components[:grokSessionDepth], "/")
+	session, ok := grokArtifactSession(artifact, filepath.ToSlash)
+	if !ok {
+		return "", fmt.Errorf("Grok Build artifact %s is not inside a session directory", core.RustDebugString(artifact))
+	}
 	if c.relative == "" {
 		c.relative = session
 		c.directory = filepath.Join(snapshot, "grok", filepath.FromSlash(session))
 	} else if c.relative != session {
 		return "", fmt.Errorf("Grok Build capture holds two sessions: %s and %s", c.relative, session)
 	}
-	path := filepath.Join(snapshot, "grok", filepath.FromSlash(artifact))
+	path := filepath.Join(snapshot, "grok", artifact)
 	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 		return "", importIOError(err)
 	}
 	return path, nil
 }
 
-// keepModifiedTime gives the copy the source file's modification time,
-// including a newer SQLite write-ahead log when snapshotting session.sqlite so
-// untimed clock fallbacks agree with the pre-capture preview.
+// keepModifiedTime gives the copy the source file's modification time, using
+// grokAgentHostClockPath for session.sqlite so preview and capture share one
+// clock even when a newer SQLite write-ahead log is present.
 func (c *grokCapture) keepModifiedTime(copy string, home string, artifact string) error {
-	sourcePath := filepath.Join(home, filepath.FromSlash(artifact))
+	sourcePath := filepath.Join(home, artifact)
+	if filepath.Base(sourcePath) == grokAgentHostDatabase {
+		sourcePath = grokAgentHostClockPath(filepath.Dir(sourcePath))
+	}
 	source, err := os.Stat(sourcePath)
 	if err != nil {
 		return importIOError(err)
 	}
-	modified := source.ModTime()
-	if filepath.Base(sourcePath) == grokAgentHostDatabase {
-		if wal, walErr := os.Stat(sourcePath + "-wal"); walErr == nil && wal.ModTime().After(modified) {
-			modified = wal.ModTime()
-		}
-	}
-	if err := os.Chtimes(copy, time.Time{}, modified); err != nil {
+	if err := os.Chtimes(copy, time.Time{}, source.ModTime()); err != nil {
 		return importIOError(err)
 	}
 	return nil

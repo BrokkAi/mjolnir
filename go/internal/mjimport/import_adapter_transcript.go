@@ -85,17 +85,39 @@ func ReadKimiTranscript(path string) (KimiTranscript, error) {
 // `sessions/<encoded-cwd>/<uuid>`.
 func ReadGrokTranscript(path string) (GrokTranscript, error) {
 	if isGrokAgentHostSessionPath(path) {
+		// Resolve the clock file before opening SQLite: opening a WAL-mode
+		// snapshot can create a fresh empty `-wal` sidecar whose mtime would
+		// disagree with the preview clock.
+		clockSource := grokAgentHostClockPath(path)
 		session, err := nativeparser.GrokBuildAgentHostDefault().Parse(path)
 		if err != nil {
 			return ClaudeTranscript{}, fmt.Errorf("read %s session %s: %w", core.HarnessKindGrok.DisplayName(), path, err)
 		}
-		return projectSession(session, filepath.Join(path, "session.sqlite"))
+		return projectSession(session, clockSource)
 	}
 	source := filepath.Join(path, chatHistory)
 	if !importIsFile(source) {
 		source = filepath.Join(path, "history.jsonl")
 	}
 	return readProjection(core.HarnessKindGrok, path, source)
+}
+
+// grokAgentHostClockPath is the file supplying the untimed fallback clock for
+// a Grok Build 2.0 session: `session.sqlite-wal` when it exists and is newer
+// than `session.sqlite`, otherwise `session.sqlite`. Both preview projection
+// and captured-snapshot verification use this same rule so a live WAL never
+// causes a false drift failure.
+func grokAgentHostClockPath(dir string) string {
+	database := filepath.Join(dir, grokAgentHostDatabase)
+	wal := database + "-wal"
+	dbInfo, dbErr := os.Stat(database)
+	if dbErr != nil {
+		return database
+	}
+	if walInfo, walErr := os.Stat(wal); walErr == nil && walInfo.ModTime().After(dbInfo.ModTime()) {
+		return wal
+	}
+	return database
 }
 
 // isGrokAgentHostSessionPath is whether a Grok Build session directory is a
