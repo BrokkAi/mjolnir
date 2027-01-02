@@ -604,8 +604,8 @@ func TestImportNativeSessionCapturesAnAgentHostSessionAndRejectsDrift(t *testing
 	home := filepath.Join(directory, "grok")
 	session := grokV2Write(t, home, grokV2SharedID, cwd, map[string]any{"updatedAtMs": int64(4102444800000)},
 		[]map[string]any{grokV2User("import this"), grokV2Assistant("imported reply")})
-	// The dialogue is untimed, so it takes the database file's time. The
-	// capture must keep it, or the verification sees different items.
+	// Recorded session timestamps date the projection independently of the
+	// SQLite file's mtime.
 	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := os.Chtimes(filepath.Join(session.dir, "session.sqlite"), old, old); err != nil {
 		t.Fatal(err)
@@ -737,14 +737,22 @@ func TestGrokCaptureNormalizesWindowsSeparatorsAndMatchesUntimedWALClock(t *test
 		t.Fatal("accepted path without file inside session directory")
 	}
 
-	// A 2.0 session with no updatedAtMs in meta.json or listingProjection and a
-	// WAL newer than session.sqlite must still agree between preview and capture.
+	// A 2.0 session with no recorded createdAtMs or updatedAtMs anywhere must
+	// survive a WAL checkpoint and distinct DB/empty-WAL mtimes between preview
+	// and confirmation without false drift.
 	directory := t.TempDir()
 	cwd := filepath.Join(directory, "app")
 	importTestInitializeRepository(t, cwd, "app")
 	home := filepath.Join(directory, "grok")
 	fixture := grokV2Write(t, home, grokV2SharedID, cwd, map[string]any{"updatedAtMs": nil},
 		[]map[string]any{grokV2User("wal untimed"), grokV2Assistant("wal untimed reply")})
+	// Strip createdAtMs from agentHost:sessionManifest too so neither meta.json
+	// nor SQLite records any timestamp.
+	if _, err := fixture.db.Exec(
+		`INSERT OR REPLACE INTO ItemTable(key, value) VALUES ('agentHost:sessionManifest', json_remove((SELECT value FROM ItemTable WHERE key='agentHost:sessionManifest'), '$.createdAtMs'))`,
+	); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, name := range []string{"meta.json", "session.sqlite"} {
 		if err := os.Chtimes(filepath.Join(fixture.dir, name), old, old); err != nil {
@@ -755,11 +763,88 @@ func TestGrokCaptureNormalizesWindowsSeparatorsAndMatchesUntimedWALClock(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Checkpoint and truncate the WAL between preview and confirm, then bump
+	// both session.sqlite and the zero-length WAL to distinct later timestamps.
+	if _, err := fixture.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	laterDB := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	laterWAL := time.Date(2026, 5, 6, 7, 9, 9, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(fixture.dir, "session.sqlite"), laterDB, laterDB); err != nil {
+		t.Fatal(err)
+	}
+	walPath := filepath.Join(fixture.dir, "session.sqlite-wal")
+	if err := os.WriteFile(walPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(walPath, laterWAL, laterWAL); err != nil {
+		t.Fatal(err)
+	}
 	config := nativeTestConfig()
 	state := core.NewStateState()
 	if _, err := ImportNativeSession(&config, &state,
 		grokV2Request(home, fixture.dir, grokV2SharedID, filepath.Join(directory, "archives"), &preview), nil); err != nil {
-		t.Fatalf("untimed WAL import failed: %v", err)
+		t.Fatalf("untimed WAL-checkpoint import failed: %v", err)
+	}
+
+	// Previewing a closed checkpointed session (creating an empty WAL and
+	// touching the session directory) must neither cause confirmation drift nor
+	// promote the older session ahead of a newer one for --latest.
+	latestHome := filepath.Join(directory, "grok-latest")
+	older := grokV2Write(t, latestHome, grokV2SharedID, cwd, map[string]any{"updatedAtMs": nil},
+		[]map[string]any{grokV2User("older"), grokV2Assistant("older reply")})
+	newer := grokV2Write(t, latestHome, grokV2SecondID, cwd, map[string]any{"updatedAtMs": nil},
+		[]map[string]any{grokV2User("newer"), grokV2Assistant("newer reply")})
+	for _, s := range []*grokV2Session{older, newer} {
+		if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	olderTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	newerTime := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	futureTime := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range []string{"meta.json", "session.sqlite"} {
+		if err := os.Chtimes(filepath.Join(older.dir, name), olderTime, olderTime); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(newer.dir, name), newerTime, newerTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Remove(filepath.Join(older.dir, "session.sqlite-wal"))
+	_ = os.Remove(filepath.Join(newer.dir, "session.sqlite-wal"))
+	olderPreview, err := ReadGrokTranscript(older.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an empty WAL left behind by SQLite read + directory mtime bump.
+	if err := os.WriteFile(filepath.Join(older.dir, "session.sqlite-wal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(older.dir, "session.sqlite-wal"), futureTime, futureTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(older.dir, futureTime, futureTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadGrokTranscript(older.dir); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := LocateGrokSession(latestHome, ClaudeSessionSelectionLatest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	importTestEqual(t, latest.NativeSessionID, grokV2SecondID)
+	latestState := core.NewStateState()
+	if _, err := ImportNativeSession(&config, &latestState,
+		grokV2Request(latestHome, older.dir, grokV2SharedID, filepath.Join(directory, "older-archives"), &olderPreview), nil); err != nil {
+		t.Fatalf("closed checkpointed session import after empty WAL failed: %v", err)
 	}
 
 	// A legacy 1.0 session whose cwd comes from summary.json or the encoded

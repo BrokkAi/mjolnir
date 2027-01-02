@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -496,5 +497,71 @@ func TestGrokAgentHostStoreLayoutAndScope(t *testing.T) {
 	}
 	if root, ok := (&GrokBuildAgentHost{}).Root(); ok {
 		t.Fatalf("a homeless adapter has root %q", root)
+	}
+}
+
+func TestGrokAgentHostModifiedAtIgnoresEmptyWALAndParseRecordedKeepsHonestDates(t *testing.T) {
+	home := t.TempDir()
+	s := grokHostFixture(t, home, "uuid", grokMap{"title": "Untimed"},
+		[]any{grokMap{"role": "user", "content": "<user_query>\nhello\n</user_query>"}})
+	// Remove createdAtMs from manifest so neither meta nor SQLite carries any timestamp.
+	if _, err := s.db.Exec(
+		`INSERT OR REPLACE INTO ItemTable(key, value) VALUES ('agentHost:sessionManifest', json_remove((SELECT value FROM ItemTable WHERE key='agentHost:sessionManifest'), '$.createdAtMs'))`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	newer := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, name := range []string{"meta.json", "session.sqlite"} {
+		if err := os.Chtimes(filepath.Join(s.dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wal := filepath.Join(s.dir, "session.sqlite-wal")
+	if err := os.WriteFile(wal, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wal, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := GrokBuildAgentHostInHome(home)
+	modified, ok := adapter.ModifiedAt(s.dir)
+	if !ok || !modified.Equal(old) {
+		t.Fatalf("ModifiedAt with empty WAL = %v (ok=%v), want %v", modified, ok, old)
+	}
+
+	recorded, err := adapter.ParseRecorded(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded.Started != nil || recorded.Ended != nil {
+		t.Fatalf("ParseRecorded substituted file mtimes: started=%v ended=%v", recorded.Started, recorded.Ended)
+	}
+
+	parsed, err := adapter.Parse(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Started == nil || !parsed.Started.Equal(old) || parsed.Ended == nil || !parsed.Ended.Equal(old) {
+		t.Fatalf("Parse fallback dates = started=%v ended=%v, want %v", parsed.Started, parsed.Ended, old)
+	}
+
+	// A non-empty WAL still advances ModifiedAt.
+	if err := os.WriteFile(wal, []byte("wal-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wal, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	modified, ok = adapter.ModifiedAt(s.dir)
+	if !ok || !modified.Equal(newer) {
+		t.Fatalf("ModifiedAt with non-empty WAL = %v (ok=%v), want %v", modified, ok, newer)
 	}
 }

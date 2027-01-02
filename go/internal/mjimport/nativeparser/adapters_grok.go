@@ -578,11 +578,32 @@ func (a *GrokBuildAgentHost) PathKeyDepth() (int, bool) { return 1, true }
 var grokAgentHostFiles = [...]string{"meta.json", "session.sqlite", "session.sqlite-wal"}
 
 func (a *GrokBuildAgentHost) ModifiedAt(key string) (time.Time, bool) {
-	files := make([]string, len(grokAgentHostFiles))
-	for i, name := range grokAgentHostFiles {
-		files[i] = kgJoin(key, name)
+	var latest time.Time
+	found := false
+	for _, name := range grokAgentHostFiles {
+		path := kgJoin(key, name)
+		var (
+			info os.FileInfo
+			err  error
+		)
+		if name == "session.sqlite-wal" {
+			info, err = os.Lstat(path)
+		} else {
+			info, err = os.Stat(path)
+		}
+		if err != nil {
+			continue
+		}
+		// SQLite creates or truncates a zero-byte -wal sidecar on open or
+		// checkpoint; an empty or non-regular WAL carries no commits.
+		if name == "session.sqlite-wal" && (!info.Mode().IsRegular() || info.Size() == 0) {
+			continue
+		}
+		if modified := info.ModTime(); !found || modified.After(latest) {
+			latest, found = modified, true
+		}
 	}
-	return kgLatestModified(files)
+	return latest.UTC(), found
 }
 
 func (a *GrokBuildAgentHost) Discover() Discovered {
@@ -623,7 +644,31 @@ func (a *GrokBuildAgentHost) Parse(path string) (*Session, error) {
 	return parseFile(context.Background(), a, path)
 }
 
+// ParseRecorded parses a Grok Build 2.0 session keeping only timestamps
+// recorded inside meta.json and session.sqlite, without substituting
+// filesystem modification times for missing dates.
+func (a *GrokBuildAgentHost) ParseRecorded(path string) (*Session, error) {
+	return a.readRecordedTranscript(context.Background(), path)
+}
+
 func (a *GrokBuildAgentHost) readTranscript(path string, input *transcriptInput) (*Session, error) {
+	modified, hasModified := a.ModifiedAt(grokAbsolute(path))
+	session, err := a.readRecordedTranscript(input.ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if session.Started == nil && hasModified {
+		t := modified.UTC()
+		session.Started = &t
+	}
+	if session.Ended == nil && hasModified {
+		t := modified.UTC()
+		session.Ended = &t
+	}
+	return session, nil
+}
+
+func (a *GrokBuildAgentHost) readRecordedTranscript(ctx context.Context, path string) (*Session, error) {
 	path = grokAbsolute(path)
 	metaText, err := ReadToStringCapped(kgJoin(path, "meta.json"))
 	if err != nil {
@@ -633,8 +678,7 @@ func (a *GrokBuildAgentHost) readTranscript(path string, input *transcriptInput)
 	if !ok {
 		return nil, fmt.Errorf("%s is not valid JSON", kgJoin(path, "meta.json"))
 	}
-	modified, hasModified := a.ModifiedAt(path)
-	data, err := grokReadAgentHostDatabase(input.ctx, kgJoin(path, "session.sqlite"), jsStrOr(jsIndex(meta, "latestRootBlobIdHex")))
+	data, err := grokReadAgentHostDatabase(ctx, kgJoin(path, "session.sqlite"), jsStrOr(jsIndex(meta, "latestRootBlobIdHex")))
 	if err != nil {
 		return nil, err
 	}
@@ -665,12 +709,6 @@ func (a *GrokBuildAgentHost) readTranscript(path string, input *transcriptInput)
 	ended, hasEnded := kgTimestamp(jsIndex(data.projection, "updatedAtMs"))
 	if !hasEnded {
 		ended, hasEnded = kgTimestamp(jsIndex(meta, "updatedAtMs"))
-	}
-	if !hasStarted && hasModified {
-		started, hasStarted = modified.UTC(), true
-	}
-	if !hasEnded && hasModified {
-		ended, hasEnded = modified.UTC(), true
 	}
 
 	project := ""

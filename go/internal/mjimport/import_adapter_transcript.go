@@ -85,39 +85,30 @@ func ReadKimiTranscript(path string) (KimiTranscript, error) {
 // `sessions/<encoded-cwd>/<uuid>`.
 func ReadGrokTranscript(path string) (GrokTranscript, error) {
 	if isGrokAgentHostSessionPath(path) {
-		// Resolve the clock file before opening SQLite: opening a WAL-mode
-		// snapshot can create a fresh empty `-wal` sidecar whose mtime would
-		// disagree with the preview clock.
-		clockSource := grokAgentHostClockPath(path)
-		session, err := nativeparser.GrokBuildAgentHostDefault().Parse(path)
+		session, err := nativeparser.GrokBuildAgentHostDefault().ParseRecorded(path)
 		if err != nil {
 			return ClaudeTranscript{}, fmt.Errorf("read %s session %s: %w", core.HarnessKindGrok.DisplayName(), path, err)
 		}
-		return projectSession(session, clockSource)
+		// Grok 2.0 message blobs carry no per-message timestamps. Date untimed
+		// items from the session's own recorded timestamps (falling back to
+		// meta.json only when neither is recorded) so SQLite WAL creation or
+		// checkpoints cannot cause false drift between preview and capture.
+		var recordedClock *int64
+		switch {
+		case session.Started != nil:
+			ms := session.Started.UnixMilli()
+			recordedClock = &ms
+		case session.Ended != nil:
+			ms := session.Ended.UnixMilli()
+			recordedClock = &ms
+		}
+		return projectSession(session, filepath.Join(path, grokAgentHostMeta), recordedClock)
 	}
 	source := filepath.Join(path, chatHistory)
 	if !importIsFile(source) {
 		source = filepath.Join(path, "history.jsonl")
 	}
 	return readProjection(core.HarnessKindGrok, path, source)
-}
-
-// grokAgentHostClockPath is the file supplying the untimed fallback clock for
-// a Grok Build 2.0 session: `session.sqlite-wal` when it exists and is newer
-// than `session.sqlite`, otherwise `session.sqlite`. Both preview projection
-// and captured-snapshot verification use this same rule so a live WAL never
-// causes a false drift failure.
-func grokAgentHostClockPath(dir string) string {
-	database := filepath.Join(dir, grokAgentHostDatabase)
-	wal := database + "-wal"
-	dbInfo, dbErr := os.Stat(database)
-	if dbErr != nil {
-		return database
-	}
-	if walInfo, walErr := os.Stat(wal); walErr == nil && walInfo.ModTime().After(dbInfo.ModTime()) {
-		return wal
-	}
-	return database
 }
 
 // isGrokAgentHostSessionPath is whether a Grok Build session directory is a
@@ -164,13 +155,14 @@ func readProjection(harness core.HarnessKind, key string, source string) (Claude
 	if (harness == core.HarnessKindAntigravity || harness == core.HarnessKindDsh || harness == core.HarnessKindOpenCode) && session.Subagent {
 		return ClaudeTranscript{}, errors.New("native session belongs to a sub-agent")
 	}
-	return projectSession(session, source)
+	return projectSession(session, source, nil)
 }
 
 // projectSession projects a parsed native session into the canonical
-// transcript. source supplies a clock for older streams with no timed
-// dialogue.
-func projectSession(session *nativeparser.Session, source string) (ClaudeTranscript, error) {
+// transcript. When no visible message carries a timestamp, untimedClock is
+// used if non-nil; otherwise source supplies a filesystem fallback clock for
+// older streams with no timed dialogue.
+func projectSession(session *nativeparser.Session, source string, untimedClock *int64) (ClaudeTranscript, error) {
 	var cwd string
 	if session.RawCwd != nil {
 		cwd, _ = absoluteNativeCwd(*session.RawCwd)
@@ -265,11 +257,15 @@ func projectSession(session *nativeparser.Session, source string) (ClaudeTranscr
 		}
 	}
 	if !timed {
-		metadata, err := os.Stat(source)
-		if err != nil {
-			return ClaudeTranscript{}, importIOError(err)
+		if untimedClock != nil {
+			clock = *untimedClock
+		} else {
+			metadata, err := os.Stat(source)
+			if err != nil {
+				return ClaudeTranscript{}, importIOError(err)
+			}
+			clock = metadata.ModTime().UnixMilli()
 		}
-		clock = metadata.ModTime().UnixMilli()
 	}
 	items := make([]*core.TranscriptItem, 0, len(dialogue))
 	for index, entry := range dialogue {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 )
 
 // grokCwdDirectory is how a refusal names the directory a Grok Build
@@ -283,7 +284,7 @@ func grokAgentHostCandidates(sessions string) ([]kimiScanCandidate, error) {
 		if core.ModeIsLink(metadata.Mode()) || !metadata.IsDir() {
 			continue
 		}
-		candidate, reason := grokAgentHostSession(sessionPath, nativeSessionID, metadata)
+		candidate, reason := grokAgentHostSession(sessionPath, nativeSessionID)
 		if reason != "" {
 			slog.Debug("skipped a Grok Build 2.0 session", "reason", reason)
 			continue
@@ -309,16 +310,14 @@ func locateNamedGrokAgentHostSession(home string, nativeSessionID string) (locat
 		return LocatedGrokSession{}, false, nil
 	}
 	sessionPath := filepath.Join(sessions, nativeSessionID)
-	var metadata fs.FileInfo
 	switch session := grokStore.Directory(sessionPath).(type) {
 	case namedEntryAbsent:
 		return LocatedGrokSession{}, false, nil
 	case namedEntryRejected:
 		return LocatedGrokSession{}, true, grokStore.CannotImport(nativeSessionID, []string{string(session)})
 	case namedEntryImportable:
-		metadata = session.metadata
 	}
-	candidate, reason := grokAgentHostSession(sessionPath, nativeSessionID, metadata)
+	candidate, reason := grokAgentHostSession(sessionPath, nativeSessionID)
 	if reason != "" {
 		return LocatedGrokSession{}, true, grokStore.CannotImport(nativeSessionID, []string{reason})
 	}
@@ -342,8 +341,7 @@ func locateNamedGrokAgentHostSession(home string, nativeSessionID string) (locat
 // a regular `meta.json` and `session.sqlite` (a symlink is no file to
 // archive), and the meta must record an absolute first workspace path: the
 // archive is collected relative to that directory.
-func grokAgentHostSession(sessionPath string, nativeSessionID string, metadata fs.FileInfo) (kimiScanCandidate, string) {
-	files := map[string]fs.FileInfo{}
+func grokAgentHostSession(sessionPath string, nativeSessionID string) (kimiScanCandidate, string) {
 	for _, name := range []string{grokAgentHostMeta, grokAgentHostDatabase} {
 		path := filepath.Join(sessionPath, name)
 		info, err := os.Lstat(path)
@@ -355,7 +353,6 @@ func grokAgentHostSession(sessionPath string, nativeSessionID string, metadata f
 		case !info.Mode().IsRegular():
 			return kimiScanCandidate{}, fmt.Sprintf("%s is not a regular file; %s", path, grokStore.onlyStoredDirectly())
 		}
-		files[name] = info
 	}
 	data, err := os.ReadFile(filepath.Join(sessionPath, grokAgentHostMeta))
 	if err != nil {
@@ -380,17 +377,10 @@ func grokAgentHostSession(sessionPath string, nativeSessionID string, metadata f
 			title = normalized
 		}
 	}
-	// A write-ahead-log commit is newer than the database file, so a live
-	// session sorts by it.
-	modifiedAt := metadata.ModTime()
-	for _, info := range files {
-		if info.ModTime().After(modifiedAt) {
-			modifiedAt = info.ModTime()
-		}
-	}
-	if info, err := os.Stat(filepath.Join(sessionPath, grokAgentHostDatabase+"-wal")); err == nil && info.ModTime().After(modifiedAt) {
-		modifiedAt = info.ModTime()
-	}
+	// Reuse the 2.0 adapter's file-time rule (meta.json, session.sqlite, and
+	// any non-empty WAL) without the directory mtime so SQLite creating an
+	// empty -wal/-shm sidecar on read cannot promote a session to --latest.
+	modifiedAt, _ := nativeparser.GrokBuildAgentHostDefault().ModifiedAt(sessionPath)
 	switch updated := importJSONIndex(meta, "updatedAtMs").(type) {
 	case int64:
 		if at := time.UnixMilli(updated); updated > 0 && at.After(modifiedAt) {

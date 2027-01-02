@@ -1239,15 +1239,15 @@ func (c *grokCapture) place(snapshot string, artifact string) (string, error) {
 	return path, nil
 }
 
-// keepModifiedTime gives the copy the source file's modification time, using
-// grokAgentHostClockPath for session.sqlite so preview and capture share one
-// clock even when a newer SQLite write-ahead log is present.
+// keepModifiedTime preserves the source file's modification time on files that
+// can supply an untimed fallback clock (meta.json for Grok 2.0, and legacy
+// files for Grok 1.0). Captured 2.0 SQLite backups do not supply projection
+// timestamps, so the live database and WAL are not re-statted after backup.
 func (c *grokCapture) keepModifiedTime(copy string, home string, artifact string) error {
-	sourcePath := filepath.Join(home, artifact)
-	if filepath.Base(sourcePath) == grokAgentHostDatabase {
-		sourcePath = grokAgentHostClockPath(filepath.Dir(sourcePath))
+	if strings.HasPrefix(c.relative, "agent-host/") && filepath.Base(copy) != grokAgentHostMeta {
+		return nil
 	}
-	source, err := os.Stat(sourcePath)
+	source, err := os.Stat(filepath.Join(home, artifact))
 	if err != nil {
 		return importIOError(err)
 	}
