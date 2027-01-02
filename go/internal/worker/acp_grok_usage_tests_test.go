@@ -373,9 +373,15 @@ func TestGrokUsageNotificationsDoNotMarkUnansweredPrompts(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			client, bridgeEnd := net.Pipe()
 			prompt2Done := make(chan struct{})
-			lateSent := make(chan struct{})
+			lateSent := make(chan error, 1)
 			go func() {
-				defer bridgeEnd.Close()
+				defer func() {
+					bridgeEnd.Close()
+					select {
+					case lateSent <- fmt.Errorf("fake bridge exited before sending the late turn_completed notification"):
+					default:
+					}
+				}()
 				lines := bufio.NewReader(bridgeEnd)
 				prompts := 0
 				for {
@@ -431,11 +437,16 @@ func TestGrokUsageNotificationsDoNotMarkUnansweredPrompts(t *testing.T) {
 							if grokUsageTestsWrite(t, bridgeEnd, response) != nil {
 								return
 							}
-							<-prompt2Done
-							if grokUsageTestsWrite(t, bridgeEnd, completed(method, "native-2")) != nil {
+							select {
+							case <-prompt2Done:
+							case <-t.Context().Done():
 								return
 							}
-							close(lateSent)
+							err := grokUsageTestsWrite(t, bridgeEnd, completed(method, "native-2"))
+							lateSent <- err
+							if err != nil {
+								return
+							}
 							continue
 						case 3:
 							// Substantive output plus notification-only usage.
@@ -511,7 +522,14 @@ func TestGrokUsageNotificationsDoNotMarkUnansweredPrompts(t *testing.T) {
 				t.Fatalf("prompt 2 usage must be preserved, got %+v", second.Usage)
 			}
 			close(prompt2Done)
-			<-lateSent
+			select {
+			case err := <-lateSent:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for the late turn_completed notification")
+			}
 			third := waitFinish("prompt-3")
 			if third.StopReason != "EndTurn" || third.Usage == nil || third.Usage.TotalTokens != 130 || third.Usage.ProviderDetails == nil || third.Usage.ProviderDetails.ElapsedMs == nil || *third.Usage.ProviderDetails.ElapsedMs != 2000 {
 				t.Fatalf("prompt 3 finished = %+v", third)

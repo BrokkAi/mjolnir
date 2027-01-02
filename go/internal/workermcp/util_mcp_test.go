@@ -149,7 +149,7 @@ func TestUtilMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 		{core.HarnessKindClaude, []string{}},
 		{core.HarnessKindOpenCode, full},
 		{core.HarnessKindDsh, full},
-		{core.HarnessKindGrok, full},
+		{core.HarnessKindGrok, append([]string{"web_fetch"}, full...)},
 	} {
 		reply := utilMCPExchange(t, "/missing.sock", check.harness, "tools/list", map[string]any{})
 		actual := []string{}
