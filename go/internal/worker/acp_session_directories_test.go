@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,5 +214,220 @@ func TestAnAgentThatAdvertisesTheCapabilityReceivesEveryDirectory(t *testing.T) 
 		if strings.Contains(message, "additional directories") {
 			t.Fatalf("%#v", warnings)
 		}
+	}
+}
+
+// newGrokSession opens a new Grok Build session on a fake that applies the
+// 2.0 binary's directory rules, and returns what the worker sent and said.
+func newGrokSession(t *testing.T, f *grokFixture, grokShell *bool, additional ...string) ([]string, []grokWireRequest, error) {
+	t.Helper()
+	spec := acpDriveSpec("grok", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, f.cwd)
+	spec.AdditionalDirectories = additional
+	fake := &grokFake{home: f.home, nativeID: f.nativeID}
+	warnings, err := openGrokSession(t, grokInitializeAs(t, grokShell), spec, fake.respond)
+	return warnings, fake.wireRequests(), err
+}
+
+func TestAGrok2NewSessionGetsTheDirectoriesItAccepts(t *testing.T) {
+	f := newGrokFixture(t)
+	ex1, ex2 := f.dir("ex1"), f.dir("ex2")
+
+	warnings, requests, err := newGrokSession(t, f, grokShellIs(false), ex1, ex2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 1 || requests[0].method != "session/new" || !slices.Equal(requests[0].directories, f.canonicals(ex1, ex2)) {
+		t.Fatalf("requests = %#v", requests)
+	}
+	if notice := grokMentionsDirectories(warnings); notice != "" {
+		t.Fatalf("nothing was withheld: %q", notice)
+	}
+}
+
+func TestAGrok2NewSessionWithholdsDirectoriesThatOverlapAndSaysWhich(t *testing.T) {
+	f := newGrokFixture(t)
+	ex1 := f.dir("ex1")
+	inside := f.dir("work/checkout/inside")
+	parent := filepath.Dir(f.cwd)
+
+	warnings, requests, err := newGrokSession(t, f, grokShellIs(false), inside, parent, ex1, ex1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 1 || !slices.Equal(requests[0].directories, f.canonicals(ex1)) {
+		t.Fatalf("requests = %#v", requests)
+	}
+	notice := grokMentionsDirectories(warnings)
+	if !strings.Contains(notice, "workspace directory "+parent) {
+		t.Fatalf("the directory that contains the working directory is named: %q", notice)
+	}
+	// A directory inside one the agent already reaches loses nothing.
+	if strings.Contains(notice, inside) {
+		t.Fatalf("a directory inside the working directory is not reported: %q", notice)
+	}
+}
+
+func TestAGrok2NewSessionWithholdsDirectoriesThatAllShareTheWorkingDirectorysParent(t *testing.T) {
+	f := newGrokFixture(t)
+	sibling, otherSibling := f.dir("work/sibling"), f.dir("work/other-sibling")
+
+	warnings, requests, err := newGrokSession(t, f, grokShellIs(false), sibling, otherSibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 1 || requests[0].directories != nil {
+		t.Fatalf("requests = %#v", requests)
+	}
+	notice := grokMentionsDirectories(warnings)
+	for _, named := range []string{"workspace directory " + sibling, "workspace directory " + otherSibling} {
+		if !strings.Contains(notice, named) {
+			t.Fatalf("%s is missing from %q", named, notice)
+		}
+	}
+}
+
+func TestAGrok2NewSessionKeepsSiblingsWhenOneDirectoryLivesElsewhere(t *testing.T) {
+	f := newGrokFixture(t)
+	sibling, other := f.dir("work/sibling"), f.dir("other")
+
+	warnings, requests, err := newGrokSession(t, f, grokShellIs(false), sibling, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 1 || !slices.Equal(requests[0].directories, f.canonicals(sibling, other)) {
+		t.Fatalf("requests = %#v", requests)
+	}
+	if notice := grokMentionsDirectories(warnings); notice != "" {
+		t.Fatalf("nothing was withheld: %q", notice)
+	}
+}
+
+func TestAGrok2NewSessionWithholdsAnOptionalDirectoryThatDoesNotResolve(t *testing.T) {
+	f := newGrokFixture(t)
+	ex1 := f.dir("ex1")
+	missing := filepath.Join(f.base, "missing")
+
+	warnings, requests, err := newGrokSession(t, f, grokShellIs(false), missing, ex1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 1 || !slices.Equal(requests[0].directories, f.canonicals(ex1)) {
+		t.Fatalf("requests = %#v", requests)
+	}
+	if notice := grokMentionsDirectories(warnings); !strings.Contains(notice, "workspace directory "+missing) {
+		t.Fatalf("the unresolved directory is named: %q", notice)
+	}
+}
+
+func TestAGrok2NewSessionFailsWhenItsWorkingDirectoryDoesNotResolve(t *testing.T) {
+	f := newGrokFixture(t)
+	ex1 := f.dir("ex1")
+	spec := acpDriveSpec("grok", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, filepath.Join(f.base, "gone"))
+	spec.AdditionalDirectories = []string{ex1}
+	fake := &grokFake{home: f.home, nativeID: f.nativeID}
+
+	_, err := openGrokSession(t, grokInitializeAs(t, grokShellIs(false)), spec, fake.respond)
+
+	if err == nil || !strings.Contains(err.Error(), "working directory") {
+		t.Fatalf("err = %v", err)
+	}
+	if requests := fake.wireRequests(); len(requests) != 0 {
+		t.Fatalf("a session was requested: %#v", requests)
+	}
+}
+
+// Only a binary that says it is the 2.0 one takes the list: the 1.0 shell and
+// an answer without the flag keep the withholding that protects them.
+func TestAGrokBinaryThatIsNotKnownToBe2GetsNoDirectoriesOnANewSession(t *testing.T) {
+	for name, shell := range map[string]*bool{"the 1.0 shell": grokShellIs(true), "no grokShell flag": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newGrokFixture(t)
+			ex1 := f.dir("ex1")
+
+			warnings, requests, err := newGrokSession(t, f, shell, ex1)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(requests) != 1 || requests[0].directories != nil {
+				t.Fatalf("requests = %#v", requests)
+			}
+			if notice := grokMentionsDirectories(warnings); !strings.HasPrefix(notice, "Grok Build does not accept") {
+				t.Fatalf("notice = %q", notice)
+			}
+		})
+	}
+}
+
+// grokIdentity resolves a path as the file system of the platform under
+// test would: to itself.
+func grokIdentity(path string) (string, error) { return path, nil }
+
+func TestGrokWorkspaceSelectionOnWindowsIgnoresCaseInVolumesAndNames(t *testing.T) {
+	spec := acpDriveSpec("grok", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, `C:\Work\Repo`)
+	spec.AdditionalDirectories = []string{`c:\work\repo\subdir`, `c:\WORK`, `D:\Tools\`, `d:\tools\cache`}
+
+	cwd, accepted, notice, err := selectGrokWorkspaceDirectoriesOn(&spec, true, grokIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cwd != `C:\Work\Repo` || !slices.Equal(accepted, []string{`D:\Tools`}) {
+		t.Fatalf("cwd = %q, accepted = %q", cwd, accepted)
+	}
+	if notice == nil || !strings.Contains(notice.English(), `c:\WORK`) || strings.Contains(notice.English(), `subdir`) {
+		t.Fatalf("notice = %v", notice)
+	}
+}
+
+func TestGrokWorkspaceSelectionOnWindowsFindsOneSharedParentAcrossCase(t *testing.T) {
+	spec := acpDriveSpec("grok", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, `C:\Parent\RepoA`)
+	spec.AdditionalDirectories = []string{`c:\parent\RepoB`}
+
+	_, accepted, notice, err := selectGrokWorkspaceDirectoriesOn(&spec, true, grokIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted) != 0 || notice == nil || !strings.Contains(notice.English(), `c:\parent\RepoB`) {
+		t.Fatalf("accepted = %q, notice = %v", accepted, notice)
+	}
+
+	spec.AdditionalDirectories = append(spec.AdditionalDirectories, `C:\Elsewhere\Cache`)
+	_, accepted, notice, err = selectGrokWorkspaceDirectoriesOn(&spec, true, grokIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(accepted, []string{`c:\parent\RepoB`, `C:\Elsewhere\Cache`}) || notice != nil {
+		t.Fatalf("accepted = %q, notice = %v", accepted, notice)
+	}
+}
+
+func TestGrokWorkspaceSelectionOnUnixKeepsCaseDistinctDirectoriesApart(t *testing.T) {
+	spec := acpDriveSpec("grok", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, "/work/Repo")
+	spec.AdditionalDirectories = []string{"/work/repo/inner", "/other/Repo"}
+
+	_, accepted, notice, err := selectGrokWorkspaceDirectoriesOn(&spec, false, grokIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(accepted, []string{"/work/repo/inner", "/other/Repo"}) || notice != nil {
+		t.Fatalf("accepted = %q, notice = %v", accepted, notice)
+	}
+}
+
+func TestGrokWorkspaceSelectionRefusesAnUnresolvableWorkingDirectory(t *testing.T) {
+	spec := acpDriveSpec("grok", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, "/work/Repo")
+	spec.AdditionalDirectories = []string{"/other"}
+	gone := errors.New("no such directory")
+
+	_, _, _, err := selectGrokWorkspaceDirectoriesOn(&spec, false, func(string) (string, error) { return "", gone })
+
+	if !errors.Is(err, gone) {
+		t.Fatalf("err = %v", err)
 	}
 }

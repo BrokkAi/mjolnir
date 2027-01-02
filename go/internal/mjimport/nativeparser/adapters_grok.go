@@ -6,7 +6,11 @@ package nativeparser
 
 import (
 	"context"
+	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -28,15 +33,18 @@ type GrokBuild struct {
 var _ Adapter = (*GrokBuild)(nil)
 
 // GrokBuildDefault is `GrokBuild::default()`: `$GROK_HOME`, else `~/.grok`.
-func GrokBuildDefault() *GrokBuild {
+func GrokBuildDefault() *GrokBuild { return &GrokBuild{home: grokDefaultHome()} }
+
+// grokDefaultHome is `$GROK_HOME`, else `~/.grok`.
+func grokDefaultHome() *string {
 	if home := os.Getenv("GROK_HOME"); home != "" {
-		return &GrokBuild{home: &home}
+		return &home
 	}
 	if home, ok := core.UserHome(); ok {
 		path := kgJoin(home, ".grok")
-		return &GrokBuild{home: &path}
+		return &path
 	}
-	return &GrokBuild{}
+	return nil
 }
 
 // GrokBuildInHome is the sessions under one Grok Build home.
@@ -61,11 +69,17 @@ func (a *GrokBuild) NativeID(key string) (string, bool) { return directoryName(k
 func (a *GrokBuild) Name() string { return "grok-build" }
 
 func (a *GrokBuild) Root() (string, bool) {
-	if a.home == nil {
+	return grokRoot(a.home, a.configuredPaths, "sessions")
+}
+
+// grokRoot is the store root below a Grok home: the configured spelling, or
+// else the canonical path when it exists.
+func grokRoot(home *string, configuredPaths bool, relative string) (string, bool) {
+	if home == nil {
 		return "", false
 	}
-	root := grokAbsolute(kgJoin(*a.home, "sessions"))
-	if a.configuredPaths {
+	root := grokAbsolute(kgJoin(*home, relative))
+	if configuredPaths {
 		return root, true
 	}
 	if canonical, err := kgCanonicalize(root); err == nil {
@@ -509,4 +523,503 @@ func grokPushText(messages []Message, role Role, text string, ts *time.Time) []M
 		return messages
 	}
 	return append(messages, Message{Role: role, Text: Redact(text), Ts: ts})
+}
+
+// GrokBuildAgentHost reads Grok Build 2.0 sessions. The unified agent host
+// keeps one conversation per `agent-host/sessions/<uuid>` directory: a
+// `meta.json` and a SQLite `session.sqlite` whose content-addressed blobs hold
+// the messages. A 1.0 session migrated by 2.0 keeps the same UUID, so both
+// adapters name the same native session and the 2.0 copy is polled first.
+type GrokBuildAgentHost struct {
+	home            *string
+	configuredPaths bool
+}
+
+var _ Adapter = (*GrokBuildAgentHost)(nil)
+
+// GrokBuildAgentHostDefault is the 2.0 sessions under `$GROK_HOME`, else
+// `~/.grok`.
+func GrokBuildAgentHostDefault() *GrokBuildAgentHost {
+	return &GrokBuildAgentHost{home: grokDefaultHome()}
+}
+
+// GrokBuildAgentHostInHome is the 2.0 sessions under one Grok Build home.
+func GrokBuildAgentHostInHome(home string) *GrokBuildAgentHost {
+	return &GrokBuildAgentHost{home: &home}
+}
+
+// KeepConfiguredPaths keys sessions by the configured home spelling, as
+// `GrokBuild.KeepConfiguredPaths` does.
+func (a *GrokBuildAgentHost) KeepConfiguredPaths() *GrokBuildAgentHost {
+	a.configuredPaths = true
+	return a
+}
+
+func (a *GrokBuildAgentHost) NativeID(key string) (string, bool) { return directoryName(key) }
+
+func (a *GrokBuildAgentHost) Name() string { return "grok-build" }
+
+func (a *GrokBuildAgentHost) Root() (string, bool) {
+	return grokRoot(a.home, a.configuredPaths, kgJoin("agent-host", "sessions"))
+}
+
+func (a *GrokBuildAgentHost) ReconcileScope() (string, bool) {
+	root, ok := a.Root()
+	if !ok {
+		return rootScope(nil)
+	}
+	return rootScope(&root)
+}
+
+func (a *GrokBuildAgentHost) PathKeyDepth() (int, bool) { return 1, true }
+
+// grokAgentHostFiles are the files that carry one 2.0 session. The write-ahead
+// log holds committed pages that are not yet in `session.sqlite`.
+var grokAgentHostFiles = [...]string{"meta.json", "session.sqlite", "session.sqlite-wal"}
+
+func (a *GrokBuildAgentHost) ModifiedAt(key string) (time.Time, bool) {
+	files := make([]string, len(grokAgentHostFiles))
+	for i, name := range grokAgentHostFiles {
+		files[i] = kgJoin(key, name)
+	}
+	return kgLatestModified(files)
+}
+
+func (a *GrokBuildAgentHost) Discover() Discovered {
+	store := a.Store()
+	files := make([]string, len(store.Keys))
+	for i, key := range store.Keys {
+		files[i] = key.Key
+	}
+	return Discovered{Files: files, HadError: store.HadError}
+}
+
+func (a *GrokBuildAgentHost) Store() *Store {
+	store := &Store{}
+	root, ok := a.Root()
+	if !ok {
+		return store
+	}
+	for _, path := range grokDirectories(root, &store.HadError) {
+		var files []string
+		for _, name := range grokAgentHostFiles {
+			kgTrackFile(kgJoin(path, name), &files, &store.HadError)
+		}
+		// Grok opens a session only when both files exist.
+		hasMeta, hasDatabase := false, false
+		for _, file := range files {
+			switch filepath.Base(file) {
+			case "meta.json":
+				hasMeta = true
+			case "session.sqlite":
+				hasDatabase = true
+			}
+		}
+		if !hasMeta || !hasDatabase {
+			continue
+		}
+		store.Keys = append(store.Keys, StoreKey{Key: grokAbsolute(path), Token: grokChangeToken(files)})
+		store.Files = append(store.Files, files...)
+	}
+	slices.SortFunc(store.Keys, func(a, b StoreKey) int { return strings.Compare(a.Key, b.Key) })
+	store.Files = kgSortPaths(store.Files)
+	return store
+}
+
+func (a *GrokBuildAgentHost) ParseKey(key string) (*Session, error) { return a.Parse(key) }
+
+func (a *GrokBuildAgentHost) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+
+func (a *GrokBuildAgentHost) readTranscript(path string, input *transcriptInput) (*Session, error) {
+	path = grokAbsolute(path)
+	metaText, err := ReadToStringCapped(kgJoin(path, "meta.json"))
+	if err != nil {
+		return nil, err
+	}
+	meta, ok := jsParse(metaText)
+	if !ok {
+		return nil, fmt.Errorf("%s is not valid JSON", kgJoin(path, "meta.json"))
+	}
+	modified, hasModified := a.ModifiedAt(path)
+	data, err := grokReadAgentHostDatabase(input.ctx, kgJoin(path, "session.sqlite"), jsStrOr(jsIndex(meta, "latestRootBlobIdHex")))
+	if err != nil {
+		return nil, err
+	}
+
+	var messages []Message
+	var evidence grokHistoryEvidence
+	for _, blob := range data.blobs {
+		messages = evidence.agentHostMessage(messages, blob)
+	}
+
+	// The manifest and listing projection are as current as the database;
+	// meta.json can lag them.
+	title := ""
+	foundTitle := false
+	for _, candidate := range [...]any{jsIndex(data.projection, "title"), jsIndex(meta, "title")} {
+		if text, ok := jsNonblank(candidate); ok {
+			title, foundTitle = redactedTruncate(text, 80), true
+			break
+		}
+	}
+	if !foundTitle {
+		title = titleFromMessages(messages)
+	}
+	started, hasStarted := kgTimestamp(jsIndex(meta, "createdAtMs"))
+	if !hasStarted {
+		started, hasStarted = kgTimestamp(jsIndex(data.manifest, "createdAtMs"))
+	}
+	ended, hasEnded := kgTimestamp(jsIndex(data.projection, "updatedAtMs"))
+	if !hasEnded {
+		ended, hasEnded = kgTimestamp(jsIndex(meta, "updatedAtMs"))
+	}
+	if !hasStarted && hasModified {
+		started, hasStarted = modified.UTC(), true
+	}
+	if !hasEnded && hasModified {
+		ended, hasEnded = modified.UTC(), true
+	}
+
+	project := ""
+	var rawCwd *string
+	if workspaces, _ := jsArray(jsIndex(meta, "workspacePaths")); len(workspaces) > 0 {
+		if cwd, ok := jsNonblank(workspaces[0]); ok {
+			rawCwd = &cwd
+			if recordedAbsolute(cwd) {
+				project = cwd
+			}
+		}
+	}
+	var observed *string
+	for _, source := range [...]any{data.manifest, meta} {
+		if id, ok := jsNonblank(jsIndex(source, "sessionId")); ok {
+			observed = &id
+			break
+		}
+	}
+	return &Session{
+		ObservedID:             observed,
+		ID:                     ShortID(path),
+		Tool:                   a.Name(),
+		Path:                   path,
+		Project:                project,
+		Started:                kgTimePtr(started, hasStarted),
+		Ended:                  kgTimePtr(ended, hasEnded),
+		Title:                  title,
+		Messages:               messages,
+		RawCwd:                 rawCwd,
+		OperationalEditedPaths: dedupRawPaths(evidence.applied()),
+	}, nil
+}
+
+// grokAgentHostData is one coherent read of a 2.0 session database.
+type grokAgentHostData struct {
+	manifest, projection any
+	// blobs are the parsed message blobs in conversation order.
+	blobs []any
+}
+
+// grokReadAgentHostDatabase reads the manifest, the listing projection and
+// every message blob in one read transaction, so a live writer cannot move the
+// root blob between the root and the messages it names. The handle is
+// read-only and never immutable: a running agent host appends to the
+// write-ahead log, and an immutable handle would miss those pages.
+//
+// The manifest's root blob is authoritative over meta.json's, which can be
+// stale. A missing or malformed blob is an error, never a shorter transcript.
+func grokReadAgentHostDatabase(ctx context.Context, path, metaRootHex string) (*grokAgentHostData, error) {
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "mode=ro&_pragma=busy_timeout(5000)"))
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer tx.Rollback()
+	data, err := grokReadAgentHostTx(ctx, tx, metaRootHex)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return data, nil
+}
+
+func grokReadAgentHostTx(ctx context.Context, tx *sql.Tx, metaRootHex string) (*grokAgentHostData, error) {
+	data := &grokAgentHostData{}
+	item := func(key string) (any, bool, error) {
+		var value []byte
+		err := tx.QueryRowContext(ctx, "SELECT value FROM ItemTable WHERE key = ?1", key).Scan(&value)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		parsed, ok := jsParseBytes(value)
+		if !ok {
+			return nil, true, fmt.Errorf("%s is not valid JSON", key)
+		}
+		return parsed, true, nil
+	}
+	var err error
+	var hasManifest bool
+	if data.manifest, hasManifest, err = item("agentHost:sessionManifest"); err != nil {
+		return nil, err
+	}
+	if data.projection, _, err = item("agentHost:listingProjection"); err != nil {
+		return nil, err
+	}
+	root := metaRootHex
+	if hasManifest {
+		root = jsStrOr(jsIndex(data.manifest, "latestRootBlobIdHex"))
+	}
+	if root == "" {
+		return nil, errors.New("no latest root blob")
+	}
+	readBlob := func(hash string) ([]byte, error) {
+		var value []byte
+		err := tx.QueryRowContext(ctx, "SELECT value FROM cursorDiskKV WHERE key = ?1", "agentKv:blob:"+hash).Scan(&value)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("blob %s is missing", hash)
+		}
+		return value, err
+	}
+	rootBlob, err := readBlob(root)
+	if err != nil {
+		return nil, err
+	}
+	hashes, err := grokRootBlobHashes(rootBlob)
+	if err != nil {
+		return nil, fmt.Errorf("root blob %s: %w", root, err)
+	}
+	for _, hash := range hashes {
+		value, err := readBlob(hash)
+		if err != nil {
+			return nil, err
+		}
+		parsed, ok := jsParseBytes(value)
+		if !ok {
+			return nil, fmt.Errorf("blob %s is not valid JSON", hash)
+		}
+		data.blobs = append(data.blobs, parsed)
+	}
+	return data, nil
+}
+
+// grokRootBlobHashes is the ordered message blob ids of a root blob: the
+// 32-byte length-delimited entries of field 1 in a protobuf message. Other
+// fields are skipped; a truncated or unsupported encoding is an error.
+func grokRootBlobHashes(data []byte) ([]string, error) {
+	var hashes []string
+	for len(data) > 0 {
+		tag, n := binary.Uvarint(data)
+		if n <= 0 || tag>>3 == 0 {
+			return nil, errors.New("malformed protobuf tag")
+		}
+		data = data[n:]
+		var skip uint64
+		switch wire := tag & 7; wire {
+		case 0:
+			_, n := binary.Uvarint(data)
+			if n <= 0 {
+				return nil, errors.New("truncated protobuf varint")
+			}
+			skip = uint64(n)
+		case 1:
+			skip = 8
+		case 5:
+			skip = 4
+		case 2:
+			length, n := binary.Uvarint(data)
+			if n <= 0 {
+				return nil, errors.New("truncated protobuf length")
+			}
+			data = data[n:]
+			if length > uint64(len(data)) {
+				return nil, errors.New("truncated protobuf field")
+			}
+			if tag>>3 == 1 && length == sha256Size {
+				hashes = append(hashes, hex.EncodeToString(data[:length]))
+			}
+			skip = length
+		default:
+			return nil, fmt.Errorf("unsupported protobuf wire type %d", wire)
+		}
+		if skip > uint64(len(data)) {
+			return nil, errors.New("truncated protobuf field")
+		}
+		data = data[skip:]
+	}
+	return hashes, nil
+}
+
+const sha256Size = 32
+
+// grokSyntheticBlocks wrap text the agent host adds to a user message.
+var grokSyntheticBlocks = [...]string{"user_info", "system-reminder", "system_reminder"}
+
+// grokAgentHostUserText is the prompt a user message part holds: the inside
+// of its `<user_query>` blocks, or else the part without the blocks the host
+// injected. Empty means the part carries no user input.
+func grokAgentHostUserText(text string) string {
+	if queries := grokBlocks(text, "user_query", false); len(queries) > 0 {
+		return strings.TrimSpace(strings.Join(queries, "\n"))
+	}
+	for _, tag := range grokSyntheticBlocks {
+		text = strings.Join(grokBlocks(text, tag, true), "\n")
+	}
+	return strings.TrimSpace(text)
+}
+
+// grokBlocks splits text on `<tag>...</tag>` blocks. With outside it returns
+// the text around the blocks, else the text inside them. An unterminated
+// block is ordinary text.
+func grokBlocks(text, tag string, outside bool) []string {
+	open, closing := "<"+tag+">", "</"+tag+">"
+	var pieces []string
+	for {
+		start := strings.Index(text, open)
+		if start < 0 {
+			break
+		}
+		end := strings.Index(text[start+len(open):], closing)
+		if end < 0 {
+			break
+		}
+		end += start + len(open)
+		if outside {
+			pieces = append(pieces, text[:start])
+		} else {
+			pieces = append(pieces, text[start+len(open):end])
+		}
+		text = text[end+len(closing):]
+	}
+	if outside {
+		pieces = append(pieces, text)
+	}
+	return pieces
+}
+
+// grokContentParts is a message's content as parts: a string is one text part.
+func grokContentParts(content any) []any {
+	if text, ok := content.(string); ok {
+		return []any{jsonvalue.ObjectOf(map[string]any{"type": "text", "text": text})}
+	}
+	parts, _ := jsArray(content)
+	return parts
+}
+
+// grokMutatingTools name the calls whose completion proves a file changed.
+// `search_replace` is the 1.0 name, kept for migrated conversations.
+var grokMutatingTools = [...]string{"Write", "StrReplace", "EditNotebook", "Delete", "search_replace"}
+
+// agentHostMessage appends what one message blob contributes to the
+// transcript and records its file edits. System messages carry no
+// conversation.
+func (e *grokHistoryEvidence) agentHostMessage(messages []Message, message any) []Message {
+	role, _ := jsStr(jsIndex(message, "role"))
+	content := jsIndex(message, "content")
+	switch role {
+	case "user":
+		for _, part := range grokContentParts(content) {
+			if kind, _ := jsStr(jsIndex(part, "type")); kind != "" && kind != "text" {
+				continue
+			}
+			messages = grokPushText(messages, RoleUser, grokAgentHostUserText(jsStrOr(jsIndex(part, "text"))), nil)
+		}
+	case "assistant":
+		for _, part := range grokContentParts(content) {
+			kind, _ := jsStr(jsIndex(part, "type"))
+			switch kind {
+			case "text":
+				messages = grokPushText(messages, RoleAssistant, jsStrOr(jsIndex(part, "text")), nil)
+			case "reasoning", "thinking":
+				text, ok := jsStr(jsIndex(part, "text"))
+				if !ok {
+					text = jsStrOr(jsIndex(part, "reasoning"))
+				}
+				if text != "" {
+					messages = append(messages, Message{Role: RoleAssistant, Text: Redact(text), IsThought: true})
+				}
+			case "tool-call":
+				messages = append(messages, e.agentHostToolCall(part))
+			}
+		}
+	case "tool":
+		for _, part := range grokContentParts(content) {
+			if kind, _ := jsStr(jsIndex(part, "type")); kind != "tool-result" {
+				continue
+			}
+			messages = append(messages, e.agentHostToolResult(message, part))
+		}
+	}
+	return messages
+}
+
+func (e *grokHistoryEvidence) agentHostToolCall(part any) Message {
+	var id *string
+	if text, ok := jsStr(jsIndex(part, "toolCallId")); ok {
+		id = &text
+	}
+	name, ok := jsStr(jsIndex(part, "toolName"))
+	if !ok {
+		name = "?"
+	}
+	args := jsIndex(part, "args")
+	if text, ok := args.(string); ok {
+		if parsed, ok := jsParse(text); ok {
+			args = parsed
+		}
+	}
+	if id != nil && slices.Contains(grokMutatingTools[:], name) {
+		for _, key := range [...]string{"path", "file_path", "target_notebook"} {
+			if path, ok := jsNonblank(jsIndex(args, key)); ok {
+				e.calls = append(e.calls, grokCall{id: *id, path: path})
+				break
+			}
+		}
+	}
+	return NewToolCallMessage(nil, ToolCall{ID: id, Name: Redact(name), Args: kgRedactJSON(args)})
+}
+
+func (e *grokHistoryEvidence) agentHostToolResult(message, part any) Message {
+	callID, ok := jsStr(jsIndex(part, "toolCallId"))
+	if !ok {
+		callID, ok = jsStr(jsIndex(message, "id"))
+	}
+	var id *string
+	if ok {
+		id = &callID
+	}
+	isError, _ := jsBool(jsIndex(part, "isError"))
+	if failed, _ := jsBool(jsPath(part, "providerOptions", "cursor", "highLevelToolCallResult", "isError")); failed {
+		isError = true
+	}
+	if failed, _ := jsBool(jsPath(message, "providerOptions", "cursor", "highLevelToolCallResult", "isError")); failed {
+		isError = true
+	}
+	if id != nil && !isError {
+		if e.completed == nil {
+			e.completed = map[string]bool{}
+		}
+		e.completed[*id] = true
+	}
+	text := ""
+	switch result := jsIndex(part, "result").(type) {
+	case string:
+		text = result
+	case nil:
+	default:
+		if encoded, err := jsonvalue.Marshal(result); err == nil {
+			text = string(encoded)
+		}
+	}
+	if text == "" {
+		text = kgContentText(jsIndex(part, "experimental_content"))
+	}
+	return NewToolResultMessage(nil, ToolResult{CallID: id, IsError: isError, Text: boundedRedactedOutput(text)})
 }

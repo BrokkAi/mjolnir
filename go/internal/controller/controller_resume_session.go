@@ -1250,6 +1250,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	nativeContinuity = nativeContinuity && (transientArchive == nil || checkpoint.ArchiveHoldsNativeConversation(archiveManifest))
+	if err := verifiedArchive.validateNativeHistory(nativeContinuity); err != nil {
+		return none, err
+	}
 	contextBytes := mjimport.ProfileHandoffBytes(&profile)
 	// Cross-harness compaction is started alongside destination
 	// provisioning below. Clone only the configuration it reads so the

@@ -236,6 +236,13 @@ func collectNativeArtifactsImpl(ctx context.Context, harness core.HarnessKind, h
 			}
 		}
 	}
+	// Grok migrates on first reopen and leaves a stale 1.x copy behind.
+	if harness == core.HarnessKindGrok && grokHasAgentHostPairFor(nativeArtifactPaths(output), sessionID) {
+		output = slices.DeleteFunc(output, func(a core.NativeArtifact) bool {
+			legacy, ok := grokSessionComponents(a.RelativePath)
+			return ok && legacy.session == sessionID
+		})
+	}
 	if harness == core.HarnessKindKimi && len(output) > 0 {
 		if err := collectKimiRegistryArtifacts(ctx, home, sessionID, &output); err != nil {
 			return nil, err
@@ -262,6 +269,25 @@ func nativeArtifactPaths(artifacts []core.NativeArtifact) []string {
 	return paths
 }
 
+func grokHasAgentHostPair(paths []string) bool {
+	return grokHasAgentHostPairFor(paths, "")
+}
+
+func grokHasAgentHostPairFor(paths []string, sessionID string) bool {
+	meta := make(map[string]bool)
+	for _, path := range paths {
+		if c, ok := grokAgentHostComponents(path); ok && c.file == "meta.json" && (sessionID == "" || c.session == sessionID) {
+			meta[c.session] = true
+		}
+	}
+	for _, path := range paths {
+		if c, ok := grokAgentHostComponents(path); ok && c.file == "session.sqlite" && meta[c.session] {
+			return true
+		}
+	}
+	return false
+}
+
 // NativeArtifactsHoldConversation is whether native artifacts, named by
 // their paths in the harness home, hold a conversation the harness can load.
 // The one rule for both sides: a capture refuses a prompted session without
@@ -281,6 +307,11 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 		sessionFiles = append(sessionFiles, path)
 	}
 	switch harness {
+	case core.HarnessKindGrok:
+		return grokHasAgentHostPair(sessionFiles) || slices.ContainsFunc(sessionFiles, func(path string) bool {
+			legacy, ok := grokSessionComponents(path)
+			return ok && (legacy.file == "chat_history.jsonl" || legacy.file == "updates.jsonl" || legacy.file == "history.jsonl")
+		})
 	case core.HarnessKindAntigravity:
 		// agy's `brain` files only support the conversation, which lives in
 		// its database; agy loads a conversation without one and fails at
@@ -758,6 +789,11 @@ func collectNativeTree(ctx context.Context, harness core.HarnessKind, home strin
 	inside := insideSession || (hasName && (fileName == sessionID ||
 		(harness == core.HarnessKindKimi && fileName == "session_"+sessionID)))
 	if info.IsDir() {
+		if harness == core.HarnessKindGrok {
+			if relative, ok := checkpointStripPrefix(path, home); ok && !shouldDescendGrokDir(relative, sessionID) {
+				return nil
+			}
+		}
 		if harness == core.HarnessKindAntigravity {
 			if relative, ok := checkpointStripPrefix(path, home); ok &&
 				!shouldDescendAntigravityDir(relative, sessionID) {
@@ -1134,6 +1170,8 @@ func isAntigravityLegacyConversation(path string) bool {
 // restore must not leave beside the database it replaces (sqliteSidecars).
 func isSqliteNativeDatabase(harness core.HarnessKind, relativePath string) bool {
 	switch harness {
+	case core.HarnessKindGrok:
+		return isGrokAgentHostSessionDB(relativePath)
 	case core.HarnessKindOpenCode:
 		return isOpencodeNativeArtifact(relativePath)
 	case core.HarnessKindAntigravity:

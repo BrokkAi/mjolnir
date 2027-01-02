@@ -1901,7 +1901,9 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		return []string{"sessions", "archived_sessions"}
 	case HarnessKindClaude:
 		return []string{"projects", "session-env", "file-history"}
-	case HarnessKindKimi, HarnessKindGrok:
+	case HarnessKindGrok:
+		return []string{"agent-host/sessions", "sessions"}
+	case HarnessKindKimi:
 		return []string{"sessions"}
 	case HarnessKindDsh:
 		return []string{"sessions", "dsh-home/sessions"}

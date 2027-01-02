@@ -1193,6 +1193,19 @@ func (r *resumePhaseTimer) logCompleted() {
 		"elapsed_ms", time.Since(r.started).Milliseconds())
 }
 
+// Grok reports the same missing-file error for an unused session and a
+// damaged one. Check before choosing a fresh session or a text handoff.
+func (v *verifiedResumeArchive) validateNativeHistory(nativeContinuity bool) error {
+	session := &v.Manifest.Session
+	if !nativeContinuity || session.HarnessKind != core.HarnessKindGrok || checkpoint.ArchiveHoldsNativeConversation(&v.Manifest) {
+		return nil
+	}
+	if v.CanonicalSession != nil && checkpoint.CurrentNativeSessionIsUnused(v.CanonicalSession, &session.NativeSessionID) {
+		return nil
+	}
+	return fmt.Errorf("Grok native session history for %s is missing from this incomplete archive. Retry Resume with a complete checkpoint containing meta.json and session.sqlite or the legacy conversation files", session.NativeSessionID)
+}
+
 func (v *verifiedResumeArchive) nativeSessionToLoadOf(nativeContinuity bool) (string, bool) {
 	if nativeContinuity && checkpoint.ArchiveHoldsNativeConversation(&v.Manifest) {
 		return v.Manifest.Session.NativeSessionID, true

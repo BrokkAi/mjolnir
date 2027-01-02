@@ -72,6 +72,9 @@ func finalizeSessionBridge(launch *LaunchSpec) error {
 			}
 		}
 	}
+	if err := prepareGrokBridge(launch, root, environment); err != nil {
+		return err
+	}
 	names := []string{"TMPDIR"}
 	if runtime.GOOS == "windows" {
 		names = []string{"TMP", "TEMP", "USERPROFILE"}

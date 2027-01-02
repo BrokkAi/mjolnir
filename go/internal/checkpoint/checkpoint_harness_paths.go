@@ -168,24 +168,65 @@ type grokSessionPath struct {
 // into the parts Hel needs. Anything with a different shape is not a Grok
 // Build session artifact.
 func grokSessionComponents(relative string) (grokSessionPath, bool) {
+	return grokPath(relative, false)
+}
+
+func grokAgentHostComponents(relative string) (grokSessionPath, bool) {
+	return grokPath(relative, true)
+}
+
+func grokPath(relative string, agentHost bool) (grokSessionPath, bool) {
 	components := checkpointComponents(relative)
-	if len(components) != 4 {
+	if len(components) != 4 || !validGrokComponents(components) {
 		return grokSessionPath{}, false
 	}
-	for _, component := range components {
-		if component.kind != checkpointComponentNormal || !utf8.ValidString(component.text) {
+	if agentHost {
+		if components[0].text != "agent-host" || components[1].text != "sessions" {
 			return grokSessionPath{}, false
 		}
-	}
-	if components[0].text != "sessions" {
+	} else if components[0].text != "sessions" {
 		return grokSessionPath{}, false
 	}
 	return grokSessionPath{session: components[2].text, file: components[3].text}, true
 }
 
-// grokSessionArtifact excludes runtime state that must not travel in a
-// checkpoint: advisory lock files and the sessions-wide search index.
+func validGrokComponents(components []checkpointComponent) bool {
+	for _, component := range components {
+		if component.kind != checkpointComponentNormal || !utf8.ValidString(component.text) {
+			return false
+		}
+	}
+	return true
+}
+
+func shouldDescendGrokDir(relative string, sessionID string) bool {
+	parts := checkpointComponents(relative)
+	if len(parts) == 0 || len(parts) > 3 || !validGrokComponents(parts) {
+		return false
+	}
+	if len(parts) == 3 && parts[2].text != sessionID {
+		return false
+	}
+	return parts[0].text == "sessions" || (len(parts) >= 2 && parts[0].text == "agent-host" && parts[1].text == "sessions")
+}
+
+func isGrokAgentHostSessionDB(relative string) bool {
+	components, ok := grokAgentHostComponents(relative)
+	return ok && components.file == "session.sqlite"
+}
+
+func isGrokAgentHostMeta(relative string) bool {
+	components, ok := grokAgentHostComponents(relative)
+	return ok && components.file == "meta.json"
+}
+
 func grokSessionArtifact(relative string, sessionID string) bool {
+	if components, ok := grokAgentHostComponents(relative); ok {
+		file := components.file
+		return components.session == sessionID && !strings.HasSuffix(file, ".lock") &&
+			!strings.HasSuffix(file, "-wal") && !strings.HasSuffix(file, "-shm") && !strings.HasSuffix(file, "-journal") &&
+			!(strings.HasPrefix(file, ".") && strings.HasSuffix(file, ".tmp"))
+	}
 	components, ok := grokSessionComponents(relative)
 	return ok && components.session == sessionID &&
 		!strings.HasSuffix(components.file, ".lock") &&

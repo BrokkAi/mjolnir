@@ -2678,6 +2678,7 @@
         "internal/profilecatalog/profile_catalog.go",
         "internal/server/server_api_subagents.go",
         "internal/targets/targets_preflight.go",
+        "internal/worker/acp_grok_directories.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -3167,6 +3168,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "%s could not open these additional directories, so this session starts without them: %s. The agent may not be able to read or write these directories.": {
+      "in": [
+        "internal/worker/acp_grok_directories.go"
+      ]
+    },
     "%s could not pull %s (%s): %s": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -3210,6 +3216,16 @@
     "%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.": {
       "in": [
         "internal/worker/acp_launch.go"
+      ]
+    },
+    "%s does not accept additional directories that contain the working directory or another additional directory, so this session starts without them: %s. The agent may not be able to read or write these directories.": {
+      "in": [
+        "internal/worker/acp_grok_directories.go"
+      ]
+    },
+    "%s does not accept additional directories when every directory of the session sits directly inside the same parent directory, so this session starts without them: %s. The agent may not be able to read or write these directories.": {
+      "in": [
+        "internal/worker/acp_grok_directories.go"
       ]
     },
     "%s does not exist": {
@@ -3286,6 +3302,11 @@
     "%s failed: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "%s first migrates this session from its older storage format, so it opens without these additional directories: %s. They apply the next time the session is reopened.": {
+      "in": [
+        "internal/worker/acp_grok_directories.go"
       ]
     },
     "%s from %s": {

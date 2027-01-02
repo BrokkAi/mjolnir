@@ -611,7 +611,17 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		return nil, err
 	}
 
-	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities)
+	var grokShell *bool
+	if value, ok := jsonPath(initialized.Meta, "grokShell").(bool); ok {
+		grokShell = &value
+	}
+	if spec.Harness == core.HarnessKindGrok && spec.grokReopen != nil && spec.grokReopen.isV2 && (grokShell == nil || *grokShell) {
+		return nil, errors.New("this Grok Build binary is older than the session store it was asked to reopen (agent-host/sessions holds a Grok Build 2.0 session); refusing to open it with Grok Build 1.0")
+	}
+	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities, grokShell)
+	if directories.Err != nil {
+		return nil, directories.Err
+	}
 	if directories.Notice != nil {
 		if err := emit(core.RuntimeWarningOf(*directories.Notice)); err != nil {
 			return nil, err

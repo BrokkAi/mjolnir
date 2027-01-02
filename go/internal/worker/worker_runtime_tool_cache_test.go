@@ -905,7 +905,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, cwd)
 		spec.Environment = env
 		spec.AdditionalDirectories = slices.Clone(want)
-		negotiated := sessionDirectoriesNegotiate(&spec, nil)
+		negotiated := sessionDirectoriesNegotiate(&spec, nil, nil)
 		if negotiated.Notice == nil {
 			t.Fatal("expected withhold notice")
 		}
@@ -1140,7 +1140,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		spec.Environment = env
 		spec.AdditionalDirectories = slices.Clone(captured.additional)
 		spec.ToolCacheDirectories = slices.Clone(captured.toolCache)
-		negotiated := sessionDirectoriesNegotiate(&spec, nil)
+		negotiated := sessionDirectoriesNegotiate(&spec, nil, nil)
 		if negotiated.Notice == nil || !strings.Contains(negotiated.Notice.English(), "tool cache "+canonicalFirst) {
 			t.Fatalf("expected captured tool cache label for %s, got %v", canonicalFirst, negotiated.Notice)
 		}

@@ -292,7 +292,10 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		p.inventoried[a.Name()] = map[string]bool{}
 	}
 	var failures []error
-	if incomplete && (len(previous) > 0 || !errors.Is(rootErr, os.ErrNotExist)) {
+	// A missing root is a gap only while it still holds rows no other root
+	// has taken over. Grok 2.0 is polled before 1.0, so once it has claimed
+	// every migrated session, deleting the old `sessions` directory is not one.
+	if incomplete && (p.holdsUnclaimed(previous) || !errors.Is(rootErr, os.ErrNotExist)) {
 		p.uncertain[a.Name()] = true
 		failures = append(failures, fmt.Errorf("incomplete native inventory at %s", root))
 	}
@@ -326,6 +329,17 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// holdsUnclaimed is whether any of an adapter's previously indexed sources
+// names a session that no adapter polled so far has claimed.
+func (p *pollSnapshot) holdsUnclaimed(previous map[string]indexedSource) bool {
+	for _, old := range previous {
+		if !p.claimed[old.id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind core.HarnessKind, root string, e nativeEntry, old indexedSource) error {
@@ -439,8 +453,13 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 			adapters = append(adapters, nativeparser.KimiCodeInHome(home))
 		// Earlier mj Grok/Muse keys used the configured home spelling,
 		// including symlinks. Keep those IDs and reconciliation scopes.
+		// Grok 2.0 migrates 1.0 sessions in place under the same ID and may
+		// leave the 1.0 copy behind, so the 2.0 store comes first and claims
+		// the ID.
 		case core.HarnessKindGrok:
-			adapters = append(adapters, nativeparser.GrokBuildInHome(home).KeepConfiguredPaths())
+			adapters = append(adapters,
+				nativeparser.GrokBuildAgentHostInHome(home).KeepConfiguredPaths(),
+				nativeparser.GrokBuildInHome(home).KeepConfiguredPaths())
 		case core.HarnessKindMuse, core.HarnessKindMuseNative:
 			// Share the import root, including native Windows separators.
 			root, err := checkpoint.MuseSessionsRoot(home)

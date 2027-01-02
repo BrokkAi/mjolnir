@@ -265,6 +265,10 @@ type LaunchSpec struct {
 	// rather than the one it held when the worker started.
 	BridgeSpecPath *string
 	ResumeSession  *string
+	// grokReopen is what finalizeSessionBridge prepared for reopening a Grok
+	// Build session on this bridge. It lives on the per-bridge clone, never
+	// on the wire or in a stored launch.
+	grokReopen *grokPreparedReopen
 	// NativeSessionHistory is the history evidence for the native thread
 	// named by ResumeSession.
 	NativeSessionHistory NativeSessionHistory
@@ -336,6 +340,11 @@ func (s *LaunchSpec) Clone() LaunchSpec {
 	clone.AdditionalDirectories = slices.Clone(s.AdditionalDirectories)
 	clone.ToolCacheDirectories = slices.Clone(s.ToolCacheDirectories)
 	clone.ExtraMCPServers = slices.Clone(s.ExtraMCPServers)
+	if s.grokReopen != nil {
+		reopen := *s.grokReopen
+		reopen.accepted = slices.Clone(reopen.accepted)
+		clone.grokReopen = &reopen
+	}
 	return clone
 }
 
@@ -1084,12 +1093,34 @@ type SessionDirectories struct {
 	// Notice is set when directories were withheld: what the person should
 	// know.
 	Notice *l10n.Message
+	// Err is set when the directories cannot be chosen at all (Grok Build's
+	// working directory does not resolve), so the session must not open.
+	Err error
 }
 
-func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionCapabilities) SessionDirectories {
-	if (capabilities != nil && capabilities.AdditionalDirectories != nil) || len(spec.AdditionalDirectories) == 0 {
+// sessionDirectoriesNegotiate chooses the directories one connection sends.
+// grokShell is `initialize._meta.grokShell`: nil when the agent did not say.
+// Grok Build 2.0 (false) accepts additional directories without advertising
+// the capability, under the rules in acp_grok_directories.go.
+func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionCapabilities, grokShell *bool) SessionDirectories {
+	if capabilities != nil && capabilities.AdditionalDirectories != nil {
 		return SessionDirectories{Accepted: slices.Clone(spec.AdditionalDirectories)}
 	}
+	if spec.Harness == core.HarnessKindGrok && grokShell != nil && !*grokShell {
+		return grokSessionDirectories(spec)
+	}
+	if len(spec.AdditionalDirectories) == 0 {
+		return SessionDirectories{Accepted: slices.Clone(spec.AdditionalDirectories)}
+	}
+	described := describeAdditionalDirectories(spec, spec.AdditionalDirectories)
+	notice := l10n.Msg("%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.",
+		spec.Harness.DisplayName(), described)
+	return SessionDirectories{Accepted: []string{}, Notice: &notice}
+}
+
+// describeAdditionalDirectories names each directory by what it is for
+// (project memory, tool cache, or a workspace directory), as launched.
+func describeAdditionalDirectories(spec *LaunchSpec, directories []string) l10n.Message {
 	toolCache := spec.ToolCacheDirectories
 	if toolCache == nil {
 		var existingWritable []string
@@ -1099,7 +1130,7 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 		toolCache = toolCacheWritableDirectories(spec.Environment, existingWritable, false)
 	}
 	var described l10n.Message
-	for index, directory := range spec.AdditionalDirectories {
+	for index, directory := range directories {
 		var words l10n.Message
 		switch {
 		case spec.ProjectMemory != nil && samePath(spec.ProjectMemory.Root, directory):
@@ -1115,9 +1146,7 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 			described = l10n.Msg("%s; %s", described, words)
 		}
 	}
-	notice := l10n.Msg("%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.",
-		spec.Harness.DisplayName(), described)
-	return SessionDirectories{Accepted: []string{}, Notice: &notice}
+	return described
 }
 
 // samePath is Rust's PathBuf equality: paths compare by their components, so

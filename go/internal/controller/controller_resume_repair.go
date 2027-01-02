@@ -1010,6 +1010,9 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 	}
+	if err := archive.validateNativeHistory(true); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	// Publish the retry input before installing any parent state. The
 	// environment probe recognizes it until a worker is ready again.
 	mkdir, err := core.CommandOnLocator(

@@ -568,6 +568,9 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 	if err != nil {
 		return inPlaceRestorePlan{}, err
 	}
+	if err := verifiedArchive.validateNativeHistory(nativeContinuity); err != nil {
+		return inPlaceRestorePlan{}, err
+	}
 	// A failed/older swap may already have removed native files. Explicit
 	// recovery reconstructs them; a freshly sealed source still owns them.
 	retainNative := isRestart &&
