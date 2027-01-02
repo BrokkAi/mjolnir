@@ -1259,13 +1259,20 @@ func (c *grokCapture) keepModifiedTime(copy string, home string, artifact string
 
 // finish is the captured session directory. A 1.0 session with a long working
 // directory keeps the real path in a `.cwd` file beside its sessions, outside
-// the session's own artifacts; it is copied next to the capture so the
-// projection decodes the directory as the preview did.
+// the session's own artifacts; it is copied next to the capture only when the
+// projection cannot already resolve an absolute cwd from `summary.json` or the
+// percent-encoded directory name.
 func (c *grokCapture) finish(sourcePath string) (string, error) {
 	if c.directory == "" {
 		return "", errors.New("selected Grok Build session is missing from the capture")
 	}
 	if !strings.HasPrefix(c.relative, "sessions/") {
+		return c.directory, nil
+	}
+	if _, summaryCwd := grokListingMetadata(c.directory); summaryCwd != nil {
+		return c.directory, nil
+	}
+	if decoded, ok := urlDecode(filepath.Base(filepath.Dir(c.directory))); ok && core.IsAbsoluteOnHostOrTarget(decoded) {
 		return c.directory, nil
 	}
 	recorded, err := os.ReadFile(filepath.Join(filepath.Dir(sourcePath), ".cwd"))

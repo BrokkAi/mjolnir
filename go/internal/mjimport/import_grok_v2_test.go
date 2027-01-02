@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -361,6 +362,17 @@ func TestGrokBrokenAgentHostSessionIsRefusedInsteadOfFallingBackToTheLegacyCopy(
 			complete(t, filepath.Join(stored, "sessions", filepath.Base(session)))
 			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
 		}},
+		{"symlinked empty agent-host directory", true, func(t *testing.T, home, session string) {
+			stored := filepath.Join(home, "stored-empty-agent-host")
+			importTestMkdir(t, filepath.Join(stored, "sessions"))
+			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
+		}},
+		{"symlinked empty sessions directory", true, func(t *testing.T, home, session string) {
+			stored := filepath.Join(home, "stored-empty-sessions")
+			importTestMkdir(t, stored)
+			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
+			importTestSymlink(t, stored, filepath.Dir(session))
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.unix {
@@ -617,5 +629,27 @@ func TestGrokCaptureNormalizesWindowsSeparatorsAndMatchesUntimedWALClock(t *test
 	if _, err := ImportNativeSession(&config, &state,
 		grokV2Request(home, fixture.dir, grokV2SharedID, filepath.Join(directory, "archives"), &preview), nil); err != nil {
 		t.Fatalf("untimed WAL import failed: %v", err)
+	}
+
+	// A legacy 1.0 session whose cwd comes from summary.json or the encoded
+	// directory name must not fail when an unrelated stale `.cwd` is unreadable.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		legacyHome := filepath.Join(directory, "grok-unreadable-cwd")
+		legacy := grokV2Legacy(t, legacyHome, cwd)
+		dotCwd := filepath.Join(filepath.Dir(legacy), ".cwd")
+		importTestWrite(t, dotCwd, cwd+"\n")
+		if err := os.Chmod(dotCwd, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dotCwd, 0o600) })
+		legacyPreview, err := ReadGrokTranscript(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacyState := core.NewStateState()
+		if _, err := ImportNativeSession(&config, &legacyState,
+			grokV2Request(legacyHome, legacy, grokV2SharedID, filepath.Join(directory, "legacy-archives"), &legacyPreview), nil); err != nil {
+			t.Fatalf("legacy import with unreadable unused .cwd failed: %v", err)
+		}
 	}
 }
