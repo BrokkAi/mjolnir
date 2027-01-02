@@ -223,17 +223,19 @@ func TestGrokPollFollowsMigrationFromLegacyToAgentHost(t *testing.T) {
 	}
 }
 
-// Losing either meta.json or session.sqlite from an indexed 2.0 session must
+// Losing one or both backing files from an indexed 2.0 session directory must
 // keep the 2.0 row intact (neither archived nor replaced by a stale legacy
 // shadow) and report the poll failure.
-func TestGrokPollPreservesIndexedHistoryWhenOneAgentHostFileDisappears(t *testing.T) {
+func TestGrokPollPreservesIndexedHistoryWhenAgentHostFilesDisappear(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		removeFile   string
+		removeFiles  []string
 		removeLegacy bool
 	}{
-		{"missing meta.json beside legacy shadow", "meta.json", false},
-		{"missing session.sqlite without shadow", "session.sqlite", true},
+		{"missing meta.json beside legacy shadow", []string{"meta.json"}, false},
+		{"missing session.sqlite without shadow", []string{"session.sqlite"}, true},
+		{"empty directory beside legacy shadow", []string{"meta.json", "session.sqlite"}, false},
+		{"empty directory without shadow", []string{"meta.json", "session.sqlite"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := isolatedHistory(t)
@@ -254,22 +256,136 @@ func TestGrokPollPreservesIndexedHistoryWhenOneAgentHostFileDisappears(t *testin
 				t.Fatalf("initial 2.0 row: %+v", before)
 			}
 			host.db.Close()
-			if tc.removeFile == "session.sqlite" {
-				for _, suffix := range []string{"-wal", "-shm"} {
-					os.Remove(filepath.Join(host.dir, "session.sqlite"+suffix))
+			for _, file := range tc.removeFiles {
+				if file == "session.sqlite" {
+					for _, suffix := range []string{"-wal", "-shm"} {
+						os.Remove(filepath.Join(host.dir, "session.sqlite"+suffix))
+					}
+				}
+				if err := os.Remove(filepath.Join(host.dir, file)); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if err := os.Remove(filepath.Join(host.dir, tc.removeFile)); err != nil {
-				t.Fatal(err)
-			}
 			if err := pollAdapters(t.Context(), nativeAdapters(config)); err == nil || !strings.Contains(err.Error(), grokPollID) {
-				t.Fatalf("missing %s should fail poll, got: %v", tc.removeFile, err)
+				t.Fatalf("missing %v should fail poll, got: %v", tc.removeFiles, err)
 			}
 			after := grokPollIndexed(t, db)
 			if after == nil || after.archived || after.texts != before.texts || !strings.HasPrefix(after.root, "*nativeparser.GrokBuildAgentHost/") {
 				t.Fatalf("indexed 2.0 row was lost or overwritten: before=%+v after=%+v", before, after)
 			}
 		})
+	}
+}
+
+// Once a session has been indexed from Grok 2.0, its surviving legacy 1.0
+// shadow must never overwrite it during a root outage or after the 2.0
+// session is deleted and archived, while restoring the 2.0 files reactivates it.
+func TestGrokPollKeepsAgentHostProvenanceAcrossRootOutageDeletionAndReactivation(t *testing.T) {
+	db := isolatedHistory(t)
+	home := t.TempDir()
+	config := grokPollConfig(home)
+	poll := func() error { return pollAdapters(t.Context(), nativeAdapters(config)) }
+
+	grokPollLegacy(t, home, "legacy prompt")
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	host := newGrokPollHost(t, home, "T1")
+	host.setTurns(t, "T1", "T2")
+	host.db.Close()
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	active := grokPollIndexed(t, db)
+	if active == nil || active.archived || active.texts != "T1|answer T1|T2|answer T2" || !strings.HasPrefix(active.root, "*nativeparser.GrokBuildAgentHost/") {
+		t.Fatalf("migrated row: %+v", active)
+	}
+
+	// Whole 2.0 root vanishes temporarily while legacy survives: poll errors
+	// and keeps the active 2.0 row unchanged.
+	agentHostRoot := filepath.Join(home, "agent-host", "sessions")
+	offlineRoot := agentHostRoot + "-offline"
+	if err := os.Rename(agentHostRoot, offlineRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := poll(); err == nil || !strings.Contains(err.Error(), "incomplete native inventory") {
+		t.Fatalf("whole root outage: %v", err)
+	}
+	if row := grokPollIndexed(t, db); row == nil || *row != *active {
+		t.Fatalf("row changed during whole root outage: want %+v, got %+v", active, row)
+	}
+
+	// Restore root, then remove just the 2.0 session directory while keeping
+	// the legacy copy on disk. Two consecutive polls must archive and keep the
+	// 2.0 transcript without reverting to legacy.
+	if err := os.Rename(offlineRoot, agentHostRoot); err != nil {
+		t.Fatal(err)
+	}
+	backupSession := filepath.Join(t.TempDir(), grokPollID)
+	if err := os.Rename(host.dir, backupSession); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 1; pass <= 2; pass++ {
+		if err := poll(); err != nil {
+			t.Fatalf("post-delete poll %d: %v", pass, err)
+		}
+		row := grokPollIndexed(t, db)
+		if row == nil || !row.archived || row.texts != active.texts || row.root != active.root {
+			t.Fatalf("post-delete poll %d reverted or lost 2.0 row: %+v", pass, row)
+		}
+	}
+
+	// Restoring the exact same 2.0 files (same token) unarchives the row.
+	if err := os.Rename(backupSession, host.dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := poll(); err != nil {
+		t.Fatalf("reactivation poll: %v", err)
+	}
+	if row := grokPollIndexed(t, db); row == nil || row.archived || row.texts != active.texts || row.root != active.root {
+		t.Fatalf("reactivated row: %+v", row)
+	}
+}
+
+// Across multiple configured Grok homes, every 2.0 store must run before any
+// 1.0 store so an earlier profile's legacy shadow cannot beat a later
+// profile's 2.0 copy while a distinct legacy-only session still indexes.
+func TestGrokPollOrdersAllAgentHostHomesBeforeLegacyHomes(t *testing.T) {
+	db := isolatedHistory(t)
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+	grokPollLegacy(t, homeA, "stale legacy duplicate")
+	const legacyOnlyID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	legacyOnlyDir := filepath.Join(homeA, "sessions", "%2Frepo", legacyOnlyID)
+	if err := os.MkdirAll(legacyOnlyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"chat_history.jsonl": "{\"type\":\"user\",\"content\":\"only legacy\"}\n{\"type\":\"assistant\",\"content\":\"legacy reply\"}\n",
+		"summary.json":       `{"info":{"cwd":"/repo"}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(legacyOnlyDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newGrokPollHost(t, homeB, "home B v2 turn")
+
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"grok-a": core.NewHarnessProfile(core.HarnessKindGrok, homeA),
+		"grok-b": core.NewHarnessProfile(core.HarnessKindGrok, homeB),
+	}
+	if err := pollAdapters(t.Context(), nativeAdapters(&config)); err != nil {
+		t.Fatal(err)
+	}
+	shared := grokPollIndexed(t, db)
+	if shared == nil || shared.archived || shared.texts != "home B v2 turn|answer home B v2 turn" || !strings.HasPrefix(shared.root, "*nativeparser.GrokBuildAgentHost/") {
+		t.Fatalf("shared session should come from homeB 2.0 store: %+v", shared)
+	}
+	legacyOnlyRowID := store.NativeHistoryID(core.HarnessKindGrok.ID(), legacyOnlyID)
+	var texts string
+	if err := db.QueryRow("SELECT group_concat(text, '|') FROM (SELECT text FROM history_messages WHERE session_id = ?1 ORDER BY sort_pos)", legacyOnlyRowID).Scan(&texts); err != nil || texts != "only legacy|legacy reply" {
+		t.Fatalf("distinct legacy-only session: texts=%q err=%v", texts, err)
 	}
 }
 

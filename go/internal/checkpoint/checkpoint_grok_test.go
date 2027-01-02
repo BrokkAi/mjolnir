@@ -3,6 +3,7 @@ package checkpoint
 import (
 	"bytes"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -33,9 +34,11 @@ func TestGrokConversationFiles(t *testing.T) {
 		}
 	}
 	// Relative socket names fit even when the system temp path is long.
+	// Keep the unrelated 2.0 socket under another ID so "id" stays a true
+	// legacy-only session.
 	home := t.TempDir()
 	t.Chdir(home)
-	for _, dir := range []string{"agent-host/sessions/other", root + "sockets", "sessions/key/other", legacy + "nested"} {
+	for _, dir := range []string{"agent-host/sessions/other/sockets", "sessions/key/other", legacy + "nested"} {
 		checkpointMkdirAll(t, dir)
 		if runtime.GOOS != "windows" {
 			socket := checkpointMust(net.Listen("unix", filepath.Join(dir, "sock")))(t)
@@ -47,26 +50,108 @@ func TestGrokConversationFiles(t *testing.T) {
 	if !checkpointSamePaths(paths, []string{legacy + "updates.jsonl"}) {
 		t.Fatalf("collected %v", paths)
 	}
-	// A partial 2.0 store beside a legacy shadow must fail capture rather than
-	// falling back to stale legacy history or shipping an unresumable partial dir.
-	for _, partial := range []string{"meta.json", "session.sqlite"} {
+	// Any existing 2.0 session directory (empty, excluded files only, or
+	// missing one backing file) beside a legacy shadow must fail capture and
+	// live sync rather than falling back to stale 1.0 history.
+	for _, tc := range []struct {
+		name  string
+		setup func(dir string)
+	}{
+		{"empty directory", func(string) {}},
+		{"excluded files only", func(dir string) {
+			checkpointMkdirAll(t, filepath.Join(dir, "sockets"))
+			checkpointWriteFile(t, filepath.Join(dir, "usage.json"), []byte("{}"))
+			checkpointWriteFile(t, filepath.Join(dir, ".meta.json.1.tmp"), []byte("{}"))
+		}},
+		{"only meta.json", func(dir string) {
+			checkpointWriteFile(t, filepath.Join(dir, "meta.json"), []byte("{}"))
+		}},
+		{"only session.sqlite", func(dir string) {
+			db := openTestDatabase(t, filepath.Join(dir, "session.sqlite"))
+			checkpointNoError(t, db.Close())
+		}},
+	} {
 		partialHome := t.TempDir()
 		checkpointMkdirAll(t, filepath.Join(partialHome, legacy))
 		checkpointWriteFile(t, filepath.Join(partialHome, legacy, "chat_history.jsonl"), []byte("{}"))
-		checkpointMkdirAll(t, filepath.Join(partialHome, root))
-		partialPath := filepath.Join(partialHome, root, partial)
-		if partial == "session.sqlite" {
-			db := openTestDatabase(t, partialPath)
-			checkpointNoError(t, db.Close())
-		} else {
-			checkpointWriteFile(t, partialPath, []byte("{}"))
-		}
+		dir := filepath.Join(partialHome, root)
+		checkpointMkdirAll(t, dir)
+		tc.setup(dir)
 		if _, err := CollectNativeArtifacts(core.HarnessKindGrok, partialHome, "id", false); err == nil || !strings.Contains(err.Error(), "incomplete") {
-			t.Fatalf("partial %s beside legacy: %v", partial, err)
+			t.Fatalf("%s beside legacy: %v", tc.name, err)
 		}
 		if _, err := CollectNativeArtifacts(core.HarnessKindGrok, partialHome, "id", true); err == nil || !strings.Contains(err.Error(), "incomplete") {
-			t.Fatalf("partial %s beside legacy (allowEmpty): %v", partial, err)
+			t.Fatalf("%s beside legacy (allowEmpty): %v", tc.name, err)
 		}
+		if _, err := CollectNativeSyncArtifacts(t.Context(), core.HarnessKindGrok, partialHome, "id", true, t.TempDir()); err == nil || !strings.Contains(err.Error(), "incomplete") {
+			t.Fatalf("%s beside legacy (live sync): %v", tc.name, err)
+		}
+	}
+	// A complete 2.0 store succeeds even when the stale legacy tree is
+	// unreadable, and ignores sockets inside its own subdirectories.
+	v2Home := t.TempDir()
+	v2Dir := filepath.Join(v2Home, root)
+	checkpointMkdirAll(t, v2Dir)
+	checkpointWriteFile(t, filepath.Join(v2Dir, "meta.json"), []byte("{}"))
+	v2DB := openTestDatabase(t, filepath.Join(v2Dir, "session.sqlite"))
+	checkpointNoError(t, v2DB.Close())
+	checkpointMkdirAll(t, filepath.Join(v2Dir, "sockets"))
+	legacyRoot := filepath.Join(v2Home, "sessions")
+	checkpointMkdirAll(t, filepath.Join(legacyRoot, "cwd", "id"))
+	checkpointWriteFile(t, filepath.Join(legacyRoot, "cwd", "id", "chat_history.jsonl"), []byte("{}"))
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		checkpointNoError(t, os.Chmod(legacyRoot, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(legacyRoot, 0o700) })
+	}
+	v2Paths := nativeArtifactPaths(checkpointMust(CollectNativeArtifacts(core.HarnessKindGrok, v2Home, "id", false))(t))
+	if !checkpointSamePaths(v2Paths, []string{root + "meta.json", root + "session.sqlite"}) {
+		t.Fatalf("complete 2.0 collected %v", v2Paths)
+	}
+}
+
+func TestGrokImportCollectsSelectedSourceAndRejectsSupersededLegacy(t *testing.T) {
+	t.Parallel()
+	const id = "session-import-id"
+	home := t.TempDir()
+	legacyDir := filepath.Join(home, "sessions", "%2Frepo", id)
+	checkpointMkdirAll(t, legacyDir)
+	checkpointWriteFile(t, filepath.Join(legacyDir, "chat_history.jsonl"), []byte("{}"))
+	checkpointWriteFile(t, filepath.Join(legacyDir, "summary.json"), []byte(`{"info":{"cwd":"/repo"}}`))
+
+	// Legacy-only import collects only the selected legacy directory.
+	legacyGot := nativeArtifactPaths(checkpointMust(CollectImportNativeArtifacts(core.HarnessKindGrok, home, id, legacyDir))(t))
+	wantLegacy := []string{
+		filepath.Join("sessions", "%2Frepo", id, "chat_history.jsonl"),
+		filepath.Join("sessions", "%2Frepo", id, "summary.json"),
+	}
+	if !checkpointSamePaths(legacyGot, wantLegacy) {
+		t.Fatalf("legacy import collected %v, want %v", legacyGot, wantLegacy)
+	}
+
+	// Once a 2.0 directory exists for the same ID, importing the stale legacy
+	// source must be refused rather than silently archiving 2.0 bytes.
+	v2Dir := filepath.Join(home, "agent-host", "sessions", id)
+	checkpointMkdirAll(t, v2Dir)
+	if _, err := CollectImportNativeArtifacts(core.HarnessKindGrok, home, id, legacyDir); err == nil || !strings.Contains(err.Error(), "migrated") {
+		t.Fatalf("superseded legacy import: %v", err)
+	}
+	// Incomplete 2.0 directory fails import.
+	checkpointWriteFile(t, filepath.Join(v2Dir, "meta.json"), []byte(`{"workspacePaths":["/repo"]}`))
+	if _, err := CollectImportNativeArtifacts(core.HarnessKindGrok, home, id, v2Dir); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("incomplete 2.0 import: %v", err)
+	}
+	// Complete 2.0 directory captures only meta.json and session.sqlite.
+	db := openTestDatabase(t, filepath.Join(v2Dir, "session.sqlite"))
+	execTestDatabase(t, db, "CREATE TABLE turns (body TEXT)")
+	execTestDatabase(t, db, "INSERT INTO turns VALUES ('v2')")
+	checkpointNoError(t, db.Close())
+	v2Got := nativeArtifactPaths(checkpointMust(CollectImportNativeArtifacts(core.HarnessKindGrok, home, id, v2Dir))(t))
+	wantV2 := []string{
+		filepath.Join("agent-host", "sessions", id, "meta.json"),
+		filepath.Join("agent-host", "sessions", id, "session.sqlite"),
+	}
+	if !checkpointSamePaths(v2Got, wantV2) {
+		t.Fatalf("2.0 import collected %v, want %v", v2Got, wantV2)
 	}
 }
 

@@ -20,15 +20,14 @@ type grokHostBlob struct {
 }
 
 // grokHostBlobs stores each message as a blob named by its SHA-256 and a root
-// blob listing them in order as protobuf field 1. The root also carries fields
-// a reader must skip: a varint, a fixed64, a fixed32, and a field-1 entry that
-// is not a hash.
+// blob listing them in order as protobuf field 1. The root also carries
+// unknown fields a reader must skip: a varint, a fixed64, a fixed32, and
+// length-delimited bytes.
 func grokHostBlobs(t testing.TB, messages []any) (root string, blobs []grokHostBlob) {
 	t.Helper()
 	var rootBlob []byte
 	rootBlob = append(rootBlob, 0x10, 0x05)                     // field 2, varint
 	rootBlob = append(rootBlob, 0x19, 1, 2, 3, 4, 5, 6, 7, 8)   // field 3, fixed64
-	rootBlob = append(rootBlob, 0x0a, 0x03, 'a', 'b', 'c')      // field 1, not 32 bytes
 	rootBlob = append(rootBlob, 0x25, 1, 2, 3, 4)               // field 4, fixed32
 	rootBlob = append(rootBlob, 0x1a, 0x04, 'x', 'y', 'z', 'w') // field 3, bytes
 	for _, message := range messages {
@@ -341,15 +340,23 @@ func TestGrokAgentHostDamagedSessionsFailInsteadOfShrinking(t *testing.T) {
 		t.Fatal("damaged meta.json parsed")
 	}
 
-	// Each of these root blobs is cut short in its own way.
+	// Each of these root blobs is malformed or cut short in its own way,
+	// including invalid field-1 references placed beside valid hashes.
+	firstHash, err := hex.DecodeString(strings.TrimPrefix(blobs[0].key, "agentKv:blob:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validEntry := append([]byte{0x0a, 0x20}, firstHash...)
 	for name, root := range map[string][]byte{
-		"tag":     {0x80},
-		"varint":  {0x10, 0x80},
-		"length":  {0x0a},
-		"field":   {0x0a, 0x20, 1, 2, 3},
-		"fixed64": {0x19, 1, 2},
-		"group":   {0x0b},
-		"zero":    {0x00, 0x00},
+		"tag":               {0x80},
+		"varint":            {0x10, 0x80},
+		"length":            {0x0a},
+		"field":             {0x0a, 0x20, 1, 2, 3},
+		"fixed64":           {0x19, 1, 2},
+		"group":             {0x0b},
+		"zero":              {0x00, 0x00},
+		"field1-short-hash": append(append([]byte(nil), validEntry...), 0x0a, 0x03, 'a', 'b', 'c'),
+		"field1-wrong-wire": append(append([]byte(nil), validEntry...), 0x08, 0x05),
 	} {
 		s := fixture("root-" + name)
 		grokHostPut(t, s.db, "cursorDiskKV", "agentKv:blob:"+strings.Repeat("a", 64), root)
@@ -416,10 +423,11 @@ func TestGrokAgentHostReadsCommitsThatAreOnlyInTheWriteAheadLog(t *testing.T) {
 func TestGrokAgentHostStoreLayoutAndScope(t *testing.T) {
 	home := t.TempDir()
 	s := grokHostFixture(t, home, "uuid", nil, []any{grokMap{"role": "user", "content": "hello"}})
-	// Empty directories, stray files, and legacy 1.0 directories are not 2.0
-	// sessions. A partial 2.0 directory (only meta.json or only session.sqlite)
+	// Stray files and legacy 1.0 directories are not 2.0 sessions. Every
+	// directory under agent-host/sessions (including empty or partial ones)
 	// stays in the store so polling fails Parse and preserves prior history.
-	kgMkdirAll(t, filepath.Join(home, "agent-host", "sessions", "empty-dir"))
+	emptyDir := filepath.Join(home, "agent-host", "sessions", "empty-dir")
+	kgMkdirAll(t, emptyDir)
 	onlyMeta := filepath.Join(home, "agent-host", "sessions", "only-meta")
 	kgMkdirAll(t, onlyMeta)
 	kgWrite(t, filepath.Join(onlyMeta, "meta.json"), "{}")
@@ -447,7 +455,7 @@ func TestGrokAgentHostStoreLayoutAndScope(t *testing.T) {
 		t.Fatalf("name %q", adapter.Name())
 	}
 	store := adapter.Store()
-	wantKeys := []string{kgCanonical(t, onlyDatabase), kgCanonical(t, onlyMeta), kgCanonical(t, s.dir)}
+	wantKeys := []string{kgCanonical(t, emptyDir), kgCanonical(t, onlyDatabase), kgCanonical(t, onlyMeta), kgCanonical(t, s.dir)}
 	gotKeys := make([]string, len(store.Keys))
 	for i, key := range store.Keys {
 		gotKeys[i] = key.Key
@@ -455,9 +463,9 @@ func TestGrokAgentHostStoreLayoutAndScope(t *testing.T) {
 	if store.HadError || !slices.Equal(gotKeys, wantKeys) {
 		t.Fatalf("store keys = %v, want %v (hadError=%v)", gotKeys, wantKeys, store.HadError)
 	}
-	for _, partial := range []string{onlyMeta, onlyDatabase} {
+	for _, partial := range []string{emptyDir, onlyMeta, onlyDatabase} {
 		if _, err := adapter.Parse(partial); err == nil {
-			t.Fatalf("partial 2.0 store %s parsed", partial)
+			t.Fatalf("incomplete 2.0 store %s parsed", partial)
 		}
 	}
 	if id, ok := adapter.NativeID(kgCanonical(t, s.dir)); !ok || id != "uuid" {

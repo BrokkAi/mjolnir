@@ -194,31 +194,48 @@ type nativeEntry struct {
 	path, token string
 	db          bool
 }
+
+var grokAgentHostRootPrefix = fmt.Sprintf("%T/", (*nativeparser.GrokBuildAgentHost)(nil))
+
 type pollSnapshot struct {
 	known          map[string]map[string]indexedSource
 	owned, claimed map[string]bool
+	grokAgentHost  map[string]bool
 	inventoried    map[string]map[string]bool
 	uncertain      map[string]bool
 	ignored        []string
 }
 
 func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
-	p := pollSnapshot{known: make(map[string]map[string]indexedSource), claimed: make(map[string]bool), inventoried: make(map[string]map[string]bool), uncertain: make(map[string]bool)}
+	p := pollSnapshot{
+		known:         make(map[string]map[string]indexedSource),
+		claimed:       make(map[string]bool),
+		grokAgentHost: make(map[string]bool),
+		inventoried:   make(map[string]map[string]bool),
+		uncertain:     make(map[string]bool),
+	}
 	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
 		var err error
 		p.owned, err = store.NativeHistoryOwners(q)
 		if err != nil {
 			return err
 		}
-		rows, err := q.Query("SELECT root_key,source_key,change_token,session_id FROM history_sessions WHERE source='native' AND archived_at_ms IS NULL")
+		rows, err := q.Query("SELECT root_key,source_key,change_token,session_id,archived_at_ms IS NOT NULL FROM history_sessions WHERE source='native'")
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var root, key, token, id string
-			if err := rows.Scan(&root, &key, &token, &id); err != nil {
+			var archived bool
+			if err := rows.Scan(&root, &key, &token, &id, &archived); err != nil {
 				return err
+			}
+			if strings.HasPrefix(root, grokAgentHostRootPrefix) {
+				p.grokAgentHost[id] = true
+			}
+			if archived {
+				continue
 			}
 			if p.known[root] == nil {
 				p.known[root] = make(map[string]indexedSource)
@@ -352,6 +369,11 @@ func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind
 		p.ignored = append(p.ignored, id)
 		return nil
 	}
+	// Once Grok 2.0 has indexed a session, never let its stale pre-migration
+	// 1.0 shadow reclaim or overwrite the row (even after deletion/archival).
+	if _, legacy := a.(*nativeparser.GrokBuild); legacy && p.grokAgentHost[id] {
+		return nil
+	}
 	if p.claimed[id] {
 		return nil
 	}
@@ -422,7 +444,7 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 		home string
 	}
 	seen := map[identity]struct{}{}
-	var adapters, archived, databases []nativeparser.Adapter
+	var adapters, archived, legacyGrok, databases []nativeparser.Adapter
 	for _, profile := range config.EnabledProfiles() {
 		kind := profile.Kind
 		if kind.IsMuse() {
@@ -454,12 +476,11 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 		// Earlier mj Grok/Muse keys used the configured home spelling,
 		// including symlinks. Keep those IDs and reconciliation scopes.
 		// Grok 2.0 migrates 1.0 sessions in place under the same ID and may
-		// leave the 1.0 copy behind, so the 2.0 store comes first and claims
-		// the ID.
+		// leave the 1.0 copy behind, so every 2.0 store runs before any 1.0
+		// store across all configured homes.
 		case core.HarnessKindGrok:
-			adapters = append(adapters,
-				nativeparser.GrokBuildAgentHostInHome(home).KeepConfiguredPaths(),
-				nativeparser.GrokBuildInHome(home).KeepConfiguredPaths())
+			adapters = append(adapters, nativeparser.GrokBuildAgentHostInHome(home).KeepConfiguredPaths())
+			legacyGrok = append(legacyGrok, nativeparser.GrokBuildInHome(home).KeepConfiguredPaths())
 		case core.HarnessKindMuse, core.HarnessKindMuseNative:
 			// Share the import root, including native Windows separators.
 			root, err := checkpoint.MuseSessionsRoot(home)
@@ -479,5 +500,5 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 			panic(fmt.Sprintf("unknown harness kind %q", string(profile.Kind)))
 		}
 	}
-	return append(append(adapters, archived...), databases...)
+	return append(append(append(adapters, archived...), legacyGrok...), databases...)
 }

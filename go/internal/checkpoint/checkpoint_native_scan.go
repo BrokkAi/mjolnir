@@ -228,28 +228,34 @@ func collectNativeArtifactsImpl(ctx context.Context, harness core.HarnessKind, h
 		probe.cache = cache
 	}
 	output := []core.NativeArtifact{}
-	for _, relative := range roots {
-		root := core.Join(home, relative)
-		if checkpointIsDir(root) {
-			if err := collectNativeTree(ctx, harness, home, root, sessionID, false, &probe, &output, staging); err != nil {
+	if harness == core.HarnessKindGrok {
+		agentHostDir, exists, err := inspectGrokAgentHostDir(home, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			if err := collectNativeTree(ctx, harness, home, agentHostDir, sessionID, true, &probe, &output, staging); err != nil {
 				return nil, err
 			}
+			if !grokHasAgentHostPairFor(nativeArtifactPaths(output), sessionID) {
+				return nil, fmt.Errorf("Grok Build 2.0 session %s is incomplete (missing meta.json or session.sqlite); refusing to archive a partial store or fall back to legacy history", sessionID)
+			}
+		} else {
+			legacyRoot := core.Join(home, "sessions")
+			if checkpointIsDir(legacyRoot) {
+				if err := collectNativeTree(ctx, harness, home, legacyRoot, sessionID, false, &probe, &output, staging); err != nil {
+					return nil, err
+				}
+			}
 		}
-	}
-	// Grok migrates on first reopen and leaves a stale 1.x copy behind.
-	// Once any 2.0 artifact exists for this session, require a complete 2.0
-	// pair rather than falling back to stale legacy history or shipping a
-	// partial 2.0 directory the worker will refuse to reopen.
-	if harness == core.HarnessKindGrok {
-		paths := nativeArtifactPaths(output)
-		switch {
-		case grokHasAgentHostPairFor(paths, sessionID):
-			output = slices.DeleteFunc(output, func(a core.NativeArtifact) bool {
-				legacy, ok := grokSessionComponents(a.RelativePath)
-				return ok && legacy.session == sessionID
-			})
-		case grokHasAnyAgentHostArtifactFor(paths, sessionID):
-			return nil, fmt.Errorf("Grok Build 2.0 session %s is incomplete (missing meta.json or session.sqlite); refusing to archive a partial store or fall back to legacy history", sessionID)
+	} else {
+		for _, relative := range roots {
+			root := core.Join(home, relative)
+			if checkpointIsDir(root) {
+				if err := collectNativeTree(ctx, harness, home, root, sessionID, false, &probe, &output, staging); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	if harness == core.HarnessKindKimi && len(output) > 0 {
@@ -278,10 +284,36 @@ func nativeArtifactPaths(artifacts []core.NativeArtifact) []string {
 	return paths
 }
 
-func grokHasAnyAgentHostArtifactFor(paths []string, sessionID string) bool {
+// inspectGrokAgentHostDir checks `<home>/agent-host/sessions/<sessionID>`
+// without following symlinks inside home (preserving configured home aliases).
+// Returns (path, true, nil) when the 2.0 session directory exists, ("", false,
+// nil) only when a path segment is absent, and an error on inspection failure,
+// symlink traversal, or a non-directory entry.
+func inspectGrokAgentHostDir(home string, sessionID string) (string, bool, error) {
+	current := home
+	for _, segment := range []string{"agent-host", "sessions", sessionID} {
+		current = core.Join(current, segment)
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("inspect Grok Build 2.0 session path %s: %w", current, err)
+		}
+		if checkpointIsSymlink(info) {
+			return "", false, fmt.Errorf("Grok Build 2.0 session path %s traverses a symlink", current)
+		}
+		if !info.IsDir() {
+			return "", false, fmt.Errorf("Grok Build 2.0 session path %s is not a directory", current)
+		}
+	}
+	return current, true, nil
+}
+
+func grokHasAnyAgentHostArtifact(paths []string) bool {
 	return slices.ContainsFunc(paths, func(path string) bool {
-		c, ok := grokAgentHostComponents(path)
-		return ok && (sessionID == "" || c.session == sessionID)
+		_, ok := grokAgentHostComponents(path)
+		return ok
 	})
 }
 
@@ -324,7 +356,7 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 	}
 	switch harness {
 	case core.HarnessKindGrok:
-		if grokHasAnyAgentHostArtifactFor(sessionFiles, "") {
+		if grokHasAnyAgentHostArtifact(sessionFiles) {
 			return grokHasAgentHostPair(sessionFiles)
 		}
 		return slices.ContainsFunc(sessionFiles, func(path string) bool {
@@ -428,6 +460,9 @@ func CollectImportNativeArtifacts(harness core.HarnessKind, home string, session
 	if harness.IsMuse() {
 		return collectMuseImportArtifacts(home, sessionID, sourcePath)
 	}
+	if harness == core.HarnessKindGrok {
+		return collectGrokImportArtifacts(home, sessionID, sourcePath)
+	}
 	if harness != core.HarnessKindCodex {
 		return CollectNativeArtifacts(harness, home, sessionID, false)
 	}
@@ -508,6 +543,66 @@ func collectMuseImportArtifacts(home string, sessionID string, sourcePath string
 		output[i].RelativePath = core.Join(".data/muse/sessions", output[i].RelativePath)
 	}
 	checkpointSortArtifacts(output)
+	return output, nil
+}
+
+// collectGrokImportArtifacts captures only the exact Grok Build session
+// directory chosen for import. If a legacy 1.0 directory was selected but a
+// 2.0 directory exists for the same ID, refuse so preview and archive never
+// disagree.
+func collectGrokImportArtifacts(home string, sessionID string, sourcePath string) ([]core.NativeArtifact, error) {
+	if err := ValidateComponent(sessionID, "Grok Build native session ID"); err != nil {
+		return nil, err
+	}
+	relative, ok := checkpointStripPrefix(sourcePath, home)
+	if !ok {
+		return nil, fmt.Errorf("Grok Build session %s is outside %s: %w", sourcePath, home, errCheckpointPrefixNotFound)
+	}
+	if err := validateRelativePath(relative); err != nil {
+		return nil, err
+	}
+	if err := ensureNoSymlinkAncestors(home, relative); err != nil {
+		return nil, err
+	}
+	target := core.Join(home, relative)
+	info, err := os.Lstat(target)
+	if err != nil {
+		return nil, fmt.Errorf("inspect Grok Build session %s: %w", sourcePath, err)
+	}
+	if checkpointIsSymlink(info) || !info.IsDir() {
+		return nil, fmt.Errorf("Grok Build session %s is not a regular directory", sourcePath)
+	}
+	components := checkpointComponents(relative)
+	if len(components) != 3 || !validGrokComponents(components) || components[2].text != sessionID {
+		return nil, fmt.Errorf("Grok Build session %s is outside its native session root", sourcePath)
+	}
+	isAgentHost := components[0].text == "agent-host" && components[1].text == "sessions"
+	isLegacy := components[0].text == "sessions"
+	if !isAgentHost && !isLegacy {
+		return nil, fmt.Errorf("Grok Build session %s is outside its native session root", sourcePath)
+	}
+	if isLegacy {
+		_, hasAgentHost, err := inspectGrokAgentHostDir(home, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if hasAgentHost {
+			return nil, fmt.Errorf("Grok Build session %s has migrated to agent-host/sessions/%s; select it again", sessionID, sessionID)
+		}
+	}
+	output := []core.NativeArtifact{}
+	if err := collectNativeTree(context.Background(), core.HarnessKindGrok, home, target, sessionID, true, &codexProbeContext{}, &output, nil); err != nil {
+		return nil, err
+	}
+	checkpointSortArtifacts(output)
+	paths := nativeArtifactPaths(output)
+	if isAgentHost {
+		if !grokHasAgentHostPairFor(paths, sessionID) {
+			return nil, fmt.Errorf("Grok Build 2.0 session %s is incomplete (missing meta.json or session.sqlite); refusing to archive a partial store", sessionID)
+		}
+	} else if !NativeArtifactsHoldConversation(core.HarnessKindGrok, paths) {
+		return nil, errors.New(NoSessionArtifacts)
+	}
 	return output, nil
 }
 

@@ -605,13 +605,10 @@ func (a *GrokBuildAgentHost) Store() *Store {
 		for _, name := range grokAgentHostFiles {
 			kgTrackFile(kgJoin(path, name), &files, &store.HadError)
 		}
-		// Retain any session directory that still holds a backing file so a
-		// partial 2.0 store keeps its identity, fails Parse, and preserves the
-		// last good indexed transcript instead of yielding to a stale 1.0 copy
-		// or archiving the row.
-		if len(files) == 0 {
-			continue
-		}
+		// Retain every session directory under agent-host/sessions so an empty
+		// or partial 2.0 store keeps its identity, fails Parse, and preserves
+		// the last good indexed transcript instead of yielding to a stale 1.0
+		// copy or archiving the row.
 		store.Keys = append(store.Keys, StoreKey{Key: grokAbsolute(path), Token: grokChangeToken(files)})
 		store.Files = append(store.Files, files...)
 	}
@@ -815,8 +812,13 @@ func grokRootBlobHashes(data []byte) ([]string, error) {
 			return nil, errors.New("malformed protobuf tag")
 		}
 		data = data[n:]
+		field := tag >> 3
+		wire := tag & 7
+		if field == 1 && wire != 2 {
+			return nil, fmt.Errorf("malformed protobuf field 1 wire type %d", wire)
+		}
 		var skip uint64
-		switch wire := tag & 7; wire {
+		switch wire {
 		case 0:
 			_, n := binary.Uvarint(data)
 			if n <= 0 {
@@ -836,7 +838,10 @@ func grokRootBlobHashes(data []byte) ([]string, error) {
 			if length > uint64(len(data)) {
 				return nil, errors.New("truncated protobuf field")
 			}
-			if tag>>3 == 1 && length == sha256Size {
+			if field == 1 {
+				if length != sha256Size {
+					return nil, fmt.Errorf("malformed protobuf message reference length %d", length)
+				}
 				hashes = append(hashes, hex.EncodeToString(data[:length]))
 			}
 			skip = length
