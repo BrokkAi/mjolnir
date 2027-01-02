@@ -1296,10 +1296,17 @@ func TestStartCommandReplay(t *testing.T) {
 	if err != nil || len(steps) != 2 || steps[1].Phase != "failed" || steps[1].CommandID != rows[1].CommandID {
 		t.Fatalf("settled prompt: %+v %v", steps, err)
 	}
+	if err := store.DismissStartupGroup(session.ID, *action.StartupGroup); err != nil {
+		t.Fatal(err)
+	}
+	success(startRequest(app, body))
+	if steps, err := store.LoadLatestStartupGroup(session.ID); err != nil || len(steps) != 0 {
+		t.Fatalf("dismissed prompt: %+v %v", steps, err)
+	}
 	if err := store.DeleteSession(session.ID); err != nil {
 		t.Fatal(err)
 	}
-	conflict(body, "winner")
+	conflict(body, "was destroyed")
 	if !noAction(server.actions) || backend.followups.Len() != 0 {
 		t.Fatal("replay revived startup")
 	}

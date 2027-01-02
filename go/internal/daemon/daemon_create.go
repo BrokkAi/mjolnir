@@ -2032,9 +2032,8 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		commitAdmission = admission
 		return nil
 	}
-	// A create stopped before the phone was told it exists is
-	// discarded by the ordinary rollback, not left for the next
-	// daemon to provision for a client that was never answered.
+	// If publication failed, failCreate records the failed launch on the
+	// registered session. Only a published create can resume after shutdown.
 	published := publicationError == nil
 	interrupted := func() bool { return published && control.cancelledForShutdown() }
 	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)

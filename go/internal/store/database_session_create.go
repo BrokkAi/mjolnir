@@ -32,6 +32,7 @@ type CreateReceipt struct {
 }
 
 // LookupCreateCommand reads the receipt and session in one snapshot.
+// A registration rollback leaves neither row. Later launch failures keep both.
 func LookupCreateCommand(id string) (*CreateReceipt, error) {
 	conn, err := openReader(DatabasePath())
 	if err != nil {
