@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -200,10 +201,6 @@ func ScanGrokSessions(home string, report func(SessionScanProgress[LocatedGrokSe
 	return nil
 }
 
-// grokAgentHostDirectory names the directories Grok Build 2.0 keeps a
-// session's parent in, for a refusal.
-const grokAgentHostDirectory = "agent-host directory"
-
 // grokAgentHostMeta and grokAgentHostDatabase are the two files that make a
 // Grok Build 2.0 session directory importable.
 const (
@@ -218,60 +215,42 @@ const (
 // unreadable one, is a stale copy. The archive step refuses it, so the listing
 // leaves it out and the by-id lookup says why the 2.0 directory was refused.
 func grokAllCandidates(home string) ([]kimiScanCandidate, error) {
-	if _, _, reason := grokAgentHostRoot(home); reason != "" {
+	agentHostSessions, hasAgentHost, err := checkpoint.GrokAgentHostSessionsRoot(home)
+	if err != nil {
 		// Capture inspects agent-host/sessions without following links before
 		// accepting any legacy session, so an unusable 2.0 root makes every
 		// session under home unimportable.
-		slog.Debug("skipped Grok Build sessions due to unusable 2.0 root", "reason", reason)
+		slog.Debug("skipped Grok Build sessions due to unusable 2.0 root", "reason", err.Error())
 		return []kimiScanCandidate{}, nil
 	}
-	candidates, err := grokAgentHostCandidates(home)
-	if err != nil {
-		return nil, err
+	candidates := []kimiScanCandidate{}
+	if hasAgentHost {
+		candidates, err = grokAgentHostCandidates(agentHostSessions)
+		if err != nil {
+			return nil, err
+		}
 	}
 	legacy, err := grokCandidates(filepath.Join(home, "sessions"))
 	if err != nil {
 		return nil, err
 	}
 	for _, candidate := range legacy {
-		if _, err := os.Lstat(filepath.Join(home, "agent-host", "sessions", candidate.nativeSessionID)); !errors.Is(err, fs.ErrNotExist) {
-			continue
+		if hasAgentHost {
+			if _, err := os.Lstat(filepath.Join(agentHostSessions, candidate.nativeSessionID)); !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 		}
 		candidates = append(candidates, candidate)
 	}
 	return candidates, nil
 }
 
-// grokAgentHostRoot is `agent-host/sessions` when it can be archived: each of
-// the two directories must be a real directory, not a symlink. ok is false
-// when there is nothing to list, and reason says why a present directory is
-// refused.
-func grokAgentHostRoot(home string) (sessions string, ok bool, reason string) {
-	for _, directory := range []string{filepath.Join(home, "agent-host"), filepath.Join(home, "agent-host", "sessions")} {
-		switch container := grokStore.Container(directory, grokAgentHostDirectory).(type) {
-		case namedEntryAbsent:
-			return "", false, ""
-		case namedEntryRejected:
-			return "", false, string(container)
-		case namedEntryImportable:
-		}
-	}
-	return filepath.Join(home, "agent-host", "sessions"), true, ""
-}
-
-// grokAgentHostCandidates walks `agent-host/sessions/<session-uuid>`. A
+// grokAgentHostCandidates walks a verified `agent-host/sessions` root. A
 // directory that is not importable is left out, so the listing offers only
 // sessions that can be imported and the by-id lookup reports why one is
 // missing.
-func grokAgentHostCandidates(home string) ([]kimiScanCandidate, error) {
+func grokAgentHostCandidates(sessions string) ([]kimiScanCandidate, error) {
 	candidates := []kimiScanCandidate{}
-	sessions, ok, reason := grokAgentHostRoot(home)
-	if !ok {
-		if reason != "" {
-			slog.Debug("skipped the Grok Build 2.0 session store", "reason", reason)
-		}
-		return candidates, nil
-	}
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
 		if importDirectoryAbsent(sessions, err) {
@@ -307,14 +286,14 @@ func grokAgentHostCandidates(home string) ([]kimiScanCandidate, error) {
 // legacy store is searched. An existing 2.0 directory is never passed over:
 // it is returned, or refused with the reason.
 func locateNamedGrokAgentHostSession(home string, nativeSessionID string) (located LocatedGrokSession, found bool, err error) {
-	sessions, ok, reason := grokAgentHostRoot(home)
-	if !ok {
+	sessions, present, rootErr := checkpoint.GrokAgentHostSessionsRoot(home)
+	if rootErr != nil {
 		// Capture rejects any Grok session under home when agent-host or
 		// agent-host/sessions is a symlink or non-directory, even if the named
 		// ID is absent from the link target.
-		if reason != "" {
-			return LocatedGrokSession{}, true, grokStore.CannotImport(nativeSessionID, []string{reason})
-		}
+		return LocatedGrokSession{}, true, grokStore.CannotImport(nativeSessionID, []string{rootErr.Error()})
+	}
+	if !present {
 		return LocatedGrokSession{}, false, nil
 	}
 	sessionPath := filepath.Join(sessions, nativeSessionID)

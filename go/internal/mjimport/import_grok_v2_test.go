@@ -367,6 +367,17 @@ func TestGrokBrokenAgentHostSessionIsRefusedInsteadOfFallingBackToTheLegacyCopy(
 			importTestMkdir(t, filepath.Join(stored, "sessions"))
 			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
 		}},
+		{"regular file at agent-host", false, func(t *testing.T, home, session string) {
+			importTestWrite(t, filepath.Dir(filepath.Dir(session)), "not a dir")
+		}},
+		{"regular file at agent-host sessions", false, func(t *testing.T, home, session string) {
+			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
+			importTestWrite(t, filepath.Dir(session), "not a dir")
+		}},
+		{"regular file at session entry", false, func(t *testing.T, home, session string) {
+			importTestMkdir(t, filepath.Dir(session))
+			importTestWrite(t, session, "not a dir")
+		}},
 		{"symlinked empty sessions directory", true, func(t *testing.T, home, session string) {
 			stored := filepath.Join(home, "stored-empty-sessions")
 			importTestMkdir(t, stored)
@@ -379,17 +390,24 @@ func TestGrokBrokenAgentHostSessionIsRefusedInsteadOfFallingBackToTheLegacyCopy(
 				importTestSkipUnlessUnix(t)
 			}
 			home := t.TempDir()
-			grokV2Legacy(t, home, cwd)
+			legacy := grokV2Legacy(t, home, cwd)
 			test.build(t, home, filepath.Join(home, "agent-host", "sessions", grokV2SharedID))
 
 			listed, err := ListGrokSessions(home)
 			if err != nil || len(listed) != 0 {
 				t.Fatalf("the listing offered %#v (%v)", listed, err)
 			}
+			seed, err := RecentProjectDirectories(core.HarnessKindGrok, home, 10, grokV2Executor())
+			if err != nil || len(seed.Directories) != 0 {
+				t.Fatalf("recent directories offered %#v (%v)", seed.Directories, err)
+			}
 			_, err = LocateGrokSession(home, ClaudeSessionSelectionNativeSessionID(grokV2SharedID))
 			importTestErrorContains(t, err, "cannot be imported", "was not found")
 			if _, err = LocateGrokSession(home, ClaudeSessionSelectionLatest{}); err == nil {
 				t.Fatal("the latest session fell back to the stale 1.0 copy")
+			}
+			if _, err = checkpoint.CollectImportNativeArtifacts(core.HarnessKindGrok, home, grokV2SharedID, legacy); err == nil {
+				t.Fatal("capture accepted the legacy copy beside an unusable 2.0 store")
 			}
 		})
 	}

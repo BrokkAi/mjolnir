@@ -284,14 +284,25 @@ func nativeArtifactPaths(artifacts []core.NativeArtifact) []string {
 	return paths
 }
 
-// inspectGrokAgentHostDir checks `<home>/agent-host/sessions/<sessionID>`
-// without following symlinks inside home (preserving configured home aliases).
-// Returns (path, true, nil) when the 2.0 session directory exists, ("", false,
+// GrokAgentHostSessionsRoot checks `<home>/agent-host/sessions` without
+// following symlinks below home (preserving configured home aliases). It
+// returns (path, true, nil) when the 2.0 sessions directory exists, ("", false,
 // nil) only when a path segment is absent, and an error on inspection failure,
-// symlink traversal, or a non-directory entry.
+// symlink traversal, or a non-directory entry. Both checkpoint capture and
+// native import discovery share this single decision.
+func GrokAgentHostSessionsRoot(home string) (string, bool, error) {
+	return inspectGrokPathSegments(home, "agent-host", "sessions")
+}
+
+// inspectGrokAgentHostDir checks `<home>/agent-host/sessions/<sessionID>`
+// using the same no-follow directory rules as GrokAgentHostSessionsRoot.
 func inspectGrokAgentHostDir(home string, sessionID string) (string, bool, error) {
+	return inspectGrokPathSegments(home, "agent-host", "sessions", sessionID)
+}
+
+func inspectGrokPathSegments(home string, segments ...string) (string, bool, error) {
 	current := home
-	for _, segment := range []string{"agent-host", "sessions", sessionID} {
+	for _, segment := range segments {
 		current = core.Join(current, segment)
 		info, err := os.Lstat(current)
 		if errors.Is(err, fs.ErrNotExist) {
