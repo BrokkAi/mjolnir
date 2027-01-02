@@ -671,3 +671,30 @@ func TestEc2DestroyConcurrentResume(t *testing.T) {
 	}
 	dtOK(t, Ec2LaunchBlockedRefusal(s.ID, "spot"))
 }
+
+func TestConcurrentCreateCommandHasOneDurableOwner(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, createCommandRevision-1)
+	db := schemaTestWriter(t, path)
+	defer db.Close()
+	prefs := NewSessionPreferences{CreateCommand: &CreateCommand{ID: "retry", Digest: "same"}}
+	result := make(chan error, 2)
+	for _, id := range []string{"a", "b"} {
+		go func() {
+			record := session(id, "project")
+			record.State = core.SessionStateProvisioning
+			_, err := saveNewSessionWithPreferencesTo(path, &record, nil, prefs)
+			result <- err
+		}()
+	}
+	a, b := <-result, <-result
+	if (a == nil) == (b == nil) {
+		t.Fatalf("write results: %v, %v", a, b)
+	}
+	var count, joined int
+	schemaTestRow(t, db, "SELECT count(*),count(c.command_id) FROM sessions s LEFT JOIN session_create_commands c ON c.session_id=s.session_id", nil, &count, &joined)
+	if count != 1 || joined != 1 {
+		t.Fatalf("sessions=%d with receipts=%d", count, joined)
+	}
+}

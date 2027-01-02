@@ -190,6 +190,9 @@ var workspaceExportTablePolicies = []exportPolicy{
 	{"sourcePurgeOnly", "alert_events", "destination" + selected + " OR identity IN (SELECT identity FROM push_entries WHERE session" + selected + ")"},
 	{"sourcePurgeOnly", "push_entry_deliveries", "flight_session" + selected + " OR identity IN (SELECT identity FROM push_entries WHERE session" + selected + ")"},
 	{"session", "activity_dismissed_replies api_config_results api_events api_idempotency api_session_activity guardian_reviews internal_inference_usage mailbox_delivery_state mailbox_reset_frontiers operator_away_requests operator_away_workers session_activity_cutoffs session_checkpoints session_failure_facts session_memory_keys session_mount_access session_mounts session_moves session_native_conversations session_notices session_steering session_suspend_generations session_targets session_work_complete startup_steps subagent_turn_handbacks turn_review_state", "session_id" + selected},
+	// Creation IDs belong to the accepting instance. Keep the receipt there
+	// even when export removes the session, so a retry cannot recreate it.
+	{"globalSkip", "session_create_commands", ""},
 	{"globalSkip", "daemon_instance_metadata ec2_destroy_requests ec2_keep_s3_bucket_setup ec2_move_grants ec2_terminated_operations github_seen_items github_watch_cursors hidden_native_sessions host_container_sizes host_snapshot_cache mount_history operator_away oracle_preference pending_tree_removals profile_config_cache project_discovery_failures project_discovery_progress project_locations project_seed_failures project_seed_homes push_devices push_entry_cutover push_observation quota_history quota_preferred_profiles quota_reset_cache role_assignment_changes role_assignment_state schema_compatibility schema_migrations store_fence subagent_preference supervisor_preference target_secret_scrub_pending tool_detail_backfill writer_generation", ""},
 }
 
@@ -726,6 +729,11 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 	defer tx.Rollback()
 	if err := p.prepare(tx, ""); err != nil {
 		return err
+	}
+	// The receipts stay (see the policy for session_create_commands); mark
+	// them so a retry learns the session moved rather than was destroyed.
+	if _, err := tx.Exec("UPDATE session_create_commands SET exported=1 WHERE session_id IN export_sessions"); err != nil {
+		return fmt.Errorf("mark exported creation receipts: %w", err)
 	}
 	for _, id := range p.SessionIDs {
 		if err := rememberHistoryOwnership(tx, id); err != nil {

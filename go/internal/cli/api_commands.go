@@ -177,6 +177,7 @@ var errInterrupted = errors.New("interrupted") //l10n:ignore sentinel that ends 
 
 // newArgs are the arguments of `mj new`.
 type newArgs struct {
+	commandID *string
 	// profile is the profile the session runs its harness from. Omit it to
 	// use the saved default saved by an interactive launch. This command
 	// does not change it.
@@ -288,6 +289,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("memory_gib", "Container memory limit in GiB. Omitted takes the default size: this bundle's configured size, else the target's, else the size last chosen for that host, else 8 GiB, capped at the host's", storeU64(&args.memoryGiB, 1), withValueName("GIB"))
 	meta.positional("prompt", "The first prompt. `-` reads it from standard input", storeOptional(&args.prompt))
 	meta.option("prompt_file", "Read the first prompt from this file instead", storeOptional(&args.promptFile), pathValue())
+	meta.option("command_id", "Stable producer-chosen identity; repeat it after an ambiguous reply", storeOptional(&args.commandID))
 	meta.flag(&args.json, "json", jsonHelp)
 	args.workspace.bind(cmd)
 	leaf(cmd, run)
@@ -1916,6 +1918,7 @@ func newSessionStartRequest(
 	memoryBytes *uint64,
 ) server.StartSessionRequest {
 	return server.StartSessionRequest{
+		CommandID:             args.commandID,
 		RememberContainerSize: false,
 		Subagents:             subagents,
 		OracleChoice:          oracleChoice,
@@ -2210,6 +2213,7 @@ func nameLaunchFlags(err error) error {
 		{"`profile_id`", "--profile"},
 		{"`target_id`", "--target"},
 		{"`bundle_id`", "--bundle"},
+		{"`command_id`", "--command-id"},
 		{"`project_directory`", "--project-directory"},
 		{"`no_later_history`", "--no-later-history"},
 		{"`at`", "--at"},

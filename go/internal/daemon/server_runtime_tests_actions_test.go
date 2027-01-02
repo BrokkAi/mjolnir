@@ -338,3 +338,26 @@ func TestAFailedActionNoticeWordsTheRefusalItReportsInTheReadersLanguage(t *test
 		t.Errorf("a refusal without words gives %q", got)
 	}
 }
+
+// Holding a permit across shutdown lets us exercise the queue's drop
+// callback deterministically, without racing a handler against the loop.
+func TestActionQueueClosesWhenTheControlLoopStops(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	api := startTestHTTPAPI(t, testRuntimeState(t))
+	permit, reserved := api.actions.TryReserve()
+	if !reserved {
+		t.Fatal("no slot to reserve in the action queue")
+	}
+	api.Stop(t)
+
+	reply, outcome := async.NewOneshot[server.ActionOutcome]()
+	permit.Send(server.ControllerRequest{Action: server.ControllerActionNew{}, Reply: reply})
+	if _, _, err := outcome.TryRecv(); !errors.Is(err, async.ErrChannelClosed) {
+		t.Fatalf("reply of a request sent after the loop stopped = %v, want %v", err, async.ErrChannelClosed)
+	}
+	if err := api.actions.TrySend(server.ControllerRequest{Action: server.ControllerActionNew{}}); !errors.Is(err, async.ErrChannelClosed) {
+		t.Fatalf("send after the loop stopped = %v, want %v", err, async.ErrChannelClosed)
+	}
+}

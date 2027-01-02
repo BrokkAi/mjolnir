@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // acceptedSession is `ActionOutcome::Accepted { session_id: Some(id), notice: None }`.
@@ -1209,5 +1210,124 @@ func TestEmptyWorkspaceAdviceNamesInstance(t *testing.T) {
 	_, err := workspaceForNewSession(t.Context(), backend, nil)
 	if err == nil || !strings.Contains(err.Error(), "`mj --instance=-work workspaces create NAME`") {
 		t.Fatalf("unexpected workspace error: %v", err)
+	}
+}
+
+func TestStartCommandReplay(t *testing.T) {
+	if !inIsolatedStore(t, t.Name()) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", nil)},
+		},
+	}
+	app, server := apiApp(t, backend, nil)
+	body := `{"bundle_id":"hel","target_id":"podman","model":"gpt-6.6","command_id":"build.1","prompt":"do it"}`
+	unavailable := func(got *httptest.ResponseRecorder) {
+		t.Helper()
+		if got.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503: %d %s", got.Code, got.Body.String())
+		}
+	}
+	// Shut down with an unread start, then retry against the closed queue.
+	unread := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, body) })
+	select {
+	case <-server.actions.Ready():
+		server.actions.Drop()
+	case <-contextWithin(t).Done():
+		t.Fatal("timed out waiting for the queued start")
+	}
+	unavailable(unread.Await(t))
+	unavailable(startRequest(app, body))
+	if receipt, err := store.LookupCreateCommand("build.1"); err != nil || receipt != nil {
+		t.Fatalf("closed queue left a receipt: %+v %v", receipt, err)
+	}
+
+	app, server = apiApp(t, backend, nil)
+	first, refused := startSessionAwaitingAction(t, app, server, body)
+	refused.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("no quota")})
+	if got := first.Await(t); got.Code != 409 {
+		t.Fatalf("refusal: %d %s", got.Code, got.Body.String())
+	}
+
+	first, req := startSessionAwaitingAction(t, app, server, body)
+	action := requireNewAction(t, req)
+	otherListener := serve(server.options)
+	duplicate := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(otherListener, body) })
+	session := store.TestSession("winner", "hel")
+	session.State = core.SessionStateProvisioning
+	rows, err := store.EncodeStartupDeliveries(session.ID, action.StartupGroup, action.InitialStartup)
+	if err != nil || len(rows) != 2 || action.StartupGroup == nil || action.CreateCommand == nil {
+		t.Fatalf("registration: %+v %v", action, err)
+	}
+	prefs := store.NewSessionPreferences{CreateCommand: action.CreateCommand, Startup: rows}
+	// A rejected write after inserting the command must release the ID.
+	invalid := session
+	invalid.LastProfile = ""
+	if _, err := store.SaveNewSessionWithPreferences(&invalid, nil, prefs); err == nil {
+		t.Fatal("invalid registration committed")
+	}
+	if _, err := store.SaveNewSessionWithPreferences(&session, nil, prefs); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a dropped acknowledgement immediately after registration.
+	req.Reply.Drop()
+	unavailable(first.Await(t))
+	success := func(got *httptest.ResponseRecorder) {
+		t.Helper()
+		if got.Code != 201 || jsonBody(t, got)["session_id"] != "winner" || jsonBody(t, got)["turn_id"] != nil {
+			t.Fatalf("replay: %d %s", got.Code, got.Body.String())
+		}
+	}
+	success(duplicate.Await(t))
+	success(startRequest(app, body))
+	if !noAction(server.actions) || backend.followups.Len() != 0 {
+		t.Fatal("replay dispatched another action or follow-up")
+	}
+	if err := writer.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	writer = store.InstallIsolatedTestWriter()
+	// The profile that won the original draw is no longer available.
+	backend.sessionModelCandidates = &accounts.SubagentCandidates{}
+	app, server = apiApp(t, backend, nil)
+	success(startRequest(app, body))
+	conflict := func(body, reason string) {
+		t.Helper()
+		got := startRequest(app, body)
+		if got.Code != 409 || !strings.Contains(got.Body.String(), reason) {
+			t.Fatalf("conflict: %d %s", got.Code, got.Body.String())
+		}
+	}
+	conflict(strings.Replace(body, "podman", "raw", 1), "already created session winner with a different request")
+	conflict(strings.Replace(body, "do it", "other", 1), "different request")
+	if err := store.FailStartupGroup(session.ID, *action.StartupGroup, "configuration rejected"); err != nil {
+		t.Fatal(err)
+	}
+	success(startRequest(app, body))
+	steps, err := store.LoadLatestStartupGroup(session.ID)
+	if err != nil || len(steps) != 2 || steps[1].Phase != "failed" || steps[1].CommandID != rows[1].CommandID {
+		t.Fatalf("settled prompt: %+v %v", steps, err)
+	}
+	if err := store.DismissStartupGroup(session.ID, *action.StartupGroup); err != nil {
+		t.Fatal(err)
+	}
+	success(startRequest(app, body))
+	if steps, err := store.LoadLatestStartupGroup(session.ID); err != nil || len(steps) != 0 {
+		t.Fatalf("dismissed prompt: %+v %v", steps, err)
+	}
+	if err := store.DeleteSession(session.ID); err != nil {
+		t.Fatal(err)
+	}
+	conflict(body, "was destroyed")
+	if !noAction(server.actions) || backend.followups.Len() != 0 {
+		t.Fatal("replay revived startup")
 	}
 }

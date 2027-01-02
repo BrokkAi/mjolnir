@@ -894,6 +894,8 @@ func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request
 // A terminal draw carries its snapshot into admission. The viewer and
 // API enter here after selection and supply the chosen harness.
 type createPlacement struct {
+	createCommand   *store.CreateCommand
+	startupGroup    *string
 	config          *core.Config
 	expectedHarness *core.HarnessKind
 	// alternatives is whether selection weighed other profiles, so every
@@ -1149,8 +1151,11 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	var snapshot *core.Config
 	var expectedHarness *core.HarnessKind
+	var command *store.CreateCommand
+	var group *string
 	alternatives := false
 	if placement != nil {
+		command, group = placement.createCommand, placement.startupGroup
 		snapshot, expectedHarness, alternatives = placement.config, placement.expectedHarness, placement.alternatives
 	}
 	// A server selection (expected harness) chose among profiles too.
@@ -1389,6 +1394,8 @@ prepareDestination:
 			ExpectedHarness:         expectedHarness,
 			SourceProfile:           request.ProviderOfProfile,
 			InitialStartup:          initial,
+			StartupGroup:            group,
+			CreateCommand:           command,
 			ProviderKey:             providerKey,
 			RememberLaunchChoices:   request.RememberLaunchChoices,
 			SubagentPreference:      subagentPreference,
@@ -1533,8 +1540,14 @@ prepareDestination:
 			preparedTarget:        preparedTarget,
 			child:                 nil,
 			publication:           publication,
+			hasCreateReceipt:      command != nil,
 			rememberLaunchChoices: request.RememberLaunchChoices,
 		}, nil); err != nil {
+			if r.settleUnadmittedCreate(ctx, sessionID, control, err) && len(initial) > 0 {
+				// The startup group was committed with the registration; the
+				// queue settles it against the failed record.
+				r.startPersistedStartupDelivery(sessionID)
+			}
 			return client.RegisteredSession{}, nil, nil, err
 		}
 		publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")
@@ -1568,6 +1581,30 @@ checkRetry:
 	}
 
 	return client.RegisteredSession{}, nil, nil, err
+}
+
+// settleUnadmittedCreate records a refusal after registration and reports
+// whether the startup queue can run. Shutdown leaves both the create intent
+// and its pending prompt for the next daemon.
+func (r *RuntimeState) settleUnadmittedCreate(ctx context.Context, sessionID string, control LifecycleControl, admission error) bool {
+	if control.cancelledForShutdown() || (r.shutdown != nil && r.shutdown.Err() != nil) {
+		return false
+	}
+	cause := "session creation was not admitted: " + errorChainText(admission)
+	failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.FailUnadmittedCreate(sessionID, cause) })
+	if err != nil {
+		slog.Error("could not record a session creation that was not admitted",
+			"session_id", sessionID, "error", errorChainText(err), "admission_error", errorChainText(admission))
+		return false
+	}
+	if failed != nil {
+		slog.Warn("session creation was not admitted and is marked failed", "session_id", sessionID, "error", errorChainText(admission))
+		if err := r.ReloadController(ctx); err != nil {
+			slog.Warn("could not reload the controller after a session creation was not admitted",
+				"session_id", sessionID, "error", errorChainText(err))
+		}
+	}
+	return true
 }
 
 func recordedCreateIdentity(record *core.SessionRecord) (string, string) {
@@ -2021,11 +2058,10 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		commitAdmission = admission
 		return nil
 	}
-	// A create stopped before the phone was told it exists is
-	// discarded by the ordinary rollback, not left for the next
-	// daemon to provision for a client that was never answered.
-	published := publicationError == nil
-	interrupted := func() bool { return published && control.cancelledForShutdown() }
+	// A receipt makes the session discoverable even if shutdown interrupts
+	// publication. An actual publication failure owns its own cancellation.
+	accepted := inputs.hasCreateReceipt || publicationError == nil
+	interrupted := func() bool { return accepted && control.cancelledForShutdown() }
 	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)
 	commitAdmission.Release()
 	if parent != nil && provision != nil {
@@ -2045,7 +2081,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		if provision == nil {
 			return nil, publicationError
 		}
-		return nil, &errorContext{message: "discard unpublished session: " + errorChainText(provision), cause: publicationError}
+		return nil, &errorContext{message: "session creation interrupted before publication: " + errorChainText(provision), cause: publicationError}
 	}
 	if provision != nil {
 		return nil, provision
@@ -2359,6 +2395,7 @@ func preparedTargetForRecovery(loaded *controller.Controller, sessionID string, 
 
 type createInputs struct {
 	publication           publication
+	hasCreateReceipt      bool
 	rememberLaunchChoices bool
 	child                 *core.SubagentRecord
 	preparedWindowsHosts  *windowsCreateHostInventory

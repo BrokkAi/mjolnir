@@ -610,27 +610,7 @@ func initialStartupDeliveries(relation *core.SubagentRecord, fastMode bool) ([]s
 		FastMode: fastMode,
 		Prompt:   &relation.InitialPrompt,
 	})
-	return encodeStartupDeliveries(relation.ChildSessionID, &groupID, steps)
-}
-
-func encodeStartupDeliveries(sessionID string, groupID *string, steps []store.StartupStepEntry) ([]store.StartupDelivery, error) {
-	deliveries := make([]store.StartupDelivery, 0, len(steps))
-	for _, step := range steps {
-		stepJSON, err := core.SerdeJSON(step.Step)
-		if err != nil {
-			return nil, err
-		}
-		deliveries = append(deliveries, store.StartupDelivery{
-			SessionID:       sessionID,
-			CommandID:       step.CommandID,
-			StepJSON:        string(stepJSON),
-			Phase:           "pending",
-			GroupID:         groupID,
-			AcceptedOrdinal: nil,
-			Error:           nil,
-		})
-	}
-	return deliveries, nil
+	return store.EncodeStartupDeliveries(relation.ChildSessionID, &groupID, steps)
 }
 
 // One child that holds processes on its parent's target, as a cap refusal

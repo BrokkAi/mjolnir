@@ -44,6 +44,9 @@ type testHTTPAPI struct {
 	Shutdown context.CancelFunc
 	// stopped yields once what the server task returned.
 	stopped <-chan error
+	// actions is the queue the server's handlers send their actions through,
+	// as startAPI returned it; zero for a fixture that runs no control loop.
+	actions async.MpscSender[server.ControllerRequest]
 }
 
 // Wait is `server.await.unwrap().unwrap()`: it waits for the server to end,
@@ -97,7 +100,7 @@ func startTestHTTPAPIWithRevisions(t *testing.T, state *RuntimeState, revisions 
 		t.Fatal(err)
 	}
 	address := listener.Addr().String()
-	_, task, err := startAPI(t.Context(), listener, testHTTPAPIToken, shutdown, remote.Control, state, services, revisions)
+	options, task, err := startAPI(t.Context(), listener, testHTTPAPIToken, shutdown, remote.Control, state, services, revisions)
 	if err != nil {
 		_ = listener.Close()
 		t.Fatalf("start the API: %v", err)
@@ -127,7 +130,7 @@ func startTestHTTPAPIWithRevisions(t *testing.T, state *RuntimeState, revisions 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testHTTPAPI{HTTP: http, URL: "http://" + address, Shutdown: cancel, stopped: stopped}
+	return testHTTPAPI{HTTP: http, URL: "http://" + address, Shutdown: cancel, stopped: stopped, actions: options.ActionTx}
 }
 
 // startTestDashboardHTTPAPI is `start_test_dashboard_http_api`: it exercises

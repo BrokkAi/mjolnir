@@ -222,6 +222,8 @@ type CreateWorkspaceResponse struct {
 // Review (a core.SessionReview, nil when omitted) needs an encoder and the
 // daemon's `deserialize_api_session_review` decoder still to port.
 type StartSessionRequest struct {
+	// CommandID makes retries of this creation return the original session.
+	CommandID *string `json:"command_id,omitempty" serde:"default"`
 	// LocalProject uses the exact local checkout as the container source.
 	LocalProject bool `json:"local_project,omitempty" serde:"default"`
 	// RememberContainerSize saves this session's container size as the

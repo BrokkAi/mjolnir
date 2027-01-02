@@ -18742,6 +18742,16 @@
         "internal/core/state.go"
       ]
     },
+    "Session %s for `command_id` %s was destroyed. Choose a new ID.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "Session %s for `command_id` %s was exported with its workspace. Check the destination instance.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -21081,6 +21091,11 @@
     "The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "The `command_id` %s already created session %s with a different request.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "The `container` command is not installed: %s": {

@@ -1314,3 +1314,52 @@ esac
 		t.Error("accepted worker relay was stopped")
 	}
 }
+
+// Registration committed but the daemon died before starting the delivery task.
+func TestCreateCommandRestoresFirstPromptOnce(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	manager := newTestRemoteManager(t, "session-1")
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateProvisioning)
+	group, prompt := "api-startup-test", "read the brief"
+	rows, err := store.EncodeStartupDeliveries(session.ID, &group, store.APIFollowupSteps(group, store.StartFollowup{Prompt: &prompt}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := store.CreateCommand{ID: "job-1", Digest: "digest"}
+	if _, err := store.SaveNewSessionWithPreferences(&session, nil, store.NewSessionPreferences{CreateCommand: &command, Startup: rows}); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.LookupCreateCommand(command.ID)
+	if err != nil || receipt == nil || receipt.SessionID != session.ID {
+		t.Fatalf("replay: %+v %v", receipt, err)
+	}
+	state := durableRuntimeStateWithManager(t, manager)
+	publishStartupView(t, manager, readyStartupView())
+	if err := state.restoreStartupDeliveries(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	submit := nextRawSubmit(t, manager)
+	if submit.CommandID != rows[0].CommandID || submittedPromptText(t, submit.Command) != prompt {
+		t.Fatalf("unexpected submission: %+v", submit)
+	}
+	answerStartupSubmit(t, submit.Reply, replyAccepted(1))
+	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "first prompt should settle", func() bool {
+		steps, err := store.LoadLatestStartupGroup(session.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(steps) == 1 && steps[0].Phase == "done"
+	})
+	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	again := durableRuntimeStateWithManager(t, manager)
+	if err := again.restoreStartupDeliveries(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !manager.noRequestWithin(10 * time.Millisecond) {
+		t.Fatal("settled prompt sent twice")
+	}
+}

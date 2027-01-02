@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -357,6 +358,44 @@ func (state *serverState) discoverProject(ctx context.Context, directory, target
 	return "", false, fmt.Errorf("discover the project in %s: %w", directory, found.err)
 }
 
+// Serialize preparation for one producer ID so a competing request cannot
+// lose to the winner's quota or capacity reservation. The database primary
+// key is authoritative across listeners and daemon replacement.
+func (state *serverState) beginCreateCommand(ctx context.Context, id string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		current, busy := state.creating.LoadOrStore(id, done)
+		if !busy {
+			return func() { state.creating.Delete(id); close(done) }, nil
+		}
+		select {
+		case <-current.(chan struct{}):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func replayCreateCommand(ctx context.Context, command *store.CreateCommand) (*Response, error) {
+	receipt, err := store.LookupCreateCommand(command.ID)
+	if err != nil {
+		return nil, ApiFailureFromError(ctx, err)
+	}
+	if receipt == nil {
+		return nil, nil
+	}
+	if receipt.Status == store.CreateStatusDestroyed {
+		return nil, ApiFailureConflictf("Session %s for `command_id` %s was destroyed. Choose a new ID.", receipt.SessionID, command.ID)
+	}
+	if receipt.Status == store.CreateStatusExported {
+		return nil, ApiFailureConflictf("Session %s for `command_id` %s was exported with its workspace. Check the destination instance.", receipt.SessionID, command.ID)
+	}
+	if receipt.Digest != command.Digest {
+		return nil, ApiFailureConflictf("The `command_id` %s already created session %s with a different request.", command.ID, receipt.SessionID)
+	}
+	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: receipt.SessionID}), nil
+}
+
 // startSession creates a session, and hands its first prompt to the backend
 // to submit once the harness is ready (`POST /api/v1/sessions`).
 //
@@ -370,6 +409,27 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	request, err := ExtractJSON[StartSessionRequest](r, true)
 	if err != nil {
 		return nil, err
+	}
+	var command *store.CreateCommand
+	if request.CommandID != nil {
+		id := *request.CommandID
+		if err := validatePublicIDField("command_id", id); err != nil {
+			return nil, err
+		}
+		// Hash the typed input before resolving defaults or picking a profile.
+		body, err := json.Marshal(request)
+		if err != nil {
+			return nil, ApiFailureFromError(ctx, err)
+		}
+		command = &store.CreateCommand{ID: id, Digest: fmt.Sprintf("%x", sha256.Sum256(body))}
+		finish, err := state.beginCreateCommand(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+		if replay, err := replayCreateCommand(ctx, command); err != nil || replay != nil {
+			return replay, err
+		}
 	}
 	if request.LocalProject && (request.ProjectDirectory == nil || request.BundleID != nil) {
 		return nil, ApiFailureBadRequestf("`local_project` requires `project_directory` without `bundle_id`")
@@ -549,6 +609,22 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		created.ExpectedHarness = &modelSelection.SelectedHarness
 		created.DelegationFallback = modelSelection.DelegationFallback
 	}
+	followup := store.StartFollowup{Model: request.Model, Effort: request.Effort, Prompt: request.Prompt}
+	if modelSelection != nil {
+		followup.Model = &modelSelection.Model
+		if modelSelection.Effort != nil {
+			followup.Effort = modelSelection.Effort
+		}
+	}
+	if command != nil {
+		group, err := core.NewCommandID("api-startup")
+		if err != nil {
+			return nil, ApiFailureFromError(ctx, err)
+		}
+		created.CreateCommand = command
+		created.StartupGroup = &group
+		created.InitialStartup = store.APIFollowupSteps(group, followup)
+	}
 	if err := launch.validate(ctx, created); err != nil {
 		return nil, err
 	}
@@ -559,11 +635,22 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
 		return nil, ApiFailureUnavailablef("the controller is not accepting actions")
 	}
-	outcome, err := outcomeRx.Recv(ctx)
+	replyCtx := ctx
+	if command != nil {
+		// Disconnect still cancels preparation. Once the writer takes over,
+		// keep ownership until registration has answered.
+		replyCtx = context.WithoutCancel(ctx)
+	}
+	outcome, err := outcomeRx.Recv(replyCtx)
 	if err != nil {
 		return nil, ApiFailureUnavailablef("the controller dropped this action")
 	}
 	if rejection := outcome.rejection(); rejection != nil {
+		if command != nil {
+			if replay, err := replayCreateCommand(ctx, command); err != nil || replay != nil {
+				return replay, err
+			}
+		}
 		return nil, apiFailureFromApiError(rejection)
 	}
 	accepted, ok := outcome.(ActionOutcomeAccepted)
@@ -572,24 +659,16 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	sessionID := *accepted.ID
 
-	selectedModel, selectedEffort := request.Model, request.Effort
 	if modelSelection != nil {
 		committed = true
 		modelSelection.Reservation.CommitSession(&sessionID)
-		model := modelSelection.Model
-		selectedModel, selectedEffort = &model, modelSelection.Effort
-		if selectedEffort == nil {
-			selectedEffort = request.Effort
-		}
 	} else {
 		backend.QuotaTelemetryStore().RecordCommittedPlacement(sessionID, profileID, "primary", int64(core.EpochSeconds()))
 	}
-	if err := backend.StartFollowup(ctx, sessionID, store.StartFollowup{
-		Model:  selectedModel,
-		Effort: selectedEffort,
-		Prompt: request.Prompt,
-	}); err != nil {
-		return nil, ApiFailureFromError(ctx, err)
+	if command == nil {
+		if err := backend.StartFollowup(ctx, sessionID, followup); err != nil {
+			return nil, ApiFailureFromError(ctx, err)
+		}
 	}
 	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil

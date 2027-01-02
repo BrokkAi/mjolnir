@@ -405,6 +405,9 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
+	CreateCommand  *store.CreateCommand     `json:"-"`
+	InitialStartup []store.StartupStepEntry `json:"-"`
+	StartupGroup   *string                  `json:"-"`
 	// Preparation ends with the HTTP request or server shutdown. Once
 	// registered, the session belongs to the daemon.
 	Preparation  context.Context `json:"-"`
@@ -1016,6 +1019,12 @@ func (o ActionOutcomeFailed) rejection() *apiError {
 type ControllerRequest struct {
 	Action ControllerAction
 	Reply  *async.OneshotSender[ActionOutcome]
+}
+
+// NewControllerQueue releases callers waiting for unread requests when the
+// controller drops its receiver. Once dequeued, the controller owns the reply.
+func NewControllerQueue(capacity int) (async.MpscSender[ControllerRequest], *async.MpscReceiver[ControllerRequest]) {
+	return async.NewMpscWithDrop(capacity, func(req ControllerRequest) { req.Reply.Drop() })
 }
 
 // CreateBundleResponse answers a bundle creation.

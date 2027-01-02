@@ -341,6 +341,7 @@ POST /api/v1/sessions
 
 ```json
 {
+  "command_id": "job-42",
   "workspace_id": "workspace-1",
   "profile_id": "codex",
   "target_id": "localhost",
@@ -354,6 +355,22 @@ POST /api/v1/sessions
   "prompt": "add a README line"
 }
 ```
+
+The optional `command_id` identifies one creation within this instance. Use
+1–64 ASCII letters, digits, dots, hyphens or underscores. After an ambiguous
+reply, repeat the same request with the same ID. The daemon returns 201 with
+the original `session_id`, even during provisioning or after a daemon restart.
+It compares the options and prompt in the POST before selecting a profile.
+The CLI resolves workspace, target and project inputs before sending the
+request, so a changed default or current directory can change the POST.
+A different request, a destroyed session, or a session removed by workspace
+export returns 409 naming the original session. After export, look for that
+session on the destination instance. The ID stays reserved on the source.
+Refusal before registration leaves the ID available.
+
+The first prompt and its settings are saved with a keyed creation. A retry
+never resends failed or dismissed prompts. Check session status for launch
+failures and use `wait` to follow the first turn.
 
 When omitted, `profile_id` and `target_id` follow the saved default from
 [`GET /api/v1/options`](#list-launch-options) or the sole eligible choice.

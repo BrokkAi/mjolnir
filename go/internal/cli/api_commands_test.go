@@ -889,7 +889,7 @@ func TestNoLaterHistoryNeedsAt(t *testing.T) {
 // Hard-won: #1615: mj new --project-directory on a container target creates a quick bundle and allows --at/--no-later-history
 func TestNewProjectDirectoryDefersResolutionAndAllowsAt(t *testing.T) {
 	sha := "0123456789abcdef0123456789abcdef01234567"
-	created, ok := mustParse(t, "new", "--project-directory", "/work/repo", "--target", "podman", "--at", sha, "--no-later-history").(commandNew)
+	created, ok := mustParse(t, "new", "--project-directory", "/work/repo", "--target", "podman", "--at", sha, "--no-later-history", "--command-id", "build.1").(commandNew)
 	if !ok {
 		t.Fatal("expected the new command")
 	}
@@ -902,6 +902,9 @@ func TestNewProjectDirectoryDefersResolutionAndAllowsAt(t *testing.T) {
 
 	for _, target := range []string{"podman", "localhost"} {
 		request := newSessionStartRequest(created.args, "ws", &target, nil, created.args.projectDirectory, nil, nil, nil, nil, nil, nil)
+		if request.CommandID == nil || *request.CommandID != "build.1" {
+			t.Fatalf("start on %s lost --command-id: %+v", target, request)
+		}
 		if !request.LocalProject || request.BundleID != nil || request.ProjectDirectory == nil || *request.ProjectDirectory != "/work/repo" || request.At == nil || *request.At != sha || !request.NoLaterHistory {
 			t.Fatalf("start on %s = %+v", target, request)
 		}
@@ -1578,6 +1581,9 @@ func TestEveryLaunchRefusalNamesTheFlagsInEveryLanguage(t *testing.T) {
 		{"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.", []any{"/src/profile_id/app", "t", "no remote"}, []string{"--bundle"}},
 		{"`no_later_history` requires `at`: it limits the history of that checkout", nil, []string{"--no-later-history", "--at"}},
 		{"`bundle_id` is required for container targets", nil, []string{"--bundle"}},
+		{"The `command_id` %s already created session %s with a different request.", []any{"job", "original"}, []string{"--command-id"}},
+		{"Session %s for `command_id` %s was destroyed. Choose a new ID.", []any{"original", "job"}, []string{"--command-id"}},
+		{"Session %s for `command_id` %s was exported with its workspace. Check the destination instance.", []any{"original", "job"}, []string{"--command-id"}},
 		{"container targets require `bundle_id`, not `project_directory`", nil, []string{"--bundle", "--project-directory"}},
 		{"harness conflicts with `profile_id`", nil, []string{"--profile"}},
 		{"invalid `%s`; use 1-64 ASCII letters, digits, '.', '-' or '_'", []any{"bundle_id"}, []string{"--bundle"}},

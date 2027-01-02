@@ -21,6 +21,52 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// CreateCommand identifies the caller's request before placement.
+type CreateCommand struct {
+	ID, Digest string
+}
+
+// CreateStatus is what became of a keyed creation's session.
+type CreateStatus string
+
+const (
+	CreateStatusAvailable CreateStatus = "available"
+	// CreateStatusDestroyed: the session record is gone and Destroy removed it.
+	CreateStatusDestroyed CreateStatus = "destroyed"
+	// CreateStatusExported: workspace export moved the session to another instance.
+	CreateStatusExported CreateStatus = "exported"
+)
+
+type CreateReceipt struct {
+	SessionID, Digest string
+	Status            CreateStatus
+}
+
+// LookupCreateCommand reads the receipt and session in one snapshot.
+// A registration rollback leaves neither row. Later launch failures keep both.
+func LookupCreateCommand(id string) (*CreateReceipt, error) {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return lookupCreateCommandWith(conn, id)
+}
+
+func lookupCreateCommandWith(q Queryer, id string) (*CreateReceipt, error) {
+	var result CreateReceipt
+	err := q.QueryRow(`SELECT c.session_id,c.request_digest,CASE WHEN s.session_id IS NOT NULL THEN 'available' WHEN c.exported THEN 'exported' ELSE 'destroyed' END
+	FROM session_create_commands c LEFT JOIN sessions s ON s.session_id=c.session_id
+	WHERE c.command_id=?`, id).Scan(&result.SessionID, &result.Digest, &result.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 type SessionCreateIntent struct {
 	SessionID   string
 	OperationID string

@@ -1347,3 +1347,24 @@ func APIFollowupSteps(groupID string, followup StartFollowup) []StartupStepEntry
 	}
 	return steps
 }
+
+// EncodeStartupDeliveries prepares the initial queue for registration.
+func EncodeStartupDeliveries(sessionID string, groupID *string, steps []StartupStepEntry) ([]StartupDelivery, error) {
+	deliveries := make([]StartupDelivery, 0, len(steps))
+	for _, step := range steps {
+		stepJSON, err := core.SerdeJSON(step.Step)
+		if err != nil {
+			return nil, err
+		}
+		deliveries = append(deliveries, StartupDelivery{
+			SessionID:       sessionID,
+			CommandID:       step.CommandID,
+			StepJSON:        string(stepJSON),
+			Phase:           "pending",
+			GroupID:         groupID,
+			AcceptedOrdinal: nil,
+			Error:           nil,
+		})
+	}
+	return deliveries, nil
+}
