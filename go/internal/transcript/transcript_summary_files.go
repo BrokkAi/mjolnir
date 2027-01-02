@@ -395,6 +395,7 @@ var operandOptions = map[string]fileOptions{
 	"mkdir":     {"pv", "m", "parents verbose", "mode"},
 	"chmod":     {"cfvR", "", "changes quiet silent verbose recursive preserve-root no-preserve-root", "reference"},
 	"chown":     {"cfvhRLPH", "", "changes quiet silent verbose recursive dereference no-dereference preserve-root no-preserve-root", "reference from"},
+	"which":     {"as", "", "all read-alias skip-alias read-functions skip-functions skip-dot skip-tilde show-dot show-tilde tty-only", ""},
 	"bash":      {"euxlpvnfiabhmBCEHPT", "o", "", ""},
 	"python":    {"IBuOEsSvqdiPRbx", "WX", "", "check-hash-based-pycs"},
 	"node":      {"v", "rC", "test watch inspect inspect-brk no-warnings no-deprecation trace-warnings trace-uncaught enable-source-maps experimental-strip-types experimental-vm-modules", "require import loader env-file conditions max-old-space-size experimental-loader experimental-specifier-resolution input-type"},
