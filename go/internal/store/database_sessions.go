@@ -2269,19 +2269,48 @@ func failUnreadySession(sessionID, cause string, observedState core.SessionState
 				}
 			}
 		}
-		record.State = core.SessionStateError
-		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
-		record.LastError = &cause
-		if err := updateLifecycleFields(tx, record); err != nil {
+		return commitSessionError(tx, record, cause)
+	})
+}
+
+// commitSessionError writes record as Error with cause and commits. The
+// lifecycle write settles a create intent, since Error does not hold one.
+func commitSessionError(tx *Transaction, record *core.SessionRecord, cause string) (*core.SessionRecord, error) {
+	record.State = core.SessionStateError
+	record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	record.LastError = &cause
+	if err := updateLifecycleFields(tx, record); err != nil {
+		return nil, err
+	}
+	if err := settleRecipientKeep(tx, record.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+// FailUnadmittedCreate records the failure of a create whose lifecycle was
+// never admitted, and settles its create intent with the same write. It
+// applies only to a record that is still Provisioning and holds a create
+// intent, so a Destroy or another owner that moved the record first wins. It
+// returns nil when it did not apply.
+func FailUnadmittedCreate(sessionID, cause string) (*core.SessionRecord, error) {
+	return submitDatabaseWrite("fail_unadmitted_create", func(connection *Connection) (*core.SessionRecord, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
 			return nil, err
 		}
-		if err := settleRecipientKeep(tx, record.ID); err != nil {
+		defer tx.Rollback()
+		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
+		if err != nil || record == nil || record.State != core.SessionStateProvisioning {
 			return nil, err
 		}
-		if err := tx.Commit(); err != nil {
+		if creating, err := hasCreateIntentWith(tx, sessionID); err != nil || !creating {
 			return nil, err
 		}
-		return record, nil
+		return commitSessionError(tx, record, cause)
 	})
 }
 

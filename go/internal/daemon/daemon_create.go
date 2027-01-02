@@ -1542,8 +1542,9 @@ prepareDestination:
 			publication:           publication,
 			rememberLaunchChoices: request.RememberLaunchChoices,
 		}, nil); err != nil {
-			if command != nil && len(initial) > 0 {
-				// The API group was committed with the receipt even if admission failed.
+			if r.settleUnadmittedCreate(ctx, sessionID, control, err) && len(initial) > 0 {
+				// The startup group was committed with the registration; the
+				// queue settles it against the failed record.
 				r.startPersistedStartupDelivery(sessionID)
 			}
 			return client.RegisteredSession{}, nil, nil, err
@@ -1579,6 +1580,30 @@ checkRetry:
 	}
 
 	return client.RegisteredSession{}, nil, nil, err
+}
+
+// settleUnadmittedCreate records a refusal after registration and reports
+// whether the startup queue can run. Shutdown leaves both the create intent
+// and its pending prompt for the next daemon.
+func (r *RuntimeState) settleUnadmittedCreate(ctx context.Context, sessionID string, control LifecycleControl, admission error) bool {
+	if control.cancelledForShutdown() || (r.shutdown != nil && r.shutdown.Err() != nil) {
+		return false
+	}
+	cause := "session creation was not admitted: " + errorChainText(admission)
+	failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.FailUnadmittedCreate(sessionID, cause) })
+	if err != nil {
+		slog.Error("could not record a session creation that was not admitted",
+			"session_id", sessionID, "error", errorChainText(err), "admission_error", errorChainText(admission))
+		return false
+	}
+	if failed != nil {
+		slog.Warn("session creation was not admitted and is marked failed", "session_id", sessionID, "error", errorChainText(admission))
+		if err := r.ReloadController(ctx); err != nil {
+			slog.Warn("could not reload the controller after a session creation was not admitted",
+				"session_id", sessionID, "error", errorChainText(err))
+		}
+	}
+	return true
 }
 
 func recordedCreateIdentity(record *core.SessionRecord) (string, string) {
