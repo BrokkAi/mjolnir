@@ -686,6 +686,9 @@ func (r *StartSessionRequest) resolveLocalFolder(target *ViewerTarget) (string, 
 	if r.LocalContext == nil || target.Kind == "ssh-bare" {
 		return "", nil
 	}
+	missingBase := func() error {
+		return ApiFailureBadRequestf("supply an absolute `project_directory` or an absolute client working directory")
+	}
 	path := r.LocalContext.Cwd
 	if r.ProjectDirectory != nil {
 		project, err := core.ExpandLocal(*r.ProjectDirectory)
@@ -695,11 +698,17 @@ func (r *StartSessionRequest) resolveLocalFolder(target *ViewerTarget) (string, 
 		if project == "" || filepath.IsAbs(project) {
 			path = project
 		} else {
+			if volume := filepath.VolumeName(project); volume != "" {
+				if !filepath.IsAbs(path) || !strings.EqualFold(volume, filepath.VolumeName(path)) {
+					return "", missingBase()
+				}
+				project = project[len(volume):]
+			}
 			path = core.Join(path, project)
 		}
 	}
 	if !filepath.IsAbs(path) {
-		return "", ApiFailureBadRequestf("supply an absolute `project_directory` or an absolute client working directory")
+		return "", missingBase()
 	}
 	folder, err := core.Canonicalize(path)
 	if r.ProjectDirectory == nil && (r.BundleID != nil || !target.RequiresProjectDirectory) {

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1353,5 +1354,48 @@ func TestStartLocalContextRespectsProjectAndTarget(t *testing.T) {
 	folder, err = request.resolveLocalFolder(&ViewerTarget{Kind: "ssh-bare", RequiresProjectDirectory: true})
 	if err != nil || folder != "" || *request.ProjectDirectory != remote {
 		t.Fatalf("remote project = %q: %v", *request.ProjectDirectory, err)
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+
+	// Both spellings exist. C:child uses the caller's directory on C:,
+	// while \child starts at the root of that drive.
+	drive := filepath.VolumeName(dir)
+	relativeBase := strings.TrimLeft(strings.TrimPrefix(dir, drive), `\/`)
+	rootChild := filepath.Join(dir, "target")
+	shadowChild := filepath.Join(dir, relativeBase, "target")
+	for _, child := range []string{rootChild, shadowChild} {
+		if err := os.MkdirAll(child, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := &ViewerTarget{Kind: "local-bare", RequiresProjectDirectory: true}
+	relative := relativeBase + `\target`
+	for _, tc := range []struct{ raw, want string }{
+		{strings.ToLower(drive) + relative, shadowChild},
+		{`\` + relative, rootChild},
+		{drive, dir},
+	} {
+		want, err := core.Canonicalize(tc.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.ProjectDirectory = &tc.raw
+		if got, err := request.resolveLocalFolder(local); err != nil || got != want || *request.ProjectDirectory != want {
+			t.Fatalf("project %q = %q, want %q: %v", tc.raw, got, want, err)
+		}
+	}
+	other := "D:"
+	if strings.EqualFold(drive, other) {
+		other = "C:"
+	}
+	raw := other + relative
+	request.ProjectDirectory = &raw
+	if _, err := request.resolveLocalFolder(local); err == nil || !strings.Contains(err.Error(), "absolute client working directory") {
+		t.Fatalf("mismatched drive %q: %v", raw, err)
+	}
+	if got, err := request.resolveLocalFolder(&ViewerTarget{Kind: "ssh-bare"}); err != nil || got != "" || *request.ProjectDirectory != other+relative {
+		t.Fatalf("SSH project = %q: %v", *request.ProjectDirectory, err)
 	}
 }

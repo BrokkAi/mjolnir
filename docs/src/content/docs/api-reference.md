@@ -1295,6 +1295,9 @@ to create one.
 
 When the CLI shares the daemon's filesystem, `mj new --command-id` can send
 `local_context` with the caller's absolute working directory in `cwd`.
+For a Windows drive-relative path such as `C:repo`, `cwd` is the caller's
+working directory on that drive. For example, if `cwd` is `C:\work`, the
+project is `C:\work\repo`.
 For local projects the daemon uses this directory to resolve relative paths,
 infer a workspace, or open the current folder on a bare target. It checks
 the creation receipt first. SSH bare targets interpret their own paths.

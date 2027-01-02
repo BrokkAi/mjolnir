@@ -208,6 +208,8 @@ type CreateWorkspaceResponse struct {
 // LocalStartContext lets a caller sharing the daemon's filesystem infer a
 // workspace or project from a folder. Absolute projects need no caller cwd.
 type LocalStartContext struct {
+	// Cwd is the caller's working directory on the named drive for a
+	// drive-relative Windows project, or its current directory otherwise.
 	Cwd string `json:"cwd,omitempty" serde:"default"`
 }
 

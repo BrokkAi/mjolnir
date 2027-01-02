@@ -3216,4 +3216,20 @@ func TestKeyedStartContext(t *testing.T) {
 	if err := setStartContext(&request, &name, true); err != nil || request.LocalContext == nil || !filepath.IsAbs(request.LocalContext.Cwd) || *request.ProjectDirectory != "missing" || request.TargetID != nil || request.WorkspaceID != nil {
 		t.Fatalf("relative project: %+v %v", request, err)
 	}
+	if runtime.GOOS == "windows" {
+		drive := "D:"
+		if strings.EqualFold(filepath.VolumeName(request.LocalContext.Cwd), drive) {
+			drive = "C:"
+		}
+		want, err := core.AbsolutePath(drive + ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{drive, drive + "missing"} {
+			request.ProjectDirectory = stringPointer(raw)
+			if err := setStartContext(&request, &name, true); err != nil || request.LocalContext == nil || request.LocalContext.Cwd != want || *request.ProjectDirectory != raw {
+				t.Fatalf("project %q: context %+v, want cwd %q and unchanged argument: %v", raw, request.LocalContext, want, err)
+			}
+		}
+	}
 }

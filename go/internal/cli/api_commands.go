@@ -1938,7 +1938,19 @@ func setStartContext(request *server.StartSessionRequest, workspaceName *string,
 		}
 		return nil
 	}
-	cwd, err := os.Getwd()
+	var volume string
+	if project != nil {
+		volume = filepath.VolumeName(*project)
+	}
+	var cwd string
+	var err error
+	if volume != "" {
+		// C:child is relative to the caller's directory on C:, even
+		// when a different drive is current.
+		cwd, err = core.AbsolutePath(volume + ".")
+	} else {
+		cwd, err = os.Getwd()
+	}
 	if err != nil {
 		return l10n.Errorf("read the current folder: %w", err)
 	}
