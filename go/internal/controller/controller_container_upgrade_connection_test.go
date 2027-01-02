@@ -40,6 +40,7 @@ func TestContainerUpgradeClosesOrHandsOnItsWorkerConnection(t *testing.T) { //no
 		"committed retry, private stop fails":    {retryFailed: true, unserved: true, directStopFails: true},
 		"no reservation, harness fails":          {harnessFails: true},
 		"no reservation, finishing record fails": {finishFails: true},
+		"reserved, replacement fails":            {reserved: true, replacementFails: true},
 		"reserved":                               {reserved: true},
 		"reserved, finishing record fails":       {reserved: true, finishFails: true},
 	}
@@ -95,6 +96,7 @@ func TestFinishedReplacementClosesItsConnectionWhenTheActorHasStopped(t *testing
 }
 
 type upgradeConnectionCase struct {
+	replacementFails bool
 	reserved         bool // The source worker is reserved while idle, so there is a lease.
 	retryFailed      bool // A previous boot failed, but the next boot will succeed.
 	needsPreparation bool
@@ -272,7 +274,11 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		return core.CommandOutput{Stdout: output}, err
 	}
 	commit := func() (bool, error) {
-		replaced = true
+		if tc.replacementFails {
+			plan.PreparedImage = nil
+		} else {
+			replaced = true
+		}
 		return true, nil
 	}
 
@@ -298,13 +304,24 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		candidatePath, err = candidate.Executable()
 		requireNoError(t, err)
 	}
+	envID, err := store.AdmitEnvironmentWorkerID(id, record.Target)
+	requireNoError(t, err)
+	cache := workerstaging.CatalogCacheFor(&backend)
+	cache.WithEnvironment(envID).Store("profile", "key", "source")
 	var upgraded bool
 	// An attempt gives way to a sync that is running.
 	for !upgraded && err == nil && ctx.Err() == nil {
 		upgraded, err = controller.upgradeContainerWorkerAttempt(ctx, &admission, record, record.Target, &backend, workerRoot, &target.Spec, &plan, true, executor, control, commit, replacement)
 	}
+	if _, hit := cache.Load("profile", "key"); hit != (!tc.reserved || tc.replacementFails) {
+		t.Fatalf("catalog cache hit = %v after replacement attempt (err = %v)", hit, err)
+	}
 	var wantActions []string
 	switch {
+	case tc.replacementFails:
+		if upgraded || err == nil || !strings.Contains(err.Error(), "container image has not been prepared") {
+			t.Fatalf("expected replacement failure, got %v, %v", upgraded, err)
+		}
 	case tc.needsPreparation || tc.missingImage:
 		if upgraded || !errors.Is(err, replacement.Request) {
 			t.Fatalf("the upgrade returned %v, %v; want the preparation request", upgraded, err)

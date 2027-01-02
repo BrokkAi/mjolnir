@@ -77,7 +77,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return placement, nil
 	}
 	if container {
-		containerHome := "/home/hel"
+		containerHome := "/root"
 		if template := template.Container(); template != nil {
 			if value, ok := template.Environment.Get("HOME", core.SshHostOsPosix); ok {
 				containerHome = value

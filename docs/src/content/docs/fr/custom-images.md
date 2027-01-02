@@ -102,6 +102,21 @@ que vous avez préinstallés avec mise sont donc réutilisés. Les dépôts sans
 l'environnement de votre image intact. `[bootstrap.packages]` nécessite root ou
 `sudo` sans mot de passe et un gestionnaire de paquets pris en charge par mise.
 
+Vous pouvez aussi épingler des outils dans une configuration mise globale. Une session utilise
+le répertoire `mise` sous le `XDG_CONFIG_HOME` du compte de connexion, ou
+`~/.config/mise` s'il n'est pas défini (`/root/.config/mise` dans une session Podman).
+Chaque harness et chaque commande qu'il exécute reçoivent ce répertoire comme `MISE_CONFIG_DIR`,
+même lorsqu'un harness dispose de son propre `XDG_CONFIG_HOME` préparé. Pour choisir une autre
+configuration, définissez `MISE_CONFIG_DIR` ou `MISE_GLOBAL_CONFIG_FILE` dans l'image ou dans
+l'environnement de la cible.
+
+Si `MISE_DATA_DIR` n'est pas défini, les outils qu'une session trouve ou installe avec mise
+se trouvent dans `/opt/mise` lorsqu'un dépôt a une recette et, sinon, dans le répertoire mise
+propre au compte de connexion, normalement `~/.local/share/mise`. C'est identique pour tous
+les harness. Au démarrage d'un conteneur, Mjolnir crée `/opt/mise`, appartenant à
+l'utilisateur configuré du conteneur, s'il n'existe pas. Un `/opt/mise` existant est laissé
+tel quel.
+
 Mjolnir démarre ses propres ponts basés sur Node avec le Node qu'il a résolu pour eux,
 et non avec le premier `node` trouvé dans `PATH` : un projet qui épingle un Node plus ancien
 n'affecte donc pas le harness.
@@ -115,20 +130,18 @@ conteneur — par exemple `/var/lib/hel/workers/<session-id>` et
 `/var/lib/hel/profiles/<session-id>`.
 
 Les nouveaux conteneurs de session Podman s'exécutent avec l'uid et le gid `0:0` dans l'espace de noms
-utilisateur sans root par défaut. L'uid 0 du conteneur correspond au compte de l'hôte qui exécute Mjolnir, et
-Mjolnir définit `HOME=/home/hel` lorsqu'il crée le conteneur afin que Git et les
-outils basés sur le répertoire personnel restent sur le chemin personnel existant de l'image de référence. Les profils de harness
+utilisateur sans root par défaut. L'uid 0 du conteneur correspond au compte de l'hôte qui exécute Mjolnir.
+Par défaut, le conteneur utilise le répertoire personnel du compte root, `/root`, sauf si
+l'image ou l'environnement de la cible en définit un autre. Les profils de harness
 restent préparés sous `/var/lib/hel/profiles/<session>`. Les workers et profils téléversés
 appartiennent à l'utilisateur configuré du conteneur avant que leurs permissions
-ne soient restreintes. Les conteneurs existants conservent l'utilisateur d'image et le HOME enregistrés
-lorsqu'ils sont repris ; Podman exec hérite des deux depuis la configuration du conteneur.
-Docker et Apple container continuent de s'exécuter sous l'utilisateur configuré de l'image ; sur
+ne soient restreintes. Docker et Apple container conservent l'utilisateur et le `HOME` de l'image. Sur
 ces moteurs, cet utilisateur a besoin d'un accès en écriture à `/workspace` et à `/var/lib/hel`.
 
 Les images ont besoin de `chown` et de `stat -c '%u:%g'` (GNU coreutils et BusyBox les
 fournissent tous deux). L'image de référence crée `/workspace` et `/var/lib/hel`
 avant de passer à son utilisateur `hel` ; la correspondance de l'uid 0 de Podman sans root rend ces
-répertoires accessibles en écriture aux nouvelles sessions Podman sans changer les propriétaires
+répertoires accessibles en écriture aux sessions Podman sans changer les propriétaires
 des couches de l'image.
 
 ## Tests de navigateur et outils de profilage

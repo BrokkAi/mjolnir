@@ -367,7 +367,7 @@ func TestWindowsLauncherGitIdentityProbeCancels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := readGitSettings(ctx, root, nil, nil, nil, nil); done <- err }()
+	go func() { _, err := readGitSettings(ctx, root, nil, nil, nil); done <- err }()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
@@ -417,7 +417,6 @@ func TestWindowsLauncherIdentityUsesLoginBudgetBeforeStore(t *testing.T) {
 	storeMarker := filepath.Join(root, "store-started")
 	personHome := filepath.Join(root, "person-home")
 	global := filepath.Join(root, "original-gitconfig")
-	include := filepath.Join(root, "custom include")
 	t.Setenv("HOME", personHome)
 	t.Setenv("USERPROFILE", personHome)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -437,7 +436,6 @@ func TestWindowsLauncherIdentityUsesLoginBudgetBeforeStore(t *testing.T) {
 	launch.Environment["HOME"] = filepath.Join(root, "harness-home")
 	launch.Environment["GIT_CONFIG_GLOBAL"] = global
 	launch.Environment["LAUNCH_MARKER"] = "from-session"
-	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = include
 	status := async.NewWatchCell(preparationSnapshot{})
 	_, err = prepareHarnessPrivateWith(context.Background(), root, &launch, nil, status, false, harnessPreparationReads{
 		loginTimeout: 2 * time.Second, sessionDirectories: resolveSessionDirectories,
@@ -465,7 +463,7 @@ func TestWindowsLauncherIdentityUsesLoginBudgetBeforeStore(t *testing.T) {
 	if record.Home != personHome || record.Global != global || record.Marker != "from-session" {
 		t.Fatalf("identity environment = %#v", record)
 	}
-	if len(record.Args) < 2 || record.Args[0] != "-c" || record.Args[1] != "include.path="+include {
+	if len(record.Args) == 0 || record.Args[0] != "config" {
 		t.Fatalf("identity arguments = %q", record.Args)
 	}
 	deadline := time.Now().Add(10 * time.Second)

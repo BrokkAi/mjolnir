@@ -111,6 +111,20 @@ mise são reutilizadas. Os repositórios sem receita deixam o ambiente da sua
 imagem intacto. `[bootstrap.packages]` precisa de root ou de `sudo` sem senha e
 de um gerenciador de pacotes compatível com o mise.
 
+Também é possível fixar ferramentas em uma configuração global do mise. Uma sessão usa
+o diretório `mise` sob o `XDG_CONFIG_HOME` da conta de login, ou `~/.config/mise` quando
+ele não está definido (`/root/.config/mise` em uma sessão do Podman). Cada harness e cada
+comando que ele executa recebem esse diretório como `MISE_CONFIG_DIR`, mesmo quando um
+harness tem o próprio `XDG_CONFIG_HOME` preparado. Para escolher outra configuração,
+defina `MISE_CONFIG_DIR` ou `MISE_GLOBAL_CONFIG_FILE` na imagem ou no ambiente do destino.
+
+Se `MISE_DATA_DIR` não estiver definido, as ferramentas que uma sessão encontra ou instala
+com o mise ficam em `/opt/mise` quando um repositório tem uma receita e, caso contrário, no
+diretório do mise da própria conta de login, normalmente `~/.local/share/mise`. Isso vale
+para todos os harness. Ao iniciar um contêiner, o Mjolnir cria `/opt/mise`, pertencente ao
+usuário configurado do contêiner, se ele não existir. Um `/opt/mise` existente é mantido
+como está.
+
 O Mjolnir inicia as próprias pontes baseadas em Node com o Node que ele resolveu
 para elas, e não com o `node` que aparece primeiro no `PATH`, de modo que um
 projeto que fixa um Node mais antigo não afeta o harness.
@@ -125,21 +139,19 @@ semelhantes) em `/var/lib/hel/` dentro do contêiner — por exemplo,
 
 Os novos contêineres de sessão do Podman são executados com uid e gid `0:0` no
 namespace de usuário sem root padrão. O uid 0 do contêiner é mapeado para a
-conta do host que executa o Mjolnir, e o Mjolnir define `HOME=/home/hel` ao
-criar o contêiner para manter o Git e as ferramentas baseadas no diretório home
-no caminho home existente da imagem de referência. Os perfis de harness
+conta do host que executa o Mjolnir. Por padrão, o contêiner
+usa o diretório home da conta root, `/root`, a menos que a imagem ou o ambiente
+do destino defina outro. Os perfis de harness
 continuam preparados em `/var/lib/hel/profiles/<session>`. Os workers e perfis
 enviados passam a pertencer ao usuário configurado do contêiner antes que as
-permissões deles sejam restringidas. Os contêineres existentes mantêm o usuário
-da imagem e o HOME registrados quando são retomados; o Podman exec herda os dois
-da configuração do contêiner. O Docker e o Apple container continuam sendo
-executados com o usuário configurado da imagem; nesses mecanismos, esse usuário
+permissões deles sejam restringidas. O Docker e o Apple container mantêm o usuário
+e o `HOME` definidos na imagem. Nesses mecanismos, esse usuário
 precisa de acesso de gravação a `/workspace` e `/var/lib/hel`.
 
 As imagens precisam de `chown` e `stat -c '%u:%g'` (o GNU coreutils e o BusyBox
 fornecem ambos). A imagem de referência cria `/workspace` e `/var/lib/hel`
 antes de mudar para o usuário `hel` dela; o mapeamento do uid 0 do Podman
-sem root torna esses diretórios graváveis para as novas sessões do Podman sem
+sem root torna esses diretórios graváveis para as sessões do Podman sem
 alterar os proprietários das camadas da imagem.
 
 ## Testes de navegador e ferramentas de criação de perfis de desempenho

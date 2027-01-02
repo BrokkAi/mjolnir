@@ -1116,7 +1116,6 @@ func TestHostDaemonCommandRemovesSessionEnvironmentEvenFromLogin(t *testing.T) {
 		"MJ_SESSION_ID",
 		"MJ_SESSION_BASH_ENV",
 		core.SessionNitroMbxEnv,
-		core.SessionGitConfigIncludePath,
 		core.SessionManagedSubagentEnv,
 		core.SessionRawLaunchRecordEnv,
 		core.SessionMessageMCPEnv,

@@ -15,7 +15,6 @@ import (
 func PrepareManagedHarness(ctx context.Context, config core.WorkerLaunchConfig) error {
 	config.Environment = launchOverrides(&config)
 	removeEnvKey(config.Environment, core.SessionNitroMbxEnv)
-	removeEnvKey(config.Environment, core.SessionGitConfigIncludePath)
 	if config.RequiresHarnessPreparation() {
 		prepared, err := prepareHarnessLaunchInner(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(&config), false)
 		if err != nil {

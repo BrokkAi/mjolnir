@@ -83,7 +83,8 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	defer privateStage.Drop()
 	staging := privateStage.Path
 	stage := pathJoin(staging, "profile")
-	if err := StageProfile(&profile, core.ProfileOnlySite(backend.HostOS()), core.CanonicalSkillSources(profile.Kind), stage); err != nil {
+	site := core.ProfileOnlySite(backend.HostOS())
+	if err := StageProfile(&profile, site, core.CanonicalSkillSources(profile.Kind), stage); err != nil {
 		return nil, err
 	}
 	// The provider's model catalog (`models.json`) is a shared file, but
@@ -91,15 +92,15 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	// Prewarm offers the catalog only when this daemon already holds a copy
 	// from an earlier launch; without one it is left for the launch that
 	// needs it.
-	refuseFetch := func(string, string) ([]byte, error) {
+	refuseFetch := func(core.CodexCatalogRequest) ([]byte, error) {
 		return nil, errors.New("prewarm does not fetch model catalogs")
 	}
-	if err := StageCodexCatalog(profileID, &profile, stage, core.ProfileOnlySite(backend.HostOS()), refuseFetch, SharedCatalogCache{}); err != nil {
+	if err := StageCodexCatalog(profileID, &profile, stage, site, CatalogNetworkFor(&profile, site), refuseFetch, CatalogCacheFor(&backend)); err != nil {
 		slog.Debug("prewarm skips the model catalog", "profile_id", profileID, "error", err.Error())
 		// A failed catalog step may have left a partial change in the stage;
 		// stage the plain profile again rather than offer it.
 		_, _ = core.RemoveDirAll(stage)
-		if err := StageProfile(&profile, core.ProfileOnlySite(backend.HostOS()), core.CanonicalSkillSources(profile.Kind), stage); err != nil {
+		if err := StageProfile(&profile, site, core.CanonicalSkillSources(profile.Kind), stage); err != nil {
 			return nil, err
 		}
 	}

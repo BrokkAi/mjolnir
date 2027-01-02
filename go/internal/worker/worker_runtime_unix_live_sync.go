@@ -524,7 +524,7 @@ func liveSyncGitRunner(ctx context.Context, root, stagingDir string, launch *cor
 	}
 	setupDir := filepath.Join(stagingDir, "git-setup")
 	if err = core.CreateOwnerOnlyDirectory(setupDir); err == nil {
-		err = configureGitSetupWithInstaller(ctx, setupDir, filepath.Join(root, "github-token"), maps.Clone(env), nil, nil, true, installLaunchers)
+		err = configureGitSetupWithInstaller(ctx, setupDir, filepath.Join(root, "github-token"), maps.Clone(env), nil, true, installLaunchers)
 	}
 	if err == nil {
 		_, err = AttachSessionGitEnvironment(setupDir, env, true)

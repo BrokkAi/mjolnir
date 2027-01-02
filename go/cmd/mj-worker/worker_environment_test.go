@@ -115,7 +115,7 @@ func newPushFixture(t *testing.T) *pushFixture {
 	if err := os.WriteFile(filepath.Join(fixture.root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.ConfigureGithubCLI(fixture.root, environment, nil, nil, false); err != nil {
+	if err := worker.ConfigureGithubCLI(fixture.root, environment, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := core.RemoveGithubToken(filepath.Join(fixture.root, "github-token")); err != nil {
@@ -256,7 +256,7 @@ func TestSessionGitConfigUsesSavedHomeAfterHarnessHomeChanges(t *testing.T) {
 	}
 
 	environment := map[string]string{"HOME": "/root", "PATH": "/usr/bin:/bin"}
-	if err := worker.ConfigureGithubCLI(root, environment, &home, nil, false); err != nil {
+	if err := worker.ConfigureGithubCLI(root, environment, &home, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -269,7 +269,7 @@ func TestSessionGitConfigUsesSavedHomeAfterHarnessHomeChanges(t *testing.T) {
 		"PATH":              "/usr/bin:/bin",
 		"GIT_CONFIG_GLOBAL": globalConfig,
 	}
-	if err := worker.ConfigureGithubCLI(root, resumed, &home, nil, false); err != nil {
+	if err := worker.ConfigureGithubCLI(root, resumed, &home, false); err != nil {
 		t.Fatal(err)
 	}
 	if resumed["GIT_CONFIG_GLOBAL"] != globalConfig {
@@ -297,7 +297,7 @@ func TestSessionGitConfigUsesSavedHomeAfterHarnessHomeChanges(t *testing.T) {
 	}
 }
 
-func TestSessionGitConfigIncludesExplicitContainerConfigAfterHomeChanges(t *testing.T) {
+func TestSessionGitConfigKeepsExplicitGlobalConfigAfterHomeChanges(t *testing.T) {
 	directory := t.TempDir()
 	root := filepath.Join(directory, "worker")
 	home := filepath.Join(directory, "container-home")
@@ -306,13 +306,13 @@ func TestSessionGitConfigIncludesExplicitContainerConfigAfterHomeChanges(t *test
 			t.Fatal(err)
 		}
 	}
-	inheritedConfig := filepath.Join(home, ".gitconfig")
-	if err := os.WriteFile(inheritedConfig,
-		[]byte("[user]\n\tname = Session User\n\temail = session@example.invalid\n[pull]\n\trebase = false\n"), 0o666); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"),
+		[]byte("[user]\n\tname = Home User\n\temail = home@example.invalid\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	originalGlobal := filepath.Join(directory, "original-global.gitconfig")
-	if err := os.WriteFile(originalGlobal, []byte("[pull]\n\trebase = true\n"), 0o666); err != nil {
+	if err := os.WriteFile(originalGlobal,
+		[]byte("[user]\n\tname = Session User\n\temail = session@example.invalid\n[pull]\n\trebase = false\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 
@@ -321,8 +321,7 @@ func TestSessionGitConfigIncludesExplicitContainerConfigAfterHomeChanges(t *test
 		"PATH":              "/usr/bin:/bin",
 		"GIT_CONFIG_GLOBAL": originalGlobal,
 	}
-	rootHome := "/root"
-	if err := worker.ConfigureGithubCLI(root, environment, &rootHome, &inheritedConfig, false); err != nil {
+	if err := worker.ConfigureGithubCLI(root, environment, &home, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,7 +332,7 @@ func TestSessionGitConfigIncludesExplicitContainerConfigAfterHomeChanges(t *test
 		"GIT_CONFIG_GLOBAL":             globalConfig,
 		"MJ_ORIGINAL_GIT_CONFIG_GLOBAL": originalGlobal,
 	}
-	if err := worker.ConfigureGithubCLI(root, resumed, &rootHome, &inheritedConfig, false); err != nil {
+	if err := worker.ConfigureGithubCLI(root, resumed, &home, false); err != nil {
 		t.Fatal(err)
 	}
 	if resumed["GIT_CONFIG_GLOBAL"] != globalConfig {
@@ -344,7 +343,8 @@ func TestSessionGitConfigIncludesExplicitContainerConfigAfterHomeChanges(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(generated), inheritedConfig) {
+	if !strings.Contains(string(generated), originalGlobal) ||
+		strings.Contains(string(generated), filepath.Join(home, ".gitconfig")) {
 		t.Fatalf("generated config:\n%s", generated)
 	}
 
@@ -816,32 +816,17 @@ func TestCredentialFreeContainerWorkerNeverSeedsOrReusesAGithubToken(t *testing.
 	}
 }
 
-// Hard-won: #1907: a container session's mise shims lost the tools pinned under the container's own HOME.
+// Hard-won: #1907: a container session's mise shims lost the tools pinned in the global configuration.
 func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
-	const pin = "[tools]\nnode = \"24\"\n"
 	for _, test := range []struct {
-		name string
-		// files are created under the fixture directory, which holds the
-		// login account's home `login`, the container's `container` and the
-		// harness's staged config home `staged`.
-		files      []string
-		emptyLogin bool
-		explicit   map[string]string
-		profile    map[string]string
-		bare       bool
-		want       string
+		name     string
+		explicit map[string]string
+		profile  map[string]string
+		bare     bool
+		want     string
 	}{
-		{name: "container only", files: []string{"container/.config/mise/config.toml"}, want: "container/.config/mise"},
-		{name: "empty login directory", files: []string{"container/.config/mise/config.toml"}, emptyLogin: true,
-			want: "container/.config/mise"},
-		// mise reads this layout, so the login account's pins must survive.
-		{name: "login configuration in a folder",
-			files: []string{"login/.config/mise/conf.d/node/mise.toml", "container/.config/mise/config.toml"},
-			want:  "login/.config/mise"},
 		{name: "no configuration yet", want: "login/.config/mise"},
 		{name: "empty target value", explicit: map[string]string{"MISE_CONFIG_DIR": ""}, want: "login/.config/mise"},
-		{name: "empty target uses container configuration", files: []string{"container/.config/mise/config.toml"},
-			explicit: map[string]string{"MISE_CONFIG_DIR": ""}, want: "container/.config/mise"},
 		{name: "profile clears target directory", explicit: map[string]string{"MISE_CONFIG_DIR": "/target"},
 			profile: map[string]string{"MISE_CONFIG_DIR": ""}},
 		{name: "both empty", explicit: map[string]string{"MISE_CONFIG_DIR": ""},
@@ -849,38 +834,19 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 		{name: "profile directory with empty target", explicit: map[string]string{"MISE_CONFIG_DIR": ""},
 			profile: map[string]string{"MISE_CONFIG_DIR": "/profile"}, want: "/profile"},
 		{name: "empty profile value", profile: map[string]string{"MISE_CONFIG_DIR": ""}},
-		{name: "login account wins", files: []string{"login/.config/mise/config.toml", "container/.config/mise/config.toml"},
-			want: "login/.config/mise"},
-		{name: "explicit directory", files: []string{"container/.config/mise/config.toml"},
-			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
-		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
-			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
+		{name: "explicit directory", explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
+		{name: "explicit file", explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
 		// mise expands a leading "~" and keeps the rest as it is spelled (#2263).
-		{name: "login config home beside ~", files: []string{"shared/mise/config.toml", "container/.config/mise/config.toml"},
-			explicit: map[string]string{"XDG_CONFIG_HOME": "~/../shared"}, want: "login/../shared/mise"},
-		{name: "empty login config home under ~", files: []string{"container/.config/mise/config.toml"},
-			explicit: map[string]string{"XDG_CONFIG_HOME": "~/cfg"}, want: "container/.config/mise"},
-		{name: "launcher home of a bare target", files: []string{"container/.config/mise/config.toml"}, bare: true,
-			want: "login/.config/mise"},
+		{name: "login config home beside ~", explicit: map[string]string{"XDG_CONFIG_HOME": "~/../shared"},
+			want: "login/../shared/mise"},
+		{name: "login config home under ~", explicit: map[string]string{"XDG_CONFIG_HOME": "~/cfg"},
+			want: "login/cfg/mise"},
+		{name: "bare target", bare: true, want: "login/.config/mise"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			for _, directory := range []string{"login", "container", "staged/opencode", "worker"} {
+			for _, directory := range []string{"login", "staged/opencode", "worker"} {
 				if err := os.MkdirAll(filepath.Join(root, directory), 0o777); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.emptyLogin {
-				if err := os.MkdirAll(filepath.Join(root, "login/.config/mise"), 0o777); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, file := range test.files {
-				path := filepath.Join(root, file)
-				if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(pin), 0o666); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -913,8 +879,7 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			// A session's shell exports these, and the image's environment is
 			// carried into the worker.
 			command.Env = map[string]string{
-				"HOME": filepath.Join(root, "container"), "XDG_CONFIG_HOME": "",
-				"MISE_CONFIG_DIR": "", "MISE_GLOBAL_CONFIG_FILE": "",
+				"XDG_CONFIG_HOME": "", "MISE_CONFIG_DIR": "", "MISE_GLOBAL_CONFIG_FILE": "",
 			}
 			// The bridge exits at once, so the worker reports it and exits.
 			output, err := core.NewBoundedProcessExecutor(60 * time.Second).Execute(&command)
@@ -937,11 +902,9 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 }
 
 // Hard-won: #2225: a staged XDG_DATA_HOME hid the account's mise tools from OpenCode and Muse sessions.
-// Hard-won: #2254: a container session read the pins under the container's own HOME but not the tools installed there.
 func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.T) {
-	const projectTools = "/var/lib/hel/mise"
-	const sharedInstalls = "container/.local/share/mise/installs"
-	empty, baked := "", "/opt/mise"
+	const projectTools = "/opt/mise"
+	empty, baked := "", "/baked/mise"
 	for _, test := range []struct {
 		name        string
 		bare        bool
@@ -951,14 +914,6 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 		image    *string
 		loginXDG string
 		want     string
-		// containerTools are mise's installed tools under the container's
-		// own HOME, which it finds through sharedInstalls.
-		containerTools bool
-		// imageShared is the image's MISE_SHARED_INSTALL_DIRS.
-		imageShared string
-		wantShared  string
-		// grok runs Grok, which has no staged XDG directories.
-		grok bool
 	}{
 		{name: "bare target", bare: true, want: "login/.local/share/mise"},
 		{name: "login data home", bare: true, loginXDG: "/data", want: "/data/mise"},
@@ -971,22 +926,11 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 		{name: "empty value with a recipe", recipe: true, image: &empty, want: projectTools},
 		{name: "image value", image: &baked, want: baked},
 		{name: "image value with a recipe", recipe: true, image: &baked, want: baked},
-		{name: "container tools", containerTools: true, want: "login/.local/share/mise", wantShared: sharedInstalls},
-		{name: "container tools for Grok", containerTools: true, grok: true, wantShared: sharedInstalls},
-		// mise would report the recipe's tools as present and never create
-		// the shims this session has on PATH.
-		{name: "container tools with a recipe", containerTools: true, recipe: true, want: projectTools},
-		{name: "container tools with an image value", containerTools: true, image: &baked, want: baked},
-		{name: "container tools with shared directories", containerTools: true, imageShared: "/shared",
-			want: "login/.local/share/mise", wantShared: "/shared"},
-		{name: "launcher home of a bare target", containerTools: true, bare: true, want: "login/.local/share/mise"},
-		{name: "login data home in the container's", containerTools: true, loginXDG: "container/.local/share",
-			want: "container/.local/share/mise"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			inRoot := func(path string) string {
-				if strings.HasPrefix(path, "login/") || strings.HasPrefix(path, "container/") {
+				if strings.HasPrefix(path, "login/") {
 					return root + "/" + path
 				}
 				return path
@@ -996,11 +940,6 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			workerRoot := filepath.Join(root, "worker")
 			for _, directory := range []string{filepath.Join(root, "login"), home, checkout, bin, workerRoot} {
 				if err := os.MkdirAll(directory, 0o777); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.containerTools {
-				if err := os.MkdirAll(filepath.Join(inRoot(sharedInstalls), "jq", "1.7.1"), 0o777); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1031,10 +970,6 @@ echo '{}'
 					environment["MISE_CONFIG_DIR"] = ""
 				}
 			}
-			if test.grok {
-				harness, stagedData = "grok", ""
-				environment = map[string]any{"GROK_HOME": home}
-			}
 			if !test.bare {
 				roots, err := json.Marshal([]string{checkout})
 				if err != nil {
@@ -1049,7 +984,7 @@ echo '{}'
 				"seed_image_environment": !test.bare,
 				"bridge_command":         "/bin/sh",
 				"bridge_args": []string{"-c",
-					`printf '%s\n' "$XDG_DATA_HOME" "$MISE_DATA_DIR" "$MISE_SHARED_INSTALL_DIRS" "${MJ_CONTAINER_HOME-unset}" >"$1"`, "sh", seen},
+					`printf '%s\n' "$XDG_DATA_HOME" "$MISE_DATA_DIR" >"$1"`, "sh", seen},
 				"environment":        environment,
 				"target_environment": target,
 				"cwd":                checkout, "execution_policy": "configured_approvals",
@@ -1058,8 +993,7 @@ echo '{}'
 			stageWorkers(t, workerRoot)
 			// Unset what this test's own shell may export.
 			arguments := []string{"-u", "MISE_CONFIG_DIR", "-u", "MISE_GLOBAL_CONFIG_FILE", "-u", "XDG_CONFIG_HOME",
-				"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR", "MISE_SHARED_INSTALL_DIRS=" + test.imageShared,
-				"HOME=" + filepath.Join(root, "container")}
+				"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR"}
 			if test.image != nil {
 				arguments = append(arguments, "MISE_DATA_DIR="+*test.image)
 			}
@@ -1089,8 +1023,7 @@ echo '{}'
 					}
 				}
 			}
-			// The container's HOME is the worker's own knowledge.
-			expected := strings.Join([]string{stagedData, inRoot(test.want), inRoot(test.wantShared), "unset", ""}, "\n")
+			expected := strings.Join([]string{stagedData, inRoot(test.want), ""}, "\n")
 			if string(got) != expected {
 				t.Fatalf("harness environment %q, want %q", got, expected)
 			}

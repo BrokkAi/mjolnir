@@ -223,6 +223,10 @@ type workerCommandIdentityAlive struct {
 // read from stdin (hidden).
 type workerCommandGitCache struct{}
 
+// workerCommandFetchCodexCatalog fetches a provider's Codex model catalog from
+// this host's network. It reads a core.CodexCatalogRequest from stdin (hidden).
+type workerCommandFetchCodexCatalog struct{}
+
 // workerCommandPublicationRefs verifies a repository's origin and returns
 // its publication refs (hidden).
 type workerCommandPublicationRefs struct{ core.PublicationProbe }
@@ -609,6 +613,7 @@ func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
 func (workerCommandGitCache) isWorkerCommand()               {}
+func (workerCommandFetchCodexCatalog) isWorkerCommand()      {}
 func (workerCommandPublicationRefs) isWorkerCommand()        {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
@@ -814,8 +819,8 @@ func keepTestHookEnvironment(environment harnessinstall.LoginEnvironmentEnvironm
 
 // applyLaunchSettings puts what launch says about its target onto the
 // account's environment.
-func applyLaunchSettings(environment harnessinstall.LoginEnvironmentEnvironment, launch *core.WorkerLaunchConfig, containerHome string) {
-	harnessinstall.ApplyTargetSettings(core.ThisMachineOS(), environment, launch.TargetEnvironment, containerHome)
+func applyLaunchSettings(environment harnessinstall.LoginEnvironmentEnvironment, launch *core.WorkerLaunchConfig) {
+	harnessinstall.ApplyTargetSettings(core.ThisMachineOS(), environment, launch.TargetEnvironment)
 	if launch.NoGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
 	}
@@ -833,7 +838,7 @@ func initializeWindowsEnvironment(ctx context.Context, launch *core.WorkerLaunch
 	}
 	environment, err := harnessinstall.Discover(ctx)
 	if err == nil {
-		applyLaunchSettings(environment, launch, "")
+		applyLaunchSettings(environment, launch)
 		worker.RemovePrivateLaunchSettings(environment)
 		err = harnessinstall.Initialize(environment)
 	}
@@ -935,6 +940,9 @@ func workerMain(argv []string) int {
 	}
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
 		return runInspectRoot(inspect)
+	}
+	if _, ok := args.command.(workerCommandFetchCodexCatalog); ok {
+		return runFetchCodexCatalog(os.Stdin, os.Stdout, os.Stderr)
 	}
 	ctx := context.Background()
 	var owner *worker.WorkerRootOwner
@@ -1186,6 +1194,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 	switch command := args.command.(type) {
 	case workerCommandInspectRoot, workerCommandWindowsProbe, workerCommandWindowsGit:
 		panic("inspection is handled before runtime startup")
+	case workerCommandFetchCodexCatalog:
+		panic("the catalog fetch is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()
 		if err := startOrphanReaper(); err != nil {

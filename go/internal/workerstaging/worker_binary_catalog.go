@@ -4,38 +4,57 @@ package workerstaging
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// CatalogFetch fetches a provider's model catalog. A function parameter so
-// tests can supply a body without reaching the network. Takes the catalog URL
-// and the API key; returns the raw response body.
-type CatalogFetch func(url string, apiKey string) ([]byte, error)
+// CatalogFetch returns the raw catalog from the chosen execution host.
+type CatalogFetch func(core.CodexCatalogRequest) ([]byte, error)
+
+// CatalogNetwork supplies the session's network settings to its helper.
+// The zero value is for discovery, which uses the daemon's environment.
+type CatalogNetwork struct {
+	environment map[string]string
+}
+
+func CatalogNetworkFor(profile *core.HarnessProfile, site core.LaunchSite) CatalogNetwork {
+	return CatalogNetwork{
+		environment: core.CodexCatalogEnvironment(profile.EnvironmentAt(site), site.OS),
+	}
+}
 
 // StagedCatalogFile is the catalog file Mjolnir writes into a staged Codex
 // home, and the key it points `config.toml` at. Relative to `CODEX_HOME`, so
 // the staged copy works unchanged on any target.
 const StagedCatalogFile = "models.json"
 
-// CatalogCacheKey is the key a catalog fetched from baseURL with apiKey is
-// remembered under. A provider can list different models for each account, so
-// a catalog stands in only for a fetch with the same key. The API key itself
-// is not kept.
-func CatalogCacheKey(baseURL, apiKey string) string {
-	return fmt.Sprintf("catalog:%x:%s", sha256.Sum256([]byte(apiKey)), baseURL)
+// CatalogCacheKey separates accounts and explicit routes without retaining
+// the bearer key, proxy credentials or trust settings.
+func CatalogCacheKey(baseURL, apiKey string, environment map[string]string) string {
+	account := sha256.Sum256([]byte(apiKey))
+	if len(environment) == 0 {
+		return fmt.Sprintf("catalog:%x:%s", account, baseURL)
+	}
+	// Sort and length-prefix the fields so arbitrary values are unambiguous.
+	route := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(environment)) {
+		value := environment[name]
+		_, _ = fmt.Fprintf(route, "%d:%s%d:%s", len(name), name, len(value), value)
+	}
+	return fmt.Sprintf("catalog:%x+%x:%s", account, route.Sum(nil), baseURL)
 }
 
 // CatalogCache is where a fetched catalog is remembered so a provider outage
@@ -48,45 +67,96 @@ type CatalogCache interface {
 	Store(profileID string, key string, body string)
 }
 
-// catalogs holds the catalogs fetched by this daemon, by profile and
-// CatalogCacheKey. They live only as long as the daemon.
-var catalogs = struct {
-	sync.Mutex
-	entries map[[2]string]string
-}{entries: map[[2]string]string{}}
-
-// SharedCatalogCache is the catalog cache shared by everything in this
-// daemon.
-type SharedCatalogCache struct{}
-
-func (SharedCatalogCache) Load(profileID string, key string) (string, bool) {
-	catalogs.Lock()
-	defer catalogs.Unlock()
-	body, ok := catalogs.entries[[2]string{profileID, key}]
-	return body, ok
+// SharedCatalogCache identifies the network where a provider was reached.
+// A hostname (especially localhost) can mean different providers on different
+// targets. Borrowed workers in the same runtime share its catalog. The zero
+// value is this machine, including local discovery.
+type SharedCatalogCache struct {
+	connection, engine, containerID, region, instanceID string
 }
 
-func (SharedCatalogCache) Store(profileID string, key string, body string) {
+func CatalogCacheFor(backend *core.TargetsTargetLocator) SharedCatalogCache {
+	engine, _ := backend.ContainerEngine()
+	return SharedCatalogCache{
+		connection:  core.StorageConnectionOf(backend.SSH),
+		engine:      engine,
+		containerID: backend.ContainerID,
+		region:      backend.Region,
+		instanceID:  backend.InstanceID,
+	}
+}
+
+type catalogEntry struct {
+	network      SharedCatalogCache
+	profile, key string
+}
+
+// catalogValue is a cached body and the environment whose retirement removes
+// it. An empty env is never removed.
+type catalogValue struct {
+	body, env string
+}
+
+var catalogs = struct {
+	sync.Mutex
+	entries map[catalogEntry]catalogValue
+}{entries: make(map[catalogEntry]catalogValue)}
+
+func (c SharedCatalogCache) Load(profileID string, key string) (string, bool) {
 	catalogs.Lock()
 	defer catalogs.Unlock()
-	catalogs.entries[[2]string{profileID, key}] = body
+	value, ok := catalogs.entries[catalogEntry{c, profileID, key}]
+	return value.body, ok
+}
+
+func (c SharedCatalogCache) Store(profileID string, key string, body string) {
+	c.store(profileID, key, body, "")
+}
+
+func (c SharedCatalogCache) store(profileID, key, body, env string) {
+	catalogs.Lock()
+	defer catalogs.Unlock()
+	catalogs.entries[catalogEntry{c, profileID, key}] = catalogValue{body, env}
+}
+
+// WithEnvironment returns a cache whose stores are removed by
+// ForgetCatalogCacheForEnvironment(envID). Only a container, Nitro or EC2
+// runtime is tagged, because its identity dies with the environment; a local
+// or SSH bare target, or an empty envID, keeps entries for good.
+func (c SharedCatalogCache) WithEnvironment(envID string) CatalogCache {
+	if envID == "" || (c.containerID == "" && c.instanceID == "") {
+		return c
+	}
+	return environmentCatalogCache{SharedCatalogCache: c, env: envID}
+}
+
+type environmentCatalogCache struct {
+	SharedCatalogCache
+	env string
+}
+
+func (c environmentCatalogCache) Store(profileID string, key string, body string) {
+	c.store(profileID, key, body, c.env)
+}
+
+// ForgetCatalogCacheForEnvironment removes every catalog stored through
+// WithEnvironment(envID). An empty envID removes nothing.
+func ForgetCatalogCacheForEnvironment(envID string) {
+	if envID == "" {
+		return
+	}
+	catalogs.Lock()
+	defer catalogs.Unlock()
+	maps.DeleteFunc(catalogs.entries, func(_ catalogEntry, value catalogValue) bool { return value.env == envID })
 }
 
 // StageCodexCatalog gives a staged Codex home the model catalog its provider
 // advertises.
 //
-// Codex fetches its model list from its own service only for ChatGPT logins.
-// Without a catalog file a profile pointed at another provider would offer
-// OpenAI's built-in model names and send them to that provider, so Mjolnir
-// fetches the provider's own catalog, stamps the Guardian reviewer on every
-// entry, writes it beside the staged `config.toml`, and points the staged
-// configuration at it.
-//
-// Profiles with no custom provider are left alone. A failed fetch falls back
-// to the last catalog this profile fetched with the same API key, so a
-// provider outage does not block a launch; with neither, the launch fails naming the profile and the
-// URL.
-func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
+// Codex can discover some gateway catalogs itself. Mjolnir also supports
+// plain OpenAI model lists, per-profile overrides and Guardian selection.
+// Only provider outages can use a cached response from the same site.
+func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, site core.LaunchSite, network CatalogNetwork, fetch CatalogFetch, cache CatalogCache) error {
 	provider, err := profile.CodexProvider()
 	if err != nil {
 		return err
@@ -100,7 +170,7 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 		// Bedrock's bundled catalog. Do not try to fetch `/models` from them.
 		return nil
 	}
-	apiKey, ok := profile.CodexProviderAPIKey(site)
+	apiKey, ok := profile.CodexProviderAPIKeyFrom(*provider, site)
 	if !ok {
 		// Only an `env_key` provider whose variable is unset, or withheld
 		// from the harness at site (core.HarnessWithholds), reaches this;
@@ -113,13 +183,18 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 		return fmt.Errorf("profile %s has no %s value to read its model catalog with", core.RustDebugString(profileID), envKey)
 	}
 	url := strings.TrimRight(custom.BaseURL, "/") + "/models"
-	key := CatalogCacheKey(custom.BaseURL, apiKey)
-	body, fetchErr := fetch(url, apiKey)
-	if fetchErr == nil {
-		if utf8.Valid(body) {
-			cache.Store(profileID, key, string(body))
+	request := core.CodexCatalogRequest{
+		URL:         url,
+		APIKey:      apiKey,
+		Environment: network.environment,
+	}
+	key := CatalogCacheKey(custom.BaseURL, apiKey, network.environment)
+	body, fetchErr := fetch(request)
+	if fetchErr != nil {
+		if _, relativeCA := errors.AsType[*core.CodexCatalogRelativeCAPathError](fetchErr); relativeCA ||
+			errors.Is(fetchErr, errCatalogHelper) || errors.Is(fetchErr, core.ErrCodexCatalogInvalidURL) || core.CancellationOnlyError(fetchErr) {
+			return fmt.Errorf("profile %s: %w", core.RustDebugString(profileID), fetchErr)
 		}
-	} else {
 		cached, ok := cache.Load(profileID, key)
 		if !ok {
 			return fmt.Errorf("profile %s: could not fetch the model catalog from %s and no cached copy is available: %w",
@@ -132,6 +207,9 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 	catalog, err := core.CodexCatalogParse(body)
 	if err != nil {
 		return fmt.Errorf("profile %s: model catalog from %s: %w", core.RustDebugString(profileID), url, err)
+	}
+	if fetchErr == nil && utf8.Valid(body) {
+		cache.Store(profileID, key, string(body))
 	}
 	if err := ApplyCatalogOverrides(profileID, profile.Home, &catalog); err != nil {
 		return err
@@ -244,48 +322,59 @@ func PointConfigAtCatalog(path string) error {
 	return nil
 }
 
-// FetchCatalogOverHTTPS fetches a provider's catalog over HTTPS. Mirrors the
-// bounded client the Coding Plan quota reader uses: a short timeout and no
-// redirects.
-func FetchCatalogOverHTTPS(url string, apiKey string) ([]byte, error) {
-	return onDedicatedThread(func() ([]byte, error) {
-		client := &http.Client{
-			Timeout:       8 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		request, err := http.NewRequest(http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		request.Header.Set("Authorization", "Bearer "+apiKey)
-		request.Header.Set("Accept", "application/json")
-		response, err := client.Do(request)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		if err := catalogErrorForStatus(response); err != nil {
-			return nil, err
-		}
-		return io.ReadAll(response.Body)
-	})
+// FetchCatalogOverHTTPS runs the daemon-local discovery probe.
+func FetchCatalogOverHTTPS(request core.CodexCatalogRequest) ([]byte, error) {
+	return onDedicatedThread(request.Fetch)
 }
 
-// catalogErrorForStatus is reqwest's error_for_status: a client or server
-// error status as an error naming it and the response's URL.
-func catalogErrorForStatus(response *http.Response) error {
-	var kind string
-	switch {
-	case response.StatusCode >= 400 && response.StatusCode < 500:
-		kind = "client"
-	case response.StatusCode >= 500 && response.StatusCode < 600:
-		kind = "server"
-	default:
-		return nil
+var errCatalogHelper = errors.New("could not run the target's Codex catalog helper")
+
+// CatalogFetcher runs only the GET on the target. In-place Move keeps the
+// old worker running, so it supplies a separately verified executable.
+func (p WorkerFilePreparation) CatalogFetcher(executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) CatalogFetch {
+	return func(catalog core.CodexCatalogRequest) ([]byte, error) {
+		executable := launchfence.InstalledWorker(backend, workerRoot)
+		if p.Kind == WorkerFilePreparationStageCandidate {
+			executable = p.CatalogWorker
+			if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
+				runner := p.WindowsMemorySeedRunner
+				if !runner.preparedFor(backend) {
+					return nil, fmt.Errorf("%w: %w", errCatalogHelper, ErrWindowsWorkerNeedsPreparation)
+				}
+				executable = runner.executable
+			}
+			if executable == "" {
+				return nil, fmt.Errorf("%w: missing prepared executable", errCatalogHelper)
+			}
+		}
+		request, err := json.Marshal(catalog)
+		if err != nil {
+			return nil, fmt.Errorf("%w: encode request: %w", errCatalogHelper, err)
+		}
+		command := launchfence.Command(backend, executable, "fetch-codex-catalog").
+			WithPurpose("fetch Codex model catalog").WithSensitiveStdin(request)
+		command.SensitiveOutput = true
+		output, err := executor.Execute(&command)
+		if core.CancellationOnlyError(err) || executor.CancellationRequested() || executor.ShutdownInterrupted() {
+			return nil, core.OperationCancelled("Codex catalog fetch cancelled")
+		}
+		if err != nil {
+			return nil, errCatalogHelper
+		}
+		switch output.Status {
+		case 0:
+			return output.Stdout, nil
+		case core.CodexCatalogInvalidURLExitCode:
+			return nil, core.ErrCodexCatalogInvalidURL
+		case core.CodexCatalogInvalidConfigExitCode:
+			if invalid := core.ParseCodexCatalogConfigError(strings.TrimSpace(string(output.Stdout))); invalid != nil {
+				return nil, invalid
+			}
+			return nil, fmt.Errorf("%w: invalid model catalog configuration", errCatalogHelper)
+		case core.CodexCatalogUnavailableExitCode:
+			return nil, errors.New(strings.TrimSpace(string(output.Stdout)))
+		default:
+			return nil, fmt.Errorf("%w (status %d)", errCatalogHelper, output.Status)
+		}
 	}
-	message := fmt.Sprintf("HTTP status %s error (%d %s)", kind, response.StatusCode, http.StatusText(response.StatusCode))
-	if response.Request != nil && response.Request.URL != nil {
-		message += fmt.Sprintf(" for url (%s)", response.Request.URL)
-	}
-	return errors.New(message)
 }

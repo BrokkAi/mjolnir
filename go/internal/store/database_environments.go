@@ -1239,26 +1239,33 @@ func WorkerEnvironments(sessionID string) ([]EnvironmentRecord, error) {
 // serialized writer. The caller retains its owner admission until launch
 // finishes; retirement drains it.
 func AdmitEnvironmentWorker(sessionID string, target core.TargetLocator) error {
-	_, err := submitDatabaseWrite("admit environment worker", func(connection *Connection) (struct{}, error) {
+	_, err := AdmitEnvironmentWorkerID(sessionID, target)
+	return err
+}
+
+// AdmitEnvironmentWorkerID is AdmitEnvironmentWorker and also returns the
+// environment the session is bound to, read in the same serialized query, so
+// a borrowing child learns its owner's environment without a second read.
+func AdmitEnvironmentWorkerID(sessionID string, target core.TargetLocator) (string, error) {
+	return submitDatabaseWrite("admit environment worker", func(connection *Connection) (string, error) {
 		id, err := environmentOptionalString(connection, "SELECT b.environment_id FROM environment_bindings b JOIN environments e USING(environment_id) WHERE b.session_id=?1 AND e.phase='active'", sessionID)
 		if err != nil {
-			return struct{}{}, err
+			return "", err
 		}
 		if id == nil {
-			return struct{}{}, errors.New("environment is retiring or worker has no committed placement; worker launch refused")
+			return "", errors.New("environment is retiring or worker has no committed placement; worker launch refused")
 		}
 		workers, err := readEnvironmentWorkers(connection, *id)
 		if err != nil {
-			return struct{}{}, err
+			return "", err
 		}
 		for _, worker := range workers {
 			if worker.SessionID == sessionID && reflect.DeepEqual(worker.Target, target) {
-				return struct{}{}, nil
+				return *id, nil
 			}
 		}
-		return struct{}{}, errors.New("worker has no admitted environment placement")
+		return "", errors.New("worker has no admitted environment placement")
 	})
-	return err
 }
 
 func CheckoutEnvironments(worktree *core.ManagedWorktree) ([]EnvironmentRecord, error) {

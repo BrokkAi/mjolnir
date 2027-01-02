@@ -13188,6 +13188,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "Mjolnir lost its connection to the source worker. Reconnect and retry Move.": {
+      "in": [
+        "internal/controller/controller_checkpoint_relay.go"
+      ]
+    },
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
@@ -16540,7 +16545,7 @@
     },
     "Recovering source data without starting its old harness": {
       "in": [
-        "internal/controller/controller_checkpoint_relay.go"
+        "internal/controller/controller_worker_restart.go"
       ]
     },
     "Recovery copy": {

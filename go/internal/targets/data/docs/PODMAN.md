@@ -22,24 +22,15 @@ container.
 
 New session containers run as uid and gid `0:0` in Podman's default rootless
 mapping. Container uid 0 maps to the account running Mjolnir, so files written
-to host bind mounts belong to that account. Mjolnir sets `HOME=/home/hel` when
-creating these containers, matching the reference image's configured home.
-Harness credentials and profiles remain staged under
-`/var/lib/hel/profiles/<session>`. It does not remap or chown the image layers.
-Claude's root login shell can resolve `HOME=/root` from the root passwd entry.
-Provisioning stores inherited Git settings in `/home/hel/.gitconfig`. The
-worker's session-global `GIT_CONFIG_GLOBAL` file includes that path absolutely,
-so Git sees the settings in both shell contexts regardless of HOME. Mjolnir
-stores the include path with the worker's launch settings, so it is applied
-again when a worker restarts, resumes, or upgrades.
+to host bind mounts belong to that account. The container uses the root
+account's home, `/root`, unless the image or target sets another `HOME`.
+Provisioning stores inherited Git settings in that home's global Git config.
+Harness credentials and profiles remain
+staged under `/var/lib/hel/profiles/<session>`. Mjolnir does not remap or chown
+the image layers.
 
-Stopped containers created by older releases keep their original user
-namespace, configured image user, and HOME. Mjolnir leaves `--user` off normal
-`podman exec` commands so Podman uses that saved container user when resuming
-them. Their inherited Git settings remain in the configured user's global Git
-config. Their worker config includes `/home/hel/.gitconfig` by absolute path,
-so Claude's root login shell can still read those settings. Only new containers
-use the default-map root identity.
+When a container starts, Mjolnir creates `/opt/mise`, owned by the container's
+configured user, if it does not exist. An existing `/opt/mise` is left as it is.
 
 ## Native Windows
 

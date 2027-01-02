@@ -1121,11 +1121,11 @@ explícitas de la línea de comandos tienen prioridad, y `--ignore_all_rc_files`
 también desactiva esta configuración.
 
 Nx 23.2 o posterior se encarga del uso compartido coordinado de artefactos y de
-la base de datos en el `~/.nx` del host. Mjolnir monta ese directorio real en el
-`HOME/.nx` del contenedor; el estado específico de cada copia de trabajo sigue
-siendo privado. La imagen estándar usa
-`HOME=/home/hel`; las imágenes de Docker personalizadas con otro directorio
-personal deben declarar `HOME` en el entorno de su destino. Las sustituciones
+la base de datos en el `~/.nx` del host. Mjolnir monta ese directorio real en
+`/root/.nx` del contenedor. El estado específico de cada copia de trabajo sigue
+siendo privado. Un contenedor cuyo directorio personal no sea `/root` (por
+ejemplo, una imagen de Docker personalizada) debe declarar `HOME` en el entorno
+de su destino, y Mjolnir monta entonces el directorio en `$HOME/.nx`. Las sustituciones
 existentes de la caché de Nx no se tocan y pueden excluirse del uso compartido
 automático de Nx. Las versiones anteriores de Nx necesitan una actualización
 para compartir entre clones independientes. Mjolnir nunca desactiva la

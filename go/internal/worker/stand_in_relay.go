@@ -2028,6 +2028,18 @@ func SeedInPlaceHold(sourceRelay, operationID string, reloadStarted bool) {
 	}
 }
 
+// SeedLegacyRestartedHold leaves operationID's hold as a worker from before
+// reload phases recorded it after a restart: the harness is restarted and no
+// phase is set.
+func SeedLegacyRestartedHold(sourceRelay, operationID string) {
+	SeedInPlaceHold(sourceRelay, operationID, true)
+	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
+	standInMust(err, "open the source relay")
+	defer relay.Shutdown()
+	relay.snapshot.InPlaceMoveHold.ReloadPhase = nil
+	standInMust(relay.persistSnapshot(), "persist the legacy hold")
+}
+
 // SeedFailedAfterCommitHold leaves operationID's hold with its reload
 // failed after commit.
 func SeedFailedAfterCommitHold(sourceRelay, operationID string) {

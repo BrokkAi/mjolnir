@@ -235,8 +235,8 @@ func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionI
 			return nil, fmt.Errorf("Nitro sandboxes do not support the run argument %s", core.RustDebugString(argument))
 		}
 	}
-	// As on Podman, the session runs as root with the image user's home.
-	args = append(args, "--user", "0:0", "--env", "HOME=/home/hel")
+	// As on Podman, run as root and let the engine resolve HOME.
+	args = append(args, "--user", "0:0")
 	args = append(args,
 		"--volume", ContainerTemporaryVolumeName(name)+":/tmp:rw",
 		"--volume", NitroWorkspaceVolume(name)+":"+workspaceRoot+":rw",

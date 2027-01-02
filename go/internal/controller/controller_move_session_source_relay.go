@@ -63,9 +63,32 @@ func (m *MoveSourceRelay) owner() *store.WorkerPermit {
 	return m.v1.Clone()
 }
 
+// Probe either end of a Move without syncing its journal or projection.
+func probeMoveWorkerStatus(ctx context.Context, spec *core.CommandSpec, id string) (*core.ManagedSessionSnapshot, error) {
+	client, err := sessionruntime.ConnectRelayClient(ctx, spec, id)
+	if err != nil {
+		return nil, err
+	}
+	return relayClientStatusSnapshot(ctx, client)
+}
+
+// A startup probe can overlap actor attachment. Leave the projection and
+// command retention to the actor, even when it has not attached yet.
+func relayClientStatusSnapshot(ctx context.Context, client *sessionruntime.RelayClient) (*core.ManagedSessionSnapshot, error) {
+	defer client.Close()
+	state, err := client.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Detach(ctx); err != nil {
+		return nil, err
+	}
+	return &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(state), WorkerBuild: client.WorkerBuild()}, nil
+}
+
 // Take the source's connection from its session actor, which syncs it
-// before handing it over. Holds nothing when the source's worker cannot
-// be reached; the Move then recovers it without its harness. Leasing
+// before handing it over. A transport failure leaves the worker permit
+// in place so the Move can check the source directly. Leasing
 // preserves typed transport failures, unlike the UI's string-valued sync.
 // Rust: `MoveSourceRelay::lease`.
 func moveSourceRelayLease(ctx context.Context, admission *core.SessionAdmission, manager *sessionruntime.SessionManagerControl, id string) (MoveSourceRelay, error) {
@@ -81,7 +104,7 @@ func moveSourceRelayLease(ctx context.Context, admission *core.SessionAdmission,
 	lease, err := handle.LeaseConnection(ctx, admission)
 	if err != nil {
 		if sessionruntime.RelayTransportDeadMarks(err) {
-			slog.Warn("Move will recover the unavailable source without its harness", "session_id", id, "error", err.Error())
+			slog.Warn("Move could not lease the source relay", "session_id", id, "error", err.Error())
 			held := admission.Clone()
 			return MoveSourceRelay{v1: owner, v2: &held}, nil
 		}
@@ -135,7 +158,7 @@ func (m *MoveSourceRelay) sync(ctx context.Context, id string) (core.ManagedSess
 	snapshot, err := controllerRelayLeaseSyncSnapshot(ctx, &m.v0)
 	if err != nil {
 		if sessionruntime.RelayTransportDeadMarks(err) {
-			slog.Warn("Move will recover the unavailable source without its harness", "session_id", id, "error", err.Error())
+			slog.Warn("Move lost the source relay during sync", "session_id", id, "error", err.Error())
 			// Rust drops the lease, which closes the dead connection.
 			moveFinishDropRelayLease(m.v0)
 			m.v0 = nil

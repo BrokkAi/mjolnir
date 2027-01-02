@@ -2478,10 +2478,11 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		var idleMove core.MovePurpose
 		if moveIntent != nil {
 			idleMove = idleMovePurpose(moveIntent.operation)
-			// Only an interrupting Move can start a recovery worker before
-			// the parent stop. An idle Move uses Suspend's live/dead decision
-			// and starts the checkpoint worker after the borrowers stop.
-			if source := moveIntent.relay; idleMove == "" && source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
+			// Only an interrupting Move about to stop a live source may
+			// prepare it here. A recorded stop and rollback each have their
+			// own worker recovery, and an idle Move must stop borrowers first.
+			if source := moveIntent.relay; idleMove == "" && source != nil && previous.State != core.SessionStateParked &&
+				originDelta.restart == nil && !originDelta.requestRecorded() {
 				if err := capture.hold(ctx, executor, sessionID); err != nil {
 					return false, err
 				}
@@ -2547,6 +2548,8 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			if moveIntent != nil {
 				operation := moveIntent.operation
 				sealed := previous
+				// Preparation may have activated a replacement since the pre-close copy.
+				store.WorkerActivationOf(c.State.Sessions.Index(sessionID)).Apply(&sealed)
 				if previous.State != core.SessionStateParked {
 					sealed.State = core.SessionStateClosing
 				}

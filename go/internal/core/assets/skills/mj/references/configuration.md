@@ -1142,12 +1142,13 @@ rc file with `build --disk_cache=...`; explicit command-line flags take
 precedence, and `--ignore_all_rc_files` disables this configuration too.
 
 Nx 23.2 or newer owns coordinated artifact and database sharing under the host's
-`~/.nx`. Mjolnir mounts that real directory at the container's `HOME/.nx`;
-checkout-specific state remains private. The standard image uses
-`HOME=/home/hel`; custom Docker images with another home must declare `HOME`
-in their target environment. Existing Nx cache overrides remain untouched and
-may opt out of Nx's automatic sharing. Older Nx versions need an upgrade for
-sharing between independent clones. Mjolnir never disables Nx cache validation.
+`~/.nx`. Mjolnir mounts that real directory at `/root/.nx` in the container.
+Checkout-specific state remains private. A container whose home is not `/root`
+(for example a custom Docker image) must declare `HOME` in its target
+environment. Mjolnir then mounts the directory at `$HOME/.nx`. Existing Nx
+cache overrides remain untouched and may opt out of Nx's automatic sharing.
+Older Nx versions need an upgrade for sharing between independent clones.
+Mjolnir never disables Nx cache validation.
 
 These caches reuse completed outputs. Each tool manages its own retention and
 locking; mbx's size and scheduler settings do not limit native caches. Task

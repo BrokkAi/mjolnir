@@ -537,7 +537,7 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(after, started) {
 				t.Fatalf("start = %+v, %v, want %+v", after, err, started)
 			}
-			if stored, err := LoadSessionRecord(record.ID); err != nil || stored.State != core.SessionStateRunning {
+			if stored, err := LoadSessionRecord(record.ID); err != nil || stored.State != core.SessionStateRunning || !reflect.DeepEqual(stored.NativeSessionID, woken.NativeSessionID) {
 				t.Fatalf("session = %+v, %v", stored, err)
 			}
 
@@ -831,6 +831,68 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	}
 	check(unpinned)
 	activate(unpinned)
+
+	// Direct activation above leaves native identity to its caller. Observed
+	// activation must commit the identity and AWS settings together.
+	checkObserved := func(want WorkerActivation, pending bool) {
+		t.Helper()
+		stored, err := LoadSessionRecord(id)
+		must(err)
+		if !reflect.DeepEqual(WorkerActivationOf(stored), want) {
+			t.Fatalf("stored identity or AWS differs from %+v: %+v", want, stored)
+		}
+		intent, err := LoadWorkerRestart(id)
+		must(err)
+		if (intent != nil) != pending {
+			t.Fatalf("restart = %+v, want pending %v", intent, pending)
+		}
+	}
+	before := WorkerActivation{WorkerAWS: unpinned, NativeSessionID: record.NativeSessionID}
+	checkObserved(before, false)
+	ready := core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: new("replacement")}), WorkerBuild: new("old")}
+	observe := func() (*WorkerActivation, error) {
+		return ObserveWorkerRestartOutcome(permit, record.Target, &ready, nil)
+	}
+	stage := func() {
+		t.Helper()
+		begin()
+		must(RecordWorkerRestartBuild(ctx, id, op, "new"))
+		must(RecordWorkerRestartAWS(ctx, id, op, &pinned.StagedAwsProfile, *pinned.LaunchedAwsProvider))
+	}
+	stage()
+	if got, err := observe(); err != nil || got != nil {
+		t.Fatalf("wrong build activated: %+v, %v", got, err)
+	}
+	checkObserved(before, false)
+	stage()
+	ready.WorkerBuild = new("new")
+	connection := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, connection, "CREATE TRIGGER fail_activation BEFORE DELETE ON worker_restart_intents BEGIN SELECT RAISE(ABORT,'injected'); END")
+	if got, err := observe(); err == nil || !strings.Contains(err.Error(), "injected") || got != nil {
+		t.Fatalf("failed activation: %+v, %v", got, err)
+	}
+	checkObserved(before, true)
+	mailboxTestExec(t, connection, "DROP TRIGGER fail_activation")
+	checkActivation := func(want WorkerActivation) {
+		t.Helper()
+		got, err := observe()
+		must(err)
+		if !reflect.DeepEqual(got, &want) {
+			t.Fatalf("activation = %+v, want %+v", got, want)
+		}
+		checkObserved(want, false)
+		got.Apply(&record)
+		must(SaveSession(&record))
+		checkObserved(want, false)
+	}
+	replacement := WorkerActivation{WorkerAWS: pinned, NativeSessionID: new("replacement")}
+	checkActivation(replacement)
+	ready.Operational = core.NewSharedSnapshot(core.RelayOperationalState{CheckpointOnly: true})
+	begin()
+	checkActivation(replacement)
+	begin()
+	must(RecordWorkerRestartAWS(ctx, id, op, &clear, ""))
+	checkActivation(WorkerActivation{WorkerAWS: unpinned, NativeSessionID: replacement.NativeSessionID})
 }
 
 // A pending upgrade still needs its source. Only a committed replacement
@@ -952,4 +1014,66 @@ func startParkedMoveForTest(t *testing.T, record core.SessionRecord) (*WorkerPer
 		t.Fatalf("start = %+v, %v", started, err)
 	}
 	return owner, operation, woken, started
+}
+
+func TestSwapMoveSourceForCheckpointCommitsPhaseAndMarkerTogether(t *testing.T) {
+	const child = "MJ_TEST_SWAP_MOVE_SOURCE"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestSwapMoveSourceForCheckpointCommitsPhaseAndMarkerTogether")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("swap-session", "project")
+	record.State = core.SessionStateRunning
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(SaveSession(&record))
+	permit, err := WorkerTestPermit(t.Context(), record.ID, "swap Move source")
+	must(err)
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(t.Context())
+	id := record.ID
+	move := core.MoveOperation{
+		OperationID:     "move-" + id,
+		Selection:       core.MoveSelection{SessionID: id, ProfileID: new("destination")},
+		SourceProfileID: record.LastProfile,
+		Phase:           core.MovePhaseCapturing,
+		Queue:           core.ResumeQueueDispositionStart,
+	}
+	must(SaveMoveOperation(&move))
+	must(permit.BeginRestart(ctx, record.Target, ""))
+	op := permit.BootID()
+
+	check := func(phase WorkerRestartPhase, marker bool, when string) {
+		t.Helper()
+		got, err := WorkerRestartPhaseOf(id)
+		if err != nil || got == nil || *got != phase {
+			t.Fatalf("%s: restart phase = %v, %v; want %v", when, got, err, phase)
+		}
+		if move.SourceCheckpointOnly != marker {
+			t.Fatalf("%s: in-memory marker = %v, want %v", when, move.SourceCheckpointOnly, marker)
+		}
+		stored, err := LoadMoveOperation(id)
+		if err != nil || stored == nil || stored.SourceCheckpointOnly != marker {
+			t.Fatalf("%s: stored Move = %+v, %v; want marker %v", when, stored, err, marker)
+		}
+	}
+	check(WorkerRestartPhasePrepared, false, "before")
+
+	connection := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, connection, "CREATE TRIGGER fail_move_write BEFORE UPDATE ON session_moves BEGIN SELECT RAISE(ABORT,'injected'); END")
+	if err := SwapMoveSourceForCheckpoint(ctx, id, op, &move); err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("failed Move write = %v", err)
+	}
+	check(WorkerRestartPhasePrepared, false, "after failed Move write")
+	mailboxTestExec(t, connection, "DROP TRIGGER fail_move_write")
+
+	must(SwapMoveSourceForCheckpoint(ctx, id, op, &move))
+	check(WorkerRestartPhaseSwapping, true, "after success")
 }

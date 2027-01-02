@@ -31,7 +31,7 @@ func TestDshProfileHomePatchKeepsEndpointWhenContainerRootsAreOmitted(t *testing
 		{Kind: core.TargetsTargetLocatorSshPodman, SSH: &ssh},
 	} {
 		staged := t.TempDir()
-		files, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, staged, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil)
+		files, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, staged, core.ProfileOnlySite(core.ThisMachineOS()), CatalogNetwork{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +132,7 @@ func TestDshProfileStagesNestedGroupInsertAndOmitsRemoteWritableRoots(t *testing
 	} {
 		staged := t.TempDir()
 		profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
-		files, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, staged, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil)
+		files, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, staged, core.ProfileOnlySite(core.ThisMachineOS()), CatalogNetwork{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
