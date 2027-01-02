@@ -89,6 +89,10 @@ func ImportNativeSession(
 	}
 	defer core.RemoveAllLeftover(nativeSnapshot, core.LeftoverScratch)
 	var capturedSource *string
+	// A Grok Build session is a directory, and its projection reads the
+	// files beside one another, so the capture keeps the harness home's own
+	// layout.
+	var capturedGrok grokCapture
 	for index := range nativeArtifacts {
 		artifact := &nativeArtifacts[index]
 		if control != nil {
@@ -97,6 +101,13 @@ func ImportNativeSession(
 			}
 		}
 		path := filepath.Join(nativeSnapshot, strconv.Itoa(index))
+		if harness == core.HarnessKindGrok {
+			captured, err := capturedGrok.place(nativeSnapshot, artifact.RelativePath)
+			if err != nil {
+				return ImportedClaudeSession{}, err
+			}
+			path = captured
+		}
 		var selected bool
 		switch harness {
 		case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindDsh:
@@ -108,6 +119,13 @@ func ImportNativeSession(
 		}
 		if err := copyNativeArtifact(artifact, path, control); err != nil {
 			return ImportedClaudeSession{}, err
+		}
+		if harness == core.HarnessKindGrok {
+			// The projection dates untimed dialogue by the files' times, so
+			// the capture keeps the source's.
+			if err := capturedGrok.keepModifiedTime(path, request.HarnessHome, artifact.RelativePath); err != nil {
+				return ImportedClaudeSession{}, err
+			}
 		}
 		if selected {
 			metadata, err := os.Stat(NativeSourceFile(harness, sourcePath))
@@ -122,8 +140,15 @@ func ImportNativeSession(
 		}
 		artifact.Data = core.NativeArtifactDataFile(path)
 	}
+	if harness == core.HarnessKindGrok {
+		directory, err := capturedGrok.finish(sourcePath)
+		if err != nil {
+			return ImportedClaudeSession{}, err
+		}
+		capturedSource = &directory
+	}
 	transcriptForImport := request.Transcript
-	if harness == core.HarnessKindMuse || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh {
+	if harness == core.HarnessKindMuse || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh || harness == core.HarnessKindGrok {
 		if control != nil {
 			if err := control.checkCancelled(); err != nil {
 				return ImportedClaudeSession{}, err
@@ -151,6 +176,10 @@ func ImportNativeSession(
 		case core.HarnessKindDsh:
 			if current, err = readProjection(harness, capturedPath, capturedPath); err != nil {
 				return ImportedClaudeSession{}, fmt.Errorf("validate captured DSH session: %w", err)
+			}
+		case core.HarnessKindGrok:
+			if current, err = ReadGrokTranscript(capturedPath); err != nil {
+				return ImportedClaudeSession{}, fmt.Errorf("validate captured Grok Build session: %w", err)
 			}
 		default:
 			panic("harness has no captured transcript validation")
@@ -1152,6 +1181,90 @@ func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, checkout
 		}
 	}
 	return nil
+}
+
+// grokCapture places a Grok Build session's artifacts in the import's private
+// snapshot. Every artifact of one session sits in one directory, at the same
+// depth below the harness home (`agent-host/sessions/<id>` or
+// `sessions/<encoded-cwd>/<id>`), so the snapshot can be projected like the
+// source.
+type grokCapture struct {
+	// relative is the session directory below the harness home, slash
+	// separated; empty before the first artifact.
+	relative string
+	// directory is that directory inside the snapshot.
+	directory string
+}
+
+// grokSessionDepth is the number of path components of a Grok Build session
+// directory below the harness home.
+const grokSessionDepth = 3
+
+// place returns where an artifact is copied: the snapshot, then the artifact's
+// path below the harness home. It refuses artifacts of more than one session.
+func (c *grokCapture) place(snapshot string, artifact string) (string, error) {
+	components := strings.Split(artifact, "/")
+	if len(components) <= grokSessionDepth || !filepath.IsLocal(filepath.FromSlash(artifact)) {
+		return "", fmt.Errorf("Grok Build artifact %s is not inside a session directory", core.RustDebugString(artifact))
+	}
+	session := strings.Join(components[:grokSessionDepth], "/")
+	if c.relative == "" {
+		c.relative = session
+		c.directory = filepath.Join(snapshot, "grok", filepath.FromSlash(session))
+	} else if c.relative != session {
+		return "", fmt.Errorf("Grok Build capture holds two sessions: %s and %s", c.relative, session)
+	}
+	path := filepath.Join(snapshot, "grok", filepath.FromSlash(artifact))
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		return "", importIOError(err)
+	}
+	return path, nil
+}
+
+// keepModifiedTime gives the copy the source file's modification time,
+// including a newer SQLite write-ahead log when snapshotting session.sqlite so
+// untimed clock fallbacks agree with the pre-capture preview.
+func (c *grokCapture) keepModifiedTime(copy string, home string, artifact string) error {
+	sourcePath := filepath.Join(home, filepath.FromSlash(artifact))
+	source, err := os.Stat(sourcePath)
+	if err != nil {
+		return importIOError(err)
+	}
+	modified := source.ModTime()
+	if filepath.Base(sourcePath) == grokAgentHostDatabase {
+		if wal, walErr := os.Stat(sourcePath + "-wal"); walErr == nil && wal.ModTime().After(modified) {
+			modified = wal.ModTime()
+		}
+	}
+	if err := os.Chtimes(copy, time.Time{}, modified); err != nil {
+		return importIOError(err)
+	}
+	return nil
+}
+
+// finish is the captured session directory. A 1.0 session with a long working
+// directory keeps the real path in a `.cwd` file beside its sessions, outside
+// the session's own artifacts; it is copied next to the capture so the
+// projection decodes the directory as the preview did.
+func (c *grokCapture) finish(sourcePath string) (string, error) {
+	if c.directory == "" {
+		return "", errors.New("selected Grok Build session is missing from the capture")
+	}
+	if !strings.HasPrefix(c.relative, "sessions/") {
+		return c.directory, nil
+	}
+	recorded, err := os.ReadFile(filepath.Join(filepath.Dir(sourcePath), ".cwd"))
+	switch {
+	case err == nil:
+	case importIsNotFound(err):
+		return c.directory, nil
+	default:
+		return "", importIOError(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(c.directory), ".cwd"), recorded, 0o600); err != nil {
+		return "", importIOError(err)
+	}
+	return c.directory, nil
 }
 
 // verifyCapturedTranscript: the preview can precede confirmation by

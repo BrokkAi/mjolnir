@@ -8,6 +8,7 @@
 package accounts
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -293,7 +294,7 @@ func discoveryEnvironment(profile *core.HarnessProfile, site core.LaunchSite, en
 	var names []string
 	switch profile.Kind {
 	case core.HarnessKindGrok:
-		names = []string{core.GrokChatProxyBaseURLEnv}
+		names = []string{core.GrokChatProxyBaseURLEnv, core.GrokCursorBackendURLEnv, core.GrokCursorAPIEndpointEnv}
 	case core.HarnessKindAntigravity:
 		names = []string{core.AntigravityCloudCodeURLEnv}
 	case core.HarnessKindClaude:
@@ -414,14 +415,18 @@ authentication:
 				return core.CredentialFingerprint([]byte(strings.TrimSpace(key))), true, nil
 			}
 		case core.HarnessKindGrok:
-			if _, ok := supplied(core.GrokAuthPathEnv); ok {
-				return "", false, nil
+			// An external provider command, auth file or local auth the
+			// harness resolves itself is outside the profile's control.
+			for _, name := range []string{core.GrokAuthProviderCommandEnv, core.GrokAuthPathEnv, core.GrokLocalAuthEnv} {
+				if _, ok := supplied(name); ok {
+					return "", false, nil
+				}
 			}
-			if _, ok := supplied(core.GrokLocalAuthEnv); ok {
-				return "", false, nil
-			}
-			if token, ok := supplied(core.GrokAuthEnv); ok {
-				return core.CredentialFingerprint([]byte(token)), true, nil
+			// Supplied tokens beat the saved login.
+			for _, name := range []string{core.GrokAuthEnv, core.GrokCursorAPIKeyEnv} {
+				if token, ok := supplied(name); ok {
+					return core.CredentialFingerprint([]byte(token)), true, nil
+				}
 			}
 		case core.HarnessKindAntigravity:
 			if _, ok := supplied(core.AntigravityADCAuthEnv); ok {
@@ -436,13 +441,25 @@ authentication:
 		}
 		var stored *string
 		var err error
-		if profile.Kind == core.HarnessKindKimi {
+		switch profile.Kind {
+		case core.HarnessKindKimi:
 			auth, resolveErr := KimiRuntimeAuthResolve(profile.Home, env)
 			if resolveErr != nil {
 				return "", true, resolveErr
 			}
 			stored, err = credentialFileFingerprint(profile.Kind, auth.CredentialsPath)
-		} else {
+		case core.HarnessKindGrok:
+			var hasLogin bool
+			stored, hasLogin, err = grokCredentialFileFingerprint(core.HarnessAuthenticationMarker(profile.Kind, profile.Home))
+			if err == nil && !hasLogin {
+				// Grok Build falls back to CURSOR_AUTH_TOKEN when auth.json is
+				// absent or holds no saved login, such as `{}`.
+				if token, ok := supplied(core.GrokCursorAuthTokenEnv); ok {
+					fingerprint := core.GrokCursorAuthTokenEnv + "=" + core.CredentialFingerprint([]byte(token))
+					stored = &fingerprint
+				}
+			}
+		default:
 			stored, err = profileCredentialFingerprint(profile)
 		}
 		if err != nil {
@@ -488,6 +505,29 @@ func credentialFileFingerprint(kind core.HarnessKind, path string) (*string, err
 		return nil, nil
 	}
 	return &snapshot.Fingerprint, nil
+}
+
+// grokCredentialFileFingerprint is the fingerprint of Grok Build's saved
+// login file, nil when the file is absent. hasLogin is false when the file is
+// absent, blank, or an empty JSON object: Grok Build then has no saved login
+// and falls back to CURSOR_AUTH_TOKEN.
+func grokCredentialFileFingerprint(path string) (stored *string, hasLogin bool, err error) {
+	snapshot, data, err := core.ReadCredentialFile(core.HarnessKindGrok, path)
+	if err != nil {
+		return nil, false, err
+	}
+	if !snapshot.Present {
+		return nil, false, nil
+	}
+	fingerprint := snapshot.Fingerprint
+	if len(bytes.TrimSpace(data)) == 0 {
+		return &fingerprint, false, nil
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(data, &object) == nil && object != nil && len(object) == 0 {
+		return &fingerprint, false, nil
+	}
+	return &fingerprint, true, nil
 }
 
 func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool) error {

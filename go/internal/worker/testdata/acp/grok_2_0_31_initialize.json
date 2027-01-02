@@ -1,0 +1,121 @@
+{
+  "protocolVersion": 1,
+  "agentCapabilities": {
+    "loadSession": true,
+    "promptCapabilities": {
+      "image": true,
+      "audio": false,
+      "embeddedContext": true
+    },
+    "mcpCapabilities": {
+      "http": true,
+      "sse": true
+    },
+    "sessionCapabilities": {
+      "list": {},
+      "resume": {},
+      "close": {}
+    },
+    "auth": {},
+    "_meta": {
+      "x.ai/fs_notify": true,
+      "x.ai/capabilities": {
+        "toolOverrides": {
+          "x_keyword_search": false,
+          "x_semantic_search": false,
+          "x_user_search": false,
+          "x_thread_fetch": false
+        }
+      },
+      "x.ai/session/turns/list": true,
+      "x.ai/hooks": {
+        "blockingEvents": [
+          "pre_tool_use",
+          "stop",
+          "subagent_stop"
+        ],
+        "decisions": [
+          "deny",
+          "block"
+        ],
+        "stopSignals": [
+          "continue",
+          "stopReason",
+          "additionalContext"
+        ]
+      }
+    }
+  },
+  "authMethods": [
+    {
+      "id": "grok.com",
+      "name": "Grok Build",
+      "description": "Sign in with Grok Build"
+    }
+  ],
+  "_meta": {
+    "currentWorkingDirectory": "/work",
+    "agentVersion": "2.0.31",
+    "agentId": "1bda1137-f4fc-5cbf-b26f-6ff275b1cce3",
+    "agentInstanceId": "bce4e8cd-bd48-4b72-bbca-5126b4091510",
+    "hostname": "host",
+    "metadata": null,
+    "cancelRewind": true,
+    "defaultAuthMethodId": null,
+    "availableCommands": [
+      {
+        "name": "compact",
+        "description": "Compress conversation history to save context window",
+        "input": null
+      },
+      {
+        "name": "always-approve",
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+          "hint": "on|off"
+        }
+      },
+      {
+        "name": "context",
+        "description": "Show context window usage and session stats",
+        "input": null
+      },
+      {
+        "name": "session-info",
+        "description": "Show session details (model, turns, context usage)",
+        "input": null
+      },
+      {
+        "name": "feedback",
+        "description": "Send feedback about the current session",
+        "input": {
+          "hint": "feedback text"
+        }
+      }
+    ],
+    "sessionRecap": true,
+    "voiceMode": true,
+    "grokShell": false,
+    "x.ai/mcp/sdk": false,
+    "x.ai/pluginDirs": false,
+    "mcpServers": [],
+    "mcpApps": false,
+    "feedbackTraceOffer": false,
+    "commandMoves": true,
+    "modelState": {
+      "currentModelId": "default",
+      "availableModels": [
+        {
+          "modelId": "default",
+          "name": "Auto",
+          "_meta": {
+            "agentType": "grok-build-plan"
+          }
+        }
+      ],
+      "_meta": {
+        "acceptsUnlistedModelIds": true
+      }
+    }
+  }
+}

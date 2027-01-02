@@ -230,6 +230,7 @@ func All() []Adapter {
 		OpenCodeDefault(),
 		MuseDefault(),
 		KimiCodeDefault(),
+		GrokBuildAgentHostDefault(),
 		GrokBuildDefault(),
 		DshDefault(),
 		DshACPDefault(),

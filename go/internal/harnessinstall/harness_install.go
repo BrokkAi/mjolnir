@@ -465,6 +465,45 @@ func locateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harne
 			}
 		}
 		return managed()
+	case harness == core.HarnessKindGrok:
+		type lookup struct {
+			program string
+			found   bool
+			err     error
+		}
+		search := maps2Clone(environment)
+		result, err := core.SpawnBlockingIn(ctx, func() lookup {
+			program, found, err := findGrokProgram(search)
+			return lookup{program, found, err}
+		}).Join(ctx)
+		if err != nil {
+			return Located{}, fmt.Errorf("find target grok task failed: %w", err)
+		}
+		if result.err != nil {
+			return Located{}, result.err
+		}
+		if result.found {
+			matches, err := grokMatchesPin(ctx, result.program, environment)
+			if err != nil {
+				return Located{}, err
+			}
+			if matches {
+				acpArgs, err := nativeACPArgs(harness, executionPolicy, environment)
+				if err != nil {
+					return Located{}, err
+				}
+				entrypoint, cli := result.program, result.program
+				return Located{
+					Command:       result.program,
+					Args:          acpArgs,
+					Environment:   grokRuntimeEnvironment(result.program, environment),
+					Entrypoint:    &entrypoint,
+					CLIEntrypoint: &cli,
+				}, nil
+			}
+			slog.Info("target grok is not the pinned version; preparing the pinned installation", "program", result.program)
+		}
+		return managed()
 	}
 	if hasBridge {
 		search := maps2Clone(environment)
@@ -690,7 +729,19 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
 		}
-	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative,
+	case core.HarnessKindGrok:
+		matches, err := grokMatchesPin(ctx, bridge, environment)
+		if err != nil {
+			return Located{}, err
+		}
+		if !matches {
+			return Located{}, fmt.Errorf("the daemon's image must provide grok %s for this launch spec", core.GrokVersion)
+		}
+		command = bridge
+		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
+			return Located{}, err
+		}
+	case core.HarnessKindKimi, core.HarnessKindMcode, core.HarnessKindMuseNative,
 		core.HarnessKindCopilot, core.HarnessKindVibe:
 		command = bridge
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
@@ -704,6 +755,8 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		}
 	} else if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+	} else if harness == core.HarnessKindGrok {
+		launchEnvironment = grokRuntimeEnvironment(bridge, environment)
 	} else if harness == core.HarnessKindCopilot {
 		launchEnvironment["COPILOT_AUTO_UPDATE"] = "false"
 	}
@@ -863,7 +916,9 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	case core.HarnessKindKimi:
 		command = "kimi"
 	case core.HarnessKindGrok:
-		command = "grok"
+		// One owner of Grok's lookup order.
+		_, found, err := findGrokProgram(environment)
+		return found, err
 	case core.HarnessKindOpenCode:
 		command = "opencode"
 	case core.HarnessKindMuseNative:
@@ -896,20 +951,6 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	}
 	if hasHome && homeSuffix != "" && EntrypointIsExecutable(filepath.Join(home, homeSuffix)) {
 		return true, nil
-	}
-	if harness == core.HarnessKindGrok {
-		var homes []string
-		if grokHome, _ := core.LookupEnvironment(environment, "GROK_HOME"); grokHome != "" {
-			homes = append(homes, core.LocalDirectory(grokHome))
-		}
-		if hasHome {
-			homes = append(homes, filepath.Join(home, ".grok"))
-		}
-		for _, candidate := range homes {
-			if EntrypointIsExecutable(filepath.Join(candidate, "bin/grok")) {
-				return true, nil
-			}
-		}
 	}
 	return false, nil
 }
@@ -1298,6 +1339,10 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 	}
 	if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+	}
+	if harness == core.HarnessKindGrok {
+		launchEnvironment["GROK_AGENT_HOST_RUNTIME_DIR"] = filepath.Join(install, "runtime")
+		launchEnvironment["GROK_DISABLE_AUTOUPDATER"] = "1"
 	}
 	if harness == core.HarnessKindCopilot {
 		launchEnvironment["COPILOT_AUTO_UPDATE"] = "false"
@@ -3675,13 +3720,117 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 	if err := os.Chmod(entrypoint, 0o755); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		return nil
+	// Grok 2.0's one executable unpacks its agent-host runtime beside itself;
+	// a private home keeps unpack and warm from touching the user's ~/.grok.
+	runtimeDir := filepath.Join(staging, "runtime")
+	if err := os.MkdirAll(runtimeDir, 0o777); err != nil {
+		return err
 	}
-	if err := os.Symlink("grok", filepath.Join(bin, "agent")); err != nil {
-		return fmt.Errorf("create managed Grok agent launcher: %w", err)
+	grokHome, err := os.MkdirTemp(staging, ".grok-home-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(grokHome) //nolint:errcheck // scratch home inside staging; a leftover is removed with staging
+	installEnvironment := maps2Clone(environment)
+	for name, value := range map[string]string{
+		"GROK_AGENT_HOST_RUNTIME_DIR": runtimeDir,
+		"GROK_DISABLE_AUTOUPDATER":    "1",
+		"GROK_HOME":                   grokHome,
+		"HOME":                        grokHome,
+		"USERPROFILE":                 grokHome,
+	} {
+		core.SetEnvironmentForTarget(installEnvironment, name, value, core.ThisMachineOS())
+	}
+	for _, step := range []struct{ verb, operation string }{
+		{"unpack", "unpack Grok Build runtime"},
+		{"warm", "warm Grok Build runtime"},
+	} {
+		command := harnessCommand(entrypoint, []string{"agent-host", step.verb}, installEnvironment)
+		command.Dir = staging
+		if err := runBoundedCommandChecked(ctx, command, step.operation, 2*time.Minute); err != nil {
+			return err
+		}
+	}
+	if err := os.RemoveAll(grokHome); err != nil {
+		return fmt.Errorf("remove Grok Build install scratch home: %w", err)
+	}
+	if !grokRuntimeDirReady(staging) {
+		return fmt.Errorf("Grok Build runtime unpack left %s empty", runtimeDir)
 	}
 	return nil
+}
+
+// grokRuntimeDirReady reports whether install holds an unpacked Grok agent-host
+// runtime: a runtime directory with at least one entry.
+func grokRuntimeDirReady(install string) bool {
+	entries, err := os.ReadDir(filepath.Join(install, "runtime"))
+	return err == nil && len(entries) > 0
+}
+
+// grokMatchesPin reports whether program is the pinned Grok Build. Its
+// version line reads `grok <version> (<commit>) [<channel>]`.
+func grokMatchesPin(ctx context.Context, program string, environment map[string]string) (bool, error) {
+	command := exec.Command(program, "--version")
+	probeEnvironment := maps2Clone(environment)
+	core.SetEnvironmentForTarget(probeEnvironment, "GROK_DISABLE_AUTOUPDATER", "1", core.ThisMachineOS())
+	command.Env = harnessEnvironmentList(probeEnvironment)
+	output, err := core.CaptureUntilOwnerExits(ctx, command, math.MaxInt)
+	if err != nil {
+		return false, fmt.Errorf("check target grok version: %w", err)
+	}
+	fields := strings.Fields(string(output.Stdout))
+	return output.Status != nil && output.Status.Success() &&
+		len(fields) >= 2 && fields[0] == "grok" && fields[1] == core.GrokVersion, nil
+}
+
+// grokRuntimeEnvironment is the launch environment for a Grok program the
+// daemon did not install: no self-update, and the runtime unpacked beside it
+// when the image or installation provides one. A runtime directory the
+// environment already names stays.
+func grokRuntimeEnvironment(program string, environment map[string]string) map[string]string {
+	launch := map[string]string{"GROK_DISABLE_AUTOUPDATER": "1"}
+	if named, ok := core.LookupEnvironment(environment, "GROK_AGENT_HOST_RUNTIME_DIR"); ok && named != "" {
+		return launch
+	}
+	binDir := filepath.Dir(program)
+	if filepath.Base(binDir) != "bin" {
+		return launch
+	}
+	installDir := filepath.Dir(binDir)
+	if grokRuntimeDirReady(installDir) {
+		launch["GROK_AGENT_HOST_RUNTIME_DIR"] = filepath.Join(installDir, "runtime")
+	}
+	return launch
+}
+
+// findGrokProgram is the grok a built-in launch runs: PATH first, then
+// $GROK_HOME/bin/grok, then $HOME/.grok/bin/grok, the order of the launch script
+// in core.
+func findGrokProgram(environment map[string]string) (string, bool, error) {
+	if _, ok := core.LookupEnvironment(environment, "PATH"); !ok {
+		return "", false, nil
+	}
+	if program, found, err := FindCommand("grok", environment); err != nil || found {
+		return program, found, err
+	}
+	var homes []string
+	if grokHome, _ := core.LookupEnvironment(environment, "GROK_HOME"); grokHome != "" {
+		homes = append(homes, core.LocalDirectory(grokHome))
+	}
+	if home, ok := core.LookupEnvironment(environment, "HOME"); ok {
+		homes = append(homes, filepath.Join(core.LocalDirectory(home), ".grok"))
+	}
+	for _, candidate := range homes {
+		bin := filepath.Join(candidate, "bin")
+		if program, ok := FindExecutableOnPath("grok", bin, true); ok {
+			resolved, err := core.Canonicalize(program)
+			if err != nil {
+				return "", false, fmt.Errorf("resolve Grok Build executable: %w", err)
+			}
+			return resolved, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // extractZstdFile copies in chunks so cancellation lands within one chunk;
@@ -3851,6 +4000,9 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 		}
 		return nil
 	}
+	if harness == core.HarnessKindGrok && !grokRuntimeDirReady(path) {
+		return fmt.Errorf("%s installer did not unpack its runtime into %s", harness.DisplayName(), filepath.Join(path, "runtime"))
+	}
 	if runtime.GOOS == "windows" && windowsRunsProvider(harness) {
 		provider := windowsManagedProvider(path, harness)
 		if !EntrypointIsExecutable(provider) {
@@ -3861,10 +4013,6 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 	entries := []string{selected.Entrypoint}
 	if selected.CLIEntrypoint != selected.Entrypoint {
 		entries = append(entries, selected.CLIEntrypoint)
-	}
-	// Grok's launcher also needs the separate agent executable.
-	if harness == core.HarnessKindGrok {
-		entries = append(entries, "bin/agent")
 	}
 	for _, entry := range entries {
 		entrypoint := filepath.Join(path, entry)

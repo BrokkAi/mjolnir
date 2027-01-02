@@ -296,6 +296,23 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 			if check.kind == core.HarnessKindAntigravity && !strings.Contains(layer, core.Pin(check.kind).Entrypoint+" --version || ") {
 				t.Fatalf("the image build does not run %s: %s", check.kind, layer)
 			}
+			if check.kind == core.HarnessKindGrok {
+				// One executable that unpacks its runtime beside itself; warm
+				// needs a login the build does not have.
+				if !strings.Contains(text, "agent-host-"+core.GrokVersion+"-") {
+					t.Fatalf("the Grok layer does not fetch the unified artifact: %s", text)
+				}
+				for _, want := range []string{"agent-host unpack", "GROK_AGENT_HOST_RUNTIME_DIR=" + dir + "/runtime", "GROK_DISABLE_AUTOUPDATER=1"} {
+					if !strings.Contains(layer, want) {
+						t.Fatalf("Grok layer lacks %q: %s", want, layer)
+					}
+				}
+				for _, unwanted := range []string{"ln -s grok", "agent-host warm"} {
+					if strings.Contains(layer, unwanted) {
+						t.Fatalf("Grok layer has %q: %s", unwanted, layer)
+					}
+				}
+			}
 			if core.HarnessUsesNodeRuntime(check.kind) && !strings.Contains(layer, `mkdir -p "$HOME"`) {
 				t.Fatalf("%s: %s", check.kind, layer)
 			}

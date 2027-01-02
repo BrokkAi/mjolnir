@@ -365,7 +365,16 @@ func TestDirectKimiArtifactInstallsPinnedExecutableWindows(t *testing.T) {
 }
 
 func TestDirectGrokArtifactInstallsWindowsExecutable(t *testing.T) {
-	body := []byte("grok-windows-fixture")
+	// The installer runs `grok.exe agent-host unpack` and `warm`, so the
+	// artifact is this test binary, which answers them as TestMain's stand-in.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
 	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
 	if err != nil {
 		t.Fatal(err)
@@ -377,19 +386,33 @@ func TestDirectGrokArtifactInstallsWindowsExecutable(t *testing.T) {
 	sum := sha256.Sum256(compressed)
 	harnessTestPlatform(t, metadata)["sha256"] = fmt.Sprintf("%x", sum)
 	staging := t.TempDir()
-	if err := installGrokFromMetadata(context.Background(), staging, map[string]string{"MJ_TEST_GROK_ARTIFACT_BASE": server}, metadata); err != nil {
+	environment := map[string]string{"MJ_TEST_GROK_ARTIFACT_BASE": server, "MJ_TEST_FAKE_GROK": "1"}
+	for _, name := range []string{"SystemRoot", "PATHEXT", "TEMP", "TMP"} {
+		if value, ok := os.LookupEnv(name); ok {
+			environment[name] = value
+		}
+	}
+	if err := installGrokFromMetadata(context.Background(), staging, environment, metadata); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(staging, "bin", "grok.exe")
-	got, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("grok artifact %q: %v", got, err)
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("grok.exe: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "runtime", "ready")); err != nil {
+		t.Fatal(err)
 	}
 	if err := validateEntrypoint(staging, core.Pin(core.HarnessKindGrok), core.HarnessKindGrok); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(staging, "bin", "agent")); !os.IsNotExist(err) {
-		t.Fatalf("unexpected POSIX agent symlink: %v", err)
+		t.Fatalf("unexpected agent launcher: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(staging, "runtime")); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEntrypoint(staging, core.Pin(core.HarnessKindGrok), core.HarnessKindGrok); err == nil || !strings.Contains(err.Error(), "runtime") {
+		t.Fatalf("a missing runtime directory must fail validation: %v", err)
 	}
 }
 

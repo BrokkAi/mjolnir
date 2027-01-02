@@ -126,7 +126,7 @@ func RecentProjectDirectories(
 		if harness == core.HarnessKindKimi {
 			candidates, err = kimiIndexedCandidates(home, filepath.Join(home, "sessions"))
 		} else {
-			candidates, err = grokCandidates(filepath.Join(home, "sessions"))
+			candidates, err = grokAllCandidates(home)
 		}
 		if err != nil {
 			return NativeProjectSeed{}, err

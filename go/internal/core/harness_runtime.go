@@ -442,7 +442,7 @@ const (
 	ClaudeACPVersion   = "0.119.0"
 	ClaudeCLIVersion   = "2.1.354"
 	KimiVersion        = "2.10.0"
-	GrokVersion        = "1.0.112"
+	GrokVersion        = "2.0.31"
 	MuseACPPackage     = "@brokkai/muse-acp"
 	MuseACPVersion     = "0.29.0"
 	MuseVersion        = "1.4.28-R10562.1"
@@ -1313,7 +1313,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindKimi:
 		return HarnessPin{InstallID: "kimi-2.10.0", DisplayVersion: "Kimi Code 2.10.0", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
 	case HarnessKindGrok:
-		return HarnessPin{InstallID: "grok-1.0.112", DisplayVersion: "Grok 1.0.112", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
+		return HarnessPin{InstallID: "grok-2.0.31", DisplayVersion: "Grok 2.0.31", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
 	case HarnessKindOpenCode:
 		return HarnessPin{InstallID: "opencode-2.5.1", DisplayVersion: "OpenCode 2.5.1", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
 	case HarnessKindVibe:

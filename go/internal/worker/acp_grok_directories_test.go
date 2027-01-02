@@ -22,10 +22,21 @@ import (
 )
 
 // grokInitializeAs is Grok Build's recorded `initialize` answer with
-// `_meta.grokShell` set as given: true is the 1.0 shell, false the 2.0
-// unified binary, nil leaves the flag out.
+// `_meta.grokShell` set as given: false loads the recorded 2.0.31 fixture,
+// true loads the recorded 1.0.89 fixture, and nil strips `_meta.grokShell`.
 func grokInitializeAs(t *testing.T, grokShell *bool) map[string]any {
 	t.Helper()
+	if grokShell != nil && !*grokShell {
+		data, err := os.ReadFile("testdata/acp/grok_2_0_31_initialize.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var initialize map[string]any
+		if err := json.Unmarshal(data, &initialize); err != nil {
+			t.Fatal(err)
+		}
+		return initialize
+	}
 	initialize := grokInitialize(t)
 	meta, ok := initialize["_meta"].(map[string]any)
 	if !ok {

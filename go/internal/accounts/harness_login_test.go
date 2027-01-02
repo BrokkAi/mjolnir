@@ -291,10 +291,14 @@ func TestEnvironmentCredentialSourceIsDecidedBeforeTheNativeLoginIsRead(t *testi
 		{"grok login record", core.HarnessKindGrok, "GROK_AUTH", supplied},
 		{"grok login file", core.HarnessKindGrok, "GROK_AUTH_PATH", external},
 		{"grok hidden login", core.HarnessKindGrok, "GROK_LOCAL_AUTH", external},
+		{"grok provider command", core.HarnessKindGrok, "GROK_AUTH_PROVIDER_COMMAND", external},
+		{"grok cursor key", core.HarnessKindGrok, "CURSOR_API_KEY", supplied},
 		{"antigravity application default credentials", core.HarnessKindAntigravity, "AGY_ADC_AUTH", external},
 		{"antigravity gateway", core.HarnessKindAntigravity, "AGY_LLM_GATEWAY_URL", external},
 		{"kimi endpoint", core.HarnessKindKimi, "KIMI_CODE_BASE_URL", native},
 		{"grok billing endpoint", core.HarnessKindGrok, "GROK_CLI_CHAT_PROXY_BASE_URL", native},
+		{"grok cursor backend endpoint", core.HarnessKindGrok, "CURSOR_BACKEND_URL", native},
+		{"grok cursor api endpoint", core.HarnessKindGrok, "CURSOR_API_ENDPOINT", native},
 		{"antigravity quota endpoint", core.HarnessKindAntigravity, "CLOUD_CODE_URL", native},
 	} {
 		t.Run(check.name, func(t *testing.T) {
@@ -337,6 +341,7 @@ func TestSuppliedNativeTokenFingerprintChangesWhenTheTokenRotates(t *testing.T) 
 	}{
 		{core.HarnessKindKimi, "KIMI_API_KEY"},
 		{core.HarnessKindGrok, "GROK_AUTH"},
+		{core.HarnessKindGrok, "CURSOR_API_KEY"},
 	} {
 		t.Run(check.variable, func(t *testing.T) {
 			home := t.TempDir()
@@ -355,6 +360,84 @@ func TestSuppliedNativeTokenFingerprintChangesWhenTheTokenRotates(t *testing.T) 
 			}
 		})
 	}
+}
+
+// Grok Build 2.0 resolves credentials in this order: an external provider
+// command, a supplied GROK_AUTH or CURSOR_API_KEY, the saved login, then
+// CURSOR_AUTH_TOKEN. The last applies when auth.json is absent or holds no
+// saved login.
+func TestGrokCredentialPrecedenceFollowsGrokBuildTwo(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	read := func(t *testing.T, home string, env map[string]string) CredentialObservation {
+		t.Helper()
+		profile := core.NewHarnessProfile(core.HarnessKindGrok, home)
+		profile.Environment = core.EnvironmentFromMap(env)
+		obs, err := profileCredentialDigest(t.Context(), "profile", &profile, core.HarnessHostOther, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return obs
+	}
+	writeLogin := func(t *testing.T, home string, body string) {
+		t.Helper()
+		if err := os.WriteFile(core.HarnessAuthenticationMarker(core.HarnessKindGrok, home), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const saved = `{"cursor::session":{"access_token":"abc"}}`
+
+	t.Run("provider command beats a cursor key", func(t *testing.T) {
+		obs := read(t, t.TempDir(), map[string]string{"GROK_AUTH_PROVIDER_COMMAND": "login-helper", "CURSOR_API_KEY": "key"})
+		if obs.Observable || obs.Credentials != "" {
+			t.Fatalf("an external provider command must not be observable: %+v", obs)
+		}
+	})
+	t.Run("cursor key beats the saved login", func(t *testing.T) {
+		home := t.TempDir()
+		writeLogin(t, home, saved)
+		env := map[string]string{"CURSOR_API_KEY": "key"}
+		before := read(t, home, env)
+		writeLogin(t, home, `{"cursor::session":{"access_token":"rotated"}}`)
+		if after := read(t, home, env); !before.Observable || before.Credentials == "" || after != before {
+			t.Fatalf("the saved login changed a supplied key's fingerprint: %+v, %+v", before, after)
+		}
+		if other := read(t, home, map[string]string{"CURSOR_API_KEY": "other"}); other.Credentials == before.Credentials {
+			t.Fatal("a rotated key kept its fingerprint")
+		}
+	})
+	for _, body := range []string{"", "{}", " \n\t ", "{ }\n"} {
+		name := fmt.Sprintf("auth.json %q falls back to the cursor token", body)
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			writeLogin(t, home, body)
+			one := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "one"})
+			two := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "two"})
+			if !one.Observable || one.Credentials == "" || one.Credentials == two.Credentials {
+				t.Fatalf("a rotated CURSOR_AUTH_TOKEN must change the fingerprint: %+v, %+v", one, two)
+			}
+		})
+	}
+	t.Run("absent auth.json falls back to the cursor token", func(t *testing.T) {
+		home := t.TempDir()
+		one := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "one"})
+		two := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "two"})
+		if !one.Observable || one.Credentials == "" || one.Credentials == two.Credentials || strings.Contains(one.Credentials, "one") {
+			t.Fatalf("a rotated CURSOR_AUTH_TOKEN must change the fingerprint: %+v, %+v", one, two)
+		}
+	})
+	t.Run("saved login beats the cursor token", func(t *testing.T) {
+		home := t.TempDir()
+		writeLogin(t, home, saved)
+		one := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "one"})
+		two := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "two"})
+		if !one.Observable || one.Credentials == "" || one.Credentials != two.Credentials {
+			t.Fatalf("CURSOR_AUTH_TOKEN changed the fingerprint while a saved login is active: %+v, %+v", one, two)
+		}
+		writeLogin(t, home, `{"cursor::session":{"access_token":"rotated"}}`)
+		if rotated := read(t, home, map[string]string{"CURSOR_AUTH_TOKEN": "one"}); rotated.Credentials == one.Credentials {
+			t.Fatal("a rotated saved login kept its fingerprint")
+		}
+	})
 }
 
 func TestProfileCredentialFingerprintTracksLoginInTildeHome(t *testing.T) {
@@ -448,6 +531,8 @@ func TestProfileCredentialFingerprintTracksShellEndpointsSeparately(t *testing.T
 		name string
 	}{
 		{core.HarnessKindGrok, "GROK_CLI_CHAT_PROXY_BASE_URL"},
+		{core.HarnessKindGrok, "CURSOR_BACKEND_URL"},
+		{core.HarnessKindGrok, "CURSOR_API_ENDPOINT"},
 		{core.HarnessKindAntigravity, "CLOUD_CODE_URL"},
 		{core.HarnessKindClaude, "ANTHROPIC_BASE_URL"},
 		{core.HarnessKindClaude, "CLAUDE_CODE_USE_GATEWAY"},

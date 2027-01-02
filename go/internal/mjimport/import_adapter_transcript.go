@@ -80,12 +80,33 @@ func ReadKimiTranscript(path string) (KimiTranscript, error) {
 	return readProjection(core.HarnessKindKimi, path, source)
 }
 
+// ReadGrokTranscript projects a Grok Build session directory: a 2.0
+// `agent-host/sessions/<uuid>` (`meta.json` and `session.sqlite`) or a 1.0
+// `sessions/<encoded-cwd>/<uuid>`.
 func ReadGrokTranscript(path string) (GrokTranscript, error) {
+	if isGrokAgentHostSessionPath(path) {
+		session, err := nativeparser.GrokBuildAgentHostDefault().Parse(path)
+		if err != nil {
+			return ClaudeTranscript{}, fmt.Errorf("read %s session %s: %w", core.HarnessKindGrok.DisplayName(), path, err)
+		}
+		return projectSession(session, filepath.Join(path, "session.sqlite"))
+	}
 	source := filepath.Join(path, chatHistory)
 	if !importIsFile(source) {
 		source = filepath.Join(path, "history.jsonl")
 	}
 	return readProjection(core.HarnessKindGrok, path, source)
+}
+
+// isGrokAgentHostSessionPath is whether a Grok Build session directory is a
+// 2.0 one: it holds a 2.0 file, or it sits at `agent-host/sessions/<uuid>`,
+// so an incomplete 2.0 directory fails as one instead of reading as 1.0.
+func isGrokAgentHostSessionPath(path string) bool {
+	if importIsFile(filepath.Join(path, "session.sqlite")) || importIsFile(filepath.Join(path, "meta.json")) {
+		return true
+	}
+	sessions := filepath.Dir(path)
+	return filepath.Base(sessions) == "sessions" && filepath.Base(filepath.Dir(sessions)) == "agent-host"
 }
 
 func readMuseTranscript(path string, originalKey string) (ClaudeTranscript, error) {

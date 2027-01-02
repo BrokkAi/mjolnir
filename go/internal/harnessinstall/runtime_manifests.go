@@ -194,7 +194,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 	case "kimi", "copilot", "vibe":
 		filename = target
 	case "grok":
-		filename = fmt.Sprintf("grok-%s-%s.zst", core.GrokVersion, target)
+		filename = fmt.Sprintf("agent-host-%s-%s.zst", core.GrokVersion, target)
 	case "muse":
 		filename = "muse-" + target
 	case "opencode":
@@ -215,7 +215,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 	case "kimi":
 		url = fmt.Sprintf("%s/%s/%s", KimiPrimaryBase, core.KimiVersion, filename)
 	case "grok":
-		url = fmt.Sprintf("https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-%s-%s.zst", core.GrokVersion, target)
+		url = fmt.Sprintf("https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/%s", filename)
 	case "vibe":
 		url = fmt.Sprintf("https://github.com/mistralai/mistral-vibe/releases/download/v%s/%s", core.VibeVersion, filename)
 	case "copilot":
@@ -250,7 +250,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 const (
 	NodeDistURL     = "https://nodejs.org/dist"
 	KimiPrimaryBase = "https://code.kimi.com/kimi-code/binaries"
-	GrokPrimaryBase = "https://x.ai/cli"
+	GrokPrimaryBase = "https://x.ai/cli/unified"
 )
 
 func kimiFallbackURL(filename string) string {

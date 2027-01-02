@@ -5,6 +5,7 @@ package harnessinstall
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -55,6 +56,36 @@ func TestMain(m *testing.M) {
 		}
 		file.Close()
 		os.Exit(0)
+	}
+	// A stand-in Grok Build executable, for the tests that install one on
+	// Windows where a shell script cannot be the program.
+	if os.Getenv("MJ_TEST_FAKE_GROK") == "1" {
+		runtimeDir := os.Getenv("GROK_AGENT_HOST_RUNTIME_DIR")
+		switch {
+		case len(os.Args) >= 3 && os.Args[1] == "agent-host" && os.Args[2] == "unpack":
+			if os.Getenv("GROK_DISABLE_AUTOUPDATER") != "1" || runtimeDir == "" {
+				fmt.Fprintln(os.Stderr, "unpack needs GROK_DISABLE_AUTOUPDATER=1 and GROK_AGENT_HOST_RUNTIME_DIR")
+				os.Exit(2)
+			}
+			if err := os.WriteFile(filepath.Join(runtimeDir, "ready"), nil, 0o600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			os.Exit(0)
+		case len(os.Args) >= 3 && os.Args[1] == "agent-host" && os.Args[2] == "warm":
+			if os.Getenv("GROK_DISABLE_AUTOUPDATER") != "1" || runtimeDir == "" {
+				fmt.Fprintln(os.Stderr, "warm needs GROK_DISABLE_AUTOUPDATER=1 and GROK_AGENT_HOST_RUNTIME_DIR")
+				os.Exit(2)
+			}
+			if _, err := os.Stat(filepath.Join(runtimeDir, "ready")); err != nil {
+				fmt.Fprintln(os.Stderr, "warm before unpack:", err)
+				os.Exit(2)
+			}
+			os.Exit(0)
+		case len(os.Args) >= 2 && os.Args[1] == "--version":
+			fmt.Println("grok " + core.GrokVersion + " (fake) [unified]")
+			os.Exit(0)
+		}
 	}
 	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" {
 		if len(os.Args) > 2 && os.Args[2] == "ci" {
@@ -191,6 +222,15 @@ func harnessTestCompleteFake(t *testing.T, root string, harness core.HarnessKind
 	selected := core.Pin(harness)
 	if entrypoint == selected.Entrypoint && selected.CLIEntrypoint != entrypoint {
 		harnessTestExecutable(t, filepath.Join(install, selected.CLIEntrypoint), "#!/bin/sh\nexit 0\n")
+	}
+	if harness == core.HarnessKindGrok {
+		// A complete Grok install carries its unpacked runtime.
+		if err := os.MkdirAll(filepath.Join(install, "runtime"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(install, "runtime", "ready"), nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
 	}
 	lease, err := openLock(filepath.Join(install, core.LeaseFile))
 	if err != nil {
@@ -516,7 +556,18 @@ func TestDirectKimiArtifactInstallsThePinnedExecutable(t *testing.T) {
 func TestDirectGrokArtifactInstallsRelocatableLaunchers(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
-	body := []byte("#!/bin/sh\necho grok-fixture\n")
+	// The stand-in checks what the installer promises: a private home inside
+	// staging, no self-update, and warm only after unpack.
+	body := []byte(`#!/bin/sh
+set -eu
+[ "${GROK_DISABLE_AUTOUPDATER:-}" = 1 ] || { echo "autoupdater not disabled" >&2; exit 2; }
+case "${GROK_HOME:-}" in "$(dirname "$GROK_AGENT_HOST_RUNTIME_DIR")"/.grok-home-*) ;; *) echo "GROK_HOME $GROK_HOME is not a private home in staging" >&2; exit 2;; esac
+[ "$HOME" = "$GROK_HOME" ] && [ "$USERPROFILE" = "$GROK_HOME" ] || { echo "HOME is not the private home" >&2; exit 2; }
+[ -d "$GROK_HOME" ] || { echo "private home is missing" >&2; exit 2; }
+if [ "$1 $2" = "agent-host unpack" ]; then : > "$GROK_AGENT_HOST_RUNTIME_DIR/ready"; exit 0; fi
+if [ "$1 $2" = "agent-host warm" ]; then [ -f "$GROK_AGENT_HOST_RUNTIME_DIR/ready" ] || exit 3; exit 0; fi
+echo grok-fixture
+`)
 	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +580,7 @@ func TestDirectGrokArtifactInstallsRelocatableLaunchers(t *testing.T) {
 	}
 	metadata := harnessTestMetadata(t, grokRuntimeJSON)
 	harnessTestPlatform(t, metadata)["sha256"] = harnessTestSHA(t, fixture)
-	environment := map[string]string{"MJ_TEST_GROK_ARTIFACT_BASE": server}
+	environment := map[string]string{"MJ_TEST_GROK_ARTIFACT_BASE": server, "PATH": os.Getenv("PATH")}
 	staging := filepath.Join(temp, "staging")
 	relocated := filepath.Join(temp, "relocated")
 	if err := os.MkdirAll(staging, 0o777); err != nil {
@@ -543,25 +594,41 @@ func TestDirectGrokArtifactInstallsRelocatableLaunchers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The launchers were just written by this process, so they run through
-	// `/bin/sh` rather than being exec'd: see InstallFakeCommand on ETXTBSY.
-	// `sh` still opens `agent` through its relative link.
-	for _, launcher := range []string{"grok", "agent"} {
-		path := filepath.Join(relocated, "bin", launcher)
-		if launcher == "agent" {
-			if target, err := os.Readlink(path); err != nil || target != "grok" {
-				t.Fatalf("agent link %q %v", target, err)
-			}
-		} else if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			t.Fatalf("grok %v", err)
-		}
-		if !EntrypointIsExecutable(path) {
-			t.Fatalf("%s not executable", launcher)
-		}
-		output := harnessTestRunShell(t, path)
-		if !output.Status.Success() || string(output.Stdout) != "grok-fixture\n" {
-			t.Fatalf("%v %q", output.Status, output.Stdout)
-		}
+	path := filepath.Join(relocated, "bin", "grok")
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || !EntrypointIsExecutable(path) {
+		t.Fatalf("grok %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(relocated, "bin", "agent")); !os.IsNotExist(err) {
+		t.Fatalf("Grok 2.0 has one executable, but bin/agent exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(relocated, "runtime", "ready")); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(relocated, ".grok-home-*")); len(left) != 0 {
+		t.Fatalf("install scratch home left behind: %q", left)
+	}
+	if err := validateEntrypoint(relocated, core.Pin(core.HarnessKindGrok), core.HarnessKindGrok); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("extracted executable differs: %v", err)
+	}
+	runtimeDir := filepath.Join(relocated, "runtime")
+	emptied := filepath.Join(temp, "runtime-emptied")
+	if err := os.Rename(runtimeDir, emptied); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(runtimeDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEntrypoint(relocated, core.Pin(core.HarnessKindGrok), core.HarnessKindGrok); err == nil || !strings.Contains(err.Error(), "runtime") {
+		t.Fatalf("an empty runtime directory must fail validation: %v", err)
+	}
+	if err := os.Remove(runtimeDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEntrypoint(relocated, core.Pin(core.HarnessKindGrok), core.HarnessKindGrok); err == nil || !strings.Contains(err.Error(), "runtime") {
+		t.Fatalf("a missing runtime directory must fail validation: %v", err)
 	}
 }
 
@@ -737,6 +804,120 @@ func TestAntigravityRuntimePoliciesResolveOnePinnedCLIAndPreserveTheAccount(t *t
 	}
 }
 
+// Grok 2.0 needs its unpacked runtime beside the executable, and a stale
+// 1.0 program on PATH must not be reused.
+func TestGrokRuntimePolicySelectsAmbientManagedAndImage(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	cache := filepath.Join(temp, "cache")
+	root := filepath.Join(cache, "mjolnir/harnesses/grok")
+	selected := core.Pin(core.HarnessKindGrok)
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	harnessTestCompleteFake(t, root, core.HarnessKindGrok, selected.InstallID, selected.Entrypoint)
+	managedInstall := filepath.Join(root, selected.InstallID)
+	managedPath := filepath.Join(managedInstall, selected.Entrypoint)
+	tools := filepath.Join(temp, "baked", "bin")
+	if err := os.MkdirAll(tools, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{"HOME": temp, "XDG_CACHE_HOME": cache, "PATH": tools}
+	policy := core.ExecutionPolicyUnconstrained
+	command, args := core.FallbackLaunch(core.HarnessKindGrok, policy)
+	resolve := func(runtimePolicy core.HarnessRuntimePolicy, environment map[string]string) (Located, error) {
+		return Locate(context.Background(), runtimePolicy, core.HarnessKindGrok, policy, command, args, environment)
+	}
+	// Lookup canonicalizes executable symlinks, so these are real scripts.
+	ambient := filepath.Join(tools, "grok")
+	writeVersion := func(version string) {
+		t.Helper()
+		body := "#!/bin/sh\n[ \"$GROK_DISABLE_AUTOUPDATER\" = 1 ] || exit 23\necho 'grok " + version + " (test) [unified]'\n"
+		if err := os.WriteFile(ambient, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeVersion(core.GrokVersion)
+	canonical, err := core.Canonicalize(ambient)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	matching, err := resolve(core.HarnessRuntimePolicyAmbient, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matching.Command != canonical || matching.Managed != nil {
+		t.Fatalf("matching %q %v", matching.Command, matching.Managed)
+	}
+	if matching.Environment["GROK_DISABLE_AUTOUPDATER"] != "1" {
+		t.Fatal("auto update not disabled")
+	}
+	if dir, ok := matching.Environment["GROK_AGENT_HOST_RUNTIME_DIR"]; ok {
+		t.Fatalf("no sibling runtime exists, but %q was named", dir)
+	}
+	// A runtime unpacked beside the program is named, so the program
+	// does not unpack into the user's home.
+	siblingRuntime := filepath.Join(filepath.Dir(filepath.Dir(canonical)), "runtime")
+	if err := os.MkdirAll(siblingRuntime, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(siblingRuntime, "ready"), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	withRuntime, err := resolve(core.HarnessRuntimePolicyAmbient, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withRuntime.Environment["GROK_AGENT_HOST_RUNTIME_DIR"] != siblingRuntime {
+		t.Fatalf("runtime %q, want %q", withRuntime.Environment["GROK_AGENT_HOST_RUNTIME_DIR"], siblingRuntime)
+	}
+
+	managed, err := resolve(core.HarnessRuntimePolicyManaged, environment)
+	if err != nil || managed.Command != managedPath {
+		t.Fatalf("managed %q %v", managed.Command, err)
+	}
+	if managed.Environment["GROK_AGENT_HOST_RUNTIME_DIR"] != filepath.Join(managedInstall, "runtime") || managed.Environment["GROK_DISABLE_AUTOUPDATER"] != "1" {
+		t.Fatalf("managed environment %v", managed.Environment)
+	}
+	managed.Managed.Release()
+
+	writeVersion("1.0.112")
+	stale, err := resolve(core.HarnessRuntimePolicyAmbient, environment)
+	if err != nil || stale.Command != managedPath || stale.Managed == nil {
+		t.Fatalf("stale %q %v", stale.Command, err)
+	}
+	stale.Managed.Release()
+	if _, err := resolve(core.HarnessRuntimePolicyImage, environment); err == nil || !strings.Contains(err.Error(), "image must provide grok "+core.GrokVersion) {
+		t.Fatalf("image accepted a stale Grok: %v", err)
+	}
+
+	// The image's Grok names the runtime baked beside it, unless the
+	// environment already names one.
+	writeVersion(core.GrokVersion)
+	image, err := resolve(core.HarnessRuntimePolicyImage, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image.Managed != nil || image.Command != canonical || image.Environment["GROK_AGENT_HOST_RUNTIME_DIR"] != siblingRuntime || image.Environment["GROK_DISABLE_AUTOUPDATER"] != "1" {
+		t.Fatalf("image %q %v", image.Command, image.Environment)
+	}
+	named := maps2Clone(environment)
+	named["GROK_AGENT_HOST_RUNTIME_DIR"] = filepath.Join(temp, "elsewhere")
+	image, err = resolve(core.HarnessRuntimePolicyImage, named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, ok := image.Environment["GROK_AGENT_HOST_RUNTIME_DIR"]; ok {
+		t.Fatalf("the environment's runtime directory was overridden by %q", dir)
+	}
+
+	custom, err := Locate(context.Background(), core.HarnessRuntimePolicyAmbient, core.HarnessKindGrok, policy, "/custom/grok", []string{"agent", "stdio"}, environment)
+	if err != nil || custom.Command != "/custom/grok" || custom.Managed != nil {
+		t.Fatalf("custom %q %v", custom.Command, err)
+	}
+}
+
 func TestArchiveExtractionSelectsOnlyTheExpectedRegularFile(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
@@ -798,7 +979,6 @@ func TestInvalidInstallIsNotRemovedWhileLeased(t *testing.T) {
 	selected := core.Pin(core.HarnessKindGrok)
 	install := filepath.Join(cache, "grok", selected.InstallID)
 	harnessTestCompleteFake(t, filepath.Join(cache, "grok"), core.HarnessKindGrok, selected.InstallID, "bin/grok")
-	harnessTestExecutable(t, filepath.Join(install, "bin/agent"), "#!/bin/sh\nexit 0\n")
 	lease, err := AcquireSupervisorLease(filepath.Join(install, core.LeaseFile))
 	if err != nil {
 		t.Fatal(err)
@@ -958,8 +1138,18 @@ func TestChecksumFailureRemovesTheDownloadedArtifact(t *testing.T) {
 func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	tools := t.TempDir()
-	for _, command := range []string{"kimi", "grok", "opencode", "muse", "copilot", "vibe-acp"} {
+	for _, command := range []string{"kimi", "opencode", "muse", "copilot", "vibe-acp"} {
 		core.InstallFakeCommand(tools, command, "#!/bin/sh\nexit 0\n")
+	}
+	// Grok's ambient launch checks the version, and lookup canonicalizes, so
+	// this is a real script and not the shared dispatcher's symlink.
+	grok := filepath.Join(tools, "grok")
+	if err := os.WriteFile(grok, []byte("#!/bin/sh\necho 'grok "+core.GrokVersion+" (test) [unified]'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonicalGrok, err := core.Canonicalize(grok)
+	if err != nil {
+		t.Fatal(err)
 	}
 	environment := map[string]string{"PATH": tools}
 	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode, core.HarnessKindMuseNative, core.HarnessKindCopilot} {
@@ -974,7 +1164,13 @@ func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if located.Managed != nil || located.Command != command {
+		// A matching ambient Grok is named by its path, the others by the
+		// built-in launch script.
+		want := command
+		if harness == core.HarnessKindGrok {
+			want = canonicalGrok
+		}
+		if located.Managed != nil || located.Command != want {
 			t.Fatalf("%s: %q", harness.DisplayName(), located.Command)
 		}
 	}
@@ -1197,6 +1393,7 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 	codex, _ := core.NpmBridgeFor(core.HarnessKindCodex)
 	versions := map[string]string{
 		"agy":              core.AntigravityVersion,
+		"grok":             "grok " + core.GrokVersion + " (test) [unified]",
 		"codex-acp":        codex.Package + " " + codex.Version,
 		"claude-agent-acp": core.ClaudeACPVersion,
 		"dsh-acp":          "dsh-acp " + core.DshACPVersion,
@@ -1224,6 +1421,9 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 		}
 		if located.Managed != nil {
 			t.Fatalf("%s: managed", harness.DisplayName())
+		}
+		if harness == core.HarnessKindGrok && located.Environment["GROK_DISABLE_AUTOUPDATER"] != "1" {
+			t.Fatal("Grok auto update not disabled")
 		}
 		if harness == core.HarnessKindAntigravity {
 			if located.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] != "true" {
@@ -2187,7 +2387,6 @@ func TestReleasedManagedInstallIsCollectedWhileAnUnrelatedChildWaitsToExec(t *te
 		t.Fatal(err)
 	}
 	harnessTestCompleteFake(t, root, core.HarnessKindGrok, selected.InstallID, selected.Entrypoint)
-	harnessTestExecutable(t, filepath.Join(root, selected.InstallID, "bin/agent"), "#!/bin/sh\nexit 0\n")
 	managed, err := resolveAt(cache, core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, map[string]string{})
 	if err != nil {
 		t.Fatal(err)
@@ -2365,10 +2564,72 @@ func TestGrokRealInstallLaunchesFromFinalDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer managed.Release()
-	for _, path := range []string{managed.Command, filepath.Join(filepath.Dir(managed.Command), "agent")} {
-		command := exec.Command(path, "--version")
-		command.Env = harnessEnvironmentList(environment)
-		harnessTestRunChecked(t, command, "verify relocated Grok launcher")
+	install := filepath.Dir(filepath.Dir(managed.Command))
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(managed.Command), "agent")); !os.IsNotExist(err) {
+		t.Fatalf("Grok 2.0 has one executable, but bin/agent exists: %v", err)
+	}
+	if managed.Environment["GROK_AGENT_HOST_RUNTIME_DIR"] != filepath.Join(install, "runtime") || !grokRuntimeDirReady(install) {
+		t.Fatalf("runtime environment %v", managed.Environment)
+	}
+	if managed.Environment["GROK_DISABLE_AUTOUPDATER"] != "1" {
+		t.Fatal("auto update not disabled")
+	}
+	launch := maps2Clone(environment)
+	maps.Copy(launch, managed.Environment)
+	launch["GROK_HOME"] = t.TempDir()
+	version := exec.Command(managed.Command, "--version")
+	version.Env = harnessEnvironmentList(launch)
+	output, err := core.RunWithInput(version, nil)
+	if err != nil || output.Status == nil || !output.Status.Success() || !strings.Contains(string(output.Stdout), core.GrokVersion) {
+		t.Fatalf("--version: %v %q", err, output.Stdout)
+	}
+
+	// The installed program answers ACP `initialize` over stdio.
+	server := exec.Command(managed.Command, managed.Args...)
+	server.Env = harnessEnvironmentList(launch)
+	stdin, err := server.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := server.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stdin.Close() //nolint:errcheck // the server is killed next
+		_ = server.Process.Kill()
+		_ = server.Wait()
+	}()
+	request := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}` + "\n"
+	if _, err := stdin.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(stdout)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("no initialize response: %v", err)
+		}
+		var response struct {
+			ID     *int `json:"id"`
+			Result struct {
+				Meta map[string]any `json:"_meta"`
+			} `json:"result"`
+			Error *struct{ Message string } `json:"error"`
+		}
+		if json.Unmarshal(line, &response) != nil || response.ID == nil || *response.ID != 1 {
+			continue
+		}
+		if response.Error != nil {
+			t.Fatalf("initialize failed: %s", response.Error.Message)
+		}
+		if shell, ok := response.Result.Meta["grokShell"].(bool); !ok || shell {
+			t.Fatalf("grokShell = %v in %s", response.Result.Meta["grokShell"], line)
+		}
+		return
 	}
 }
 
