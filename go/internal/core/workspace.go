@@ -349,3 +349,14 @@ func NewWorkspaceID() (string, error) {
 	}
 	return hex.EncodeToString(random[:]), nil
 }
+
+// WorkspaceNamed matches a caller's workspace selection by name.
+func WorkspaceNamed(workspaces []WorkspaceRecord, name string) *WorkspaceRecord {
+	wanted := strings.ToLower(strings.TrimSpace(name))
+	for i := range workspaces {
+		if strings.ToLower(workspaces[i].Name) == wanted {
+			return &workspaces[i]
+		}
+	}
+	return nil
+}

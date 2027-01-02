@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type GoRecipe struct {
@@ -401,4 +403,77 @@ func GoPreferencesSaveRecipe(path string, directory string, recipe GoRecipe, glo
 		}
 		preferences.projects = append(kept, projectRecipe{Directory: directory, Recipe: recipe})
 	})
+}
+
+// DirectoryWorkspace finds the workspace serving a project folder using
+// its saved binding (or boundID when already known) and naming conventions.
+func (preferences *GoPreferences) DirectoryWorkspace(workspaces []WorkspaceRecord, directory string, boundID *string) *WorkspaceRecord {
+	if boundID == nil {
+		if binding := preferences.Workspace(directory); binding != nil {
+			id := binding.WorkspaceID
+			boundID = &id
+		}
+	}
+	boundElsewhere := map[string]struct{}{}
+	for _, binding := range preferences.Workspaces() {
+		if filepath.Clean(binding.Directory) != filepath.Clean(directory) {
+			boundElsewhere[binding.WorkspaceID] = struct{}{}
+		}
+	}
+	return directoryWorkspace(
+		workspaces,
+		boundID,
+		GoPreferencesWorkspaceName(directory),
+		WorkspaceNameForDirectory(directory),
+		boundElsewhere,
+	)
+}
+
+// directoryWorkspace is the workspace `mj go` opens for a folder, if one
+// exists: the workspace go.json binds to the folder, one the first `mj go`
+// created under its hashed name, or the one plain `mj` created and named
+// after the folder (launch finding R13-10). A workspace bound to another
+// folder is never borrowed, and a workspace that is only recent is not taken
+// either.
+func directoryWorkspace(workspaces []WorkspaceRecord, boundID *string, legacyName, dashboardName string, boundElsewhere map[string]struct{}) *WorkspaceRecord {
+	if boundID != nil {
+		for index := range workspaces {
+			if workspaces[index].ID == *boundID {
+				return &workspaces[index]
+			}
+		}
+	}
+	for index := range workspaces {
+		if workspaces[index].Name == legacyName {
+			return &workspaces[index]
+		}
+	}
+	for index := range workspaces {
+		entry := &workspaces[index]
+		if strings.EqualFold(entry.Name, dashboardName) {
+			if _, elsewhere := boundElsewhere[entry.ID]; !elsewhere {
+				return entry
+			}
+		}
+	}
+	return nil
+}
+
+// WorkspaceNameForDirectory is the name plain `mj` gives the workspace it
+// creates in directory: the folder's own name. `mj go` looks for a workspace
+// by this name, so the two commands share one workspace per folder.
+func WorkspaceNameForDirectory(directory string) string {
+	// Rust's Path::file_name: none for a root, `.` or `..`, and a name that
+	// is not Unicode is not used.
+	cleaned := filepath.Clean(directory)
+	name := filepath.Base(cleaned)
+	if name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) ||
+		filepath.VolumeName(cleaned) == cleaned || strings.TrimSpace(name) == "" || !utf8.ValidString(name) {
+		name = "workspace"
+	}
+	runes := []rune(strings.TrimSpace(name))
+	if len(runes) > 64 {
+		runes = runes[:64]
+	}
+	return string(runes)
 }

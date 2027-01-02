@@ -1207,7 +1207,7 @@ func TestPushEnrollmentCarriesTheLanguageOfItsRequest(t *testing.T) {
 func TestEmptyWorkspaceAdviceNamesInstance(t *testing.T) {
 	t.Setenv("MJ_INSTANCE", "-work")
 	backend := &FakeBackend{workspaces: fakeWorkspacesEmpty()}
-	_, err := workspaceForNewSession(t.Context(), backend, nil)
+	_, err := workspaceForNewSession(t.Context(), backend, &StartSessionRequest{}, "", "")
 	if err == nil || !strings.Contains(err.Error(), "`mj --instance=-work workspaces create NAME`") {
 		t.Fatalf("unexpected workspace error: %v", err)
 	}
@@ -1228,8 +1228,18 @@ func TestStartCommandReplay(t *testing.T) {
 			Offered: []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", nil)},
 		},
 	}
-	app, server := apiApp(t, backend, nil)
-	body := `{"bundle_id":"hel","target_id":"podman","model":"gpt-6.6","command_id":"build.1","prompt":"do it"}`
+	preferences := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferences, "codex-1", "raw")
+	folder, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.workspaces = fakeWorkspacesOf(fakeWorkspaceRecord("one"), fakeWorkspaceRecord("two"))
+	if err := core.GoPreferencesBindWorkspace(preferences, folder, "id-of-two"); err != nil {
+		t.Fatal(err)
+	}
+	app, server := apiAppWithPreferences(t, backend, nil, preferences)
+	body := fmt.Sprintf(`{"local_context":{"cwd":%q},"model":"gpt-6.6","command_id":"build.1","prompt":"do it"}`, folder)
 	first, refused := startSessionAwaitingAction(t, app, server, body)
 	refused.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("no quota")})
 	if got := first.Await(t); got.Code != 409 {
@@ -1238,6 +1248,9 @@ func TestStartCommandReplay(t *testing.T) {
 
 	first, req := startSessionAwaitingAction(t, app, server, body)
 	action := requireNewAction(t, req)
+	if action.TargetID != "raw" || action.WorkspaceID != "id-of-two" || action.ProjectDirectory == nil || *action.ProjectDirectory != folder {
+		t.Fatalf("inferred launch: %+v", action)
+	}
 	otherListener := serve(server.options)
 	duplicate := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(otherListener, body) })
 	session := store.TestSession("winner", "hel")
@@ -1278,7 +1291,12 @@ func TestStartCommandReplay(t *testing.T) {
 	writer = store.InstallIsolatedTestWriter()
 	// The profile that won the original draw is no longer available.
 	backend.sessionModelCandidates = &accounts.SubagentCandidates{}
-	app, server = apiApp(t, backend, nil)
+	saveGlobalDefault(t, preferences, "codex-1", "podman")
+	backend.workspaces = fakeWorkspacesEmpty()
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	app, server = apiAppWithPreferences(t, backend, nil, preferences)
 	success(startRequest(app, body))
 	conflict := func(body, reason string) {
 		t.Helper()
@@ -1287,6 +1305,8 @@ func TestStartCommandReplay(t *testing.T) {
 			t.Fatalf("conflict: %d %s", got.Code, got.Body.String())
 		}
 	}
+	conflict(strings.Replace(body, "{", `{"target_id":"raw",`, 1), "different request")
+	conflict(strings.Replace(body, "{", `{"workspace_name":"two",`, 1), "different request")
 	conflict(strings.Replace(body, "do it", "other", 1), "different request")
 	if err := store.FailStartupGroup(session.ID, *action.StartupGroup, "configuration rejected"); err != nil {
 		t.Fatal(err)
@@ -1309,5 +1329,29 @@ func TestStartCommandReplay(t *testing.T) {
 	conflict(body, "was destroyed")
 	if !noAction(server.actions) || backend.followups.Len() != 0 {
 		t.Fatal("replay revived startup")
+	}
+}
+
+func TestStartLocalContextRespectsProjectAndTarget(t *testing.T) {
+	dir := t.TempDir()
+	project := "child"
+	want := filepath.Join(dir, project)
+	if err := os.Mkdir(want, 0700); err != nil {
+		t.Fatal(err)
+	}
+	want, err := core.Canonicalize(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := StartSessionRequest{LocalContext: &LocalStartContext{Cwd: dir}, ProjectDirectory: &project}
+	folder, err := request.resolveLocalFolder(&ViewerTarget{Kind: "local-bare", RequiresProjectDirectory: true})
+	if err != nil || folder != want || *request.ProjectDirectory != want {
+		t.Fatalf("local project = %q, want %q: %v", folder, want, err)
+	}
+	remote := `~\project`
+	request.ProjectDirectory = &remote
+	folder, err = request.resolveLocalFolder(&ViewerTarget{Kind: "ssh-bare", RequiresProjectDirectory: true})
+	if err != nil || folder != "" || *request.ProjectDirectory != remote {
+		t.Fatalf("remote project = %q: %v", *request.ProjectDirectory, err)
 	}
 }

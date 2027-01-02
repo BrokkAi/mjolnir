@@ -147,8 +147,18 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 	if answer := activity.Rows["two"]; answer.Response == nil || answer.Response.Choice != "yes" {
 		t.Fatal(answer)
 	}
+	schemaTestExec(t, c, `INSERT INTO session_create_commands(command_id,request_digest,session_id) VALUES('exported','d','a'),('kept','d','other'),('destroyed','d','gone')`)
 	if err := PurgeExportedWorkspace(l.Database(), p); err != nil {
 		t.Fatal(err)
+	}
+	for id, want := range map[string]CreateReceipt{
+		"exported":  {SessionID: "a", Digest: "d", Status: CreateStatusExported},
+		"kept":      {SessionID: "other", Digest: "d", Status: CreateStatusAvailable},
+		"destroyed": {SessionID: "gone", Digest: "d", Status: CreateStatusDestroyed},
+	} {
+		if got, err := lookupCreateCommandWith(c, id); err != nil || got == nil || *got != want {
+			t.Errorf("receipt %s = %+v (%v), want %+v", id, got, err, want)
+		}
 	}
 	assertRows(c, 0, "session_unfinished_turns", "history_sessions", "session_keep_s3",
 		"history_messages_fts WHERE history_messages_fts MATCH 'recorded'",

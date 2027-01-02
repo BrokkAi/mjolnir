@@ -205,6 +205,12 @@ type CreateWorkspaceResponse struct {
 	Workspace core.WorkspaceRecord `json:"workspace"`
 }
 
+// LocalStartContext lets a caller sharing the daemon's filesystem infer a
+// workspace or project from a folder. Absolute projects need no caller cwd.
+type LocalStartContext struct {
+	Cwd string `json:"cwd,omitempty" serde:"default"`
+}
+
 // StartSessionRequest creates a session and, optionally, sends its first
 // prompt.
 //
@@ -224,6 +230,9 @@ type CreateWorkspaceResponse struct {
 type StartSessionRequest struct {
 	// CommandID makes retries of this creation return the original session.
 	CommandID *string `json:"command_id,omitempty" serde:"default"`
+	// WorkspaceName selects a workspace by name instead of ID.
+	WorkspaceName *string            `json:"workspace_name,omitempty" serde:"default"`
+	LocalContext  *LocalStartContext `json:"local_context,omitempty" serde:"default"`
 	// LocalProject uses the exact local checkout as the container source.
 	LocalProject bool `json:"local_project,omitempty" serde:"default"`
 	// RememberContainerSize saves this session's container size as the

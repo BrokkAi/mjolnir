@@ -730,6 +730,11 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 	if err := p.prepare(tx, ""); err != nil {
 		return err
 	}
+	// The receipts stay (see the policy for session_create_commands); mark
+	// them so a retry learns the session moved rather than was destroyed.
+	if _, err := tx.Exec("UPDATE session_create_commands SET exported=1 WHERE session_id IN export_sessions"); err != nil {
+		return fmt.Errorf("mark exported creation receipts: %w", err)
+	}
 	for _, id := range p.SessionIDs {
 		if err := rememberHistoryOwnership(tx, id); err != nil {
 			return err

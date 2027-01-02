@@ -18726,6 +18726,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "Session %s for `command_id` %s was exported with its workspace. Check the destination instance.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -24975,6 +24980,11 @@
         "internal/setup/setup_machines.go"
       ]
     },
+    "`workspace_id` conflicts with `workspace_name`": {
+      "in": [
+        "internal/server/server_api_workspaces.go"
+      ]
+    },
     "a Windows host reached over SSH cannot have a managed clone yet (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -29283,6 +29293,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "open folder %s: %v": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "open folder %s: %w": {
       "in": [
         "internal/cli/api_commands.go",
@@ -31685,6 +31700,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "supply an absolute `project_directory` or an absolute client working directory": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "supply exactly one of --owner or one or more --repo values": {
       "in": [
         "internal/cli/api_commands.go"
@@ -33691,7 +33711,8 @@
     },
     "unknown workspace %s": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/server/server_api_workspaces.go"
       ]
     },
     "unknown workspace %s. Workspaces:": {

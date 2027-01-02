@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -161,26 +160,7 @@ func existingDirectoryWorkspace(ctx context.Context, workspaces []core.Workspace
 	if read.err != nil {
 		return nil, read.err
 	}
-	preferences := read.preferences
-	if boundID == nil {
-		if binding := preferences.Workspace(directory); binding != nil {
-			id := binding.WorkspaceID
-			boundID = &id
-		}
-	}
-	boundElsewhere := map[string]struct{}{}
-	for _, binding := range preferences.Workspaces() {
-		if filepath.Clean(binding.Directory) != filepath.Clean(directory) {
-			boundElsewhere[binding.WorkspaceID] = struct{}{}
-		}
-	}
-	return directoryWorkspace(
-		workspaces,
-		boundID,
-		core.GoPreferencesWorkspaceName(directory),
-		workspaceNameForDirectory(directory),
-		boundElsewhere,
-	), nil
+	return read.preferences.DirectoryWorkspace(workspaces, directory, boundID), nil
 }
 
 // savedWorkspaceModes is every project folder's remembered fast-start mode.
@@ -278,36 +258,6 @@ func projectDirectory(path *string, command string) (string, error) {
 		return "", l10n.Errorf("%s is not a folder", canonical)
 	}
 	return canonical, nil
-}
-
-// directoryWorkspace is the workspace `mj go` opens for a folder, if one
-// exists: the workspace go.json binds to the folder, one the first `mj go`
-// created under its hashed name, or the one plain `mj` created and named
-// after the folder (launch finding R13-10). A workspace bound to another
-// folder is never borrowed, and a workspace that is only recent is not taken
-// either.
-func directoryWorkspace(workspaces []core.WorkspaceRecord, boundID *string, legacyName, dashboardName string, boundElsewhere map[string]struct{}) *core.WorkspaceRecord {
-	if boundID != nil {
-		for index := range workspaces {
-			if workspaces[index].ID == *boundID {
-				return &workspaces[index]
-			}
-		}
-	}
-	for index := range workspaces {
-		if workspaces[index].Name == legacyName {
-			return &workspaces[index]
-		}
-	}
-	for index := range workspaces {
-		entry := &workspaces[index]
-		if strings.EqualFold(entry.Name, dashboardName) {
-			if _, elsewhere := boundElsewhere[entry.ID]; !elsewhere {
-				return entry
-			}
-		}
-	}
-	return nil
 }
 
 // availableWorkspaceName is base, or base with the first "(N)" suffix from 2

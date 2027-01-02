@@ -7255,6 +7255,34 @@ PRAGMA user_version=%[1]d;`, createCommandRevision)); err != nil {
 		}
 	}
 
+	// Compatible: an older daemon's inserts name their columns, so the default
+	// fills the new one, and it never reads the marker (a missing session still
+	// reads as destroyed there). The marker says the session left this instance
+	// by workspace export rather than by Destroy.
+	if version < exportedCreateCommandRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		present, err := tableHasColumn(tx, "session_create_commands", "exported")
+		if err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE session_create_commands ADD COLUMN exported INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, exportedCreateCommandRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

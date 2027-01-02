@@ -26,9 +26,20 @@ type CreateCommand struct {
 	ID, Digest string
 }
 
+// CreateStatus is what became of a keyed creation's session.
+type CreateStatus string
+
+const (
+	CreateStatusAvailable CreateStatus = "available"
+	// CreateStatusDestroyed: the session record is gone and Destroy removed it.
+	CreateStatusDestroyed CreateStatus = "destroyed"
+	// CreateStatusExported: workspace export moved the session to another instance.
+	CreateStatusExported CreateStatus = "exported"
+)
+
 type CreateReceipt struct {
 	SessionID, Digest string
-	Destroyed         bool
+	Status            CreateStatus
 }
 
 // LookupCreateCommand reads the receipt and session in one snapshot.
@@ -39,10 +50,14 @@ func LookupCreateCommand(id string) (*CreateReceipt, error) {
 		return nil, err
 	}
 	defer conn.Close()
+	return lookupCreateCommandWith(conn, id)
+}
+
+func lookupCreateCommandWith(q Queryer, id string) (*CreateReceipt, error) {
 	var result CreateReceipt
-	err = conn.QueryRow(`SELECT c.session_id,c.request_digest,s.session_id IS NULL
+	err := q.QueryRow(`SELECT c.session_id,c.request_digest,CASE WHEN s.session_id IS NOT NULL THEN 'available' WHEN c.exported THEN 'exported' ELSE 'destroyed' END
 	FROM session_create_commands c LEFT JOIN sessions s ON s.session_id=c.session_id
-	WHERE c.command_id=?`, id).Scan(&result.SessionID, &result.Digest, &result.Destroyed)
+	WHERE c.command_id=?`, id).Scan(&result.SessionID, &result.Digest, &result.Status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

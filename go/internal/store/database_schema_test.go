@@ -2877,6 +2877,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < exportedCreateCommandRevision {
+		schemaTestExecWhenColumn(t, connection, "session_create_commands", "exported", "ALTER TABLE session_create_commands DROP COLUMN exported")
+	}
 	if version < createCommandRevision {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_create_commands")
 	}
