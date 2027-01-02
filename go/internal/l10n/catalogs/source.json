@@ -6348,6 +6348,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Cancel a session creation by command ID without stopping an existing session": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Cancel import": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -7276,6 +7281,11 @@
     "Command": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Command ID %s already created session %s (%s).": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Command palette": {
@@ -8650,6 +8660,11 @@
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Creation cancelled. Command ID %s is permanently reserved.": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Credential sync for profile %s (session %s) failed: %s": {
@@ -11962,6 +11977,11 @@
     "Interrupting…": {
       "in": [
         "internal/chat/chat_active_render.go"
+      ]
+    },
+    "Invalid cancellation response. The outcome is unknown. Retry with the same --command-id.": {
+      "in": [
+        "internal/cli/api_client.go"
       ]
     },
     "Invalid runtime ID. Choose a runtime in Settings › Runtimes.": {
@@ -15678,7 +15698,8 @@
     },
     "Print the API response as JSON": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/root.go"
       ]
     },
     "Print the created host as JSON. Progress still goes to stderr": {
@@ -20987,6 +21008,11 @@
         "internal/mjimport/project_create.go"
       ]
     },
+    "The ID passed to `mj new`. Cancellation permanently reserves even an ID the daemon has never seen. If the outcome is unknown, repeat this command with the same ID.": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "The Jev endpoint cannot contain a user name or password. Use the API key instead.": {
       "in": [
         "internal/core/jev_provider.go"
@@ -21615,6 +21641,11 @@
     "The latest checkpoint contains only session history. This export uses an older recovery copy from %s. Later work may be missing.": {
       "in": [
         "internal/controller/controller_checkpoint_mirror_source.go"
+      ]
+    },
+    "The launch for `command_id` %s was cancelled. Choose a new ID.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "The lifecycle operation could not finish. Retry the action; if the runtime is unavailable, Resume the session to repair it first.": {
@@ -22671,6 +22702,11 @@
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This launch ID is already reserved.": {
+      "in": [
+        "internal/store/database_sessions.go"
       ]
     },
     "This launch would be refused: %s": {

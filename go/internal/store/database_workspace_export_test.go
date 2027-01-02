@@ -156,7 +156,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 		"kept":      {SessionID: "other", Digest: "d", Status: CreateStatusAvailable},
 		"destroyed": {SessionID: "gone", Digest: "d", Status: CreateStatusDestroyed},
 	} {
-		if got, err := lookupCreateCommandWith(c, id); err != nil || got == nil || *got != want {
+		if got, err := cancelCreateCommandWith(c, id); err != nil || got == nil || *got != want {
 			t.Errorf("receipt %s = %+v (%v), want %+v", id, got, err, want)
 		}
 	}

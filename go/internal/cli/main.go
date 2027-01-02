@@ -1159,6 +1159,8 @@ func commandName(parsed command) string {
 		return "login"
 	case commandNew:
 		return "new"
+	case commandCancelNew:
+		return "cancel-new"
 	case commandPrompt:
 		return "prompt"
 	case commandClearQueue:
@@ -1418,6 +1420,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return runImage(ctx, parsed.args)
 	case commandNew:
 		return newSession(ctx, parsed.args, parsed.args.workspace.or(requestedWorkspace))
+	case commandCancelNew:
+		return cancelNew(ctx, parsed)
 	case commandPrompt:
 		return prompt(ctx, parsed.args)
 	case commandClearQueue:

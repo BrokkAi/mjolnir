@@ -2230,6 +2230,29 @@ func nameLaunchFlags(err error) error {
 	return errors.New(named)
 }
 
+func cancelNew(ctx context.Context, args commandCancelNew) error {
+	if args.json {
+		speakEnglish()
+	}
+	api, err := apiClientConnect(ctx)
+	if err != nil {
+		return err
+	}
+	answer, err := api.cancelNew(ctx, args.commandID)
+	if err != nil {
+		return nameLaunchFlags(err)
+	}
+	if args.json {
+		return printJSON(answer)
+	}
+	if answer.Outcome == "cancelled" {
+		fmt.Println(l10n.F("Creation cancelled. Command ID %s is permanently reserved.", answer.CommandID))
+	} else {
+		fmt.Println(l10n.F("Command ID %s already created session %s (%s).", answer.CommandID, *answer.SessionID, *answer.SessionStatus))
+	}
+	return nil
+}
+
 // clearQueueArgs are the arguments of `mj clear-queue`.
 type clearQueueArgs struct {
 	// session is the session id, as `mj sessions` lists it.

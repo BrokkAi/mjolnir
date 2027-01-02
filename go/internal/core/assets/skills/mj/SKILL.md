@@ -181,6 +181,7 @@ Sessions and workspaces:
 - `mj sessions` — top-level sessions; add `--all` to include sub-agents or
   `--session` to show one session.
 - `mj new` — create a session with a first prompt and print its id. For automation, supply `--command-id ID` and repeat the same request with that ID after an ambiguous reply.
+- `mj cancel-new --command-id ID --json` — permanently block a late launch or return the session that already registered. Never stops an existing session. Retry with the same ID on a nonzero exit.
 - `mj suspend` — save a recovery copy and release the environment for Resume.
   The copy keeps Git state only: branches, tags, stashes, commits, staged and
   unstaged changes to tracked files, and linked worktrees. Untracked files are

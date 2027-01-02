@@ -182,8 +182,12 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	defer tx.Rollback()
 	// The primary key decides ownership before any registration side effects.
 	if cmd := preferences.CreateCommand; cmd != nil {
-		if _, err := tx.Exec("INSERT INTO session_create_commands(command_id, request_digest, session_id) VALUES (?, ?, ?)", cmd.ID, cmd.Digest, session.ID); err != nil {
+		claimed, err := claimCreateCommand(tx, *cmd, session.ID)
+		if err != nil {
 			return saved, err
+		}
+		if !claimed {
+			return saved, core.RefusalPreconditionf("This launch ID is already reserved.").Wrap(ErrCreateCommandTaken)
 		}
 	}
 	if preferences.RegisterProject != nil {

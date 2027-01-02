@@ -831,6 +831,55 @@ func TestApiProbeDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestCancelNewRequiresAnExplicitOutcome(t *testing.T) {
+	if !refused("cancel-new", "--json") {
+		t.Fatal("cancel-new accepted a missing command ID")
+	}
+	cmd := mustParse(t, "cancel-new", "--command-id", "build.1", "--json").(commandCancelNew)
+	if !cmd.json || cmd.commandID != "build.1" || commandName(cmd) != "cancel-new" {
+		t.Fatalf("cancel-new flags: %+v", cmd)
+	}
+
+	for _, tc := range []struct {
+		response string
+		valid    bool
+	}{
+		{`{"command_id":"build.1","outcome":"cancelled","session_id":null,"session_status":null}`, true},
+		{`{"command_id":"build.1","outcome":"created","session_id":"s1","session_status":"available"}`, true},
+		{`{"command_id":"build.1","outcome":"created","session_id":"s1","session_status":"destroyed"}`, true},
+		{`{"command_id":"build.1","outcome":"created","session_id":"s1","session_status":"exported"}`, true},
+		{`null`, false},
+		{`{"command_id":"other","outcome":"cancelled","session_id":null,"session_status":null}`, false},
+		{`{"command_id":"build.1","outcome":"cancelled"}`, false},
+		{`{"command_id":"build.1","outcome":"cancelled","session_id":"s1","session_status":null}`, false},
+		{`{"command_id":"build.1","outcome":"created","session_id":null,"session_status":"available"}`, false},
+		{`{"command_id":"build.1","outcome":"created","session_id":"s1","session_status":"unknown"}`, false},
+		{`{"command_id":"build.1","outcome":"unknown","session_id":null,"session_status":null}`, false},
+	} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/v1/sessions/cancel-new", func(w http.ResponseWriter, r *http.Request) {
+			if body, err := io.ReadAll(r.Body); err != nil || string(body) != `{"command_id":"build.1"}` {
+				t.Errorf("cancel-new body = %s: %v", body, err)
+			}
+			writeTestJSON(t, w, http.StatusOK, json.RawMessage(tc.response))
+		})
+		listening := httptest.NewServer(withVersion(pointer(server.APIVersion), mux))
+		client, err := newAPIClient(listening.URL, "test")
+		check(t, err)
+		answer, err := client.cancelNew(t.Context(), cmd.commandID)
+		listening.Close()
+		if (err == nil) != tc.valid {
+			t.Fatalf("response %s: got %+v, %v", tc.response, answer, err)
+		}
+		if tc.valid {
+			body, err := core.SerdeJSON(answer)
+			if err != nil || string(body) != tc.response {
+				t.Fatalf("response %s became %s: %v", tc.response, body, err)
+			}
+		}
+	}
+}
+
 func TestRecoveryControlsPreserveCommandIdsInHttpRequests(t *testing.T) {
 	var requests struct {
 		sync.Mutex

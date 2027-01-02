@@ -1582,6 +1582,7 @@ func TestEveryLaunchRefusalNamesTheFlagsInEveryLanguage(t *testing.T) {
 		{"`no_later_history` requires `at`: it limits the history of that checkout", nil, []string{"--no-later-history", "--at"}},
 		{"`bundle_id` is required for container targets", nil, []string{"--bundle"}},
 		{"The `command_id` %s already created session %s with a different request.", []any{"job", "original"}, []string{"--command-id"}},
+		{"The launch for `command_id` %s was cancelled. Choose a new ID.", []any{"job"}, []string{"--command-id"}},
 		{"Session %s for `command_id` %s was destroyed. Choose a new ID.", []any{"original", "job"}, []string{"--command-id"}},
 		{"Session %s for `command_id` %s was exported with its workspace. Check the destination instance.", []any{"original", "job"}, []string{"--command-id"}},
 		{"container targets require `bundle_id`, not `project_directory`", nil, []string{"--bundle", "--project-directory"}},

@@ -397,6 +397,7 @@ mj new (--workspace <name> | --workspace-id <id>) [--command-id <id>] [--profile
        [--ignore-notifications]
        [--no-project-memory] [--no-github-events] [--no-github-credentials] [--cpus <count>] [--memory-gib <GiB>]
        [--prompt-file <path>] [<prompt>|-] [--json]
+mj cancel-new --command-id <id> [--json]
 mj prompt --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>]
           [--timeout <seconds>] [--return-on-input] [--json]
 mj event --session <id> [--key <key>] [--wake] <text>
@@ -506,6 +507,13 @@ mj new --workspace eval --bundle product --target builder \
   or current directory changes the request, the daemon returns 409 naming the
   original session. If the CLI refuses before sending, it cannot show that ID.
   Use a new command ID for a new launch, including after Destroy.
+- If `mj new` timed out and you no longer want a late launch, run
+  `mj cancel-new --command-id <id> --json` on the same instance.
+  Exit 0 means the [outcome](/api-reference/#cancel-a-launch-by-id) is known.
+  `cancelled` blocks that ID forever, even if the original request has yet
+  to arrive. `created` returns the session ID and its current status and
+  leaves the session alone. A nonzero exit leaves the outcome unknown.
+  Retry cancellation with the same ID.
 - `mj new --model <name>` chooses the enabled, usable profile offering that
   exact model with the strongest quota headroom relative to its reset times,
   then starts the session on it. `--harness` restricts the selection to that

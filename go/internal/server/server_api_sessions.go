@@ -358,15 +358,54 @@ func (state *serverState) discoverProject(ctx context.Context, directory, target
 	return "", false, fmt.Errorf("discover the project in %s: %w", directory, found.err)
 }
 
+// cancelNewSession never waits for preparation. Registration and cancellation
+// compete for the same primary key, even when the launch has yet to arrive.
+func cancelNewSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[CancelNewSessionRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	id := request.CommandID
+	if err := validatePublicIDField("command_id", id); err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "cancel session creation", func(context.Context) (*Response, error) {
+		receipt, err := store.CancelCreateCommand(id)
+		if err != nil {
+			return nil, err
+		}
+		answer := CancelNewSessionResponse{CommandID: id, Outcome: "cancelled"}
+		if receipt.Status == store.CreateStatusCancelled {
+			// Retries need not wait for a stalled launch to see the receipt.
+			if pending, ok := state.creating.LoadAndDelete(id); ok {
+				close(pending.(chan struct{}))
+			}
+		} else {
+			status := string(receipt.Status)
+			answer.Outcome = "created"
+			answer.SessionID = &receipt.SessionID
+			answer.SessionStatus = &status
+		}
+		return JSONResponse(http.StatusOK, answer), nil
+	})
+}
+
 // Serialize preparation for one producer ID so a competing request cannot
 // lose to the winner's quota or capacity reservation. The database primary
-// key is authoritative across listeners and daemon replacement.
-func (state *serverState) beginCreateCommand(ctx context.Context, id string) (func(), error) {
+// key is authoritative across listeners and daemon replacement. The returned
+// function reports whether a committed cancellation already woke the waiters.
+func (state *serverState) beginCreateCommand(ctx context.Context, id string) (finish func() bool, err error) {
 	done := make(chan struct{})
 	for {
 		current, busy := state.creating.LoadOrStore(id, done)
 		if !busy {
-			return func() { state.creating.Delete(id); close(done) }, nil
+			return func() bool {
+				if !state.creating.CompareAndDelete(id, done) {
+					return true
+				}
+				close(done)
+				return false
+			}, nil
 		}
 		select {
 		case <-current.(chan struct{}):
@@ -376,6 +415,10 @@ func (state *serverState) beginCreateCommand(ctx context.Context, id string) (fu
 	}
 }
 
+func cancelledLaunch(id string) error {
+	return ApiFailureConflictf("The launch for `command_id` %s was cancelled. Choose a new ID.", id)
+}
+
 func replayCreateCommand(ctx context.Context, command *store.CreateCommand) (*Response, error) {
 	receipt, err := store.LookupCreateCommand(command.ID)
 	if err != nil {
@@ -383,6 +426,9 @@ func replayCreateCommand(ctx context.Context, command *store.CreateCommand) (*Re
 	}
 	if receipt == nil {
 		return nil, nil
+	}
+	if receipt.Status == store.CreateStatusCancelled {
+		return nil, cancelledLaunch(command.ID)
 	}
 	if receipt.Status == store.CreateStatusDestroyed {
 		return nil, ApiFailureConflictf("Session %s for `command_id` %s was destroyed. Choose a new ID.", receipt.SessionID, command.ID)
@@ -405,7 +451,7 @@ func replayCreateCommand(ctx context.Context, command *store.CreateCommand) (*Re
 // up and records the turn it became, which `wait` reads. Extractors:
 // Json<StartSessionRequest> (deny_unknown_fields, review decoded with
 // deserializeAPISessionReview); it answers 201 with a StartSessionResponse.
-func startSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+func startSession(ctx context.Context, state *serverState, r *http.Request) (response *Response, failure error) {
 	request, err := ExtractJSON[StartSessionRequest](r, true)
 	if err != nil {
 		return nil, err
@@ -426,7 +472,13 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		if err != nil {
 			return nil, err
 		}
-		defer finish()
+		defer func() {
+			// Preparation itself can fail after cancellation, before the
+			// controller has a chance to reject the registration.
+			if finish() {
+				response, failure = nil, cancelledLaunch(id)
+			}
+		}()
 		if replay, err := replayCreateCommand(ctx, command); err != nil || replay != nil {
 			return replay, err
 		}

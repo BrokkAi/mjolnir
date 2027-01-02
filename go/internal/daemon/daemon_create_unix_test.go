@@ -5,8 +5,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -271,5 +273,61 @@ func TestCreateHeldForPublicationAcrossShutdown(t *testing.T) {
 				return record.State == core.SessionStateError && !creating()
 			})
 		})
+	}
+}
+
+// Hold a prepared launch just before registration.
+func TestCancelledCreateCommandLeavesNothingBehind(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::cancelled_command") {
+		return
+	}
+	state, request := localCreateFixture(t, "cancelled command")
+	placement, command, initial := keyedCreate("cancelled-command")
+	const hook = "fresh_create_after_capacity"
+	hooks := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	created := make(chan error, 1)
+	go func() {
+		_, _, _, err := state.startCreateSessionInner(t.Context(), request, NewLifecycleControl(), nil, createDefaultsHarness, false, placement, core.ContainerSizeOverride{}, false, initial...)
+		created <- err
+	}()
+	finish := sync.OnceFunc(func() {
+		if err := os.WriteFile(filepath.Join(hooks, hook+".continue"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := waitForResult(t, created, "held create"); !errors.Is(err, store.ErrCreateCommandTaken) {
+			t.Errorf("create with a cancelled creation ID = %v, want %v", err, store.ErrCreateCommandTaken)
+		}
+	})
+	t.Cleanup(finish)
+	pollDaemonTest(t, daemonTestWait, "launch held before registration", func() bool {
+		_, err := os.Stat(filepath.Join(hooks, hook+".reached"))
+		return err == nil
+	})
+	if _, err := store.CancelCreateCommand(command.ID); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	receipt, err := store.LookupCreateCommand(command.ID)
+	if err != nil || receipt == nil || receipt.Status != store.CreateStatusCancelled {
+		t.Fatalf("receipt: %+v %v, want cancelled", receipt, err)
+	}
+	loaded, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	intents, intentErr := store.LoadSessionCreateIntents()
+	steps, stepErr := store.LoadStartupDeliveries()
+	if intentErr != nil || stepErr != nil {
+		t.Fatalf("durable rows: %v %v", intentErr, stepErr)
+	}
+	if loaded.Sessions.Len() != 0 || len(intents) != 0 || len(steps) != 0 {
+		t.Fatalf("left behind: %d sessions, %d intents, %d startup steps", loaded.Sessions.Len(), len(intents), len(steps))
+	}
+	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("a cancelled create holds handoff admission: %v", labels)
 	}
 }

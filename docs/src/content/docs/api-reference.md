@@ -370,7 +370,8 @@ Refusal before registration leaves the ID available.
 
 The first prompt and its settings are saved with a keyed creation. A retry
 never resends failed or dismissed prompts. Check session status for launch
-failures and use `wait` to follow the first turn.
+failures and use `wait` to follow the first turn. If you no longer want a
+launch after a lost reply, [cancel it by ID](#cancel-a-launch-by-id).
 
 When omitted, `profile_id` and `target_id` follow the saved default from
 [`GET /api/v1/options`](#list-launch-options) or the sole eligible choice.
@@ -651,6 +652,41 @@ first prompt is submitted in the background once the harness is ready, after
 `model` and `effort` are applied. A wait on the session without a `turn_id`
 does not answer before that first turn has ended, and then waits for the
 session to settle.
+
+### Cancel a launch by ID
+
+```http
+POST /api/v1/sessions/cancel-new
+```
+
+```json
+{"command_id":"job-42"}
+```
+
+Use the same instance and `command_id` as the original creation request.
+Cancellation competes with session registration and can finish while launch
+preparation is still running. HTTP 200 reports which operation won.
+
+```json
+{"command_id":"job-42","outcome":"cancelled","session_id":null,"session_status":null}
+```
+
+`cancelled` permanently blocks the ID, even if the original request has
+yet to arrive. No session can be registered with that ID. Pending and future
+creation requests for it receive 409.
+
+```json
+{"command_id":"job-42","outcome":"created","session_id":"abc123","session_status":"available"}
+```
+
+`created` means registration won. Cancellation leaves the session alone.
+`available` means the session record exists, including while provisioning or
+after a launch failure. `destroyed` means the session was deleted. `exported`
+means it moved with its workspace to another instance.
+
+If the result is unknown, repeat the cancellation with the same ID. The
+outcome survives daemon restarts. The session status reflects its current
+state each time.
 
 ### Send a prompt
 

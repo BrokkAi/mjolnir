@@ -35,11 +35,61 @@ const (
 	CreateStatusDestroyed CreateStatus = "destroyed"
 	// CreateStatusExported: workspace export moved the session to another instance.
 	CreateStatusExported CreateStatus = "exported"
+	// CreateStatusCancelled means cancellation reserved the ID before registration.
+	CreateStatusCancelled CreateStatus = "cancelled"
 )
 
+// ErrCreateCommandTaken means the caller can read the winner's receipt.
+var ErrCreateCommandTaken = errors.New("create command ID is already taken")
+
+// A cancelled receipt has no session or digest. An empty session ID marks
+// cancellation because every registered session has a nonempty ID.
+// Older releases read it as destroyed and still refuse the ID.
 type CreateReceipt struct {
 	SessionID, Digest string
 	Status            CreateStatus
+}
+
+// claimCreateCommand is the single decision point for registration and
+// cancellation. The losing transaction cannot overwrite the winner's receipt.
+func claimCreateCommand(tx *Transaction, command CreateCommand, sessionID string) (bool, error) {
+	result, err := tx.Exec(`INSERT INTO session_create_commands(command_id, request_digest, session_id) VALUES (?, ?, ?)
+		ON CONFLICT(command_id) DO NOTHING`, command.ID, command.Digest, sessionID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n != 0, err
+}
+
+// CancelCreateCommand permanently reserves an unseen ID or returns the
+// registration that won. Both outcomes survive a lost reply.
+func CancelCreateCommand(id string) (*CreateReceipt, error) {
+	return submitDatabaseWrite("cancel_create_command", func(connection *Connection) (*CreateReceipt, error) {
+		return cancelCreateCommandWith(connection, id)
+	})
+}
+
+func cancelCreateCommandWith(connection *Connection, id string) (*CreateReceipt, error) {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := claimCreateCommand(tx, CreateCommand{ID: id}, ""); err != nil {
+		return nil, err
+	}
+	receipt, err := lookupCreateCommandWith(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if receipt == nil {
+		return nil, fmt.Errorf("create command %s has no receipt after its reservation", id)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return receipt, nil
 }
 
 // LookupCreateCommand reads the receipt and session in one snapshot.
@@ -55,7 +105,11 @@ func LookupCreateCommand(id string) (*CreateReceipt, error) {
 
 func lookupCreateCommandWith(q Queryer, id string) (*CreateReceipt, error) {
 	var result CreateReceipt
-	err := q.QueryRow(`SELECT c.session_id,c.request_digest,CASE WHEN s.session_id IS NOT NULL THEN 'available' WHEN c.exported THEN 'exported' ELSE 'destroyed' END
+	err := q.QueryRow(`SELECT c.session_id,c.request_digest,CASE
+		WHEN c.session_id='' THEN 'cancelled'
+		WHEN s.session_id IS NOT NULL THEN 'available'
+		WHEN c.exported THEN 'exported'
+		ELSE 'destroyed' END
 	FROM session_create_commands c LEFT JOIN sessions s ON s.session_id=c.session_id
 	WHERE c.command_id=?`, id).Scan(&result.SessionID, &result.Digest, &result.Status)
 	if errors.Is(err, sql.ErrNoRows) {

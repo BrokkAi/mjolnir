@@ -359,6 +359,20 @@ type StartSessionResponse struct {
 	Notice *string `json:"notice,omitempty" serde:"default"`
 }
 
+// CancelNewSessionRequest reserves a creation ID if it has no session yet.
+type CancelNewSessionRequest struct {
+	CommandID string `json:"command_id"`
+}
+
+// CancelNewSessionResponse always names the winning outcome. A cancelled
+// creation has no session, so both session fields are explicitly null.
+type CancelNewSessionResponse struct {
+	CommandID     string  `json:"command_id"`
+	Outcome       string  `json:"outcome"`
+	SessionID     *string `json:"session_id"`
+	SessionStatus *string `json:"session_status"`
+}
+
 // PromptRequest is the body of `POST /sessions/{id}/prompt`. Rust:
 // deny_unknown_fields.
 type PromptRequest struct {

@@ -1,0 +1,10 @@
+Cancel a session creation by command ID without stopping an existing session
+
+Usage: mj cancel-new [OPTIONS] --command-id <COMMAND_ID>
+
+Options:
+      --command-id <COMMAND_ID>  The ID passed to `mj new`. Cancellation permanently reserves even an ID the daemon has never seen. If the outcome is unknown, repeat this command with the same ID.
+  -i, --instance <NAME>          Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --json                     Print the API response as JSON
+      --no-splash                Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+  -h, --help                     Print help

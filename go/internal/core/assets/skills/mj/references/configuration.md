@@ -572,6 +572,12 @@ same options and prompt. Specify `--workspace-id`, `--target`, `--profile` or
 `--model`, and a bundle or absolute project directory so defaults cannot
 change the request. Use a fresh ID for each new launch, even after Destroy.
 
+If you no longer want a late launch, use `mj cancel-new --command-id ID --json`
+on the same instance. Exit 0 returns `outcome` of `cancelled` (permanently
+reserved, even if unseen) or `created` (check `session_id` and `session_status`,
+which can be `available`, `destroyed` or `exported`). An existing session is left
+alone. Retry cancellation with the same ID if the exit code is nonzero.
+
 `mj new --no-github-events` prevents the GitHub watcher from registering the session
 as a delivery target. Sub-agents inherit the flag. This is the flag's only effect.
 

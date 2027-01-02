@@ -143,6 +143,12 @@ type commandLogin struct{ args loginArgs }
 // commandNew is `mj new`.
 type commandNew struct{ args newArgs }
 
+// commandCancelNew is `mj cancel-new`.
+type commandCancelNew struct {
+	commandID string
+	json      bool
+}
+
 // commandPrompt is `mj prompt`.
 type commandPrompt struct{ args promptArgs }
 
@@ -281,6 +287,7 @@ func (commandUpgradeContainer) isCommand() {}
 func (commandMoveSources) isCommand()      {}
 func (commandLogin) isCommand()            {}
 func (commandNew) isCommand()              {}
+func (commandCancelNew) isCommand()        {}
 func (commandPrompt) isCommand()           {}
 func (commandClearQueue) isCommand()       {}
 func (commandEvent) isCommand()            {}
@@ -505,6 +512,14 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	newCmd := subcommand("new", "Create a session through the API and print its id")
 	add(newCmd)
 	newArguments.bind(newCmd, func() error { return done(commandNew{newArguments})() })
+
+	var cancelNewArguments commandCancelNew
+	cancelNewCmd := subcommand("cancel-new", "Cancel a session creation by command ID without stopping an existing session")
+	add(cancelNewCmd)
+	cancelNewClap := clapOf(cancelNewCmd)
+	cancelNewClap.option("command_id", "The ID passed to `mj new`. Cancellation permanently reserves even an ID the daemon has never seen. If the outcome is unknown, repeat this command with the same ID.", storeString(&cancelNewArguments.commandID), required())
+	cancelNewClap.flag(&cancelNewArguments.json, "json", "Print the API response as JSON")
+	leaf(cancelNewCmd, func() error { return done(cancelNewArguments)() })
 
 	var promptArguments promptArgs
 	promptCmd := subcommand("prompt", "Send a prompt as the user and wait for its turn to end")

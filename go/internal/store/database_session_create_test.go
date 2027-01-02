@@ -698,3 +698,28 @@ func TestConcurrentCreateCommandHasOneDurableOwner(t *testing.T) {
 		t.Fatalf("sessions=%d with receipts=%d", count, joined)
 	}
 }
+
+// A registration that loses its command ID to a cancellation fails with
+// ErrCreateCommandTaken before its project registration or any session write.
+func TestRegistrationLosingToCancelledCommandWritesNothing(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	receipt, err := CancelCreateCommand("cancelled")
+	dtOK(t, err)
+	dtEqual(t, *receipt, CreateReceipt{Status: CreateStatusCancelled})
+
+	record := session("late", "project")
+	record.State = core.SessionStateProvisioning
+	registered := false
+	_, err = SaveNewSessionWithPreferences(&record, nil, NewSessionPreferences{
+		CreateCommand:   &CreateCommand{ID: "cancelled", Digest: "d"},
+		RegisterProject: func(*Transaction, *core.SessionRecord) error { registered = true; return nil },
+	})
+	if _, refused := core.RefusalOf(err); !refused || !errors.Is(err, ErrCreateCommandTaken) || registered {
+		t.Fatalf("registration error = %v, project registered = %v", err, registered)
+	}
+	if ok, err := HasSessionCreateIntent(record.ID); err != nil || ok {
+		t.Fatalf("create intent %v (%v) after a losing registration", ok, err)
+	}
+}

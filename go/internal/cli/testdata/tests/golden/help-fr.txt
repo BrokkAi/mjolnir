@@ -22,6 +22,7 @@ Commandes :
   move-sources       Inspecter les sources arrêtées conservées par un déplacement, ou en supprimer une explicitement
   login              Connecter un profil, en installant son harness épinglé si nécessaire. Les sessions actives récupèrent les nouveaux identifiants
   new                Créer une session via l'API et afficher son ID
+  cancel-new         Annuler une création de session par ID de commande sans arrêter une session existante
   prompt             Envoyer un prompt en tant qu'utilisateur et attendre la fin de son tour
   clear-queue        Annuler les prompts en file d'attente en préservant la session et son tour en cours
   event              Mettre un événement externe en file d'attente dans la boîte aux lettres durable d'une session

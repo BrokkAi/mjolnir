@@ -21,6 +21,7 @@ Commands:
   move-sources       Inspect stopped sources retained by Move, or explicitly remove one
   login              Sign in a profile, installing its pinned harness when needed. Live sessions pick up fresh credentials
   new                Create a session through the API and print its id
+  cancel-new         Cancel a session creation by command ID without stopping an existing session
   prompt             Send a prompt as the user and wait for its turn to end
   clear-queue        Cancel queued prompts while preserving the session and its current turn
   event              Queue an external event in a session's durable mailbox

@@ -745,6 +745,40 @@ func (c *apiClient) start(ctx context.Context, request *server.StartSessionReque
 	return apiPostJSON[server.StartSessionResponse](ctx, c, "/sessions", request, 660*time.Second)
 }
 
+func (c *apiClient) cancelNew(ctx context.Context, commandID string) (server.CancelNewSessionResponse, error) {
+	request := server.CancelNewSessionRequest{CommandID: commandID}
+	body, err := apiPostJSON[json.RawMessage](ctx, c, "/sessions/cancel-new", &request, requestTimeout)
+	if err != nil {
+		return server.CancelNewSessionResponse{}, err
+	}
+	// A cancellation must explicitly return null for both session fields.
+	// Start with invalid empty strings so missing fields cannot pass as null.
+	answer := server.CancelNewSessionResponse{SessionID: new(string), SessionStatus: new(string)}
+	if err := core.SerdeDecodeStruct(body, &answer, false); err != nil || !validCancellation(answer, commandID) {
+		return server.CancelNewSessionResponse{}, l10n.NewError("Invalid cancellation response. The outcome is unknown. Retry with the same --command-id.")
+	}
+	return answer, nil
+}
+
+func validCancellation(answer server.CancelNewSessionResponse, commandID string) bool {
+	if answer.CommandID != commandID || core.ValidateID("command", commandID) != nil {
+		return false
+	}
+	switch answer.Outcome {
+	case "cancelled":
+		return answer.SessionID == nil && answer.SessionStatus == nil
+	case "created":
+		if answer.SessionID == nil || core.ValidateID("session", *answer.SessionID) != nil || answer.SessionStatus == nil {
+			return false
+		}
+		switch *answer.SessionStatus {
+		case "available", "destroyed", "exported":
+			return true
+		}
+	}
+	return false
+}
+
 func (c *apiClient) prompt(ctx context.Context, sessionID, text string) (server.PromptResponse, error) {
 	return c.promptWithID(ctx, sessionID, text, nil)
 }

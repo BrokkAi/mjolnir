@@ -93,6 +93,7 @@ import (
 //	/sessions/{session_id}/terminal-draft => PUT persist_terminal_draft [named_body_limit(mj_client::daemon::MAX_FRAME_BYTES)]
 //	/sessions/{session_id}/read-receipt => POST persist_read_receipt
 //	/sessions => GET list_sessions, POST start_session [named_body_limit(MAX_PROMPT_TEXT_BODY_BYTES)]
+//	/sessions/cancel-new => POST cancelNewSession
 //	/sessions/{session_id} => GET get_session
 //	/sessions/{session_id}/subagents => GET list_subagents, POST spawn_subagent [named_body_limit(MAX_PROMPT_TEXT_BODY_BYTES)]
 //	/sessions/{session_id}/turn-control => POST turn_control
@@ -235,6 +236,7 @@ func router(state *serverState) *Router {
 		Route(post, "/sessions/{session_id}/read-receipt", persistReadReceipt).
 		Route(get, "/sessions", listSessions, promptBody).
 		Route(post, "/sessions", startSession, promptBody).
+		Route(post, "/sessions/cancel-new", cancelNewSession).
 		Route(get, "/sessions/{session_id}", getSession).
 		Route(get, "/sessions/{session_id}/subagents", listSubagents, promptBody).
 		Route(post, "/sessions/{session_id}/subagents", spawnSubagent, promptBody).
