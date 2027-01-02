@@ -110,27 +110,38 @@ func TestCancelNewSessionSettlesAKeyedLaunchOnce(t *testing.T) {
 	req.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("registration refused")})
 	wantCancelledConflict(t, first.Await(t))
 
-	// A launch held in preparation does not delay the cancellation. A retry
-	// is refused at once, and the held launch ends cancelled when released,
-	// with nothing sent to the controller.
-	started, release := make(chan struct{}), make(chan struct{})
-	releaseHeld := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHeld)
-	heldOptions := server.options
-	heldOptions.prepareLaunch = func(ctx context.Context, state *serverState) (SessionLaunch, error) {
-		close(started)
-		<-release
-		return SessionLaunch{}, errors.New("preparation failed")
+	// Hold preparation until cancellation commits, then fail it.
+	holdPreparation := func(id string) (*pending[*httptest.ResponseRecorder], func()) {
+		started, release := make(chan struct{}), make(chan struct{})
+		releaseHeld := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseHeld)
+		heldOptions := server.options
+		heldOptions.prepareLaunch = func(context.Context, *serverState) (SessionLaunch, error) {
+			close(started)
+			<-release
+			return SessionLaunch{}, errors.New("preparation failed")
+		}
+		held := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(serve(heldOptions), body(id)) })
+		select {
+		case <-started:
+		case <-contextWithin(t).Done():
+			t.Fatal("timed out waiting for the held preparation")
+		}
+		return held, releaseHeld
 	}
-	held := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(serve(heldOptions), body("held.1")) })
-	select {
-	case <-started:
-	case <-contextWithin(t).Done():
-		t.Fatal("timed out waiting for the held preparation")
-	}
+	// Both cancellation and a retry can answer while preparation is blocked.
+	held, releaseHeld := holdPreparation("held.1")
 	cancelHeld := spawnRequest(func() *httptest.ResponseRecorder { return cancelNewRequest(otherListener, "held.1") })
 	wantCancelNew(t, cancelHeld.Await(t), "held.1", "cancelled", nil, nil)
 	wantCancelledConflict(t, spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, body("held.1")) }).Await(t))
+	releaseHeld()
+	wantCancelledConflict(t, held.Await(t))
+	// A cancellation committed before the HTTP handler can wake the launch
+	// (here straight in the store) still wins over the preparation failure.
+	held, releaseHeld = holdPreparation("held.2")
+	if receipt, err := store.CancelCreateCommand("held.2"); err != nil || receipt.Status != store.CreateStatusCancelled {
+		t.Fatalf("cancel in the store: %+v %v", receipt, err)
+	}
 	releaseHeld()
 	wantCancelledConflict(t, held.Await(t))
 	if !noAction(server.actions) {

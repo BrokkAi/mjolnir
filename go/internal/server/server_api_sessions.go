@@ -392,19 +392,16 @@ func cancelNewSession(ctx context.Context, state *serverState, r *http.Request) 
 
 // Serialize preparation for one producer ID so a competing request cannot
 // lose to the winner's quota or capacity reservation. The database primary
-// key is authoritative across listeners and daemon replacement. The returned
-// function reports whether a committed cancellation already woke the waiters.
-func (state *serverState) beginCreateCommand(ctx context.Context, id string) (finish func() bool, err error) {
+// key is authoritative across listeners and daemon replacement.
+func (state *serverState) beginCreateCommand(ctx context.Context, id string) (func(), error) {
 	done := make(chan struct{})
 	for {
 		current, busy := state.creating.LoadOrStore(id, done)
 		if !busy {
-			return func() bool {
-				if !state.creating.CompareAndDelete(id, done) {
-					return true
+			return func() {
+				if state.creating.CompareAndDelete(id, done) {
+					close(done)
 				}
-				close(done)
-				return false
 			}, nil
 		}
 		select {
@@ -413,10 +410,6 @@ func (state *serverState) beginCreateCommand(ctx context.Context, id string) (fi
 			return nil, ctx.Err()
 		}
 	}
-}
-
-func cancelledLaunch(id string) error {
-	return ApiFailureConflictf("The launch for `command_id` %s was cancelled. Choose a new ID.", id)
 }
 
 func replayCreateCommand(ctx context.Context, command *store.CreateCommand) (*Response, error) {
@@ -428,7 +421,7 @@ func replayCreateCommand(ctx context.Context, command *store.CreateCommand) (*Re
 		return nil, nil
 	}
 	if receipt.Status == store.CreateStatusCancelled {
-		return nil, cancelledLaunch(command.ID)
+		return nil, ApiFailureConflictf("The launch for `command_id` %s was cancelled. Choose a new ID.", command.ID)
 	}
 	if receipt.Status == store.CreateStatusDestroyed {
 		return nil, ApiFailureConflictf("Session %s for `command_id` %s was destroyed. Choose a new ID.", receipt.SessionID, command.ID)
@@ -457,6 +450,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (res
 		return nil, err
 	}
 	var command *store.CreateCommand
+	var rejection *apiError
 	if request.CommandID != nil {
 		id := *request.CommandID
 		if err := validatePublicIDField("command_id", id); err != nil {
@@ -472,16 +466,22 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (res
 		if err != nil {
 			return nil, err
 		}
-		defer func() {
-			// Preparation itself can fail after cancellation, before the
-			// controller has a chance to reject the registration.
-			if finish() {
-				response, failure = nil, cancelledLaunch(id)
-			}
-		}()
+		defer finish()
 		if replay, err := replayCreateCommand(ctx, command); err != nil || replay != nil {
 			return replay, err
 		}
+		defer func() {
+			if failure == nil {
+				return
+			}
+			// Cancellation can commit before the waiter notification. Check
+			// the receipt on every failure, including preparation. Only a
+			// controller rejection can become a successful replay here.
+			// A dropped reply still reports 503 for the caller to retry.
+			if replay, err := replayCreateCommand(ctx, command); err != nil || (rejection != nil && replay != nil) {
+				response, failure = replay, err
+			}
+		}()
 	}
 	if request.LocalProject && (request.ProjectDirectory == nil || request.BundleID != nil) {
 		return nil, ApiFailureBadRequestf("`local_project` requires `project_directory` without `bundle_id`")
@@ -697,12 +697,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (res
 	if err != nil {
 		return nil, ApiFailureUnavailablef("the controller dropped this action")
 	}
-	if rejection := outcome.rejection(); rejection != nil {
-		if command != nil {
-			if replay, err := replayCreateCommand(ctx, command); err != nil || replay != nil {
-				return replay, err
-			}
-		}
+	if rejection = outcome.rejection(); rejection != nil {
 		return nil, apiFailureFromApiError(rejection)
 	}
 	accepted, ok := outcome.(ActionOutcomeAccepted)
