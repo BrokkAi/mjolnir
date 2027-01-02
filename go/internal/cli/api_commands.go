@@ -1853,16 +1853,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	if err != nil {
 		return err
 	}
-	var api *apiClient
-	workspaceID, targetID, projectDirectory := args.workspaceID, args.target, args.projectDirectory
-	if args.commandID != nil {
-		// Retry the original inputs before consulting any live launch state.
-		api, err = apiClientConnect(ctx)
-	} else {
-		var workspace string
-		api, workspace, targetID, projectDirectory, err = inferNewSessionInputs(ctx, &args, requestedWorkspace)
-		workspaceID = &workspace
-	}
+	api, workspaceID, targetID, projectDirectory, err := inferNewSessionInputs(ctx, &args, requestedWorkspace)
 	if err != nil {
 		return err
 	}
@@ -1894,11 +1885,6 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 		review,
 		memoryBytes,
 	)
-	if args.commandID != nil {
-		if err := setStartContext(&request, requestedWorkspace, api.daemonOnClientFilesystem()); err != nil {
-			return err
-		}
-	}
 	response, err := api.start(ctx, &request)
 	if err != nil {
 		return nameLaunchFlags(err)
@@ -1918,55 +1904,12 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	return nil
 }
 
-// setStartContext leaves even a relative project argument untouched. Only
-// the daemon knows whether it belongs to this filesystem or an SSH target.
-func setStartContext(request *server.StartSessionRequest, workspaceName *string, colocated bool) error {
-	if request.WorkspaceID == nil {
-		request.WorkspaceName = workspaceName
-	}
-	if !colocated {
-		return nil
-	}
-	named := request.WorkspaceID != nil || request.WorkspaceName != nil
-	project := request.ProjectDirectory
-	if named && project == nil && request.BundleID != nil {
-		return nil
-	}
-	if project != nil && filepath.IsAbs(*project) {
-		if !named || request.TargetID == nil || request.ProfileID == nil && request.Model == nil {
-			request.LocalContext = &server.LocalStartContext{}
-		}
-		return nil
-	}
-	var volume string
-	if project != nil {
-		volume = filepath.VolumeName(*project)
-	}
-	var cwd string
-	var err error
-	if volume != "" {
-		// C:child is relative to the caller's directory on C:, even
-		// when a different drive is current.
-		cwd, err = core.AbsolutePath(volume + ".")
-	} else {
-		cwd, err = os.Getwd()
-	}
-	if err != nil {
-		return l10n.Errorf("read the current folder: %w", err)
-	}
-	if !utf8.ValidString(cwd) {
-		return l10n.Errorf("project directory must be valid UTF-8")
-	}
-	request.LocalContext = &server.LocalStartContext{Cwd: cwd}
-	return nil
-}
-
 // newSessionStartRequest builds the `POST /api/v1/sessions` payload for `mj new`.
 // CLI-created sessions start with end-of-work cards ignored in Decisions while
 // keeping explicit requests, failures, and Activity visible.
 func newSessionStartRequest(
 	args newArgs,
-	workspaceID *string,
+	workspaceID string,
 	targetID, bundleID, projectDirectory, prompt *string,
 	harness *core.HarnessKind,
 	subagents *core.SubagentPolicy,
@@ -1990,7 +1933,7 @@ func newSessionStartRequest(
 		Branch:                args.branch,
 		Base:                  args.base,
 		NoLaterHistory:        args.noLaterHistory,
-		WorkspaceID:           workspaceID,
+		WorkspaceID:           &workspaceID,
 		ProfileID:             args.profile,
 		TargetID:              targetID,
 		BundleID:              bundleID,
@@ -2267,8 +2210,6 @@ func nameLaunchFlags(err error) error {
 	message := err.Error()
 	named := message
 	for _, replacement := range [][2]string{
-		{"`workspace_name`", "--workspace"},
-		{"`workspace_id`", "--workspace-id"},
 		{"`profile_id`", "--profile"},
 		{"`target_id`", "--target"},
 		{"`bundle_id`", "--bundle"},

@@ -568,8 +568,9 @@ Worker sub-agents attribute their activity to their owning session. The old
 GitHub API endpoint.
 
 Use `mj new --command-id ID` to retry a launch after a lost reply. Keep the
-same options and prompt. The instance remembers the ID even after Destroy.
-Use a new ID for each new launch.
+same options and prompt. Specify `--workspace-id`, `--target`, `--profile` or
+`--model`, and a bundle or absolute project directory so defaults cannot
+change the request. Use a fresh ID for each new launch, even after Destroy.
 
 `mj new --no-github-events` prevents the GitHub watcher from registering the session
 as a delivery target. Sub-agents inherit the flag. This is the flag's only effect.

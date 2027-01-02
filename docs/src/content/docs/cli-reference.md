@@ -499,11 +499,13 @@ mj new --workspace eval --bundle product --target builder \
   still appear in **Notifications**.
 - `mj new --command-id <id>` lets you repeat the same launch after a lost
   reply. Choose a unique ID per launch within the instance, using 1–64 ASCII
-  letters, digits, dots, hyphens or underscores. Repeat the same arguments and
-  prompt from the same directory. A retry returns the original session even
-  if the saved launch defaults have changed. It never resends the prompt.
-  Use a fresh ID to change the request or start another session after Destroy.
-  If the workspace was exported and removed, check the destination instance.
+  letters, digits, dots, hyphens or underscores. Repeating the same request
+  returns the original session without resending its prompt. For automatic
+  retries, specify `--workspace-id`, `--target`, `--profile` or `--model`, and
+  either `--bundle` or an absolute `--project-directory`. If a changed default
+  or current directory changes the request, the daemon returns 409 naming the
+  original session. If the CLI refuses before sending, it cannot show that ID.
+  Use a new command ID for a new launch, including after Destroy.
 - `mj new --model <name>` chooses the enabled, usable profile offering that
   exact model with the strongest quota headroom relative to its reset times,
   then starts the session on it. `--harness` restricts the selection to that

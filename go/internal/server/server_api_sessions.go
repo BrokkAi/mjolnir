@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -460,10 +459,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
-	folder, err := request.resolveLocalFolder(target)
-	if err != nil {
-		return nil, err
-	}
 	targetID := target.ID
 	// An unnamed profile plus a named model is the CLI's model-first path.
 	// Consider every configured, usable profile; a saved default profile is
@@ -534,7 +529,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if request.NoLaterHistory && request.At == nil {
 		return nil, ApiFailureBadRequestf("`no_later_history` requires `at`: it limits the history of that checkout")
 	}
-	workspaceID, err := workspaceForNewSession(ctx, backend, &request, folder, state.preferencesPath)
+	workspaceID, err := workspaceForNewSession(ctx, backend, request.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -677,51 +672,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil
-}
-
-// resolveLocalFolder runs after replay and target selection. Resolve the
-// folder once for workspace inference and profile selection. For a bundle
-// without a project the cwd is only a workspace hint.
-func (r *StartSessionRequest) resolveLocalFolder(target *ViewerTarget) (string, error) {
-	if r.LocalContext == nil || target.Kind == "ssh-bare" {
-		return "", nil
-	}
-	missingBase := func() error {
-		return ApiFailureBadRequestf("supply an absolute `project_directory` or an absolute client working directory")
-	}
-	path := r.LocalContext.Cwd
-	if r.ProjectDirectory != nil {
-		project, err := core.ExpandLocal(*r.ProjectDirectory)
-		if err != nil {
-			return "", ApiFailureBadRequestf("invalid `project_directory`: %v", err)
-		}
-		if project == "" || filepath.IsAbs(project) {
-			path = project
-		} else {
-			if volume := filepath.VolumeName(project); volume != "" {
-				if !filepath.IsAbs(path) || !strings.EqualFold(volume, filepath.VolumeName(path)) {
-					return "", missingBase()
-				}
-				project = project[len(volume):]
-			}
-			path = core.Join(path, project)
-		}
-	}
-	if !filepath.IsAbs(path) {
-		return "", missingBase()
-	}
-	folder, err := core.Canonicalize(path)
-	if r.ProjectDirectory == nil && (r.BundleID != nil || !target.RequiresProjectDirectory) {
-		if err != nil {
-			return "", nil // The sole workspace can still be selected.
-		}
-		return folder, nil
-	}
-	if err != nil {
-		return "", ApiFailureBadRequestf("open folder %s: %v", path, err)
-	}
-	r.ProjectDirectory = &folder
-	return folder, nil
 }
 
 // UnmarshalJSON reads a start request as serde derives it, refusing unknown

@@ -830,7 +830,7 @@ func TestNewDeliversNotificationsUnlessIgnored(t *testing.T) {
 	if defaultArgs.ignoreNotifications {
 		t.Error("notifications ignored by default")
 	}
-	defaultRequest := newSessionStartRequest(defaultArgs, stringPointer("ws-1"), nil, defaultArgs.bundle, nil, nil, nil, nil, nil, nil, nil)
+	defaultRequest := newSessionStartRequest(defaultArgs, "ws-1", nil, defaultArgs.bundle, nil, nil, nil, nil, nil, nil, nil)
 	if defaultRequest.NotificationsIgnored {
 		t.Error("default mj new request ignores all notifications")
 	}
@@ -842,7 +842,7 @@ func TestNewDeliversNotificationsUnlessIgnored(t *testing.T) {
 	if !ignoredArgs.ignoreNotifications {
 		t.Error("--ignore-notifications not taken")
 	}
-	ignoredRequest := newSessionStartRequest(ignoredArgs, stringPointer("ws-1"), nil, ignoredArgs.bundle, nil, nil, nil, nil, nil, nil, nil)
+	ignoredRequest := newSessionStartRequest(ignoredArgs, "ws-1", nil, ignoredArgs.bundle, nil, nil, nil, nil, nil, nil, nil)
 	if !ignoredRequest.NotificationsIgnored || !ignoredRequest.WorkCompleteIgnored {
 		t.Errorf("--ignore-notifications request = (notifications=%v, work_complete=%v), want (true, true)",
 			ignoredRequest.NotificationsIgnored, ignoredRequest.WorkCompleteIgnored)
@@ -889,7 +889,7 @@ func TestNoLaterHistoryNeedsAt(t *testing.T) {
 // Hard-won: #1615: mj new --project-directory on a container target creates a quick bundle and allows --at/--no-later-history
 func TestNewProjectDirectoryDefersResolutionAndAllowsAt(t *testing.T) {
 	sha := "0123456789abcdef0123456789abcdef01234567"
-	created, ok := mustParse(t, "new", "--project-directory", "/work/repo", "--target", "podman", "--at", sha, "--no-later-history").(commandNew)
+	created, ok := mustParse(t, "new", "--project-directory", "/work/repo", "--target", "podman", "--at", sha, "--no-later-history", "--command-id", "build.1").(commandNew)
 	if !ok {
 		t.Fatal("expected the new command")
 	}
@@ -901,7 +901,10 @@ func TestNewProjectDirectoryDefersResolutionAndAllowsAt(t *testing.T) {
 	}
 
 	for _, target := range []string{"podman", "localhost"} {
-		request := newSessionStartRequest(created.args, stringPointer("ws"), &target, nil, created.args.projectDirectory, nil, nil, nil, nil, nil, nil)
+		request := newSessionStartRequest(created.args, "ws", &target, nil, created.args.projectDirectory, nil, nil, nil, nil, nil, nil)
+		if request.CommandID == nil || *request.CommandID != "build.1" {
+			t.Fatalf("start on %s lost --command-id: %+v", target, request)
+		}
 		if !request.LocalProject || request.BundleID != nil || request.ProjectDirectory == nil || *request.ProjectDirectory != "/work/repo" || request.At == nil || *request.At != sha || !request.NoLaterHistory {
 			t.Fatalf("start on %s = %+v", target, request)
 		}
@@ -3198,38 +3201,5 @@ func TestResumeRestoreEdits(t *testing.T) {
 	cmd := mustParse(t, "resume", "--session", "abc", "--project-directory", "/srv/project", "--restore-uncommitted-edits").(commandResume)
 	if !resumeRequest(&cmd.args).RestoreUncommittedEdits {
 		t.Fatal("restore request lost")
-	}
-}
-
-func TestKeyedStartContext(t *testing.T) {
-	name := "work"
-	request := server.StartSessionRequest{CommandID: stringPointer("build")}
-	if err := setStartContext(&request, &name, false); err != nil || request.LocalContext != nil || request.WorkspaceName != &name {
-		t.Fatalf("remote: %+v %v", request, err)
-	}
-	request.BundleID = stringPointer("hel")
-	if err := setStartContext(&request, &name, true); err != nil || request.LocalContext != nil {
-		t.Fatalf("explicit bundle: %+v %v", request, err)
-	}
-	request.BundleID = nil
-	request.ProjectDirectory = stringPointer("missing")
-	if err := setStartContext(&request, &name, true); err != nil || request.LocalContext == nil || !filepath.IsAbs(request.LocalContext.Cwd) || *request.ProjectDirectory != "missing" || request.TargetID != nil || request.WorkspaceID != nil {
-		t.Fatalf("relative project: %+v %v", request, err)
-	}
-	if runtime.GOOS == "windows" {
-		drive := "D:"
-		if strings.EqualFold(filepath.VolumeName(request.LocalContext.Cwd), drive) {
-			drive = "C:"
-		}
-		want, err := core.AbsolutePath(drive + ".")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, raw := range []string{drive, drive + "missing"} {
-			request.ProjectDirectory = stringPointer(raw)
-			if err := setStartContext(&request, &name, true); err != nil || request.LocalContext == nil || request.LocalContext.Cwd != want || *request.ProjectDirectory != raw {
-				t.Fatalf("project %q: context %+v, want cwd %q and unchanged argument: %v", raw, request.LocalContext, want, err)
-			}
-		}
 	}
 }

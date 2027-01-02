@@ -360,7 +360,9 @@ The optional `command_id` identifies one creation within this instance. Use
 1–64 ASCII letters, digits, dots, hyphens or underscores. After an ambiguous
 reply, repeat the same request with the same ID. The daemon returns 201 with
 the original `session_id`, even during provisioning or after a daemon restart.
-It compares the requested options and prompt before selecting a profile.
+It compares the options and prompt in the POST before selecting a profile.
+The CLI resolves workspace, target and project inputs before sending the
+request, so a changed default or current directory can change the POST.
 A different request, a destroyed session, or a session removed by workspace
 export returns 409 naming the original session. After export, look for that
 session on the destination instance. The ID stays reserved on the source.
@@ -1286,21 +1288,13 @@ mj set-config --session "$id" --key effort --value high --json
 `mj sessions --workspace <name>` to that workspace ID. Without a selector, the
 list includes all workspaces.
 
-`POST /api/v1/sessions` accepts either `workspace_id` or `workspace_name`.
-Without a selector or a matching project folder, the daemon uses the
-instance's sole workspace. If there are several, name one. An instance with
-no workspace answers `409` and says how to create one. Use
-`GET /api/v1/workspaces` to list workspaces and `POST /api/v1/workspaces`
-to create one.
-
-When the CLI shares the daemon's filesystem, `mj new --command-id` can send
-`local_context` with the caller's absolute working directory in `cwd`.
-For a Windows drive-relative path such as `C:repo`, `cwd` is the caller's
-working directory on that drive. For example, if `cwd` is `C:\work`, the
-project is `C:\work\repo`.
-For local projects the daemon uses this directory to resolve relative paths,
-infer a workspace, or open the current folder on a bare target. It checks
-the creation receipt first. SSH bare targets interpret their own paths.
+`POST /api/v1/sessions` accepts `workspace_id`. When the request names none, it
+uses the instance's only workspace when there is exactly one. An instance with
+no workspace answers `409` and says how to create one, and an instance with
+several needs an explicit `workspace_id`. No session is placed in a workspace
+that the dashboard and the viewer do not list. The CLI's `mj new` always names
+its workspace. `GET /api/v1/workspaces` and `POST /api/v1/workspaces`
+are the routes for choosing deliberately.
 
 Suspend (`POST /api/v1/sessions/{session_id}/suspend`) is accepted while
 provisioning or another lifecycle operation is in flight. It cancels

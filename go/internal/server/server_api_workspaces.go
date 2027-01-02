@@ -81,33 +81,18 @@ func createWorkspace(ctx context.Context, state *serverState, r *http.Request) (
 	})
 }
 
-// workspaceForNewSession honors an explicit workspace, then a matching
-// local project binding, then the instance's sole workspace.
-func workspaceForNewSession(ctx context.Context, backend SubagentBackend, request *StartSessionRequest, folder, preferencesPath string) (string, error) {
-	if request.WorkspaceID != nil {
-		if request.WorkspaceName != nil {
-			return "", ApiFailureBadRequestf("`workspace_id` conflicts with `workspace_name`")
-		}
-		return *request.WorkspaceID, nil
+// workspaceForNewSession is the workspace a new session belongs to.
+//
+// When the caller omits the workspace, select the instance's sole workspace.
+// If there are none, tell the caller how to create one. If there are several,
+// ask the caller to name one.
+func workspaceForNewSession(ctx context.Context, backend SubagentBackend, requested *string) (string, error) {
+	if requested != nil {
+		return *requested, nil
 	}
 	workspaces, err := backend.ListWorkspaces(ctx)
 	if err != nil {
 		return "", err
-	}
-	if name := request.WorkspaceName; name != nil {
-		if workspace := core.WorkspaceNamed(workspaces, *name); workspace != nil {
-			return workspace.ID, nil
-		}
-		return "", ApiFailureBadRequestf("unknown workspace %s", core.RustDebugString(*name))
-	}
-	if folder != "" {
-		preferences, err := core.GoPreferencesLoad(preferencesPath)
-		if err != nil {
-			return "", ApiFailureFromError(ctx, err)
-		}
-		if existing := preferences.DirectoryWorkspace(workspaces, folder, nil); existing != nil {
-			return existing.ID, nil
-		}
 	}
 	switch len(workspaces) {
 	case 1:

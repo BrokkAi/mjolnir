@@ -24980,11 +24980,6 @@
         "internal/setup/setup_machines.go"
       ]
     },
-    "`workspace_id` conflicts with `workspace_name`": {
-      "in": [
-        "internal/server/server_api_workspaces.go"
-      ]
-    },
     "a Windows host reached over SSH cannot have a managed clone yet (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -29293,11 +29288,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "open folder %s: %v": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
     "open folder %s: %w": {
       "in": [
         "internal/cli/api_commands.go",
@@ -31700,11 +31690,6 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "supply an absolute `project_directory` or an absolute client working directory": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
     "supply exactly one of --owner or one or more --repo values": {
       "in": [
         "internal/cli/api_commands.go"
@@ -33711,8 +33696,7 @@
     },
     "unknown workspace %s": {
       "in": [
-        "internal/cli/main.go",
-        "internal/server/server_api_workspaces.go"
+        "internal/cli/main.go"
       ]
     },
     "unknown workspace %s. Workspaces:": {

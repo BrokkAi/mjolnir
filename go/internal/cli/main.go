@@ -25,10 +25,12 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -2763,8 +2765,11 @@ func resolveStoreWorkspace(ctx context.Context, requested *string) (string, erro
 		return "", err
 	}
 	if requested != nil {
-		if candidate := core.WorkspaceNamed(workspaces, *requested); candidate != nil {
-			return candidate.ID, nil
+		wanted := strings.ToLower(strings.TrimSpace(*requested))
+		for _, candidate := range workspaces {
+			if strings.ToLower(candidate.Name) == wanted {
+				return candidate.ID, nil
+			}
 		}
 		return "", unknownWorkspace(*requested, workspaces)
 	}
@@ -2862,8 +2867,11 @@ func refuseUnknownWorkspace(ctx context.Context, name string) error {
 	if !ok {
 		return nil
 	}
-	if core.WorkspaceNamed(workspaces, name) != nil {
-		return nil
+	wanted := strings.ToLower(strings.TrimSpace(name))
+	for _, workspace := range workspaces {
+		if strings.ToLower(workspace.Name) == wanted {
+			return nil
+		}
 	}
 	return unknownWorkspace(name, workspaces)
 }
@@ -2926,6 +2934,25 @@ func workspaceListTail(workspaces *[]workspaceSessions) string {
 	return tail.String()
 }
 
+// workspaceNameForDirectory is the name plain `mj` gives the workspace it
+// creates in directory: the folder's own name. `mj go` looks for a workspace
+// by this name, so the two commands share one workspace per folder.
+func workspaceNameForDirectory(directory string) string {
+	// Rust's Path::file_name: none for a root, `.` or `..`, and a name that
+	// is not Unicode is not used.
+	cleaned := filepath.Clean(directory)
+	name := filepath.Base(cleaned)
+	if name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) ||
+		filepath.VolumeName(cleaned) == cleaned || strings.TrimSpace(name) == "" || !utf8.ValidString(name) {
+		name = "workspace"
+	}
+	runes := []rune(strings.TrimSpace(name))
+	if len(runes) > 64 {
+		runes = runes[:64]
+	}
+	return string(runes)
+}
+
 // suggestedWorkspaceName is the name of the workspace plain `mj` creates
 // when there is none: the folder's name, or `workspace` for an SSH daemon,
 // numbered past the names already taken.
@@ -2940,7 +2967,7 @@ func suggestedWorkspaceName(workspaces []core.WorkspaceRecord) (string, error) {
 		if err != nil {
 			return "", l10n.Errorf("read current directory for workspace name: %w", err)
 		}
-		base = core.WorkspaceNameForDirectory(directory)
+		base = workspaceNameForDirectory(directory)
 	}
 	// The store keeps the name `default` for sessions made before a
 	// workspace was required, even while that workspace is not listed.
