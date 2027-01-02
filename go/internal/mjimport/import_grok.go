@@ -168,11 +168,15 @@ func ListGrokSessions(home string) ([]LocatedGrokSession, error) {
 // ScanGrokSessions scans native Grok Build sessions newest first, reporting
 // after every candidate directory.
 func ScanGrokSessions(home string, report func(SessionScanProgress[LocatedGrokSession])) error {
+	agentHostSessions, hasAgentHost, err := checkpoint.GrokAgentHostSessionsRoot(home)
+	if err != nil {
+		return err
+	}
 	sessions := filepath.Join(home, "sessions")
-	if !importIsDir(filepath.Join(home, "agent-host", "sessions")) && !importIsDir(sessions) {
+	if !hasAgentHost && !importIsDir(sessions) {
 		return fmt.Errorf("Grok Build sessions directory is missing: %s", sessions)
 	}
-	candidates, err := grokAllCandidates(home)
+	candidates, err := grokAllCandidatesFromRoot(home, agentHostSessions, hasAgentHost)
 	if err != nil {
 		return err
 	}
@@ -217,14 +221,15 @@ const (
 func grokAllCandidates(home string) ([]kimiScanCandidate, error) {
 	agentHostSessions, hasAgentHost, err := checkpoint.GrokAgentHostSessionsRoot(home)
 	if err != nil {
-		// Capture inspects agent-host/sessions without following links before
-		// accepting any legacy session, so an unusable 2.0 root makes every
-		// session under home unimportable.
-		slog.Debug("skipped Grok Build sessions due to unusable 2.0 root", "reason", err.Error())
-		return []kimiScanCandidate{}, nil
+		return nil, err
 	}
+	return grokAllCandidatesFromRoot(home, agentHostSessions, hasAgentHost)
+}
+
+func grokAllCandidatesFromRoot(home string, agentHostSessions string, hasAgentHost bool) ([]kimiScanCandidate, error) {
 	candidates := []kimiScanCandidate{}
 	if hasAgentHost {
+		var err error
 		candidates, err = grokAgentHostCandidates(agentHostSessions)
 		if err != nil {
 			return nil, err
@@ -232,7 +237,14 @@ func grokAllCandidates(home string) ([]kimiScanCandidate, error) {
 	}
 	legacy, err := grokCandidates(filepath.Join(home, "sessions"))
 	if err != nil {
-		return nil, err
+		if !hasAgentHost {
+			return nil, err
+		}
+		// Keep valid 2.0 sessions discoverable even when the legacy store is
+		// unreadable or replaced by a file; lookup by ID and capture resolve
+		// the 2.0 directory first.
+		slog.Debug("skipped unreadable legacy Grok Build sessions directory", "reason", err.Error())
+		return candidates, nil
 	}
 	for _, candidate := range legacy {
 		if hasAgentHost {

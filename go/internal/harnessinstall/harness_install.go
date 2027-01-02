@@ -3747,7 +3747,7 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 	} {
 		command := harnessCommand(entrypoint, []string{"agent-host", step.verb}, installEnvironment)
 		command.Dir = staging
-		if err := runBoundedCommandChecked(ctx, command, step.operation, 2*time.Minute); err != nil {
+		if err := runBoundedCommandChecked(ctx, command, step.operation, 0); err != nil {
 			return err
 		}
 	}
@@ -3905,14 +3905,19 @@ func downloadVerifiedFirstAsync(ctx context.Context, urls []string, destination,
 // The command ends with this process, however this process ends (#2350): a
 // crash releases the install lock, and the next installer deletes this one's
 // staging directory. Cancelling ctx or its preparation stops the command too,
-// and so does more than maxBytes on stdout or stderr.
+// and so does more than maxBytes on stdout or stderr. A positive timeout also
+// bounds the run; zero leaves timing to ctx and preparation cancellation.
 func captureInstallCommand(ctx context.Context, command *exec.Cmd, maxBytes int, timeout time.Duration) (core.ProcessOutput, error) {
 	preparation := core.PreparationCancellation(ctx)
 	if preparation.Err() != nil {
 		return core.ProcessOutput{}, core.PreparationCancelled{}
 	}
-	bounded, stop := context.WithTimeoutCause(ctx, timeout, errors.New("subprocess timed out"))
-	defer stop()
+	bounded := ctx
+	if timeout > 0 {
+		var stop context.CancelFunc
+		bounded, stop = context.WithTimeoutCause(ctx, timeout, errors.New("subprocess timed out"))
+		defer stop()
+	}
 	running, cancel := context.WithCancelCause(bounded)
 	defer cancel(nil)
 	defer context.AfterFunc(preparation, func() { cancel(core.PreparationCancelled{}) })()

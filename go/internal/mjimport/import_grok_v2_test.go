@@ -351,38 +351,9 @@ func TestGrokBrokenAgentHostSessionIsRefusedInsteadOfFallingBackToTheLegacyCopy(
 			importTestMkdir(t, filepath.Dir(session))
 			importTestSymlink(t, stored, session)
 		}},
-		{"symlinked sessions directory", true, func(t *testing.T, home, session string) {
-			stored := filepath.Join(home, "stored-sessions")
-			complete(t, filepath.Join(stored, filepath.Base(session)))
-			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
-			importTestSymlink(t, stored, filepath.Dir(session))
-		}},
-		{"symlinked agent-host directory", true, func(t *testing.T, home, session string) {
-			stored := filepath.Join(home, "stored-agent-host")
-			complete(t, filepath.Join(stored, "sessions", filepath.Base(session)))
-			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
-		}},
-		{"symlinked empty agent-host directory", true, func(t *testing.T, home, session string) {
-			stored := filepath.Join(home, "stored-empty-agent-host")
-			importTestMkdir(t, filepath.Join(stored, "sessions"))
-			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
-		}},
-		{"regular file at agent-host", false, func(t *testing.T, home, session string) {
-			importTestWrite(t, filepath.Dir(filepath.Dir(session)), "not a dir")
-		}},
-		{"regular file at agent-host sessions", false, func(t *testing.T, home, session string) {
-			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
-			importTestWrite(t, filepath.Dir(session), "not a dir")
-		}},
 		{"regular file at session entry", false, func(t *testing.T, home, session string) {
 			importTestMkdir(t, filepath.Dir(session))
 			importTestWrite(t, session, "not a dir")
-		}},
-		{"symlinked empty sessions directory", true, func(t *testing.T, home, session string) {
-			stored := filepath.Join(home, "stored-empty-sessions")
-			importTestMkdir(t, stored)
-			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
-			importTestSymlink(t, stored, filepath.Dir(session))
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -408,6 +379,148 @@ func TestGrokBrokenAgentHostSessionIsRefusedInsteadOfFallingBackToTheLegacyCopy(
 			}
 			if _, err = checkpoint.CollectImportNativeArtifacts(core.HarnessKindGrok, home, grokV2SharedID, legacy); err == nil {
 				t.Fatal("capture accepted the legacy copy beside an unusable 2.0 store")
+			}
+		})
+	}
+}
+
+// An invalid 2.0 root (regular file or symlink at agent-host or
+// agent-host/sessions) must fail with the same root error across scanning,
+// recent-project discovery, lookup, and capture, whether or not a legacy
+// sessions directory exists beside it.
+func TestGrokInvalidAgentHostRootFailsConsistentlyAcrossDiscoveryAndCapture(t *testing.T) {
+	cwd := NativeCwd("/work/app")
+	complete := func(t *testing.T, dir string) {
+		t.Helper()
+		importTestMkdir(t, dir)
+		importTestWrite(t, filepath.Join(dir, "meta.json"), nativeTestJSON(t, map[string]any{"workspacePaths": []any{cwd}}))
+		importTestWrite(t, filepath.Join(dir, "session.sqlite"), "database")
+	}
+	for _, test := range []struct {
+		name      string
+		unix      bool
+		wantError string
+		build     func(t *testing.T, home string, session string)
+	}{
+		{"symlinked sessions directory", true, "traverses a symlink", func(t *testing.T, home, session string) {
+			stored := filepath.Join(home, "stored-sessions")
+			complete(t, filepath.Join(stored, filepath.Base(session)))
+			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
+			importTestSymlink(t, stored, filepath.Dir(session))
+		}},
+		{"symlinked agent-host directory", true, "traverses a symlink", func(t *testing.T, home, session string) {
+			stored := filepath.Join(home, "stored-agent-host")
+			complete(t, filepath.Join(stored, "sessions", filepath.Base(session)))
+			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
+		}},
+		{"symlinked empty agent-host directory", true, "traverses a symlink", func(t *testing.T, home, session string) {
+			stored := filepath.Join(home, "stored-empty-agent-host")
+			importTestMkdir(t, filepath.Join(stored, "sessions"))
+			importTestSymlink(t, stored, filepath.Dir(filepath.Dir(session)))
+		}},
+		{"symlinked empty sessions directory", true, "traverses a symlink", func(t *testing.T, home, session string) {
+			stored := filepath.Join(home, "stored-empty-sessions")
+			importTestMkdir(t, stored)
+			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
+			importTestSymlink(t, stored, filepath.Dir(session))
+		}},
+		{"regular file at agent-host", false, "is not a directory", func(t *testing.T, home, session string) {
+			importTestWrite(t, filepath.Dir(filepath.Dir(session)), "not a dir")
+		}},
+		{"regular file at agent-host sessions", false, "is not a directory", func(t *testing.T, home, session string) {
+			importTestMkdir(t, filepath.Dir(filepath.Dir(session)))
+			importTestWrite(t, filepath.Dir(session), "not a dir")
+		}},
+	} {
+		for _, withLegacy := range []bool{false, true} {
+			suffix := "without legacy"
+			if withLegacy {
+				suffix = "with legacy"
+			}
+			t.Run(test.name+" "+suffix, func(t *testing.T) {
+				if test.unix {
+					importTestSkipUnlessUnix(t)
+				}
+				home := t.TempDir()
+				source := filepath.Join(home, "agent-host", "sessions", grokV2SharedID)
+				if withLegacy {
+					source = grokV2Legacy(t, home, cwd)
+				}
+				test.build(t, home, filepath.Join(home, "agent-host", "sessions", grokV2SharedID))
+
+				_, err := ListGrokSessions(home)
+				importTestErrorContains(t, err, test.wantError, "sessions directory is missing")
+				_, err = RecentProjectDirectories(core.HarnessKindGrok, home, 10, grokV2Executor())
+				importTestErrorContains(t, err, test.wantError, "sessions directory is missing")
+				_, err = LocateGrokSession(home, ClaudeSessionSelectionNativeSessionID(grokV2SharedID))
+				importTestErrorContains(t, err, test.wantError, "was not found")
+				_, err = LocateGrokSession(home, ClaudeSessionSelectionLatest{})
+				importTestErrorContains(t, err, test.wantError, "sessions directory is missing")
+				_, err = checkpoint.CollectImportNativeArtifacts(core.HarnessKindGrok, home, grokV2SharedID, source)
+				if withLegacy {
+					importTestErrorContains(t, err, test.wantError, "")
+				} else if err == nil {
+					t.Fatal("capture accepted a session under an invalid 2.0 root")
+				}
+			})
+		}
+	}
+}
+
+func TestGrokAgentHostDiscoverySurvivesUnreadableLegacyStore(t *testing.T) {
+	cwd := NativeCwd("/work/app")
+	conversation := []map[string]any{grokV2User("hello"), grokV2Assistant("hi")}
+	for _, tc := range []struct {
+		name        string
+		unix        bool
+		breakLegacy func(t *testing.T, legacyRoot string)
+	}{
+		{"regular file at legacy sessions", false, func(t *testing.T, legacyRoot string) {
+			importTestWrite(t, legacyRoot, "not a directory")
+		}},
+		{"unreadable legacy sessions directory", true, func(t *testing.T, legacyRoot string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root bypasses directory mode 000")
+			}
+			importTestMkdir(t, legacyRoot)
+			if err := os.Chmod(legacyRoot, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(legacyRoot, 0o700) })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unix {
+				importTestSkipUnlessUnix(t)
+			}
+			home := t.TempDir()
+			session := grokV2Write(t, home, grokV2SharedID, cwd, map[string]any{"title": "Two"}, conversation)
+			tc.breakLegacy(t, filepath.Join(home, "sessions"))
+
+			listed, err := ListGrokSessions(home)
+			if err != nil {
+				t.Fatalf("ListGrokSessions failed: %v", err)
+			}
+			if len(listed) != 1 || listed[0].NativeSessionID != grokV2SharedID || listed[0].SessionPath != session.dir {
+				t.Fatalf("unexpected listed sessions: %#v", listed)
+			}
+			seed, err := RecentProjectDirectories(core.HarnessKindGrok, home, 10, grokV2Executor())
+			if err != nil {
+				t.Fatalf("RecentProjectDirectories failed: %v", err)
+			}
+			importTestEqual(t, seed.Directories, []string{cwd})
+
+			latest, err := LocateGrokSession(home, ClaudeSessionSelectionLatest{})
+			if err != nil || latest.SessionPath != session.dir {
+				t.Fatalf("LocateGrokSession(Latest): %+v (%v)", latest, err)
+			}
+			named, err := LocateGrokSession(home, ClaudeSessionSelectionNativeSessionID(grokV2SharedID))
+			if err != nil || named.SessionPath != session.dir {
+				t.Fatalf("LocateGrokSession(ID): %+v (%v)", named, err)
+			}
+			artifacts, err := checkpoint.CollectImportNativeArtifacts(core.HarnessKindGrok, home, grokV2SharedID, session.dir)
+			if err != nil || len(artifacts) == 0 {
+				t.Fatalf("CollectImportNativeArtifacts: %d (%v)", len(artifacts), err)
 			}
 		})
 	}
